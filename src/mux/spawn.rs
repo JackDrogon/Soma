@@ -3,18 +3,25 @@
 use std::cell::RefCell;
 use std::ffi::{CStr, CString};
 use std::io::{self, Read, Write};
-use std::os::fd::{FromRawFd, OwnedFd};
+use std::mem;
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::rc::Rc;
 use std::sync::Weak;
-use std::{mem, ptr};
 
 use bstr::BString;
+use nix::sys::signal::Signal;
+use nix::unistd::{ForkResult, fork};
+use rustix::process::{chdir, getcwd};
+use rustix::pty::ptsname;
+use rustix::termios::Winsize;
 use smallvec::SmallVec;
 
 use crate::app::core::CoreState;
 use crate::app::driver::IoContext;
-use crate::app::server_client::{server_client_get_cwd, server_client_remove_pane};
+use crate::app::server_actions::ServerActions;
+use crate::app::server_client::server_client_get_cwd;
 use crate::command::arguments::{ArgValue, Args};
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, cmd_log_argv, cmd_stringify_words};
 use crate::command::cmd_find::FindFlags;
@@ -25,34 +32,24 @@ use crate::environment::Environment;
 use crate::format::FormatTree;
 use crate::mux::layout::{layout_assign_pane, layout_close_pane, layout_floating_pane, layout_init};
 use crate::mux::model::{ClientKey, LayoutNodeKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
-use crate::mux::names::default_window_name;
 pub use crate::mux::session::Session;
 pub use crate::mux::window::LayoutGeometry;
 
 pub use crate::mux::window::{Pane, WinLink};
 use crate::process::exec::{ChildExec, PreparedExec};
 use crate::process::pane::{PaneSpawnData, pane_child_exec};
-use crate::process::{
-    ChildArgv, ChildCString, ChildEnvp, ExecSignalState, PreparedArgv, PreparedEnvironment, PreparedShellArgv0,
-    PwdMode,
-};
+use crate::process::{_exit, ExecSignalState, PreparedArgv, PreparedEnvironment, PreparedShellArgv0, PwdMode};
 
 use crate::events::{Events, Notification, NotificationData};
 use crate::mux::resize::default_window_size;
 
-use crate::mux::window::{
-    window_add_ref, window_destroy_panes, window_pane_reset_mode_all, window_pane_resize, window_pop_zoom,
-    window_push_zoom, window_redraw_active_switch, window_remove_pane, window_remove_ref,
-    window_set_active_pane, winlink_remove, winlink_set_window,
-};
-use crate::ui::window_border::window_set_fill_cells;
+use crate::mux::window::window_pane_resize;
+use crate::ui::window_border::WindowBorder;
 
 use crate::app::log::LogBytes;
-use crate::app::tmux::{checkshell, find_home_for_core};
-use crate::platform::bytes::{build_c_string_or_fatal, c_string_bytes};
-use crate::platform::compat::fdforkpty::{INT_MAX, fdforkpty};
-use crate::platform::libc_bindings::{__errno_location, chdir, getcwd, strerror};
-pub use crate::platform::libc_bindings::{SIGHUP, cc_t, winsize};
+use crate::app::tmux::checkshell;
+use crate::platform::bytes::{build_bytes, build_c_string, c_string_bytes};
+use crate::platform::pty::open_pty;
 use crate::terminal::screen::ScreenMode;
 
 type PendingEditorCallback = Box<dyn FnOnce(&CoreState, Vec<u8>)>;
@@ -64,6 +61,35 @@ pub struct SpawnEditorState {
 }
 
 impl SpawnEditorState {
+    /// Delivers a detached editor's result once; dropping this state cleans up its temporary file.
+    pub(crate) fn finish(self, core: &CoreState, flags: crate::mux::window::PaneFlags, exit_status: i32) {
+        let mut status = 128 + Signal::SIGHUP as i32;
+        if flags.contains(crate::mux::window::PaneFlags::STATUSREADY) {
+            if exit_status & 0x7f == 0 {
+                status = (exit_status & 0xff00) >> 8;
+            } else if ((exit_status & 0x7f) + 1) as i8 as i32 >> 1 > 0 {
+                status = (exit_status & 0x7f) + 128;
+            }
+        }
+        let Some(callback) = self.take_callback() else {
+            return;
+        };
+        if status != 0 {
+            callback(core, Vec::new());
+            return;
+        }
+        // As before, an unreadable or empty editor file delivers an empty replacement.
+        let buffer = self
+            .read_buffer()
+            .unwrap_or_default();
+        callback(core, buffer);
+    }
+
+    /// The editor pane's process; handles are only given out once it has spawned.
+    pub(crate) fn pid(&self) -> i32 {
+        self.pid
+    }
+
     fn cancellation_handle(&self) -> Box<Self> {
         Box::new(Self {
             path: None,
@@ -84,17 +110,17 @@ impl SpawnEditorState {
             .as_ref()
             .expect("the pane owns the editor path");
         let path = std::ffi::OsStr::from_bytes(c_string_bytes(path));
-        let mut file = std::fs::File::open(path)?;
+        let file = std::fs::File::open(path)?;
         let length = file
             .metadata()?
             .len() as usize;
-        let mut buffer = Vec::new();
-        buffer
-            .try_reserve_exact(length)
-            .map_err(io::Error::other)?;
-        buffer.resize(length, 0);
+        let mut buffer = Vec::with_capacity(length);
         // Read the sampled size exactly: a truncated file discards the whole replacement, as before.
-        file.read_exact(&mut buffer)?;
+        file.take(length as u64)
+            .read_to_end(&mut buffer)?;
+        if buffer.len() != length {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
         Ok(buffer)
     }
 }
@@ -115,16 +141,60 @@ pub struct SpawnContext {
     session: Option<SessionKey>,
     winlink: Option<WinLinkKey>,
     pane: Option<PaneKey>,
-    pub layout_cell: Option<LayoutNodeKey>,
-    pub name: Option<BString>,
-    pub argv: Vec<BString>,
-    pub environment: Environment,
-    pub index: i32,
-    pub cwd: Option<BString>,
-    pub flags: i32,
+    layout_cell: Option<LayoutNodeKey>,
+    name: Option<BString>,
+    argv: Vec<BString>,
+    environment: Environment,
+    index: Option<i32>,
+    cwd: Option<BString>,
+    flags: SpawnFlags,
 }
 
 impl SpawnContext {
+    pub(crate) fn new(session: Option<&Session>) -> Self {
+        let mut context = Self::default();
+        context.set_session(session);
+        context
+    }
+
+    pub(crate) fn set_layout_cell(&mut self, cell: Option<LayoutNodeKey>) {
+        self.layout_cell = cell;
+    }
+
+    pub(crate) fn set_name(&mut self, name: Option<BString>) {
+        self.name = name;
+    }
+
+    pub(crate) fn set_index(&mut self, index: Option<i32>) {
+        self.index = index;
+    }
+
+    pub(crate) fn set_cwd(&mut self, cwd: Option<BString>) {
+        self.cwd = cwd;
+    }
+
+    pub(crate) fn set_flags(&mut self, flags: SpawnFlags) {
+        self.flags = flags;
+    }
+
+    pub(crate) fn insert_flags(&mut self, flags: SpawnFlags) {
+        self.flags
+            .insert(flags);
+    }
+
+    /// Applies repeated environment flags in command order, including unset entries.
+    pub(crate) fn add_environment(&mut self, arguments: &Args) {
+        for value in arguments.flag_values(b'e') {
+            self.environment
+                .put(
+                    value
+                        .string()
+                        .expect("environment flag values are strings"),
+                    false,
+                );
+        }
+    }
+
     pub(crate) fn set_arguments(&mut self, arguments: &Args) {
         self.argv
             .clear();
@@ -152,17 +222,17 @@ impl SpawnContext {
 
     /// Records the spawning session.
     pub fn set_session(&mut self, session: Option<&Session>) {
-        self.session = session.and_then(|session| session.key);
+        self.session = session.and_then(Session::key);
     }
 
     /// Records the spawning winlink.
     pub fn set_winlink(&mut self, winlink: Option<&WinLink>) {
-        self.winlink = winlink.and_then(|winlink| winlink.key);
+        self.winlink = winlink.and_then(WinLink::key);
     }
 
     /// Records the pane used for respawn or placement.
     pub fn set_pane(&mut self, pane: Option<&Pane>) {
-        self.pane = pane.and_then(|pane| pane.key);
+        self.pane = pane.and_then(Pane::key);
     }
 
     pub(crate) fn session_key(&self) -> Option<SessionKey> {
@@ -179,56 +249,41 @@ impl SpawnContext {
 
     fn apply_command(&mut self, pane: &mut Pane, default_command: Option<BString>, cwd: Option<BString>) {
         if let Some(mut command) = default_command {
-            pane.argv
-                .clear();
             let command_length = c_string_bytes(&command).len();
             command.truncate(command_length);
-            if !command.is_empty() {
-                pane.argv
-                    .push(command);
-            }
+            let argv = if command.is_empty() { Vec::new() } else { vec![command] };
+            pane.set_argv(argv);
         } else if !self
             .argv
             .is_empty()
         {
-            pane.argv = mem::take(&mut self.argv);
+            pane.set_argv(mem::take(&mut self.argv));
         }
         if let Some(mut cwd) = cwd {
             let cwd_length = c_string_bytes(&cwd).len();
             cwd.truncate(cwd_length);
-            pane.cwd = Some(cwd);
+            pane.set_cwd(cwd);
         }
     }
 }
-pub use crate::platform::libc_bindings::{_PATH_BSHELL, _PATH_DEFPATH, _PATH_TMP};
-pub const WINDOW_ZOOMED: i32 = 0x8;
-pub const WINLINK_BELL: i32 = 0x1;
-pub const WINLINK_ACTIVITY: i32 = 0x2;
-pub const WINLINK_SILENCE: i32 = 0x4;
-pub const WINLINK_ALERTFLAGS: i32 = WINLINK_BELL | WINLINK_ACTIVITY | WINLINK_SILENCE;
-
-pub const SPAWN_KILL: i32 = 0x1;
-pub const SPAWN_DETACHED: i32 = 0x2;
-pub const SPAWN_RESPAWN: i32 = 0x4;
-pub const SPAWN_NONOTIFY: i32 = 0x10;
-pub const SPAWN_EMPTY: i32 = 0x40;
-pub const SPAWN_ZOOM: i32 = 0x80;
-pub const SPAWN_FLOATING: i32 = 0x100;
-pub const SPAWN_MODAL: i32 = 0x800;
-pub const SPAWN_FLOATOVERZOOM: i32 = 0x1000;
+use crate::platform::{PATH_BSHELL, PATH_DEFPATH, PATH_TMP};
 
 bitflags::bitflags! {
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    struct SpawnFlags: i32 {
-        const KILL = SPAWN_KILL;
-        const DETACHED = SPAWN_DETACHED;
-        const RESPAWN = SPAWN_RESPAWN;
-        const NONOTIFY = SPAWN_NONOTIFY;
-        const EMPTY = SPAWN_EMPTY;
-        const ZOOM = SPAWN_ZOOM;
-        const FLOATING = SPAWN_FLOATING;
-        const MODAL = SPAWN_MODAL;
-        const FLOATOVERZOOM = SPAWN_FLOATOVERZOOM;
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub(crate) struct SpawnFlags: u32 {
+        const KILL = 0x1;
+        const DETACHED = 0x2;
+        const RESPAWN = 0x4;
+        const BEFORE = 0x8;
+        const NONOTIFY = 0x10;
+        const FULLSIZE = 0x20;
+        const EMPTY = 0x40;
+        const ZOOM = 0x80;
+        const FLOATING = 0x100;
+        const HORIZONTAL = 0x200;
+        const SPLIT = 0x400;
+        const MODAL = 0x800;
+        const FLOATOVERZOOM = 0x1000;
     }
 }
 
@@ -252,11 +307,11 @@ impl SpawnCommand {
     fn new(shell: &[u8], cwd: &[u8], arguments: &[BString]) -> Self {
         let mut argv = Vec::with_capacity(arguments.len());
         for argument in arguments {
-            argv.push(build_c_string_or_fatal(|output| output.bytes(argument)));
+            argv.push(build_c_string(|output| output.bytes(argument)));
         }
         Self {
-            shell: build_c_string_or_fatal(|output| output.bytes(shell)),
-            cwd: build_c_string_or_fatal(|output| output.bytes(cwd)),
+            shell: build_c_string(|output| output.bytes(shell)),
+            cwd: build_c_string(|output| output.bytes(cwd)),
             argv,
         }
     }
@@ -287,7 +342,8 @@ impl Drop for RespawnModelPins {
                 .window(self.window)
                 .is_some()
         }) {
-            window_remove_ref(&core, self.window, b"respawn request");
+            core.windows()
+                .release_window(self.window, b"respawn request");
         }
         if core.with_registry(|registry| {
             registry
@@ -302,7 +358,7 @@ impl Drop for RespawnModelPins {
 
 pub(crate) struct OwnedRespawnRequest {
     item: QueueItemId,
-    pins: RespawnModelPins,
+    _pins: RespawnModelPins,
     session: SessionKey,
     window: WindowKey,
     pane: Option<PaneKey>,
@@ -349,7 +405,7 @@ impl Environment {
             }
             Some(
                 client
-                    .environ
+                    .environ()
                     .find(b"PATH")?
                     .value(),
             )
@@ -366,7 +422,7 @@ impl Environment {
 }
 
 fn cause_message(prefix: &[u8], name: &[u8], suffix: &[u8]) -> CString {
-    build_c_string_or_fatal(|out| {
+    build_c_string(|out| {
         out.bytes(prefix);
         out.bytes(name);
         out.bytes(suffix);
@@ -386,7 +442,7 @@ pub(crate) fn prepare_respawn_request(
     let winlink_key = context
         .winlink_key()
         .expect("respawn winlink is registered");
-    let flags = SpawnFlags::from_bits_retain(context.flags);
+    let flags = context.flags;
     let (window_key, window_index, has_running_pane) = core.with_registry(|registry| {
         let winlink = registry
             .winlink(winlink_key)
@@ -400,14 +456,14 @@ pub(crate) fn prepare_respawn_request(
         let has_running_pane = matches!(target, RespawnTarget::Window)
             && !flags.contains(SpawnFlags::KILL)
             && window.has_running_pane(registry);
-        (window_key, winlink.idx, has_running_pane)
+        (window_key, winlink.index(), has_running_pane)
     });
     let session_name = core.with_registry(|registry| {
         registry
             .session(session_key)
             .expect("respawn session is live")
-            .name
-            .clone()
+            .name()
+            .to_owned()
     });
     let pane = match target {
         RespawnTarget::Pane => {
@@ -468,11 +524,12 @@ pub(crate) fn prepare_respawn_request(
         );
     core.sessions()
         .pin(session_key, b"respawn request");
-    window_add_ref(core, window_key, b"respawn request");
+    core.windows()
+        .retain_window(window_key, b"respawn request");
 
     let request = OwnedRespawnRequest {
         item,
-        pins: RespawnModelPins {
+        _pins: RespawnModelPins {
             core: core.cleanup_token(),
             session: session_key,
             window: window_key,
@@ -498,7 +555,7 @@ impl OwnedRespawnRequest {
                 registry.pane(pane)?;
             }
             let key = session
-                .windows
+                .windows()
                 .get(&self.window_index)
                 .copied()?;
             let winlink = registry.winlink(key)?;
@@ -515,13 +572,10 @@ fn run_respawn_request(core: &CoreState, request: &mut OwnedRespawnRequest) -> C
             pane: request.pane,
             argv: mem::take(&mut request.argv),
             environment: mem::take(&mut request.environment),
-            index: -1,
             cwd: request
                 .cwd
                 .take(),
-            flags: request
-                .flags
-                .bits(),
+            flags: request.flags,
             ..Default::default()
         };
         if request
@@ -533,8 +587,7 @@ fn run_respawn_request(core: &CoreState, request: &mut OwnedRespawnRequest) -> C
                     let pane = registry
                         .pane_mut(pane_key)
                         .expect("respawn pane is live");
-                    pane.flags
-                        .insert(crate::mux::window::PaneFlags::REDRAW);
+                    pane.insert_flags(crate::mux::window::PaneFlags::REDRAW);
                     pane.window_key()
                         .expect("respawn pane window key")
                 });
@@ -636,101 +689,117 @@ pub(crate) fn cancel_respawn_request(request: OwnedRespawnRequest, io: &mut IoCo
         .complete_pending(item, Err(CmdError), io)
 }
 
-fn spawn_log(core: &CoreState, from: &str, context: &SpawnContext) {
-    let name: &[u8] = match &context.name {
-        Some(name) => name,
-        None => b"none",
-    };
-    crate::log_debug!("{from}: name={}, flags={:#x}", LogBytes::new(name), context.flags);
+impl SpawnContext {
+    /// Logs the request identity before creation or respawn changes its targets.
+    fn log(&self, core: &CoreState, from: &str) {
+        let name: &[u8] = match &self.name {
+            Some(name) => name,
+            None => b"none",
+        };
+        crate::log_debug!("{from}: name={}, flags={:#x}", LogBytes::new(name), self.flags);
 
-    let (session_id, window_index, pane_id) = core.with_registry(|registry| {
-        let session = registry
-            .session(
-                context
-                    .session_key()
-                    .expect("spawn session is registered"),
+        let (session_id, window_index, pane_id) = core.with_registry(|registry| {
+            let session_key = self
+                .session_key()
+                .expect("spawn session is registered");
+            let session = registry
+                .session(session_key)
+                .expect("spawn session is live");
+            let winlink = self
+                .winlink_key()
+                .and_then(|key| registry.winlink(key));
+            let pane = self
+                .pane_key()
+                .and_then(|key| registry.pane(key));
+            (
+                session
+                    .id()
+                    .get(),
+                winlink.map(WinLink::index),
+                pane.map(|pane| {
+                    pane.id()
+                        .get()
+                }),
             )
-            .expect("spawn session is live");
-        let winlink = context
-            .winlink_key()
-            .and_then(|key| registry.winlink(key));
-        let pane = context
-            .pane_key()
-            .and_then(|key| registry.pane(key));
-        (
-            session
-                .id
-                .get(),
-            winlink.map(|winlink| winlink.idx),
-            pane.map(|pane| {
-                pane.id
-                    .get()
-            }),
-        )
-    });
-    match (window_index, pane_id) {
-        (Some(window_index), Some(pane_id)) => crate::log_debug!(
-            "{from}: s=${session_id} wl={} wp0=%{} idx={}",
-            window_index,
-            pane_id,
-            context.index
-        ),
-        (Some(window_index), None) => {
-            crate::log_debug!("{from}: s=${session_id} wl={} wp0=none idx={}", window_index, context.index)
+        });
+        let index = self
+            .index
+            .unwrap_or(-1);
+        match (window_index, pane_id) {
+            (Some(window_index), Some(pane_id)) => {
+                crate::log_debug!("{from}: s=${session_id} wl={} wp0=%{} idx={}", window_index, pane_id, index)
+            }
+            (Some(window_index), None) => {
+                crate::log_debug!("{from}: s=${session_id} wl={} wp0=none idx={}", window_index, index)
+            }
+            (None, Some(pane_id)) => {
+                crate::log_debug!("{from}: s=${session_id} wl=none wp0=%{} idx={}", pane_id, index)
+            }
+            (None, None) => crate::log_debug!("{from}: s=${session_id} wl=none wp0=none idx={}", index),
         }
-        (None, Some(pane_id)) => {
-            crate::log_debug!("{from}: s=${session_id} wl=none wp0=%{} idx={}", pane_id, context.index)
-        }
-        (None, None) => crate::log_debug!("{from}: s=${session_id} wl=none wp0=none idx={}", context.index),
     }
-}
-fn spawn_fire_pane_created(core: &CoreState, context: &SpawnContext, pane_key: PaneKey) {
-    let mut target = FindState::default();
-    let winlink_key = context
-        .winlink_key()
-        .expect("spawn link must be registered");
-    target.fill_from_winlink_pane(core, winlink_key, pane_key, FindFlags::empty());
-    let mut payload = NotificationData::new();
-    payload.set_target_keys(core, &target);
-    payload.set_session_key(
-        core,
-        b"session",
-        context
-            .session_key()
-            .expect("spawn session must be registered"),
-    );
-    let (window, index) = core.with_registry(|registry| {
-        let pane = registry
-            .pane(pane_key)
-            .expect("created pane must be live");
-        let winlink = registry
-            .winlink(winlink_key)
-            .expect("spawn link must be live");
-        let command = cmd_stringify_words(
-            pane.argv
-                .iter()
-                .map(|argument| argument.as_slice()),
+
+    /// Publishes the pane-creation payload only after model and process setup have committed.
+    fn fire_pane_created(&self, core: &CoreState, pane_key: PaneKey) {
+        let mut target = FindState::default();
+        let winlink_key = self
+            .winlink_key()
+            .expect("spawn link must be registered");
+        target.fill_from_winlink_pane(core, winlink_key, pane_key, FindFlags::empty());
+        let mut payload = NotificationData::new();
+        payload.set_target_keys(core, &target);
+        payload.set_session_key(
+            core,
+            b"session",
+            self.session_key()
+                .expect("spawn session must be registered"),
         );
-        if !command.is_empty() {
-            payload.set(b"pane_command", &command);
-        } else if let Some(shell) = &pane.shell {
-            payload.set(b"pane_command", shell);
-        }
-        if let Some(cwd) = &pane.cwd {
-            payload.set(b"pane_current_path", cwd);
-        }
-        (
-            pane.window_key()
-                .expect("created pane must have a window"),
-            winlink.idx,
-        )
-    });
-    payload.set_window_key(core, b"window", window);
-    payload.set_int(b"window_index", index);
-    payload.set_pane_key(core, b"pane", pane_key);
-    payload.set_int(b"created_empty", (context.flags & SPAWN_EMPTY != 0) as i32);
-    payload.set_int(b"created_respawn", (context.flags & SPAWN_RESPAWN != 0) as i32);
-    Events::new(core).fire(Notification::PaneCreated(payload));
+        let (window, index) = core.with_registry(|registry| {
+            let pane = registry
+                .pane(pane_key)
+                .expect("created pane must be live");
+            let winlink = registry
+                .winlink(winlink_key)
+                .expect("spawn link must be live");
+            let command = cmd_stringify_words(
+                core.utf8(),
+                pane.argv()
+                    .iter()
+                    .map(|argument| argument.as_slice()),
+            );
+            if !command.is_empty() {
+                payload.set(b"pane_command", &command);
+            } else if let Some(shell) = pane.shell() {
+                payload.set(b"pane_command", shell);
+            }
+            if let Some(cwd) = pane.cwd() {
+                payload.set(b"pane_current_path", cwd);
+            }
+            (
+                pane.window_key()
+                    .expect("created pane must have a window"),
+                winlink.index(),
+            )
+        });
+        payload.set_window_key(core, b"window", window);
+        payload.set_int(b"window_index", index);
+        payload.set_pane_key(core, b"pane", pane_key);
+        payload.set_int(
+            b"created_empty",
+            i32::from(
+                self.flags
+                    .contains(SpawnFlags::EMPTY),
+            ),
+        );
+        payload.set_int(
+            b"created_respawn",
+            i32::from(
+                self.flags
+                    .contains(SpawnFlags::RESPAWN),
+            ),
+        );
+        Events::new(core).fire(Notification::PaneCreated(payload));
+    }
 }
 /// Creates or respawns a window; model borrows end before layout, process and notification effects.
 pub(crate) fn spawn_window(
@@ -743,10 +812,9 @@ pub(crate) fn spawn_window(
         .session_key()
         .expect("spawn session is registered");
     let session_owner = OptionOwner::Session(session_key);
-    let mut flags = SpawnFlags::from_bits_retain(context.flags);
+    let mut flags = context.flags;
     let is_respawn = flags.contains(SpawnFlags::RESPAWN);
-    let mut index = context.index;
-    spawn_log(core, "spawn_window", context);
+    context.log(core, "spawn_window");
 
     // Respawn retains the first pane, with layout teardown committed before pane destruction.
     let (winlink_key, window_key) = if is_respawn {
@@ -767,7 +835,7 @@ pub(crate) fn spawn_window(
                 .session(session_key)
                 .expect("spawn session is live");
             let error = if !flags.contains(SpawnFlags::KILL) && window.has_running_pane(registry) {
-                Some(format!(":{} still active", winlink.idx))
+                Some(format!(":{} still active", winlink.index()))
             } else if window
                 .pane_keys()
                 .any(|key| {
@@ -781,13 +849,13 @@ pub(crate) fn spawn_window(
                             .is_some()
                 })
             {
-                Some(format!(":{} close pending", winlink.idx))
+                Some(format!(":{} close pending", winlink.index()))
             } else {
                 None
             };
             if let Some(suffix) = error {
                 return Err(BString::from(
-                    cause_message(b"window ", &session.name, suffix.as_bytes()).into_bytes(),
+                    cause_message(b"window ", session.name(), suffix.as_bytes()).into_bytes(),
                 ));
             }
             Ok((
@@ -803,24 +871,18 @@ pub(crate) fn spawn_window(
             let window = registry
                 .window_mut(window_key)
                 .expect("respawn window is live");
-            window
-                .panes
-                .remove(0);
+            window.take_first_pane();
             window.remove_layout(false)
         });
         crate::mux::layout::LayoutTree::clear_pane_cells(core, &detached_panes);
-        window_destroy_panes(core, window_key);
+        core.windows()
+            .destroy_panes(window_key);
         let size = core.with_registry_mut(|registry| {
             let window = registry
                 .window_mut(window_key)
                 .expect("respawn window is live");
-            window
-                .panes
-                .push(retained_key);
-            crate::geometry::Size {
-                width: window.sx,
-                height: window.sy,
-            }
+            window.restore_first_pane(retained_key);
+            window.size()
         });
         window_pane_resize(core, retained_key, size);
         layout_init(core, window_key, retained_key);
@@ -830,10 +892,11 @@ pub(crate) fn spawn_window(
                 .expect("respawn window is live")
                 .set_active(None)
         });
-        window_set_active_pane(core, window_key, retained_key, false);
+        core.windows()
+            .set_active_pane(window_key, retained_key, false);
         (winlink_key, window_key)
     } else {
-        if index != -1 {
+        if let Some(index) = context.index {
             let old_link = core.with_registry(|registry| {
                 registry
                     .session(session_key)
@@ -848,7 +911,7 @@ pub(crate) fn spawn_window(
                     registry
                         .winlink_mut(link)
                         .expect("unlinked winlink is live")
-                        .flags &= !WINLINK_ALERTFLAGS;
+                        .clear_alerts();
                 });
                 Events::new(core)
                     .fire(Notification::WindowUnlinked(NotificationData::for_winlink_key(core, link)));
@@ -857,7 +920,8 @@ pub(crate) fn spawn_window(
                         .winlinks_mut()
                         .remove_history(session_key, link)
                 });
-                winlink_remove(core, link, None);
+                core.windows()
+                    .remove_link(link, None);
                 let was_current = core.with_registry_mut(|registry| {
                     let session = registry
                         .session_mut(session_key)
@@ -869,23 +933,27 @@ pub(crate) fn spawn_window(
                     true
                 });
                 if was_current {
-                    context.flags &= !SPAWN_DETACHED;
+                    context
+                        .flags
+                        .remove(SpawnFlags::DETACHED);
                     flags.remove(SpawnFlags::DETACHED);
                 }
             }
         }
-        if index == -1 {
-            index = (-1 - option_number(core, session_owner, b"base-index")) as i32;
-        }
+        // The registry still encodes next-free searches as -1 minus the base index.
+        let index = match context.index {
+            Some(index) => index,
+            None => (-1 - option_number(core, session_owner, b"base-index")) as i32,
+        };
         context.winlink = core.with_registry_mut(|registry| {
             registry
                 .winlinks_mut()
-                .add_winlink(session_key, index, core.handle())
+                .add_winlink(session_key, index)
         });
         let Some(winlink_key) = context.winlink_key() else {
             return Err(BString::from(format!("couldn't add window {index}")));
         };
-        let size = default_window_size(core, client, session_key, None, -1);
+        let size = default_window_size(core, client, session_key, None, None);
         let window_key = core
             .windows()
             .create_window(size.width, size.height, size.xpixel, size.ypixel);
@@ -897,21 +965,25 @@ pub(crate) fn spawn_window(
                 .current_key()
                 .is_none()
             {
-                session.curw = Some(winlink_key);
+                session.set_current_key(Some(winlink_key));
             }
             registry
                 .window_mut(window_key)
                 .expect("new window is live")
-                .latest = client;
+                .set_latest_client(client);
         });
-        winlink_set_window(core, winlink_key, window_key);
+        core.windows()
+            .set_link_window(winlink_key, window_key);
         (winlink_key, window_key)
     };
 
-    context.flags |= SPAWN_NONOTIFY;
+    context
+        .flags
+        .insert(SpawnFlags::NONOTIFY);
     if let Err(cause) = spawn_pane(core, context, item, client) {
         if !is_respawn {
-            winlink_remove(core, winlink_key, None);
+            core.windows()
+                .remove_link(winlink_key, None);
         }
         return Err(cause);
     }
@@ -921,30 +993,30 @@ pub(crate) fn spawn_window(
                 let window = registry
                     .window_mut(window_key)
                     .expect("spawned window is live");
+                let _ = window.rename(name.clone());
                 window
-                    .name
-                    .clone_from(name);
-                window
-                    .options
+                    .options_mut()
                     .set_number(b"automatic-rename", 0);
             });
         } else {
-            let name = default_window_name(core, window_key);
-            core.with_registry_mut(|registry| {
+            let name = core
+                .windows()
+                .default_name(window_key);
+            let _ = core.with_registry_mut(|registry| {
                 registry
                     .window_mut(window_key)
                     .expect("spawned window is live")
-                    .name = name
+                    .rename(name)
             });
         }
-        window_set_fill_cells(core, window_key);
+        WindowBorder::new(core).set_fill_cells(window_key);
     }
     if !flags.contains(SpawnFlags::DETACHED) {
         let window_index = core.with_registry(|registry| {
             registry
                 .winlink(winlink_key)
                 .expect("spawned link is live")
-                .idx
+                .index()
         });
         core.sessions()
             .select(session_key, window_index);
@@ -965,7 +1037,7 @@ pub(crate) fn spawn_pane(
     item: Option<QueueItemId>,
     client: Option<ClientKey>,
 ) -> Result<PaneKey, BString> {
-    let flags = SpawnFlags::from_bits_retain(context.flags);
+    let flags = context.flags;
     let session_key = context
         .session_key()
         .expect("spawn session is registered");
@@ -984,7 +1056,7 @@ pub(crate) fn spawn_pane(
             .expect("spawn window is live");
         (
             window_key,
-            winlink.idx,
+            winlink.index(),
             window
                 .modal_key()
                 .is_some(),
@@ -1004,7 +1076,7 @@ pub(crate) fn spawn_pane(
     } else {
         (Some(session_key), client)
     };
-    spawn_log(core, "spawn_pane", context);
+    context.log(core, "spawn_pane");
     if flags.contains(SpawnFlags::MODAL) {
         if !flags.contains(SpawnFlags::FLOATING) {
             return Err(BString::from(b"modal pane must be floating"));
@@ -1067,7 +1139,7 @@ pub(crate) fn spawn_pane(
                 let session = registry
                     .session(session_key)
                     .expect("spawn session is live");
-                BString::from(cause_message(b"pane ", &session.name, suffix.as_bytes()).into_bytes())
+                BString::from(cause_message(b"pane ", session.name(), suffix.as_bytes()).into_bytes())
             }));
         }
         if close_pending {
@@ -1076,24 +1148,19 @@ pub(crate) fn spawn_pane(
                 let session = registry
                     .session(session_key)
                     .expect("spawn session is live");
-                BString::from(cause_message(b"pane ", &session.name, suffix.as_bytes()).into_bytes())
+                BString::from(cause_message(b"pane ", session.name(), suffix.as_bytes()).into_bytes())
             }));
         }
-        window_pane_reset_mode_all(core, pane_key);
+        core.modes()
+            .reset_all(pane_key);
         let input = core.with_registry_mut(|registry| {
             let pane = registry
                 .pane_mut(pane_key)
                 .expect("respawn pane is live");
             pane.base_mut()
                 .reinit(core, false);
-            let input = pane
-                .ictx
-                .take();
-            pane.offset
-                .used = 0;
-            pane.base_offset = 0;
-            pane.pipe_offset
-                .used = 0;
+            let input = pane.take_input_parser();
+            pane.reset_output_offsets();
             input
         });
         drop(input);
@@ -1104,7 +1171,7 @@ pub(crate) fn spawn_pane(
                     .client(key)
                     .expect("active client is registered");
                 if client
-                    .flags
+                    .flags()
                     .contains(crate::app::server_client::ClientFlags::CONTROL)
                 {
                     clients.push(key);
@@ -1121,8 +1188,9 @@ pub(crate) fn spawn_pane(
             registry
                 .pane_mut(pane_key)
                 .expect("respawn pane is live")
-                .flags
-                .remove(crate::mux::window::PaneFlags::STATUSREADY | crate::mux::window::PaneFlags::STATUSDRAWN);
+                .remove_flags(
+                    crate::mux::window::PaneFlags::STATUSREADY | crate::mux::window::PaneFlags::STATUSDRAWN,
+                );
         });
         pane_key
     } else {
@@ -1152,16 +1220,17 @@ pub(crate) fn spawn_pane(
                 .expect("spawn window is live");
             if flags.contains(SpawnFlags::FLOATING) {
                 window
-                    .layout
+                    .layout_mut()
                     .set_floating(cell.expect("pane must have a layout cell"), true);
             }
-            let zoomed = window.flags & WINDOW_ZOOMED != 0;
+            let zoomed = window
+                .flags()
+                .contains(crate::mux::window::WindowFlags::ZOOMED);
             let pane = registry
                 .pane_mut(pane_key)
                 .expect("spawn pane is live");
             if flags.contains(SpawnFlags::FLOATOVERZOOM) {
-                pane.flags
-                    .insert(crate::mux::window::PaneFlags::FLOATOVERZOOM);
+                pane.insert_flags(crate::mux::window::PaneFlags::FLOATOVERZOOM);
             }
             if zoomed {
                 pane.set_saved_layout_cell(cell);
@@ -1183,7 +1252,7 @@ pub(crate) fn spawn_pane(
             .pane_mut(pane_key)
             .expect("spawn pane is live");
         context.apply_command(pane, default_command, cwd);
-        pane.id
+        pane.id()
             .get()
     });
     let mut child = Environment::for_session(core, Some(session_key), true);
@@ -1194,12 +1263,12 @@ pub(crate) fn spawn_pane(
         .find(b"PATH")
         .is_none()
     {
-        child.set(b"PATH", c_string_bytes(&_PATH_DEFPATH.map(|byte| byte as u8)), false);
+        child.set(b"PATH", PATH_DEFPATH.to_bytes(), false);
     }
     if !flags.contains(SpawnFlags::RESPAWN) {
         let mut shell = option_string(core, session_owner, b"default-shell");
         if !checkshell(&shell) {
-            shell = BString::from(c_string_bytes(&_PATH_BSHELL.map(|byte| byte as u8)));
+            shell = BString::from(PATH_BSHELL.to_bytes());
         }
         let shell_length = c_string_bytes(&shell).len();
         shell.truncate(shell_length);
@@ -1207,7 +1276,7 @@ pub(crate) fn spawn_pane(
             registry
                 .pane_mut(pane_key)
                 .expect("spawn pane is live")
-                .shell = Some(shell)
+                .set_shell(shell)
         });
     }
     let command = core.with_registry(|registry| {
@@ -1215,24 +1284,23 @@ pub(crate) fn spawn_pane(
             .pane(pane_key)
             .expect("spawn pane is live");
         let shell = pane
-            .shell
-            .as_ref()
+            .shell()
             .expect("spawned pane has a shell");
         let cwd = pane
-            .cwd
-            .as_ref()
+            .cwd()
             .expect("spawned pane has a cwd");
-        child.set(b"SHELL", shell.as_slice(), false);
+        child.set(b"SHELL", shell, false);
         crate::log_debug!("spawn_pane: shell={}", LogBytes::new(shell));
-        let command = SpawnCommand::new(shell, cwd, &pane.argv);
+        let command = SpawnCommand::new(shell, cwd, pane.argv());
         if !pane
-            .argv
+            .argv()
             .is_empty()
         {
             crate::log_debug!(
                 "spawn_pane: cmd={}",
                 LogBytes::new(&cmd_stringify_words(
-                    pane.argv
+                    core.utf8(),
+                    pane.argv()
                         .iter()
                         .map(|argument| argument.as_slice())
                 ))
@@ -1264,7 +1332,7 @@ pub(crate) fn spawn_pane(
             .expect("spawn pane is live")
             .set_event(core, descriptor)
     });
-    spawn_fire_pane_created(core, context, pane_key);
+    context.fire_pane_created(core, pane_key);
     if flags.contains(SpawnFlags::RESPAWN) {
         return Ok(pane_key);
     }
@@ -1275,8 +1343,10 @@ pub(crate) fn spawn_pane(
                 .expect("spawn window is live")
                 .begin_modal(pane_key)
         });
-        window_redraw_active_switch(core, window_key, pane_key);
-        window_set_active_pane(core, window_key, pane_key, !flags.contains(SpawnFlags::NONOTIFY));
+        core.windows()
+            .redraw_active_switch(window_key, pane_key);
+        core.windows()
+            .set_active_pane(window_key, pane_key, !flags.contains(SpawnFlags::NONOTIFY));
     } else {
         let should_select = core.with_registry(|registry| {
             let window = registry
@@ -1291,7 +1361,8 @@ pub(crate) fn spawn_pane(
                     .is_none()
         });
         if should_select {
-            window_set_active_pane(core, window_key, pane_key, !flags.contains(SpawnFlags::NONOTIFY));
+            core.windows()
+                .set_active_pane(window_key, pane_key, !flags.contains(SpawnFlags::NONOTIFY));
         }
     }
     if !flags.contains(SpawnFlags::NONOTIFY) {
@@ -1311,7 +1382,7 @@ fn start_pane_process(
     child: &Environment,
     flags: SpawnFlags,
 ) -> Result<Option<OwnedFd>, BString> {
-    let (mut size, session_cc) = core.with_registry(|registry| {
+    let (size, session_termios, pane_id) = core.with_registry(|registry| {
         let pane = registry
             .pane(pane_key)
             .expect("spawn pane is live");
@@ -1324,294 +1395,211 @@ fn start_pane_process(
         let grid = pane
             .base()
             .grid();
-        let columns = grid.width as u16;
-        let rows = grid.height as u16;
-        let size = winsize {
+        let columns = grid.width() as u16;
+        let rows = grid.height() as u16;
+        let pixels = window.pixels();
+        let size = Winsize {
             ws_col: columns,
             ws_row: rows,
             // A large cell-pixel size times the terminal dimension can exceed winsize's 16-bit fields.
-            ws_xpixel: (window.xpixel as u16).wrapping_mul(columns),
-            ws_ypixel: (window.ypixel as u16).wrapping_mul(rows),
+            ws_xpixel: (pixels.width as u16).wrapping_mul(columns),
+            ws_ypixel: (pixels.height as u16).wrapping_mul(rows),
         };
         (
             size,
             session
-                .tio
-                .as_ref()
-                .map(|termios| termios.c_cc),
+                .tio()
+                .cloned(),
+            pane.id(),
         )
     });
     let shell = command
         .shell
-        .as_ptr();
+        .as_c_str();
     let cwd = command
         .cwd
-        .as_ptr();
+        .as_c_str();
     let pane_argv: SmallVec<[&CStr; 4]> = command
         .argv
         .iter()
         .map(|argument| argument.as_c_str())
         .collect();
-    // SAFETY: C buffers and prepared exec views are owned until fork completes. The child immediately
+    // C buffers and prepared exec views are owned until fork completes. The child immediately
     // enters the allocation-free trampoline; only the parent accesses the registry or wraps the PTY fd.
-    unsafe {
-        let signal_state = ExecSignalState::block_all();
-        let mut pane_fd = -1;
-        if flags.contains(SpawnFlags::EMPTY) {
-            core.with_registry_mut(|registry| {
-                let pane = registry
-                    .pane_mut(pane_key)
-                    .expect("spawn pane is live");
-                pane.flags
-                    .insert(crate::mux::window::PaneFlags::EMPTY);
-                pane.base_mut()
-                    .mode
-                    .remove(ScreenMode::CURSOR);
-                pane.base_mut()
-                    .mode
-                    .insert(ScreenMode::CRLF);
-            });
-        } else {
-            core.with_registry_mut(|registry| {
-                registry
-                    .pane_mut(pane_key)
-                    .expect("spawn pane is live")
-                    .flags
-                    .remove(crate::mux::window::PaneFlags::EMPTY);
-            });
-            let prepared_environment = PreparedEnvironment::prepare(child).ok();
-            let prepared_argv0 = if pane_argv.is_empty() {
-                PreparedShellArgv0::prepare(shell, true).ok()
-            } else if pane_argv.len() == 1 {
-                PreparedShellArgv0::prepare(shell, false).ok()
-            } else {
-                None
-            };
-            let argv0_view = if pane_argv.len() <= 1 {
-                prepared_argv0
-                    .as_ref()
-                    .map(PreparedShellArgv0::child_view)
-                    .unwrap_or_else(|| {
-                        ChildCString::failed(Some(
-                            command
-                                .shell
-                                .as_c_str(),
-                        ))
-                    })
-            } else {
-                ChildCString::borrowed(None)
-            };
-            let shell_command = if pane_argv.len() == 1 {
-                pane_argv[0]
-                    .as_ptr()
-                    .cast_mut()
-            } else {
-                ptr::null_mut()
-            };
-            let mut shell_argv = [
-                argv0_view
-                    .pointer()
-                    .cast_mut(),
-                c"-c"
-                    .as_ptr()
-                    .cast_mut(),
-                shell_command,
-            ];
-            let prepared_argv = if pane_argv.is_empty() {
-                PreparedArgv::prepare(1, shell_argv.as_mut_ptr()).ok()
-            } else if pane_argv.len() == 1 {
-                PreparedArgv::prepare(shell_argv.len() as i32, shell_argv.as_mut_ptr()).ok()
-            } else {
-                PreparedArgv::from_words(&pane_argv).ok()
-            };
-            let argv_view = prepared_argv
-                .as_ref()
-                .map(PreparedArgv::child_view)
-                .unwrap_or_else(ChildArgv::failed);
-            let key = core
-                .options(crate::config::options::OptionOwner::Global)
-                .number(b"backspace") as u64;
-            let backspace = if key >= 0x7f { 0x7f as cc_t } else { key as cc_t };
-            let home = find_home_for_core(core).map(|home| build_c_string_or_fatal(|value| value.bytes(&home)));
-            let home_pointer = match home.as_ref() {
-                Some(home) => home.as_ptr(),
-                None => ptr::null(),
-            };
-            let mut saved_cwd = [0; 4096];
-            let mut actual_cwd = ptr::null();
-            // SAFETY: all C strings and output buffers are owned here and outlive the fork/exec boundary.
-            if !getcwd(saved_cwd.as_mut_ptr(), saved_cwd.len()).is_null() {
-                if chdir(cwd) == 0 {
-                    actual_cwd = cwd;
-                } else if !home_pointer.is_null() && chdir(home_pointer) == 0 {
-                    actual_cwd = home_pointer;
-                } else if chdir(c"/".as_ptr()) == 0 {
-                    actual_cwd = c"/".as_ptr();
-                }
-            }
-            let prepared_environment_variant = prepared_environment
-                .as_ref()
-                .and_then(|environment| {
-                    let pwd = if actual_cwd.is_null() {
-                        PwdMode::Preserve
-                    } else {
-                        PwdMode::Set(actual_cwd)
-                    };
-                    environment
-                        .variant(pwd)
-                        .ok()
-                });
-            let environment_view = prepared_environment_variant
-                .as_ref()
-                .map(|environment| environment.child_view())
-                .unwrap_or_else(ChildEnvp::failed);
-            let exec_program = if pane_argv.len() <= 1 {
-                Some(
-                    command
-                        .shell
-                        .as_c_str(),
-                )
-            } else {
-                pane_argv
-                    .first()
-                    .copied()
-            };
-            let prepared_path =
-                exec_program.and_then(|program| PreparedExec::prepare_path_for(program, environment_view).ok());
-            let shell_fallback = CStr::from_ptr(_PATH_BSHELL.as_ptr());
-            let prepared_exec = prepared_path
-                .as_ref()
-                .and_then(|path| PreparedExec::prepare(argv_view, environment_view, path, shell_fallback).ok());
-            let pane_spawn_data = PaneSpawnData {
-                exec: prepared_exec
-                    .as_ref()
-                    .map(ChildExec::borrowed)
-                    .unwrap_or_else(ChildExec::failed),
-                session_cc,
-                backspace,
-                signal_state,
-            };
-            #[cfg(feature = "usdt-probes")]
-            crate::runtime::trace::probes::spawn__start!(|| crate::runtime::trace::SPAWN_PANE);
-            let mut tty_name = [0; 32];
-            let pid =
-                fdforkpty(INT_MAX, &raw mut pane_fd, tty_name.as_mut_ptr(), ptr::null_mut(), &raw mut size);
-            // The child must not touch RefCell state or any allocator after fork.
-            if pid == 0 {
-                pane_child_exec(&pane_spawn_data);
-            }
-            core.with_registry_mut(|registry| {
-                registry
-                    .pane_mut(pane_key)
-                    .expect("spawn pane is live")
-                    .pid = pid
-            });
-            if pid == -1 {
-                let spawn_error = *__errno_location();
-                #[cfg(feature = "usdt-probes")]
-                crate::runtime::trace::probes::spawn__parent!(|| (
-                    crate::runtime::trace::SPAWN_PANE,
-                    -1,
-                    spawn_error,
-                ));
-                let cause = BString::from(
-                    build_c_string_or_fatal(|out| {
-                        out.bytes(b"fork failed: ");
-                        out.bytes(CStr::from_ptr(strerror(spawn_error)).to_bytes());
-                    })
-                    .into_bytes(),
-                );
-                if !flags.contains(SpawnFlags::RESPAWN) {
-                    let pane_id = core.with_registry(|registry| {
-                        registry
-                            .pane(pane_key)
-                            .expect("spawn pane is live")
-                            .id
-                    });
-                    server_client_remove_pane(core, pane_id);
-                    layout_close_pane(core, pane_key);
-                    window_remove_pane(core, window_key, pane_key);
-                }
-                signal_state.restore_mask();
-                return Err(cause);
-            }
-            let tty = BString::from(CStr::from_ptr(tty_name.as_ptr()).to_bytes());
-            core.with_registry_mut(|registry| {
-                registry
-                    .pane_mut(pane_key)
-                    .expect("spawn pane is live")
-                    .tty = tty
-            });
-            #[cfg(feature = "usdt-probes")]
-            crate::runtime::trace::probes::spawn__parent!(|| (crate::runtime::trace::SPAWN_PANE, pid, 0,));
-            if !actual_cwd.is_null()
-                && chdir(saved_cwd.as_ptr()) != 0
-                && (home_pointer.is_null() || chdir(home_pointer) != 0)
-            {
-                chdir(c"/".as_ptr());
-            }
-        }
+    let signal_state = ExecSignalState::block_all();
+    let mut descriptor = None;
+    if flags.contains(SpawnFlags::EMPTY) {
+        core.with_registry_mut(|registry| {
+            let pane = registry
+                .pane_mut(pane_key)
+                .expect("spawn pane is live");
+            pane.insert_flags(crate::mux::window::PaneFlags::EMPTY);
+            pane.base_mut()
+                .remove_mode(ScreenMode::CURSOR);
+            pane.base_mut()
+                .insert_mode(ScreenMode::CRLF);
+        });
+    } else {
         core.with_registry_mut(|registry| {
             registry
                 .pane_mut(pane_key)
                 .expect("spawn pane is live")
-                .flags
-                .remove(crate::mux::window::PaneFlags::EXITED);
+                .remove_flags(crate::mux::window::PaneFlags::EMPTY);
         });
-        signal_state.restore_mask();
-        let descriptor = if pane_fd == -1 {
-            None
+        let prepared_environment = PreparedEnvironment::prepare(child);
+        let prepared_argv0 = if pane_argv.len() <= 1 {
+            Some(PreparedShellArgv0::prepare(shell, pane_argv.is_empty()))
         } else {
-            Some(OwnedFd::from_raw_fd(pane_fd))
+            None
         };
-        Ok(descriptor)
+        let prepared_argv = if let Some(argv0) = &prepared_argv0 {
+            let argv0 = argv0.as_c_str();
+            match pane_argv.first() {
+                None => PreparedArgv::from_words(&[argv0]),
+                Some(command) => PreparedArgv::from_words(&[argv0, c"-c", command]),
+            }
+        } else {
+            PreparedArgv::from_words(&pane_argv)
+        };
+        let argv_view = prepared_argv.child_view();
+        let key = core
+            .options(crate::config::options::OptionOwner::Global)
+            .number(b"backspace") as u64;
+        let backspace = key.min(0x7f) as u8;
+        let home = core
+            .home()
+            .map(|home| build_c_string(|value| value.bytes(&home)));
+        // Retain the old fixed getcwd buffer's limit even when the OS wrapper can return a longer path.
+        let saved_cwd = getcwd(Vec::new())
+            .ok()
+            .filter(|path| {
+                path.to_bytes()
+                    .len()
+                    < 4096
+            });
+        let mut actual_cwd = None;
+        if saved_cwd.is_some() {
+            if chdir(cwd).is_ok() {
+                actual_cwd = Some(cwd);
+            } else if home
+                .as_deref()
+                .is_some_and(|home| chdir(home).is_ok())
+            {
+                actual_cwd = home.as_deref();
+            } else if chdir(c"/").is_ok() {
+                actual_cwd = Some(c"/");
+            }
+        }
+        let pwd = match actual_cwd {
+            None => PwdMode::Preserve,
+            Some(cwd) => PwdMode::Set(cwd),
+        };
+        let prepared_environment_variant = prepared_environment.variant(pwd);
+        let environment_view = prepared_environment_variant.child_view();
+        let exec_program = if pane_argv.len() <= 1 { shell } else { pane_argv[0] };
+        let prepared_path = PreparedExec::prepare_path_for(exec_program, environment_view);
+        let prepared_exec = PreparedExec::prepare(argv_view, environment_view, &prepared_path, PATH_BSHELL);
+        let pane_spawn_data = PaneSpawnData {
+            exec: ChildExec::borrowed(&prepared_exec),
+            session_termios: session_termios.as_ref(),
+            backspace,
+            signal_state,
+        };
+        #[cfg(feature = "usdt-probes")]
+        crate::runtime::trace::probes::spawn__start!(|| crate::runtime::trace::SPAWN_PANE);
+        // As with forkpty's null termios argument, only the saved control codes are inherited in the child.
+        let forked = open_pty(None, Some(size))
+            .map_err(io::Error::from)
+            .and_then(|pty| {
+                // SAFETY: signals are blocked and every child input is prepared above. The child only
+                // installs its PTY and enters the allocation-free trampoline, which execs or `_exit`s.
+                match unsafe { fork() }.map_err(io::Error::from)? {
+                    // SAFETY: the child reads its COW copy of the parent's prepared storage.
+                    ForkResult::Child => unsafe {
+                        if pty
+                            .login()
+                            .is_err()
+                        {
+                            _exit(1);
+                        }
+                        pane_child_exec(&pane_spawn_data)
+                    },
+                    ForkResult::Parent {
+                        child,
+                    } => {
+                        drop(pty.slave);
+                        Ok((child.as_raw(), pty.master))
+                    }
+                }
+            });
+        let (pid, master) = match forked {
+            Ok(spawned) => spawned,
+            Err(error) => {
+                core.with_registry_mut(|registry| {
+                    registry
+                        .pane_mut(pane_key)
+                        .expect("spawn pane is live")
+                        .set_pid(-1);
+                });
+                #[cfg(feature = "usdt-probes")]
+                crate::runtime::trace::probes::spawn__parent!(|| (
+                    crate::runtime::trace::SPAWN_PANE,
+                    -1,
+                    error
+                        .raw_os_error()
+                        .unwrap_or(0),
+                ));
+                let cause = BString::from(build_bytes(|out| {
+                    out.bytes(b"fork failed: ");
+                    out.os_error(&error);
+                }));
+                if !flags.contains(SpawnFlags::RESPAWN) {
+                    ServerActions::new(core).remove_pane(pane_id);
+                    layout_close_pane(core, pane_key);
+                    core.windows()
+                        .remove_pane(window_key, pane_key);
+                }
+                signal_state.restore_mask();
+                return Err(cause);
+            }
+        };
+        let tty_name =
+            ptsname(&master, Vec::new()).unwrap_or_else(|error| crate::fatal!(error, "ptsname failed"));
+        let tty = BString::from(tty_name.into_bytes());
+        descriptor = Some(master);
+        core.with_registry_mut(|registry| {
+            let pane = registry
+                .pane_mut(pane_key)
+                .expect("spawn pane is live");
+            pane.set_pid(pid);
+            pane.set_tty(tty);
+        });
+        #[cfg(feature = "usdt-probes")]
+        crate::runtime::trace::probes::spawn__parent!(|| (crate::runtime::trace::SPAWN_PANE, pid, 0,));
+        if let Some(saved_cwd) = saved_cwd
+            && actual_cwd.is_some()
+            && chdir(saved_cwd.as_c_str()).is_err()
+            && home
+                .as_deref()
+                .is_none_or(|home| chdir(home).is_err())
+        {
+            let _ = chdir(c"/");
+        }
     }
+    core.with_registry_mut(|registry| {
+        registry
+            .pane_mut(pane_key)
+            .expect("spawn pane is live")
+            .remove_flags(crate::mux::window::PaneFlags::EXITED);
+    });
+    signal_state.restore_mask();
+    Ok(descriptor)
 }
 
 pub fn spawn_cancel_editor(editor: Option<&SpawnEditorState>) {
     if let Some(editor) = editor {
         drop(editor.take_callback());
     }
-}
-pub fn spawn_get_editor_pid(editor: Option<&SpawnEditorState>) -> i32 {
-    match editor {
-        Some(editor) => editor.pid,
-        None => -1,
-    }
-}
-pub fn spawn_editor_finish(core: &CoreState, pane_key: PaneKey) {
-    let editor = core.with_registry_mut(|registry| {
-        let pane = registry
-            .pane_mut(pane_key)
-            .expect("editor pane must be live");
-        let state = pane
-            .editor
-            .take()?;
-        Some((state, pane.flags, pane.status))
-    });
-    let Some((editor_state, flags, exit_status)) = editor else {
-        return;
-    };
-    let mut status = 128 + SIGHUP;
-    if flags.contains(crate::mux::window::PaneFlags::STATUSREADY) {
-        if exit_status & 0x7f == 0 {
-            status = (exit_status & 0xff00) >> 8;
-        } else if ((exit_status & 0x7f) + 1) as i8 as i32 >> 1 > 0 {
-            status = (exit_status & 0x7f) + 128;
-        }
-    }
-    let Some(callback) = editor_state.take_callback() else {
-        return;
-    };
-    if status != 0 {
-        callback(core, Vec::new());
-        return;
-    }
-    // As before, an unreadable or empty editor file delivers an empty replacement.
-    let buffer = editor_state
-        .read_buffer()
-        .unwrap_or_default();
-    callback(core, buffer);
 }
 /// Opens the client's editor in a modal pane, with temporary-file cleanup owned by the pane state.
 pub(crate) fn spawn_editor(
@@ -1625,7 +1613,7 @@ pub(crate) fn spawn_editor(
             .client_session(client_key)
             .expect("editor client has a session");
         let session_key = session
-            .key
+            .key()
             .expect("editor session is registered");
         let winlink_key = session
             .current_key()
@@ -1646,26 +1634,23 @@ pub(crate) fn spawn_editor(
             return None;
         }
         // 90% of the window, centered. The half-size cannot exceed the window's half-size.
-        let width = window.sx * 9 / 10;
-        let height = window.sy * 9 / 10;
+        let size = window.size();
+        let width = size.width * 9 / 10;
+        let height = size.height * 9 / 10;
         let geometry = LayoutGeometry {
             sx: width,
             sy: height,
-            xoff: (window.sx / 2 - width / 2) as i32,
-            yoff: (window.sy / 2 - height / 2) as i32,
+            xoff: (size.width / 2 - width / 2) as i32,
+            yoff: (size.height / 2 - height / 2) as i32,
         };
         Some((session_key, winlink_key, window_key, geometry))
     })?;
-    let (descriptor, path) = nix::unistd::mkstemp("/tmp/tmux.XXXXXXXX").ok()?;
+    let (mut file, path) = create_editor_file().ok()?;
     let mut editor_state = Box::new(SpawnEditorState {
-        path: Some(BString::from(
-            path.as_os_str()
-                .as_bytes(),
-        )),
+        path: Some(path),
         pid: -1,
         callback: Rc::new(RefCell::new(Some(callback))),
     });
-    let mut file = std::fs::File::from(descriptor);
     // fwrite(buf, 0, 1, file) failed in the original entry; an empty input must still decline editing.
     if buffer.is_empty()
         || file
@@ -1675,7 +1660,8 @@ pub(crate) fn spawn_editor(
         return None;
     }
     drop(file);
-    window_push_zoom(core, window_key, false, true);
+    core.windows()
+        .push_zoom(window_key, false, true);
     let (layout_cell, active_pane) = core.with_registry_mut(|registry| {
         let window = registry
             .window_mut(window_key)
@@ -1700,30 +1686,172 @@ pub(crate) fn spawn_editor(
         pane: active_pane,
         layout_cell: Some(layout_cell),
         argv: vec![BString::from(command)],
-        index: -1,
-        cwd: Some(BString::from(c_string_bytes(&_PATH_TMP.map(|byte| byte as u8)))),
-        flags: SPAWN_FLOATING | SPAWN_MODAL | SPAWN_FLOATOVERZOOM,
+        cwd: Some(BString::from(PATH_TMP.to_bytes())),
+        flags: SpawnFlags::FLOATING | SpawnFlags::MODAL | SpawnFlags::FLOATOVERZOOM,
         ..Default::default()
     };
     let pane = spawn_pane(core, &mut context, None, Some(client_key));
-    window_pop_zoom(core, window_key);
+    core.windows()
+        .pop_zoom(window_key);
     let pane_key = pane.ok()?;
     core.with_registry_mut(|registry| {
         let pane = registry
             .pane_mut(pane_key)
             .expect("editor pane is live");
-        pane.options
+        pane.options_mut()
             .set_number(b"remain-on-exit", 0);
-        editor_state.pid = pane.pid;
+        editor_state.pid = pane.pid();
         let cancellation_handle = editor_state.cancellation_handle();
-        pane.editor = Some(editor_state);
+        pane.install_editor(editor_state);
         Some(cancellation_handle)
     })
+}
+
+// Isolates the exclusive temporary-file creation boundary from editor-pane setup.
+fn create_editor_file() -> io::Result<(std::fs::File, BString)> {
+    const ALPHABET: &[u8; 62] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    let mut name = *b"/tmp/tmux.XXXXXXXX";
+    let mut options = std::fs::OpenOptions::new();
+    options
+        .read(true)
+        .write(true);
+    options
+        .create_new(true)
+        .mode(0o600);
+    // glibc's TMP_MAX bounds collision retries; only a collision retries creation.
+    for _ in 0..238_328 {
+        let mut random = [0; 8];
+        let mut filled = 0;
+        while filled < random.len() {
+            match rustix::rand::getrandom(&mut random[filled..], rustix::rand::GetRandomFlags::empty())
+                .map_err(io::Error::from)
+            {
+                Ok(length) => filled += length,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        for (character, random) in name[10..]
+            .iter_mut()
+            .zip(random)
+        {
+            *character = ALPHABET[usize::from(random) % ALPHABET.len()];
+        }
+        let path = std::path::Path::new(std::ffi::OsStr::from_bytes(&name));
+        let file = match options.open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        // OpenOptions sets CLOEXEC; mkstemp did not, even though the editor closes this fd before fork.
+        if let Err(error) = rustix::io::fcntl_setfd(&file, rustix::io::FdFlags::empty()) {
+            let _ = std::fs::remove_file(path);
+            return Err(error.into());
+        }
+        return Ok((file, BString::from(name.as_slice())));
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bstr::ByteSlice;
+
+    mod editor_file {
+        use super::*;
+        use std::os::unix::fs::PermissionsExt;
+
+        /// Given editor input, when its temporary file is created, then the name, mode and bytes retain mkstemp's contract.
+        #[test]
+        fn exclusive_file_has_eight_alphanumeric_characters_and_private_permissions() {
+            // Given / When
+            let (mut file, path_bytes) = create_editor_file().expect("create editor file");
+            let owner = SpawnEditorState {
+                path: Some(path_bytes.clone()),
+                pid: -1,
+                callback: Rc::new(RefCell::new(None)),
+            };
+            let path = std::path::Path::new(std::ffi::OsStr::from_bytes(&path_bytes));
+            // Then
+            assert_eq!(path.parent(), Some(std::path::Path::new("/tmp")));
+            let name = path
+                .file_name()
+                .unwrap()
+                .as_bytes();
+            let suffix = name
+                .strip_prefix(b"tmux.")
+                .expect("editor filename prefix");
+            assert_eq!(suffix.len(), 8, "editor filename: {path:?}");
+            assert!(
+                suffix
+                    .iter()
+                    .all(u8::is_ascii_alphanumeric),
+                "editor filename: {path:?}"
+            );
+            assert_eq!(
+                file.metadata()
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+            let collision = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path);
+            assert!(collision.is_err());
+            file.write_all(b"raw-\xff\0")
+                .unwrap();
+            assert_eq!(std::fs::read(path).unwrap(), b"raw-\xff\0");
+            drop(file);
+            drop(owner);
+            assert!(!path.exists(), "editor temporary file survived its owner");
+        }
+    }
+
+    mod request_arguments {
+        use super::*;
+        use crate::command::arguments::ArgumentParseSpec;
+
+        /// Given raw positional words, when arguments are replaced, then bytes and empty words survive without stale words.
+        #[test]
+        fn replacing_arguments_keeps_raw_and_empty_words() {
+            // Given
+            let spec = ArgumentParseSpec {
+                template: c"",
+                lower: 0,
+                upper: u32::MAX,
+                cb: None,
+            };
+            let values = [
+                ArgValue::String(BString::from(b"spawn")),
+                ArgValue::String(BString::from(b"\xff")),
+                ArgValue::String(BString::default()),
+            ];
+            let arguments = spec
+                .parse(&values)
+                .unwrap();
+            let mut context = SpawnContext::default();
+            context
+                .argv
+                .push(BString::from(b"stale"));
+            // When
+            context.set_arguments(&arguments);
+            // Then
+            assert_eq!(context.argv, [BString::from(b"\xff"), BString::default()]);
+            // When
+            context.set_arguments(&Args::default());
+            // Then
+            assert!(
+                context
+                    .argv
+                    .is_empty(),
+                "empty replacement kept stale arguments"
+            );
+        }
+    }
 
     mod registry_spawn {
         use super::*;
@@ -1746,8 +1874,9 @@ mod tests {
                     let pane = registry
                         .pane_mut(fixture.pane())
                         .unwrap();
-                    pane.shell = Some(BString::from(b"/bin/sh"));
-                    pane.cwd = Some(BString::from(b"/"));
+                    pane.set_argv(Vec::new());
+                    pane.set_shell(BString::from(b"/bin/sh"));
+                    pane.set_cwd(BString::from(b"/"));
                 });
             let mut blocked = SigSet::empty();
             blocked.add(Signal::SIGUSR1);
@@ -1755,7 +1884,7 @@ mod tests {
             sigprocmask(SigmaskHow::SIG_BLOCK, Some(&blocked), Some(&mut original)).unwrap();
             let expected = SigSet::thread_get_mask().unwrap();
             let mut context = context_for(&fixture);
-            context.flags = SPAWN_RESPAWN | SPAWN_KILL | SPAWN_EMPTY;
+            context.flags = SpawnFlags::RESPAWN | SpawnFlags::KILL | SpawnFlags::EMPTY;
             // When
             let result = spawn_pane(fixture.core(), &mut context, None, None);
             let actual = SigSet::thread_get_mask().unwrap();
@@ -1780,7 +1909,7 @@ mod tests {
                         )
                         .unwrap();
                     let winlink = *window
-                        .winlinks
+                        .winlinks()
                         .first()
                         .unwrap();
                     SpawnContext {
@@ -1790,7 +1919,6 @@ mod tests {
                             .session_key(),
                         winlink: Some(winlink),
                         pane: Some(fixture.pane()),
-                        index: -1,
                         ..Default::default()
                     }
                 })
@@ -1815,8 +1943,8 @@ mod tests {
             context.name = Some(BString::from(b"window-\xff"));
             context.argv = vec![BString::from(b"command-\xfe\0stored")];
             context.cwd = Some(BString::from(b"/cwd-\xff\0ignored"));
-            context.index = 1;
-            context.flags = SPAWN_EMPTY | SPAWN_DETACHED;
+            context.set_index(Some(1));
+            context.flags = SpawnFlags::EMPTY | SpawnFlags::DETACHED;
             let observed = Rc::new(RefCell::new(Vec::new()));
             let mut sinks = Vec::new();
             for name in [b"pane-created".as_slice(), b"window-created", b"window-linked"] {
@@ -1861,11 +1989,10 @@ mod tests {
                 let pane = registry
                     .pane(pane_key)
                     .unwrap();
-                assert_eq!(window.name, b"window-\xff", "explicit window name changed");
-                assert_eq!(pane.argv, [BString::from(b"command-\xfe\0stored")], "stored argv changed");
+                assert_eq!(window.name(), b"window-\xff", "explicit window name changed");
+                assert_eq!(pane.argv(), [BString::from(b"command-\xfe\0stored")], "stored argv changed");
                 assert_eq!(
-                    pane.cwd
-                        .as_ref()
+                    pane.cwd()
                         .unwrap(),
                     b"/cwd-\xff",
                     "cwd crossed its NUL boundary"
@@ -1876,20 +2003,20 @@ mod tests {
                     "empty pane acquired a PTY"
                 );
                 assert!(
-                    pane.flags
+                    pane.flags()
                         .contains(crate::mux::window::PaneFlags::EMPTY),
                     "empty flag lost"
                 );
                 assert!(
                     !pane
                         .base()
-                        .mode
+                        .mode()
                         .contains(ScreenMode::CURSOR),
                     "empty pane kept its cursor"
                 );
                 assert!(
                     pane.base()
-                        .mode
+                        .mode()
                         .contains(ScreenMode::CRLF),
                     "empty pane lost CRLF mode"
                 );
@@ -1914,7 +2041,18 @@ mod tests {
             for sink in sinks {
                 Events::new(core).remove_sink(sink);
             }
-            context.flags = SPAWN_EMPTY | SPAWN_RESPAWN | SPAWN_DETACHED;
+            core.with_registry_mut(|registry| {
+                let pane = registry
+                    .pane_mut(pane_key)
+                    .unwrap();
+                pane.output_offset_mut()
+                    .used = 17;
+                pane.set_base_offset(23);
+                pane.insert_flags(
+                    crate::mux::window::PaneFlags::STATUSREADY | crate::mux::window::PaneFlags::STATUSDRAWN,
+                );
+            });
+            context.flags = SpawnFlags::EMPTY | SpawnFlags::RESPAWN | SpawnFlags::DETACHED;
             assert_eq!(spawn_window(core, &mut context, None, None).unwrap(), link, "respawn replaced its link");
 
             // Then
@@ -1926,28 +2064,51 @@ mod tests {
                     .pane(pane_key)
                     .unwrap();
                 assert_eq!(window.active_key(), Some(pane_key), "respawn replaced its retained pane");
-                assert_eq!(window.panes, [pane_key], "respawn pane order changed");
+                assert_eq!(
+                    pane.output_offset()
+                        .used,
+                    0,
+                    "respawn retained its output offset"
+                );
+                assert_eq!(pane.base_offset(), 0, "respawn retained its base offset");
+                assert_eq!(
+                    pane.pipe_offset()
+                        .used,
+                    0,
+                    "respawn retained its pipe offset"
+                );
+                assert!(
+                    !pane
+                        .flags()
+                        .intersects(
+                            crate::mux::window::PaneFlags::STATUSREADY
+                                | crate::mux::window::PaneFlags::STATUSDRAWN,
+                        ),
+                    "respawn retained its exit status flags"
+                );
+                assert_eq!(window.panes(), [pane_key], "respawn pane order changed");
                 assert!(
                     pane.layout_cell()
                         .is_some(),
                     "respawn failed to restore the pane layout"
                 );
                 assert!(
-                    pane.ictx
+                    pane.input_parser_owner()
                         .is_some(),
                     "respawn failed to install its parser"
                 );
-                assert_eq!(pane.argv, [BString::from(b"command-\xfe\0stored")], "respawn replaced stored argv");
                 assert_eq!(
-                    pane.cwd
-                        .as_ref()
+                    pane.argv(),
+                    [BString::from(b"command-\xfe\0stored")],
+                    "respawn replaced stored argv"
+                );
+                assert_eq!(
+                    pane.cwd()
                         .unwrap(),
                     b"/cwd-\xff",
                     "respawn replaced stored cwd"
                 );
             });
-            core.command_state()
-                .discard_global_queue();
         }
 
         /// Given an occupied index, when creating without kill, then the original error and link remain.
@@ -1961,7 +2122,7 @@ mod tests {
             let _entered = runtime.enter();
             let fixture = PaneFixture::new(0);
             let mut context = context_for(&fixture);
-            context.index = 0;
+            context.set_index(Some(0));
 
             // When / Then
             assert_eq!(
@@ -1992,6 +2153,118 @@ mod tests {
                 });
         }
 
+        /// Given occupied indices, when no index is requested, then the first free index at the base is used.
+        #[test]
+        fn next_free_index_respects_the_base_and_skips_occupied_slots() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            for (base, occupied, expected) in [(0, [0, 2], 1), (5, [5, 7], 6)] {
+                let fixture = PaneFixture::new(0);
+                let core = fixture.core();
+                let mut context = context_for(&fixture);
+                let session = context
+                    .session_key()
+                    .unwrap();
+                core.with_registry_mut(|registry| {
+                    registry
+                        .session_mut(session)
+                        .unwrap()
+                        .options_mut()
+                        .set_number(b"base-index", base);
+                });
+                context.set_flags(SpawnFlags::EMPTY | SpawnFlags::DETACHED);
+                for index in occupied {
+                    if index == 0 {
+                        continue;
+                    }
+                    context.set_index(Some(index));
+                    spawn_window(core, &mut context, None, None).unwrap();
+                }
+
+                // When
+                context.set_index(None);
+                let link = spawn_window(core, &mut context, None, None).unwrap();
+
+                // Then
+                core.with_registry(|registry| {
+                    assert_eq!(
+                        registry
+                            .winlink(link)
+                            .unwrap()
+                            .index(),
+                        expected,
+                        "base {base}"
+                    );
+                    for index in occupied {
+                        assert!(
+                            registry
+                                .session(session)
+                                .unwrap()
+                                .winlink_at_index(index)
+                                .is_some()
+                        );
+                    }
+                });
+            }
+        }
+
+        /// Given the current index, when kill replaces it with a detached request, then the replacement is selected.
+        #[test]
+        fn kill_replacement_preserves_the_index_and_selects_the_new_current_window() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(0);
+            let core = fixture.core();
+            let mut context = context_for(&fixture);
+            let old_link = context
+                .winlink_key()
+                .unwrap();
+            let session = context
+                .session_key()
+                .unwrap();
+            context.set_index(Some(0));
+            context.set_flags(SpawnFlags::KILL | SpawnFlags::EMPTY | SpawnFlags::DETACHED);
+
+            // When
+            let link = spawn_window(core, &mut context, None, None).unwrap();
+
+            // Then
+            assert_ne!(link, old_link, "kill retained the old link");
+            core.with_registry(|registry| {
+                assert_eq!(
+                    registry
+                        .session(session)
+                        .unwrap()
+                        .winlink_at_index(0),
+                    Some(link),
+                    "kill kept the old indexed link"
+                );
+                assert_eq!(
+                    registry
+                        .winlink(link)
+                        .unwrap()
+                        .index(),
+                    0
+                );
+                assert_eq!(
+                    registry
+                        .session(session)
+                        .unwrap()
+                        .current_key(),
+                    Some(link)
+                );
+                assert_eq!(
+                    registry
+                        .window_keys()
+                        .count(),
+                    1,
+                    "kill retained the old window"
+                );
+            });
+        }
+
         /// Given an invalid modal request or an existing modal pane, when spawning, then both guards
         /// return the original result before creating a pane or invoking an editor callback.
         #[test]
@@ -2005,7 +2278,7 @@ mod tests {
             let fixture = PaneFixture::new(1);
             let core = fixture.core();
             let mut context = context_for(&fixture);
-            context.flags = SPAWN_MODAL;
+            context.flags = SpawnFlags::MODAL;
 
             // When / Then
             assert_eq!(
@@ -2024,7 +2297,9 @@ mod tests {
                     .unwrap()
                     .begin_modal(fixture.pane());
             });
-            context.flags |= SPAWN_FLOATING;
+            context
+                .flags
+                .insert(SpawnFlags::FLOATING);
             assert_eq!(
                 spawn_pane(core, &mut context, None, None),
                 Err(BString::from(b"window already has a modal pane"))
@@ -2045,7 +2320,7 @@ mod tests {
                     registry
                         .window(window)
                         .unwrap()
-                        .panes,
+                        .panes(),
                     [fixture.pane()],
                     "modal guard created a pane"
                 );
@@ -2071,14 +2346,13 @@ mod tests {
             context.apply_command(&mut pane, None, Some(BString::from(b"/cwd-\xfe")));
             let command = SpawnCommand::new(
                 b"/bin/sh",
-                pane.cwd
-                    .as_ref()
+                pane.cwd()
                     .unwrap(),
-                &pane.argv,
+                pane.argv(),
             );
 
             // Then
-            assert_eq!(pane.argv[1], b"value\0suffix", "stored argv lost bytes");
+            assert_eq!(pane.argv()[1], b"value\0suffix", "stored argv lost bytes");
             assert_eq!(command.argv[0].to_bytes(), b"program-\xff", "exec program changed");
             assert_eq!(command.argv[1].to_bytes(), b"value", "exec argument crossed its NUL boundary");
             assert_eq!(
@@ -2117,14 +2391,14 @@ mod tests {
             // When
             context.apply_command(&mut pane, None, Some(BString::from(b"/cwd-\xfe\0ignored")));
             // Then
-            assert_eq!(pane.argv, [BString::from(b"printf"), BString::from(b"raw-\xff")]);
+            assert_eq!(pane.argv(), [BString::from(b"printf"), BString::from(b"raw-\xff")]);
             assert!(
                 context
                     .argv
                     .is_empty(),
                 "argv ownership was not transferred"
             );
-            assert_eq!(pane.cwd, Some(BString::from(b"/cwd-\xfe")));
+            assert_eq!(pane.cwd(), Some(b"/cwd-\xfe".as_bstr()));
         }
 
         /// Given stored respawn inputs, when no replacement is supplied, then argv and cwd remain intact.
@@ -2133,13 +2407,13 @@ mod tests {
             // Given
             let mut context = SpawnContext::default();
             let mut pane = Pane::empty();
-            pane.argv = vec![BString::from(b"old-\xff")];
-            pane.cwd = Some(BString::from(b"/old"));
+            pane.set_argv(vec![BString::from(b"old-\xff")]);
+            pane.set_cwd(BString::from(b"/old"));
             // When
             context.apply_command(&mut pane, None, None);
             // Then
-            assert_eq!(pane.argv, [BString::from(b"old-\xff")]);
-            assert_eq!(pane.cwd, Some(BString::from(b"/old")));
+            assert_eq!(pane.argv(), [BString::from(b"old-\xff")]);
+            assert_eq!(pane.cwd(), Some(b"/old".as_bstr()));
         }
 
         /// Given a default command with a NUL suffix, when applied, then only the C-visible prefix is stored.
@@ -2148,13 +2422,13 @@ mod tests {
             // Given
             let mut context = SpawnContext::default();
             let mut pane = Pane::empty();
-            pane.argv = vec![BString::from(b"old")];
+            pane.set_argv(vec![BString::from(b"old")]);
             // When / Then
             context.apply_command(&mut pane, Some(BString::from(b"new-\xff\0ignored")), None);
-            assert_eq!(pane.argv, [BString::from(b"new-\xff")]);
+            assert_eq!(pane.argv(), [BString::from(b"new-\xff")]);
             context.apply_command(&mut pane, Some(BString::from(b"\0ignored")), None);
             assert!(
-                pane.argv
+                pane.argv()
                     .is_empty(),
                 "empty default command did not select a login shell"
             );
@@ -2171,6 +2445,39 @@ mod tests {
 
     mod editor_completion {
         use super::*;
+
+        /// Given a cancelled editor, when its pane completes twice, then the callback is never delivered.
+        #[test]
+        fn cancelled_editor_is_removed_without_delivery() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let mut pane = Box::new(Pane::empty());
+            let editor = Box::new(SpawnEditorState {
+                path: None,
+                pid: 42,
+                callback: Rc::new(RefCell::new(Some(Box::new(|_, _| panic!("cancelled editor delivered"))))),
+            });
+            spawn_cancel_editor(Some(&editor));
+            pane.install_editor(editor);
+            let key = core.with_registry_mut(|registry| registry.insert_pane(pane));
+
+            // When
+            core.panes()
+                .finish_editor(key);
+            core.panes()
+                .finish_editor(key);
+
+            // Then
+            core.with_registry_mut(|registry| {
+                assert!(
+                    registry
+                        .pane_mut(key)
+                        .unwrap()
+                        .editor_mut()
+                        .is_none()
+                )
+            });
+        }
 
         /// Given an editor-owned raw file, when a cancellation handle is dropped, then only the
         /// owning state removes the path and binary contents remain readable until that point.
@@ -2211,17 +2518,13 @@ mod tests {
         #[test]
         fn completion_transfers_bytes_once_and_allows_registry_reentry() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("_ref/tmp");
             std::fs::create_dir_all(&root).unwrap();
             let path = root.join(format!("mux-editor-{}.txt", std::process::id()));
             let expected = b"edited\0raw-\xff\n";
             std::fs::write(&path, expected).unwrap();
-            let key = core.with_registry_mut(|registry| {
-                registry
-                    .try_insert_pane(Box::new(Pane::empty()))
-                    .unwrap_or_else(|_| panic!("editor pane fixture"))
-            });
+            let key = core.with_registry_mut(|registry| registry.insert_pane(Box::new(Pane::empty())));
             let received = Rc::new(RefCell::new(Vec::new()));
             let output = Rc::clone(&received);
             let editor = Box::new(SpawnEditorState {
@@ -2232,10 +2535,10 @@ mod tests {
                 pid: 42,
                 callback: Rc::new(RefCell::new(Some(Box::new(move |core, bytes| {
                     assert!(
-                        core.with_registry(|registry| registry
-                            .pane(key)
+                        core.with_registry_mut(|registry| registry
+                            .pane_mut(key)
                             .unwrap()
-                            .editor
+                            .editor_mut()
                             .is_none()),
                         "editor remained installed during completion"
                     );
@@ -2248,15 +2551,22 @@ mod tests {
                 let pane = registry
                     .pane_mut(key)
                     .unwrap();
-                pane.editor = Some(editor);
-                pane.status = 0;
-                pane.flags
-                    .insert(crate::mux::window::PaneFlags::STATUSREADY);
+                pane.install_editor(editor);
+                pane.record_exit_status(0);
+                assert!(
+                    pane.flags()
+                        .contains(
+                            crate::mux::window::PaneFlags::STATUSREADY | crate::mux::window::PaneFlags::EXITED
+                        ),
+                    "wait status did not commit both exit flags"
+                );
             });
 
             // When
-            spawn_editor_finish(&core, key);
-            spawn_editor_finish(&core, key);
+            core.panes()
+                .finish_editor(key);
+            core.panes()
+                .finish_editor(key);
 
             // Then
             assert_eq!(*received.borrow(), [expected.to_vec()], "completion bytes or count changed");
@@ -2268,25 +2578,22 @@ mod tests {
         #[test]
         fn failed_editor_delivers_an_empty_replacement() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let received = Rc::new(RefCell::new(None));
             let output = Rc::clone(&received);
             let mut pane = Box::new(Pane::empty());
-            pane.editor = Some(Box::new(SpawnEditorState {
+            pane.install_editor(Box::new(SpawnEditorState {
                 path: Some(BString::from(b"/nonexistent/mux-editor")),
                 pid: 42,
                 callback: Rc::new(RefCell::new(Some(Box::new(move |_, bytes| {
                     *output.borrow_mut() = Some(bytes)
                 })))),
             }));
-            let key = core.with_registry_mut(|registry| {
-                registry
-                    .try_insert_pane(pane)
-                    .unwrap_or_else(|_| panic!("editor pane fixture"))
-            });
+            let key = core.with_registry_mut(|registry| registry.insert_pane(pane));
 
             // When
-            spawn_editor_finish(&core, key);
+            core.panes()
+                .finish_editor(key);
 
             // Then
             assert_eq!(*received.borrow(), Some(Vec::new()), "failed editor did not complete empty");
@@ -2295,26 +2602,35 @@ mod tests {
 
     mod environment_composition {
         use super::*;
+        use crate::app::driver::RoleDriver;
+        use crate::app::server_client::test_support::identify_environment;
 
         /// Given an unattached client's raw PATH, when spawn inherits it, then it overrides the request
-        /// environment, preserves bytes and maps a cleared client PATH to the existing literal value.
+        /// environment and preserves bytes. (Identify only stores `name=value` entries, so a client PATH is
+        /// never a cleared entry.)
         #[test]
-        fn unattached_client_path_overrides_request_and_preserves_cleared_semantics() {
+        fn unattached_client_path_overrides_request_environment() {
             // Given
-            let core = crate::app::core::test_core();
-            let client = crate::control::test_support::queued_client(&core);
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let _entered = runtime.enter();
+            let mut driver = RoleDriver::start(crate::app::core::test_support::test_core()).unwrap();
+            let client = crate::control::test_support::queued_client(
+                driver
+                    .io_context()
+                    .core(),
+            );
             let mut environment = Environment::default();
             environment.set(b"PATH", b"request", true);
-            core.with_registry_mut(|registry| {
-                registry
-                    .client_mut(client)
-                    .unwrap()
-                    .environ
-                    .set(b"PATH", b"/bin/\xff", true)
-            });
+            identify_environment(&mut driver, client, b"PATH=/bin/\xff\0");
+            let core = driver
+                .io_context()
+                .core();
 
             // When / Then
-            environment.inherit_spawn_path(&core, Some(client));
+            environment.inherit_spawn_path(core, Some(client));
             assert_eq!(
                 environment
                     .find(b"PATH")
@@ -2328,28 +2644,13 @@ mod tests {
                     .unwrap()
                     .is_hidden()
             );
-            core.with_registry_mut(|registry| {
-                registry
-                    .client_mut(client)
-                    .unwrap()
-                    .environ
-                    .clear(b"PATH")
-            });
-            environment.inherit_spawn_path(&core, Some(client));
-            assert_eq!(
-                environment
-                    .find(b"PATH")
-                    .unwrap()
-                    .value(),
-                Some(BString::from(b"(null)"))
-            );
         }
 
         /// Given a missing client or PATH, when composing the spawn environment, then request PATH stays.
         #[test]
         fn absent_client_or_path_keeps_request_environment() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let client = crate::control::test_support::queued_client(&core);
             let mut environment = Environment::default();
             environment.set(b"PATH", b"request", false);
@@ -2391,21 +2692,19 @@ mod tests {
             .iter()
             .map(|argument| argument.as_c_str())
             .collect();
-        assert!(PreparedArgv::from_words(&words).is_ok());
+        let prepared = PreparedArgv::from_words(&words);
+        let entries = prepared
+            .child_view()
+            .entries();
+        assert_eq!(entries.len(), words.len() + 1);
+        assert_eq!(&entries[..words.len()], &[words[0].as_ptr(), words[1].as_ptr()]);
+        assert!(entries[words.len()].is_null());
     }
 
     #[test]
     fn relative_cwd_keeps_empty_and_non_utf8_path_semantics() {
         assert_eq!(make_absolute_cwd(BString::default(), b"/base"), b"/base");
         assert_eq!(make_absolute_cwd(BString::from(b"cwd-\xff"), b"/base/"), b"/base//cwd-\xff");
-    }
-
-    #[test]
-    fn local_spawn_flags_preserve_other_domains_placement_bits() {
-        let placement_bit = 0x200;
-        let flags = SpawnFlags::from_bits_retain(SPAWN_RESPAWN | placement_bit);
-        assert!(flags.contains(SpawnFlags::RESPAWN));
-        assert_eq!(flags.bits(), SPAWN_RESPAWN | placement_bit);
     }
 
     #[test]
@@ -2424,6 +2723,6 @@ mod tests {
                 .take_callback()
                 .is_none()
         );
-        assert_eq!(spawn_get_editor_pid(Some(&cancellation_handle)), 42);
+        assert_eq!(cancellation_handle.pid(), 42);
     }
 }

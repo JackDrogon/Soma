@@ -1,27 +1,23 @@
 use crate::app::core::CoreState;
 use crate::app::server_actions::ServerActions;
-use crate::app::server_client::server_client_remove_pane;
 use crate::command::arguments::parse_number;
 pub use crate::command::cmd_find::FindState;
 use crate::events::{Events, Notification, NotificationData};
 use crate::mux::layout::{
-    layout_assign_pane, layout_close_pane, layout_fix_offsets, layout_fix_panes, layout_get_tiled_cell,
-    layout_insert_tile,
+    layout_assign_pane, layout_close_pane, layout_fix_panes, layout_get_tiled_cell, layout_insert_tile,
 };
-use crate::mux::resize::recalculate_sizes;
+use crate::mux::resize::WindowResizes;
+use crate::mux::spawn::SpawnFlags;
 use crate::mux::window::WindowRegistryMut;
-use crate::mux::window::{
-    PaneFlags, window_fire_pane_moved, window_lost_pane, window_redraw_active_switch, window_set_active_pane,
-};
+use crate::mux::window::{PaneFlags, WindowFlags, window_fire_pane_moved};
 use crate::terminal::tty_keys::MouseEvent;
-use crate::ui::screen_redraw::redraw_invalidate_scene;
 use std::{mem, ptr};
 
 use crate::command::arguments::Args;
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command, cmd_mouse_pane};
+use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::CmdCtx;
+use crate::command::target_finder::TargetFinder;
 use crate::config::options::{OptionOwner, number as option_number};
-use crate::geometry::Size;
 
 pub use crate::mux::window::PaneBorderLines;
 
@@ -29,12 +25,8 @@ pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
-pub const WINDOW_ZOOMED: i32 = 0x8;
-pub const SPAWN_BEFORE: i32 = 0x8;
-pub const SPAWN_FULLSIZE: i32 = 0x20;
-pub const SPAWN_HORIZONTAL: i32 = 0x200;
 use crate::command::cmd::CmdEntryFlags;
-pub static cmd_join_pane_entry: CommandEntry = CommandEntry {
+pub static CMD_JOIN_PANE_ENTRY: CommandEntry = CommandEntry {
     name: c"join-pane",
     alias: Some(c"joinp"),
     args: ArgumentParseSpec {
@@ -57,7 +49,7 @@ pub static cmd_join_pane_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_join_pane_exec,
 };
-pub static cmd_move_pane_entry: CommandEntry = CommandEntry {
+pub static CMD_MOVE_PANE_ENTRY: CommandEntry = CommandEntry {
     name: c"move-pane",
     alias: Some(c"movep"),
     args: ArgumentParseSpec {
@@ -102,10 +94,14 @@ fn cmd_join_pane_place(ctx: &CmdCtx<'_, '_>, position: &[u8]) -> CmdResult {
         (
             cell,
             window
-                .layout
+                .layout()
                 .geometry(cell),
-            window.sx as i32,
-            window.sy as i32,
+            window
+                .size()
+                .width as i32,
+            window
+                .size()
+                .height as i32,
         )
     });
     let pane_width = geometry.sx as i32;
@@ -150,20 +146,19 @@ fn cmd_join_pane_place(ctx: &CmdCtx<'_, '_>, position: &[u8]) -> CmdResult {
                 .window_mut(window_key)
                 .expect("floating target window disappeared");
             window
-                .layout
+                .layout_mut()
                 .set_xoff(cell, xoff);
             window
-                .layout
+                .layout_mut()
                 .set_yoff(cell, yoff);
         });
         layout_fix_panes(core, window_key, None);
     }
     core.with_registry_mut(|registry| {
-        redraw_invalidate_scene(
-            registry
-                .window_mut(window_key)
-                .expect("floating target window disappeared"),
-        );
+        registry
+            .window_mut(window_key)
+            .expect("floating target window disappeared")
+            .bump_redraw_scene_generation();
     });
     cmd_join_pane_notify_layout(ctx, target);
     ServerActions::new(core).redraw_window(window_key);
@@ -203,7 +198,7 @@ fn cmd_join_pane_position_z_order(ctx: &CmdCtx<'_, '_>, position: &[u8]) -> bool
                 .window(window_key)
                 .expect("floating target window disappeared");
             let neighbor =
-                forward.and_then(|forward| window.ordered_pane_neighbor(&window.z_order, pane_key, forward))?;
+                forward.and_then(|forward| window.ordered_pane_neighbor(window.z_order(), pane_key, forward))?;
             let pane = registry
                 .pane(neighbor)
                 .expect("z-order neighbor disappeared");
@@ -212,14 +207,14 @@ fn cmd_join_pane_position_z_order(ctx: &CmdCtx<'_, '_>, position: &[u8]) -> bool
                     .layout_cell()
                     .is_some_and(|cell| {
                         window
-                            .layout
+                            .layout()
                             .is_floating(cell)
                     })
             {
                 return None;
             }
             window
-                .z_order
+                .z_order()
                 .iter()
                 .position(|&key| key == neighbor)
         });
@@ -264,18 +259,16 @@ fn cmd_join_pane_move(ctx: &CmdCtx<'_, '_>, arguments: &Args) -> CmdResult {
         (
             cell,
             window
-                .layout
+                .layout()
                 .geometry(cell),
-            Size {
-                width: window.sx,
-                height: window.sy,
-            },
+            window.size(),
         )
     });
     let mut xoff = geometry.xoff;
     let mut yoff = geometry.yoff;
     // This path is entered only for a floating pane, whose own border option applies.
-    let lines = PaneBorderLines(option_number(core, OptionOwner::Pane(pane_key), b"pane-border-lines") as u32);
+    let lines =
+        PaneBorderLines::from_option(option_number(core, OptionOwner::Pane(pane_key), b"pane-border-lines"));
     let position_error = |error: &bstr::BStr| {
         ctx.error_fmt(|message| {
             message.bytes(b"position ");
@@ -294,7 +287,7 @@ fn cmd_join_pane_move(ctx: &CmdCtx<'_, '_>, arguments: &Args) -> CmdResult {
                 size.width as i64,
             )
             .map_err(position_error)? as i32;
-        if lines.0 != PaneBorderLines::PANE_LINES_NONE.0 {
+        if lines != PaneBorderLines::PANE_LINES_NONE {
             xoff += 1;
         }
     }
@@ -309,7 +302,7 @@ fn cmd_join_pane_move(ctx: &CmdCtx<'_, '_>, arguments: &Args) -> CmdResult {
                 size.height as i64,
             )
             .map_err(position_error)? as i32;
-        if lines.0 != PaneBorderLines::PANE_LINES_NONE.0 {
+        if lines != PaneBorderLines::PANE_LINES_NONE {
             yoff += 1;
         }
     }
@@ -343,10 +336,10 @@ fn cmd_join_pane_move(ctx: &CmdCtx<'_, '_>, arguments: &Args) -> CmdResult {
                 .window_mut(window_key)
                 .expect("move target window is live");
             window
-                .layout
+                .layout_mut()
                 .set_xoff(cell, xoff);
             window
-                .layout
+                .layout_mut()
                 .set_yoff(cell, yoff);
         });
         layout_fix_panes(core, window_key, None);
@@ -364,7 +357,8 @@ fn cmd_join_pane_mouse_update(ctx: &CmdCtx<'_, '_>) -> CmdResult {
     let Some(client) = ctx.client_key() else {
         return Ok(CmdFlow::Normal);
     };
-    let Some((pane, session, winlink)) = cmd_mouse_pane(core, &mouse) else {
+    let target = core.with_registry(|registry| TargetFinder::new(registry).mouse_pane_target(&mouse));
+    let Some((pane, session, winlink)) = target else {
         return Ok(CmdFlow::Normal);
     };
     let window = core.with_registry(|registry| {
@@ -378,32 +372,35 @@ fn cmd_join_pane_mouse_update(ctx: &CmdCtx<'_, '_>) -> CmdResult {
         let window = registry.window(window_key)?;
         registry
             .pane(pane)?
-            .is_floating(&window.layout)
+            .is_floating(window.layout())
             .then_some(window_key)
     });
     let Some(window) = window else {
         return Ok(CmdFlow::Normal);
     };
-    window_redraw_active_switch(core, window, pane);
-    window_set_active_pane(core, window, pane, true);
+    core.windows()
+        .redraw_active_switch(window, pane);
+    core.windows()
+        .set_active_pane(window, pane, true);
     core.with_registry_mut(|registry| {
         registry
             .client_mut(client)
             .expect("drag client is live")
-            .tty
-            .mouse_drag_update = Some(cmd_join_pane_mouse_move);
+            .tty_mut()
+            .set_drag_update(Some(cmd_join_pane_mouse_move));
     });
     cmd_join_pane_mouse_move(core, client, &mouse);
     Ok(CmdFlow::Normal)
 }
 fn cmd_join_pane_mouse_move(core: &CoreState, client: crate::mux::model::ClientKey, mouse: &MouseEvent) {
-    let Some((pane, _, winlink)) = cmd_mouse_pane(core, mouse) else {
+    let target = core.with_registry(|registry| TargetFinder::new(registry).mouse_pane_target(mouse));
+    let Some((pane, _, winlink)) = target else {
         core.with_registry_mut(|registry| {
             registry
                 .client_mut(client)
                 .expect("drag client is live")
-                .tty
-                .mouse_drag_update = None;
+                .tty_mut()
+                .set_drag_update(None);
         });
         return;
     };
@@ -421,10 +418,12 @@ fn cmd_join_pane_mouse_move(core: &CoreState, client: crate::mux::model::ClientK
         .last_y
         .wrapping_add(mouse.offset_y) as i32;
     for row in [&mut y, &mut last_y] {
-        if mouse.status_at == 0 && *row >= mouse.status_lines as i32 {
+        if mouse.status_at == Some(0) && *row >= mouse.status_lines as i32 {
             *row -= mouse.status_lines as i32;
-        } else if mouse.status_at > 0 && *row >= mouse.status_at {
-            *row = mouse.status_at - 1;
+        } else if let Some(status_at) = mouse.bottom_status_row()
+            && *row >= status_at as i32
+        {
+            *row = status_at as i32 - 1;
         }
     }
     if x == last_x && y == last_y {
@@ -445,13 +444,13 @@ fn cmd_join_pane_mouse_move(core: &CoreState, client: crate::mux::model::ClientK
             .window_mut(window_key)
             .expect("mouse window is live");
         let geometry = window
-            .layout
+            .layout()
             .geometry(cell);
         window
-            .layout
+            .layout_mut()
             .set_xoff(cell, geometry.xoff + (x - last_x));
         window
-            .layout
+            .layout_mut()
             .set_yoff(cell, geometry.yoff + (y - last_y));
         window_key
     });
@@ -499,7 +498,7 @@ fn cmd_join_pane_zindex(ctx: &CmdCtx<'_, '_>, value: &[u8]) -> CmdResult {
                     .layout_cell()
                     .is_some_and(|cell| {
                         window
-                            .layout
+                            .layout()
                             .is_floating(cell)
                     })
                 {
@@ -518,11 +517,10 @@ fn cmd_join_pane_zindex(ctx: &CmdCtx<'_, '_>, value: &[u8]) -> CmdResult {
         });
     ctx.core()
         .with_registry_mut(|registry| {
-            redraw_invalidate_scene(
-                registry
-                    .window_mut(window_key)
-                    .expect("floating target window disappeared"),
-            );
+            registry
+                .window_mut(window_key)
+                .expect("floating target window disappeared")
+                .bump_redraw_scene_generation();
         });
     cmd_join_pane_notify_layout(ctx, ctx.target());
     ServerActions::new(ctx.core()).redraw_window(window_key);
@@ -549,10 +547,12 @@ fn cmd_join_pane_tile(ctx: &CmdCtx<'_, '_>, arguments: &Args) -> CmdResult {
             .expect("pane must have a layout cell");
         (
             cell,
-            pane.is_floating(&window.layout),
-            window.flags & WINDOW_ZOOMED != 0,
+            pane.is_floating(window.layout()),
             window
-                .layout
+                .flags()
+                .contains(WindowFlags::ZOOMED),
+            window
+                .layout()
                 .geometry(cell),
         )
     });
@@ -568,7 +568,7 @@ fn cmd_join_pane_tile(ctx: &CmdCtx<'_, '_>, arguments: &Args) -> CmdResult {
         registry
             .window_storage_mut(window_key)
             .expect("tile window disappeared")
-            .layout
+            .layout_mut()
             .set_floating_geometry(cell, geometry);
     });
     if !layout_insert_tile(core, window_key, cell) {
@@ -580,29 +580,30 @@ fn cmd_join_pane_tile(ctx: &CmdCtx<'_, '_>, arguments: &Args) -> CmdResult {
             .window_storage_mut(window_key)
             .expect("tile window disappeared");
         window
-            .layout
+            .layout_mut()
             .set_floating(cell, false);
         let back = window
-            .z_order
+            .z_order()
             .len()
             - 1;
         window.move_pane_in_z_order(pane_key, back);
     });
     if arguments.flag_count(b'd') == 0 {
-        window_set_active_pane(core, window_key, pane_key, true);
+        core.windows()
+            .set_active_pane(window_key, pane_key, true);
     }
     core.with_registry_mut(|registry| {
         let window = registry
             .window_storage_mut(window_key)
             .expect("tile window disappeared");
-        layout_fix_offsets(window);
+        window.fix_layout_offsets();
     });
     layout_fix_panes(core, window_key, None);
     core.with_registry_mut(|registry| {
         let window = registry
             .window_storage_mut(window_key)
             .expect("tile window disappeared");
-        redraw_invalidate_scene(window);
+        window.bump_redraw_scene_generation();
     });
     Events::new(core).fire(Notification::WindowLayoutChanged(NotificationData::for_window(core, window_key)));
     ServerActions::new(core).redraw_window(window_key);
@@ -624,10 +625,10 @@ fn cmd_join_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
         target
             .winlink_in(registry)
             .expect("destination winlink disappeared")
-            .idx
+            .index()
     });
     let actions = ServerActions::new(core);
-    if ptr::eq(command.entry(), &cmd_move_pane_entry) {
+    if ptr::eq(command.entry(), &CMD_MOVE_PANE_ENTRY) {
         if arguments.flag_count(b'M') != 0 {
             return cmd_join_pane_mouse_update(ctx);
         }
@@ -647,7 +648,7 @@ fn cmd_join_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
                 let window = target
                     .window_in(registry)
                     .expect("destination window disappeared");
-                pane.is_floating(&window.layout)
+                pane.is_floating(window.layout())
             });
             if !floating {
                 ctx.error_fmt(|message| message.bytes(b"pane is not floating"));
@@ -693,7 +694,7 @@ fn cmd_join_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
             let window = source
                 .window_in(registry)
                 .expect("source window disappeared");
-            pane.is_floating(&window.layout)
+            pane.is_floating(window.layout())
         });
         if floating {
             return cmd_join_pane_tile(ctx, arguments);
@@ -702,15 +703,15 @@ fn cmd_join_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
         return Err(CmdError);
     }
 
-    let mut flags = 0;
+    let mut flags = SpawnFlags::empty();
     if arguments.flag_count(b'h') != 0 {
-        flags |= SPAWN_HORIZONTAL;
+        flags.insert(SpawnFlags::HORIZONTAL);
     }
     if arguments.flag_count(b'b') != 0 {
-        flags |= SPAWN_BEFORE;
+        flags.insert(SpawnFlags::BEFORE);
     }
     if arguments.flag_count(b'f') != 0 {
-        flags |= SPAWN_FULLSIZE;
+        flags.insert(SpawnFlags::FULLSIZE);
     }
     let layout_cell =
         match layout_get_tiled_cell(core, ctx.item_id(), arguments, destination_window, destination_pane, flags)
@@ -729,57 +730,47 @@ fn cmd_join_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
         source
             .pane_in(registry)
             .expect("source pane disappeared")
-            .id
+            .id()
     });
-    server_client_remove_pane(core, source_id);
+    ServerActions::new(core).remove_pane(source_id);
     let (previous_key, next_key) = core.with_registry(|registry| {
         let window = source
             .window_in(registry)
             .expect("source window disappeared");
         (
-            window.ordered_pane_neighbor(&window.panes, source_pane, false),
-            window.ordered_pane_neighbor(&window.panes, source_pane, true),
+            window.ordered_pane_neighbor(window.panes(), source_pane, false),
+            window.ordered_pane_neighbor(window.panes(), source_pane, true),
         )
     });
-    window_lost_pane(core, source_window, source_pane, previous_key, next_key);
+    core.windows()
+        .lose_pane(source_window, source_pane, previous_key, next_key);
 
     // Remove first so a same-window move finds its target in the remaining order.
     core.with_registry_mut(|registry| {
         let window = registry
             .window_storage_mut(source_window)
             .expect("source window disappeared");
-        window
-            .panes
-            .retain(|&pane| pane != source_pane);
-        window
-            .z_order
-            .retain(|&pane| pane != source_pane);
+        window.remove_pane_order(source_pane);
         let pane = registry
             .pane_mut(source_pane)
             .expect("source pane disappeared");
-        pane.window = Some(destination_window);
-        pane.flags
-            .insert(PaneFlags::STYLECHANGED | PaneFlags::THEMECHANGED);
+        pane.move_to_window(destination_window);
+        pane.insert_flags(PaneFlags::STYLECHANGED | PaneFlags::THEMECHANGED);
         let window = registry
             .window_storage_mut(destination_window)
             .expect("destination window disappeared");
         let pane_index = window
-            .panes
+            .panes()
             .iter()
             .position(|&key| key == destination_pane)
             .expect("target pane missing");
         let z_index = window
-            .z_order
+            .z_order()
             .iter()
             .position(|&key| key == destination_pane)
             .expect("target z entry missing");
-        let offset = usize::from(flags & SPAWN_BEFORE == 0);
-        window
-            .panes
-            .insert(pane_index + offset, source_pane);
-        window
-            .z_order
-            .insert(z_index + offset, source_pane);
+        let offset = usize::from(!flags.contains(SpawnFlags::BEFORE));
+        window.insert_pane_at(pane_index + offset, z_index + offset, source_pane);
     });
     layout_assign_pane(core, destination_window, layout_cell, source_pane, false);
 
@@ -788,23 +779,24 @@ fn cmd_join_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
         let pane = registry
             .pane_mut(source_pane)
             .expect("source pane disappeared");
-        mem::take(&mut pane.palette)
+        mem::take(pane.colour_palette_mut())
     });
     palette.update_from_options(core, OptionOwner::Pane(source_pane));
     core.with_registry_mut(|registry| {
-        registry
+        *registry
             .pane_mut(source_pane)
             .expect("source pane disappeared")
-            .palette = palette;
+            .colour_palette_mut() = palette;
     });
-    recalculate_sizes(core);
+    WindowResizes::new(core).recalculate_all(false);
     actions.redraw_window(source_window);
     actions.redraw_window(destination_window);
     let destination_session = target
         .session_key()
         .expect("destination session key");
     if arguments.flag_count(b'd') == 0 {
-        window_set_active_pane(core, destination_window, source_pane, true);
+        core.windows()
+            .set_active_pane(destination_window, source_pane, true);
         core.sessions()
             .select(destination_session, destination_index);
         current.fill_from_session(core, destination_session, FindFlags::empty());
@@ -817,7 +809,7 @@ fn cmd_join_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
         source
             .winlink_in(registry)
             .expect("source winlink disappeared")
-            .idx
+            .index()
     });
     window_fire_pane_moved(
         core,

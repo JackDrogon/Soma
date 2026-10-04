@@ -1,14 +1,19 @@
 use super::*;
+use crate::mux::resize::WindowSizePolicy;
+use crate::mux::window::{WinLinkFlags, WindowFlags};
 
-fn winlink_flag(tree: &FormatTree, flag: i32) -> Option<BString> {
-    number_value(tree.with_winlink(|link| link.flags & flag != 0)? as u8)
+fn winlink_flag(tree: &FormatTree, flag: WinLinkFlags) -> Option<BString> {
+    number_value(tree.with_winlink(|link| {
+        link.flags()
+            .intersects(flag)
+    })? as u8)
 }
 
 pub(super) fn format_cb_window_stack_index(ft: &mut FormatTree) -> Option<BString> {
-    let (session, key) = ft.with_winlink(|link| (link.session, link.key))?;
-    let index = ft.with_model(Some(session), ModelRegistry::session, |session| {
+    let (session, key) = ft.with_winlink(|link| (link.session_key(), link.key()))?;
+    let index = ft.with_model(session, ModelRegistry::session, |session| {
         match session
-            .lastw
+            .last_windows()
             .iter()
             .position(|last| Some(*last) == key)
         {
@@ -26,12 +31,15 @@ fn linked_session_names(tree: &FormatTree, active_only: bool) -> Option<BString>
             let window = registry
                 .window(window)
                 .expect("linked window disappeared");
-            for &key in &window.winlinks {
+            for &key in window.winlinks() {
                 let link = registry
                     .winlink(key)
                     .expect("window link disappeared");
                 let session = registry
-                    .session(link.session)
+                    .session(
+                        link.session_key()
+                            .expect("registered winlink has a session"),
+                    )
                     .expect("link owner disappeared");
                 if active_only && session.current_key() != Some(key) {
                     continue;
@@ -39,7 +47,7 @@ fn linked_session_names(tree: &FormatTree, active_only: bool) -> Option<BString>
                 if !buffer.is_empty() {
                     buffer.push(b',');
                 }
-                buffer.extend_from_slice(&session.name);
+                buffer.extend_from_slice(session.name());
             }
         });
     nonempty_value(&buffer)
@@ -57,12 +65,15 @@ pub(super) fn format_cb_window_active_sessions(ft: &mut FormatTree) -> Option<BS
                 .window(window)
                 .expect("linked window disappeared");
             let mut count = 0u32;
-            for &key in &window.winlinks {
+            for &key in window.winlinks() {
                 let link = registry
                     .winlink(key)
                     .expect("window link disappeared");
                 let session = registry
-                    .session(link.session)
+                    .session(
+                        link.session_key()
+                            .expect("registered winlink has a session"),
+                    )
                     .expect("link owner disappeared");
                 if session.current_key() == Some(key) {
                     count += 1;
@@ -82,10 +93,10 @@ pub(super) fn format_cb_window_active_clients(ft: &mut FormatTree) -> Option<BSt
         .with_registry(|registry| {
             let mut count = 0u32;
             for key in registry.client_keys() {
-                if let Some(current) = registry.client_current_window(key) {
-                    if current.key == Some(window) {
-                        count += 1;
-                    }
+                if let Some(current) = registry.client_current_window(key)
+                    && current.key() == Some(window)
+                {
+                    count += 1;
                 }
             }
             count
@@ -101,7 +112,7 @@ pub(super) fn format_cb_window_active_clients_list(ft: &mut FormatTree) -> Optio
                 let Some(current) = registry.client_current_window(key) else {
                     continue;
                 };
-                if current.key != Some(window) {
+                if current.key() != Some(window) {
                     continue;
                 }
                 let client = registry
@@ -126,44 +137,55 @@ fn window_layout(tree: &FormatTree, unzoomed: bool) -> Option<BString> {
     let old_format = tree
         .with_model(tree.job_client_key(), ModelRegistry::client, |client| {
             client
-                .flags
+                .flags()
                 .contains(crate::app::server_client::ClientFlags::CONTROL)
                 && !client
-                    .flags
+                    .flags()
                     .contains(crate::app::server_client::ClientFlags::CONTROL_NEW_LAYOUTS)
         })
         .unwrap_or(false);
-    let flags = if old_format { LAYOUT_CUSTOM_OLD_FORMAT } else { 0 };
     let core = tree.core();
     let key = tree.window_key()?;
-    layout_dump(core, key, unzoomed, flags)
+    layout_dump(core, key, unzoomed, old_format)
 }
 pub(super) fn format_cb_window_active(tree: &mut FormatTree) -> Option<BString> {
-    let (session, key) = tree.with_winlink(|link| (link.session, link.key))?;
-    let current = tree.with_model(Some(session), ModelRegistry::session, Session::current_key)?;
+    let (session, key) = tree.with_winlink(|link| (link.session_key(), link.key()))?;
+    let current = tree.with_model(session, ModelRegistry::session, Session::current_key)?;
     number_value((key == current) as u8)
 }
 pub(super) fn format_cb_window_activity_flag(tree: &mut FormatTree) -> Option<BString> {
-    winlink_flag(tree, WINLINK_ACTIVITY)
+    winlink_flag(tree, WinLinkFlags::ACTIVITY)
 }
 
 pub(super) fn format_cb_window_bell_flag(tree: &mut FormatTree) -> Option<BString> {
-    winlink_flag(tree, WINLINK_BELL)
+    winlink_flag(tree, WinLinkFlags::BELL)
 }
 
 pub(super) fn format_cb_window_cell_height(tree: &mut FormatTree) -> Option<BString> {
-    tree.with_window(|window| number_value(window.ypixel))?
+    tree.with_window(|window| {
+        number_value(
+            window
+                .pixels()
+                .height,
+        )
+    })?
 }
 
 pub(super) fn format_cb_window_cell_width(tree: &mut FormatTree) -> Option<BString> {
-    tree.with_window(|window| number_value(window.xpixel))?
+    tree.with_window(|window| {
+        number_value(
+            window
+                .pixels()
+                .width,
+        )
+    })?
 }
 
 pub(super) fn format_cb_window_end_flag(tree: &mut FormatTree) -> Option<BString> {
-    let (session, key) = tree.with_winlink(|link| (link.session, link.key))?;
-    let last = tree.with_model(Some(session), ModelRegistry::session, |session| {
+    let (session, key) = tree.with_winlink(|link| (link.session_key(), link.key()))?;
+    let last = tree.with_model(session, ModelRegistry::session, |session| {
         session
-            .windows
+            .windows()
             .last_key_value()
             .map(|(_, key)| *key)
     })?;
@@ -174,8 +196,12 @@ pub(super) fn format_cb_window_flags(tree: &mut FormatTree) -> Option<BString> {
 }
 
 fn printable_window_flags(tree: &FormatTree, escape: bool) -> Option<BString> {
-    let marked = if server_check_marked(tree.core()) != 0 {
-        marked_pane_state(tree.core()).winlink_key()
+    let marked = if ServerActions::new(tree.core()).has_valid_mark() {
+        let marked = tree
+            .core()
+            .server_state()
+            .marked_pane();
+        marked.winlink_key()
     } else {
         None
     };
@@ -186,15 +212,28 @@ fn printable_window_flags(tree: &FormatTree, escape: bool) -> Option<BString> {
         })
 }
 pub(super) fn format_cb_window_format(tree: &mut FormatTree) -> Option<BString> {
-    Some(bool_value(tree.target_kind() == FormatTargetKind::FORMAT_TYPE_WINDOW))
+    Some(bool_value(tree.target_kind() == FormatTargetKind::Window))
 }
 pub(super) fn format_cb_window_height(tree: &mut FormatTree) -> Option<BString> {
-    tree.with_window(|window| number_value(window.sy))?
+    tree.with_window(|window| {
+        number_value(
+            window
+                .size()
+                .height,
+        )
+    })?
 }
 
 pub(super) fn format_cb_window_manual_height(ft: &mut FormatTree) -> Option<BString> {
-    let (owner, height) = ft.with_window(|window| (window.option_owner(), window.manual_sy))?;
-    if option_number(ft.core(), owner, b"window-size") != WINDOW_SIZE_MANUAL as i64 {
+    let (owner, height) = ft.with_window(|window| {
+        (
+            window.option_owner(),
+            window
+                .manual_size()
+                .height,
+        )
+    })?;
+    if WindowSizePolicy::from(option_number(ft.core(), owner, b"window-size")) != WindowSizePolicy::Manual {
         return Some(literal_value(b""));
     }
     number_value(height)
@@ -204,19 +243,19 @@ pub(super) fn format_cb_window_id(tree: &mut FormatTree) -> Option<BString> {
         id_value(
             '@',
             window
-                .id
+                .id()
                 .get(),
         )
     })?
 }
 
 pub(super) fn format_cb_window_index(tree: &mut FormatTree) -> Option<BString> {
-    tree.with_winlink(|winlink| number_value(winlink.idx))?
+    tree.with_winlink(|winlink| number_value(winlink.index()))?
 }
 
 pub(super) fn format_cb_window_last_flag(tree: &mut FormatTree) -> Option<BString> {
-    let (session, key) = tree.with_winlink(|link| (link.session, link.key))?;
-    let last = tree.with_model(Some(session), ModelRegistry::session, Session::last_link_key)?;
+    let (session, key) = tree.with_winlink(|link| (link.session_key(), link.key()))?;
+    let last = tree.with_model(session, ModelRegistry::session, Session::last_link_key)?;
     number_value((key == last) as u8)
 }
 pub(super) fn format_cb_window_linked(tree: &mut FormatTree) -> Option<BString> {
@@ -241,7 +280,7 @@ pub(super) fn format_cb_window_linked(tree: &mut FormatTree) -> Option<BString> 
                         }
                     }
                 }
-                session_key = registry.next_session_key(&session.name);
+                session_key = registry.next_session_key(session.name());
             }
             false
         });
@@ -264,7 +303,7 @@ pub(super) fn format_cb_window_linked_sessions(tree: &mut FormatTree) -> Option<
                     .next()
                     .expect("session group is nonempty");
                 count += u32::from(sessions.has_window(session, window));
-                group_key = registry.next_group(&group.name);
+                group_key = registry.next_group(group.name());
             }
             let mut session_key = registry.first_session_key();
             while let Some(key) = session_key {
@@ -277,34 +316,36 @@ pub(super) fn format_cb_window_linked_sessions(tree: &mut FormatTree) -> Option<
                 {
                     count += u32::from(sessions.has_window(key, window));
                 }
-                session_key = registry.next_session_key(&session.name);
+                session_key = registry.next_session_key(session.name());
             }
             count
         });
     number_value(count)
 }
 pub(super) fn format_cb_window_marked_flag(tree: &mut FormatTree) -> Option<BString> {
-    let key = tree.with_winlink(|winlink| winlink.key)?;
-    Some(bool_value(
-        server_check_marked(tree.core()) != 0 && marked_pane_state(tree.core()).winlink_key() == key,
-    ))
+    let key = tree.with_winlink(WinLink::key)?;
+    let marked = tree
+        .core()
+        .server_state()
+        .marked_pane();
+    Some(bool_value(ServerActions::new(tree.core()).has_valid_mark() && marked.winlink_key() == key))
 }
 pub(super) fn format_cb_window_modal_pane(tree: &mut FormatTree) -> Option<BString> {
     let modal = tree.with_window(Window::modal_key)?;
     let id = tree.with_model(modal, ModelRegistry::pane, |pane| {
-        pane.id
+        pane.id()
             .get()
     })?;
     id_value('%', id)
 }
 pub(super) fn format_cb_window_name(tree: &mut FormatTree) -> Option<BString> {
-    tree.with_window(|window| Some(literal_value(&window.name)))?
+    tree.with_window(|window| Some(literal_value(window.name())))?
 }
 
 pub(super) fn format_cb_window_panes(ft: &mut FormatTree) -> Option<BString> {
     number_value(ft.with_window(|window| {
         window
-            .panes
+            .panes()
             .len()
     })?)
 }
@@ -312,36 +353,50 @@ pub(super) fn format_cb_window_raw_flags(tree: &mut FormatTree) -> Option<BStrin
     printable_window_flags(tree, false)
 }
 pub(super) fn format_cb_window_silence_flag(tree: &mut FormatTree) -> Option<BString> {
-    winlink_flag(tree, WINLINK_SILENCE)
+    winlink_flag(tree, WinLinkFlags::SILENCE)
 }
 
 pub(super) fn format_cb_window_start_flag(tree: &mut FormatTree) -> Option<BString> {
-    let (session, key) = tree.with_winlink(|link| (link.session, link.key))?;
-    let first = tree.with_model(Some(session), ModelRegistry::session, |session| {
+    let (session, key) = tree.with_winlink(|link| (link.session_key(), link.key()))?;
+    let first = tree.with_model(session, ModelRegistry::session, |session| {
         session
-            .windows
+            .windows()
             .first_key_value()
             .map(|(_, key)| *key)
     })?;
     number_value((key == first) as u8)
 }
 pub(super) fn format_cb_window_width(tree: &mut FormatTree) -> Option<BString> {
-    tree.with_window(|window| number_value(window.sx))?
+    tree.with_window(|window| {
+        number_value(
+            window
+                .size()
+                .width,
+        )
+    })?
 }
 
 pub(super) fn format_cb_window_manual_width(ft: &mut FormatTree) -> Option<BString> {
-    let (owner, width) = ft.with_window(|window| (window.option_owner(), window.manual_sx))?;
-    if option_number(ft.core(), owner, b"window-size") != WINDOW_SIZE_MANUAL as i64 {
+    let (owner, width) = ft.with_window(|window| {
+        (
+            window.option_owner(),
+            window
+                .manual_size()
+                .width,
+        )
+    })?;
+    if WindowSizePolicy::from(option_number(ft.core(), owner, b"window-size")) != WindowSizePolicy::Manual {
         return Some(literal_value(b""));
     }
     number_value(width)
 }
 pub(super) fn format_cb_window_zoomed_flag(tree: &mut FormatTree) -> Option<BString> {
     tree.with_window(|window| {
-        if window.flags & WINDOW_ZOOMED != 0 {
-            return Some(literal_value(b"1"));
-        }
-        return Some(literal_value(b"0"));
+        Some(bool_value(
+            window
+                .flags()
+                .contains(WindowFlags::ZOOMED),
+        ))
     })?
 }
 
@@ -349,8 +404,8 @@ pub(super) fn format_cb_window_activity(tree: &mut FormatTree) -> Option<i64> {
     tree.with_window(|window| {
         Some(
             window
-                .activity_time
-                .tv_sec as i64,
+                .activity_time()
+                .as_second(),
         )
     })?
 }
@@ -359,60 +414,81 @@ pub(super) fn format_cb_window_activity(tree: &mut FormatTree) -> Option<i64> {
 mod tests {
     use super::*;
 
+    mod flag_values {
+        use super::*;
+
+        /// Given a zoomed window with bell and activity alerts, when expanded, then flags keep C order and escaping.
+        #[test]
+        fn zoom_and_alerts_preserve_printable_format_bytes() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let session = crate::mux::session::fixtures::register_session(&core, 0, b"flags", 0);
+            let mut window = crate::mux::window::test_support::window(
+                &core,
+                crate::geometry::Size {
+                    width: 80,
+                    height: 24,
+                },
+            );
+            window.set_zoomed(true);
+            window.add_alerts(crate::mux::alerts::AlertFlags::BELL);
+            let (window, link) = core.with_registry_mut(|registry| {
+                let window = registry
+                    .window_registry_mut()
+                    .create_window(Box::new(window));
+                let link = registry
+                    .winlinks_mut()
+                    .add_winlink(session, 0)
+                    .unwrap();
+                registry
+                    .winlink_mut(link)
+                    .unwrap()
+                    .add_alerts(WinLinkFlags::BELL | WinLinkFlags::ACTIVITY);
+                (window, link)
+            });
+            core.windows()
+                .set_link_window(link, window);
+            let mut tree = crate::format::test_support::tree(&core);
+            tree.defaults_by_key(None, Some(session), Some(link), None);
+
+            // When / Then
+            assert_eq!(
+                tree.expand(b"#{window_flags}|#{window_raw_flags}|#{window_bell_flag}|#{window_zoomed_flag}"),
+                BString::from("##!Z|#!Z|1|1"),
+                "printable and raw flags"
+            );
+        }
+    }
+
     mod layout_values {
         use super::*;
-        use crate::config::options::OptionDef;
-        use crate::mux::window::LayoutCellKind;
+        use crate::terminal::input::test_support::PaneFixture;
 
         /// Given a single-pane layout, when its builtins repeat, then bytes and the window-owned tree survive.
         #[test]
         fn layout_callbacks_preserve_the_tree_and_repeatable_bytes() {
             // Given
-            let core = crate::app::core::test_core();
-            core.global_window_options()
-                .borrow_mut()
-                .set_default(&core, OptionDef::find(b"pane-base-index").unwrap());
+            let fixture = PaneFixture::new(0);
+            let core = fixture.core();
+            let pane = fixture.pane();
             let window = core.with_registry_mut(|registry| {
-                let mut window = Box::new(crate::mux::window::window_empty());
-                window.model = Some(core.handle());
-                window
-                    .layout
-                    .model = Some(core.handle());
-                crate::mux::window::WindowRegistryMut::new(registry).create_window(window)
-            });
-            let pane = core.with_registry_mut(|registry| {
-                let mut pane = Box::new(Pane::empty());
-                pane.model = Some(core.handle());
-                pane.window = Some(window);
                 let key = registry
-                    .try_insert_pane(pane)
-                    .unwrap_or_else(|_| panic!("pane registry full"));
-                registry
-                    .pane_mut(key)
+                    .pane(pane)
                     .unwrap()
-                    .key = Some(key);
+                    .window_key()
+                    .unwrap();
                 let window = registry
-                    .window_mut(window)
+                    .window_mut(key)
+                    .unwrap();
+                let root = window
+                    .layout_root()
                     .unwrap();
                 window
-                    .panes
-                    .push(key);
-                let root = window
-                    .layout
-                    .create(None);
-                window
-                    .layout
-                    .set_kind(root, LayoutCellKind::LAYOUT_WINDOWPANE);
-                window
-                    .layout
+                    .layout_mut()
                     .set_size(root, 80, 24, 0, 0);
-                window
-                    .layout
-                    .set_pane(root, Some(key));
-                window.set_layout_root(Some(root));
                 key
             });
-            let mut tree = crate::format::test_support::tree(&core);
+            let mut tree = crate::format::test_support::tree(core);
             tree.defaults_by_key(None, None, None, Some(pane));
             // When / Then
             let expected = BString::from(
@@ -429,13 +505,13 @@ mod tests {
                     .unwrap();
                 assert_eq!(
                     window
-                        .layout
+                        .layout()
                         .pane_key(root),
                     Some(pane)
                 );
                 assert_eq!(
                     window
-                        .layout
+                        .layout()
                         .geometry(root)
                         .sx,
                     80

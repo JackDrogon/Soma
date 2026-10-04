@@ -1,11 +1,11 @@
 use crate::app::core::CoreState;
 use crate::app::driver::IoContext;
-use crate::app::server_client::{server_client_get_cwd, server_client_unref};
+use crate::app::server_client::{ClientView, server_client_get_cwd};
 pub use crate::command::cmd_find::FindState;
 use crate::command::command_queues::CommandQueues;
 
 use crate::platform::bytes::c_string_bytes;
-use crate::platform::libc_str::strtod;
+use crate::platform::parse_c_float;
 use std::ptr;
 
 use std::time::Duration;
@@ -20,12 +20,10 @@ use crate::command::cmd_queue::{QueueItemId, cmdq_get_command};
 pub use crate::format::FormatTree;
 use crate::mux::PaneId;
 use crate::mux::model::{ClientKey, RunShellKey};
-use crate::mux::window::window_pane_set_mode;
-use crate::ui::status::status_message_set;
-use crate::ui::window_copy::{window_copy_add, window_view_mode};
+use crate::ui::status::status_message_plain;
+use crate::ui::window_copy::{WINDOW_VIEW_MODE, window_copy_add};
 
-use crate::geometry::Size;
-use crate::process::job::{JobCallbacks, JobCommand, JobFlags, job_run};
+use crate::process::job::{JobCallbacks, JobCommand, JobFlags, JobSpec, job_run};
 use crate::runtime::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
 use crate::runtime::identity::JobId;
 
@@ -46,13 +44,13 @@ pub struct RunShellState {
     flags: JobFlags,
 }
 use crate::command::cmd::CmdEntryFlags;
-pub static cmd_run_shell_entry: CommandEntry = CommandEntry {
+pub static CMD_RUN_SHELL_ENTRY: CommandEntry = CommandEntry {
     name: c"run-shell",
     alias: Some(c"run"),
     args: ArgumentParseSpec {
         template: c"bd:Ct:Es:c:",
         lower: 0,
-        upper: -1,
+        upper: u32::MAX,
         cb: Some(cmd_run_shell_args_parse),
     },
     usage: c"[-bCE] [-c start-directory] [-d delay] [-t target-pane] [shell-command [argument ...]]",
@@ -107,10 +105,11 @@ fn cmd_run_shell_print(core: &CoreState, key: RunShellKey, message: &[u8]) {
             .pane(pane)
             .expect("output pane is registered")
             .current_mode_descriptor()
-            .is_some_and(|descriptor| ptr::eq(descriptor, &window_view_mode))
+            .is_some_and(|descriptor| ptr::eq(descriptor, &WINDOW_VIEW_MODE))
     });
     if !view_mode_active {
-        window_pane_set_mode(core, pane, None, &window_view_mode, None, None, None);
+        core.modes()
+            .set_pane(pane, None, &WINDOW_VIEW_MODE, None, None, None);
     }
     window_copy_add(core, pane, 1, |line| line.bytes(message));
 }
@@ -122,21 +121,18 @@ fn cmd_run_shell_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
     let delay = arguments.get(b'd');
     let mut seconds_fraction = 0.;
     if let Some(delay) = delay {
-        let (number, consumed) = strtod(delay);
-        seconds_fraction = number;
-        if consumed != c_string_bytes(delay).len() {
+        let Some(number) = parse_c_float(c_string_bytes(delay)) else {
             ctx.error_fmt(|message| {
                 message.bytes(b"invalid delay time: ");
                 message.bytes(delay);
             });
             return Err(CmdError);
-        }
+        };
+        seconds_fraction = number;
     } else if arguments.count() == 0 {
         return Ok(CmdFlow::Normal);
     }
-    let deadline_order = core
-        .allocate_deadline_order()
-        .unwrap_or_else(|_| crate::fatalx!("run-shell deadline order exhausted"));
+    let deadline_order = core.new_deadline_order();
     let mut shell_command = None;
     let mut prepared = None;
     if arguments.flag_count(b'C') == 0 {
@@ -159,7 +155,7 @@ fn cmd_run_shell_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
             Some(
                 registry
                     .pane(target.pane_key()?)?
-                    .id,
+                    .id(),
             )
         })
     } else {
@@ -208,18 +204,8 @@ fn cmd_run_shell_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
         pane,
         flags,
     });
-    let key = core.with_registry_mut(|registry| {
-        registry
-            .try_insert_run_shell(owner)
-            .unwrap_or_else(|_| crate::fatalx!("run-shell registry full"))
-    });
-    core.try_arm(
-        DeadlineOwner::RunShell(key),
-        DeadlineKind::RunShell,
-        deadline_order,
-        Instant::now() + start_delay,
-    )
-    .unwrap_or_else(|_| crate::fatalx!("out of memory"));
+    let key = core.with_registry_mut(|registry| registry.insert_run_shell(owner));
+    core.arm(DeadlineOwner::RunShell(key), DeadlineKind::RunShell, deadline_order, Instant::now() + start_delay);
     if !wait {
         return Ok(CmdFlow::Normal);
     }
@@ -272,27 +258,25 @@ fn cmd_run_shell_start(key: RunShellKey, io: &mut crate::app::driver::IoContext<
             if let Some(item) = item {
                 CommandQueues::new(core).continue_item(item);
             }
-            cmd_run_shell_free(core, key);
+            RunShellState::remove(core, key);
             return;
         };
         let cleanup = core.cleanup_token();
         if job_run(
             io,
-            JobCommand::Shell(&command),
-            None,
-            target.session_key(),
-            Some(&cwd),
-            JobCallbacks {
-                complete: Some(Box::new(move |job, io| cmd_run_shell_callback(job, key, io))),
-                on_release: Some(Box::new(move || {
-                    if let Some(core) = cleanup.upgrade() {
-                        cmd_run_shell_free(&core, key);
-                    }
-                })),
-                ..JobCallbacks::default()
+            JobSpec {
+                session: target.session_key(),
+                cwd: Some(&cwd),
+                flags,
+                ..JobSpec::new(JobCommand::Shell(&command))
             },
-            flags,
-            Size::default(),
+            JobCallbacks::default()
+                .on_complete(move |job, io| cmd_run_shell_callback(job, key, io))
+                .on_release(move || {
+                    if let Some(core) = cleanup.upgrade() {
+                        RunShellState::remove(&core, key);
+                    }
+                }),
         )
         .is_none()
         {
@@ -305,12 +289,12 @@ fn cmd_run_shell_start(key: RunShellKey, io: &mut crate::app::driver::IoContext<
                     });
                 CommandQueues::new(core).continue_item(item);
             } else {
-                status_message_set(core, client, -1, 1, 0, 0, |message| {
+                status_message_plain(core, client, |message| {
                     message.bytes(b"failed to run command: ");
                     message.bytes(&command);
                 });
             }
-            cmd_run_shell_free(core, key);
+            RunShellState::remove(core, key);
         }
         return;
     }
@@ -331,7 +315,7 @@ fn cmd_run_shell_start(key: RunShellKey, io: &mut crate::app::driver::IoContext<
                     });
             } else {
                 let error = error.capitalized_message();
-                status_message_set(core, client, -1, 1, 0, 0, |message| message.bytes(&error));
+                status_message_plain(core, client, |message| message.bytes(&error));
             }
         }
         Ok(cmdlist) if item.is_none() => {
@@ -354,7 +338,7 @@ fn cmd_run_shell_start(key: RunShellKey, io: &mut crate::app::driver::IoContext<
     if let Some(item) = item {
         CommandQueues::new(core).continue_item(item);
     }
-    cmd_run_shell_free(core, key);
+    RunShellState::remove(core, key);
 }
 fn cmd_run_shell_callback(job: JobId, key: RunShellKey, io: &mut crate::app::driver::IoContext<'_>) {
     let core = io.core();
@@ -372,7 +356,7 @@ fn cmd_run_shell_callback(job: JobId, key: RunShellKey, io: &mut crate::app::dri
     });
     let mut retcode = 0;
     let output = io
-        .jobs
+        .jobs_mut()
         .take_output(job)
         .expect("a completing job is still registered");
     // Upstream: evbuffer_readline per line, then the unterminated tail only
@@ -391,7 +375,7 @@ fn cmd_run_shell_callback(job: JobId, key: RunShellKey, io: &mut crate::app::dri
         cmd_run_shell_print(core, key, line);
     }
     let status = io
-        .jobs
+        .jobs()
         .status(job)
         .expect("a completing job is still registered");
     if status & 0x7f == 0 {
@@ -435,35 +419,90 @@ fn cmd_run_shell_callback(job: JobId, key: RunShellKey, io: &mut crate::app::dri
                     .session_key()
                     .is_none()
                 {
-                    client.retval = retcode;
+                    client.set_exit_status(retcode);
                 }
             });
         }
         CommandQueues::new(core).continue_item(item);
     }
 }
-fn cmd_run_shell_free(core: &CoreState, key: RunShellKey) {
-    core.remove_deadline_owner(DeadlineOwner::RunShell(key));
-    let (session, client) = core.with_registry_mut(|registry| {
-        let state = registry
-            .run_shell_mut(key)
-            .expect("run-shell is registered until final free");
-        (
-            state
-                .target
-                .session_key(),
-            state.client,
-        )
-    });
-    if let Some(session) = session {
-        core.sessions()
-            .unpin(session, b"cmd_run_shell_free");
+impl RunShellState {
+    /// Removes the registered owner, cancelling its deadline and releasing retained targets before Drop.
+    fn remove(core: &CoreState, key: RunShellKey) {
+        core.remove_deadline_owner(DeadlineOwner::RunShell(key));
+        let (session, client) = core.with_registry_mut(|registry| {
+            let state = registry
+                .run_shell_mut(key)
+                .expect("run-shell is registered until removal");
+            (
+                state
+                    .target
+                    .session_key(),
+                state.client,
+            )
+        });
+        // Pins may re-enter the registry; release them outside the state borrow, before removing the owner.
+        if let Some(session) = session {
+            core.sessions()
+                .unpin(session, b"cmd_run_shell_free");
+        }
+        if let Some(client) = client {
+            ClientView::new(core, client).release();
+        }
+        let owner = core
+            .with_registry_mut(|registry| registry.remove_run_shell(key))
+            .expect("run-shell registry entry disappeared before removal");
+        drop(owner);
     }
-    if let Some(client) = client {
-        server_client_unref(core, client);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod registration {
+        use super::*;
+
+        /// Given a delayed shell owner, when freed before starting, then its registration and timer both disappear.
+        #[test]
+        fn freeing_a_delayed_shell_removes_its_owner_and_deadline() {
+            // Given
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap();
+            let _entered = runtime.enter();
+            let core = crate::app::core::test_support::test_core();
+            let state = Box::new(RunShellState {
+                client: None,
+                command: Some(BString::from(b"printf '\\377'")),
+                prepared: None,
+                cwd: BString::from(b"/work/\xff"),
+                item: None,
+                target: FindState::default(),
+                pane: None,
+                flags: JobFlags::NOWAIT,
+            });
+            let key = core.with_registry_mut(|registry| registry.insert_run_shell(state));
+            let order = core.new_deadline_order();
+            core.arm(
+                DeadlineOwner::RunShell(key),
+                DeadlineKind::RunShell,
+                order,
+                Instant::now() + Duration::from_secs(1),
+            );
+            assert!(core.is_armed(DeadlineOwner::RunShell(key), DeadlineKind::RunShell));
+
+            // When
+            RunShellState::remove(&core, key);
+
+            // Then
+            assert!(!core.is_armed(DeadlineOwner::RunShell(key), DeadlineKind::RunShell));
+            assert!(core.with_registry_mut(|registry| {
+                registry
+                    .run_shell_mut(key)
+                    .is_none()
+            }));
+        }
     }
-    let owner = core
-        .with_registry_mut(|registry| registry.remove_run_shell(key))
-        .expect("run-shell registry entry disappeared before final free");
-    drop(owner);
 }

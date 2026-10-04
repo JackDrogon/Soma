@@ -1,12 +1,13 @@
 use super::*;
 
-type ScreenLender = fn(&dyn Any, &mut dyn FnMut(&Screen));
-type ScreenLenderMut = fn(&dyn Any, &mut dyn FnMut(&mut Screen));
+type ScreenReader = fn(&dyn Any, &mut dyn FnMut(&Screen));
 
+#[derive(Clone)]
 pub struct ModeState {
-    pub(super) value: Rc<dyn Any>,
-    lend: ScreenLender,
-    lend_mut: ScreenLenderMut,
+    value: Rc<dyn Any>,
+    read: ScreenReader,
+    take: fn(&Rc<dyn Any>) -> Box<Screen>,
+    restore: fn(&Rc<dyn Any>, Box<Screen>),
     supports_command: bool,
 }
 
@@ -17,16 +18,13 @@ impl ModeState {
         (
             Self {
                 value,
-                lend: |value, read| {
+                read: |value, read| {
                     mode_state::<T>(value)
                         .borrow()
-                        .lend_screen(read)
+                        .read_screen(read)
                 },
-                lend_mut: |value, write| {
-                    mode_state::<T>(value)
-                        .borrow_mut()
-                        .lend_screen_mut(write)
-                },
+                take: T::take_screen,
+                restore: T::restore_screen,
                 supports_command,
             },
             state,
@@ -36,7 +34,7 @@ impl ModeState {
     pub(super) fn with_screen<R>(&self, read: impl FnOnce(&Screen) -> R) -> R {
         let mut read = Some(read);
         let mut result = None;
-        (self.lend)(
+        (self.read)(
             self.value
                 .as_ref(),
             &mut |screen| {
@@ -45,22 +43,39 @@ impl ModeState {
                     .expect("mode screen reader runs once")(screen));
             },
         );
-        result.expect("mode screen was not lent")
+        result.expect("mode screen was not read")
     }
 
     pub(super) fn with_screen_mut<R>(&self, write: impl FnOnce(&mut Screen) -> R) -> R {
-        let mut write = Some(write);
-        let mut result = None;
-        (self.lend_mut)(
-            self.value
-                .as_ref(),
-            &mut |screen| {
-                result = Some(write
-                    .take()
-                    .expect("mode screen writer runs once")(screen));
-            },
-        );
-        result.expect("mode screen was not lent")
+        let mut lease = ModeScreen {
+            owner: self,
+            screen: Some(self.take_screen()),
+        };
+        write(
+            lease
+                .screen
+                .as_deref_mut()
+                .expect("mode screen is with its writer"),
+        )
+    }
+
+    pub(crate) fn take_screen(&self) -> Box<Screen> {
+        (self.take)(&self.value)
+    }
+
+    pub(crate) fn restore_screen(&self, screen: Box<Screen>) {
+        (self.restore)(&self.value, screen);
+    }
+
+    pub(super) fn state<T: 'static>(&self) -> Rc<RefCell<T>> {
+        match self
+            .value
+            .clone()
+            .downcast::<RefCell<T>>()
+        {
+            Ok(state) => state,
+            Err(_) => panic!("wrong mode state"),
+        }
     }
 
     pub fn supports_command(&self) -> bool {
@@ -68,14 +83,52 @@ impl ModeState {
     }
 }
 
-/// Lends the visible screen exactly once, keeping its owner borrowed for the callback.
-pub(crate) trait ModeStateScreen {
-    fn lend_screen(&self, read: &mut dyn FnMut(&Screen));
-    fn lend_screen_mut(&mut self, write: &mut dyn FnMut(&mut Screen));
+/// Transfers the visible screen without retaining a mode-state borrow during writing.
+pub(crate) trait ModeStateScreen: Sized + 'static {
+    fn read_screen<R>(&self, read: impl FnOnce(&Screen) -> R) -> R;
+    fn with_screen_slot<R>(&mut self, access: impl FnOnce(&mut Option<Box<Screen>>) -> R) -> R;
+
+    fn take_screen(value: &Rc<dyn Any>) -> Box<Screen> {
+        let state = mode_state::<Self>(value.as_ref());
+        state
+            .borrow_mut()
+            .with_screen_slot(|screen| {
+                screen
+                    .take()
+                    .expect("mode screen is with its writer")
+            })
+    }
+
+    fn restore_screen(value: &Rc<dyn Any>, screen: Box<Screen>) {
+        let state = mode_state::<Self>(value.as_ref());
+        state
+            .borrow_mut()
+            .with_screen_slot(|slot| {
+                debug_assert!(slot.is_none(), "mode screen was not taken by its writer");
+                *slot = Some(screen);
+            });
+    }
 }
 
 fn mode_state<T: 'static>(value: &dyn Any) -> &RefCell<T> {
     value
-        .downcast_ref::<RefCell<T>>()
+        .downcast_ref()
         .expect("wrong mode state screen type")
+}
+
+// Restores the screen even if a non-reentrant reader or mutation unwinds.
+struct ModeScreen<'a> {
+    owner: &'a ModeState,
+    screen: Option<Box<Screen>>,
+}
+
+impl Drop for ModeScreen<'_> {
+    fn drop(&mut self) {
+        self.owner
+            .restore_screen(
+                self.screen
+                    .take()
+                    .expect("mode screen lease owns its screen"),
+            );
+    }
 }

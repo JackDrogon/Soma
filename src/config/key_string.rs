@@ -11,9 +11,6 @@ use bstr::BString;
 /// (unknown bits are carried, as C did), so conversion from `u64` cannot fail.
 /// The default is key 0 (`C-@`), which zero-initialised C structures held.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
-// Keys still cross `extern "C"` signatures and C variadic calls of the
-// translated code; transparency keeps that ABI identical to the old `u64`.
-#[repr(transparent)]
 pub struct Key(u64);
 
 bitflags::bitflags! {
@@ -299,8 +296,7 @@ impl TryFrom<u32> for MouseLocation {
 /// single owner of those values for the whole crate; consumers import it from here
 /// instead of restating the table.
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct C0Control(pub u32);
+pub struct C0Control(u32);
 impl C0Control {
     pub const C0_NUL: Self = Self(0);
     pub const C0_SOH: Self = Self(1);
@@ -4078,24 +4074,72 @@ fn modified_key_name(utf8: &Utf8State, key: Key) -> BString {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terminal::utf8::tests::{Utf8Ctype, utf8_ctype};
+    use crate::terminal::utf8::tests::{Utf8Fixture, utf8_fixture};
 
-    struct KeyNameFixture {
-        _core: Utf8Ctype,
+    mod control_keys {
+        use super::*;
+
+        /// Given C0 characters, when turned into keys, then every control byte keeps its key code.
+        #[test]
+        fn control_characters_map_to_their_terminal_bytes() {
+            let controls = [
+                C0Control::C0_NUL,
+                C0Control::C0_SOH,
+                C0Control::C0_STX,
+                C0Control::C0_ETX,
+                C0Control::C0_EOT,
+                C0Control::C0_ENQ,
+                C0Control::C0_ASC,
+                C0Control::C0_BEL,
+                C0Control::C0_BS,
+                C0Control::C0_HT,
+                C0Control::C0_LF,
+                C0Control::C0_VT,
+                C0Control::C0_FF,
+                C0Control::C0_CR,
+                C0Control::C0_SO,
+                C0Control::C0_SI,
+                C0Control::C0_DLE,
+                C0Control::C0_DC1,
+                C0Control::C0_DC2,
+                C0Control::C0_DC3,
+                C0Control::C0_DC4,
+                C0Control::C0_NAK,
+                C0Control::C0_SYN,
+                C0Control::C0_ETB,
+                C0Control::C0_CAN,
+                C0Control::C0_EM,
+                C0Control::C0_SUB,
+                C0Control::C0_ESC,
+                C0Control::C0_FS,
+                C0Control::C0_GS,
+                C0Control::C0_RS,
+                C0Control::C0_US,
+            ];
+            for (byte, control) in controls
+                .into_iter()
+                .enumerate()
+            {
+                assert_eq!(u64::from(control.key()), byte as u64);
+            }
+        }
     }
 
-    /// Installs the role-local UTF-8 stores, takes the process-wide locale lock,
-    /// and selects a UTF-8 `LC_CTYPE` for Unicode key names.
+    struct KeyNameFixture {
+        ctype: Utf8Fixture,
+    }
+
+    /// Owns independent UTF-8 state for Unicode key names.
     fn key_name_guard() -> KeyNameFixture {
         KeyNameFixture {
-            _core: utf8_ctype(),
+            ctype: utf8_fixture(),
         }
     }
 
     impl KeyNameFixture {
         fn parse(&self, name: &str) -> Key {
             Key::from_name(
-                self._core
+                self.ctype
                     .utf8(),
                 name.as_bytes(),
             )
@@ -4202,7 +4246,7 @@ mod tests {
             assert_eq!(
                 print(
                     fixture
-                        ._core
+                        .ctype
                         .utf8(),
                     key,
                     false
@@ -4213,7 +4257,7 @@ mod tests {
             assert_eq!(
                 print(
                     fixture
-                        ._core
+                        .ctype
                         .utf8(),
                     key,
                     true
@@ -4225,7 +4269,7 @@ mod tests {
                 fixture
                     .parse(&print(
                         fixture
-                            ._core
+                            .ctype
                             .utf8(),
                         key,
                         false
@@ -4246,7 +4290,7 @@ mod tests {
         assert_eq!(
             print(
                 fixture
-                    ._core
+                    .ctype
                     .utf8(),
                 key,
                 false
@@ -4256,7 +4300,7 @@ mod tests {
         assert_eq!(
             fixture.parse(&print(
                 fixture
-                    ._core
+                    .ctype
                     .utf8(),
                 key,
                 false
@@ -4274,7 +4318,7 @@ mod tests {
         assert_eq!(
             print(
                 fixture
-                    ._core
+                    .ctype
                     .utf8(),
                 key,
                 false
@@ -4284,7 +4328,7 @@ mod tests {
         assert_eq!(
             fixture.parse(&print(
                 fixture
-                    ._core
+                    .ctype
                     .utf8(),
                 key,
                 false
@@ -4354,7 +4398,7 @@ mod tests {
             assert_eq!(
                 Key::from_name(
                     fixture
-                        ._core
+                        .ctype
                         .utf8(),
                     name
                 ),
@@ -4366,7 +4410,7 @@ mod tests {
 
         let beyond_unicode = Key::from_name(
             fixture
-                ._core
+                .ctype
                 .utf8(),
             b"0x110000",
         )
@@ -4375,7 +4419,7 @@ mod tests {
         assert_eq!(
             beyond_unicode.name(
                 fixture
-                    ._core
+                    .ctype
                     .utf8(),
                 false
             ),
@@ -4442,7 +4486,7 @@ mod tests {
                 bstr::BStr::new(
                     &key.name(
                         fixture
-                            ._core
+                            .ctype
                             .utf8(),
                         false
                     )
@@ -4453,7 +4497,7 @@ mod tests {
                 bstr::BStr::new(
                     &key.name(
                         fixture
-                            ._core
+                            .ctype
                             .utf8(),
                         true
                     )
@@ -4498,7 +4542,7 @@ mod tests {
                 assert_eq!(
                     Key::from_name(
                         fixture
-                            ._core
+                            .ctype
                             .utf8(),
                         &full
                     ),
@@ -4508,11 +4552,11 @@ mod tests {
                 assert_eq!(
                     Key::from_name(
                         fixture
-                            ._core
+                            .ctype
                             .utf8(),
                         &expected.name(
                             fixture
-                                ._core
+                                .ctype
                                 .utf8(),
                             false
                         )

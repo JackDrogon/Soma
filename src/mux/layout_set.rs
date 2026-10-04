@@ -1,10 +1,11 @@
 use crate::app::core::CoreState;
-use crate::mux::model::{LayoutNodeKey, ModelRegistry, WindowKey};
-use std::ffi::CStr;
+use crate::mux::model::{LayoutNodeKey, WindowKey};
+use crate::platform::bytes::c_string_bytes;
 
 use crate::config::options::{OptionOwner, number as option_number, string as option_string};
 use crate::mux::layout::{LayoutResizeRules, layout_changed, layout_fix_panes, layout_print_tree};
 pub use crate::mux::window::LayoutCellKind;
+use crate::mux::window::MIN_PANE_SIZE;
 pub use crate::mux::window::Window;
 
 use crate::events::Events;
@@ -12,7 +13,7 @@ use crate::events::Events;
 use crate::command::arguments::parse_percentage;
 #[derive(Copy, Clone)]
 struct LayoutSet {
-    name: &'static CStr,
+    name: &'static [u8],
     arrange: PresetLayout,
 }
 
@@ -35,17 +36,11 @@ struct MainPaneSizes {
     main: u32,
     other: u32,
 }
-pub const PANE_MINIMUM: i32 = 1;
-fn layout_set_print_tree(registry: &ModelRegistry, window: &Window, header: &[u8]) {
-    if let Some(root) = window.layout_root() {
-        layout_print_tree(Some(registry), &window.layout, root, header, 1);
-    }
-}
 // More tiled panes than window columns can make the border count exceed the width.
 fn tiled_cell_size(window: u32, count: u32) -> u32 {
     let borders = count - 1;
     let size = window.wrapping_sub(borders) / count;
-    size.max(PANE_MINIMUM as u32)
+    size.max(MIN_PANE_SIZE)
 }
 
 // A cell size from the wrapped border subtraction above can wrap again here.
@@ -70,65 +65,66 @@ fn layout_option_percentage(
 }
 static LAYOUT_SETS: [LayoutSet; 7] = [
     LayoutSet {
-        name: c"even-horizontal",
+        name: b"even-horizontal",
         arrange: PresetLayout::EvenHorizontal,
     },
     LayoutSet {
-        name: c"even-vertical",
+        name: b"even-vertical",
         arrange: PresetLayout::EvenVertical,
     },
     LayoutSet {
-        name: c"main-horizontal",
+        name: b"main-horizontal",
         arrange: PresetLayout::MainHorizontal {
             mirrored: false,
         },
     },
     LayoutSet {
-        name: c"main-horizontal-mirrored",
+        name: b"main-horizontal-mirrored",
         arrange: PresetLayout::MainHorizontal {
             mirrored: true,
         },
     },
     LayoutSet {
-        name: c"main-vertical",
+        name: b"main-vertical",
         arrange: PresetLayout::MainVertical {
             mirrored: false,
         },
     },
     LayoutSet {
-        name: c"main-vertical-mirrored",
+        name: b"main-vertical-mirrored",
         arrange: PresetLayout::MainVertical {
             mirrored: true,
         },
     },
     LayoutSet {
-        name: c"tiled",
+        name: b"tiled",
         arrange: PresetLayout::Tiled,
     },
 ];
-pub fn layout_set_lookup(name: &CStr) -> i32 {
-    let mut matched = -1;
+/// Finds an exact preset name or an unambiguous prefix, preserving the C-string input boundary.
+pub(crate) fn preset_layout_index(name: &[u8]) -> Option<usize> {
+    let name = c_string_bytes(name);
     for (index, layout_set) in LAYOUT_SETS
         .iter()
         .enumerate()
     {
         if layout_set.name == name {
-            return index as i32;
+            return Some(index);
         }
     }
+    let mut matched = None;
     for (index, layout_set) in LAYOUT_SETS
         .iter()
         .enumerate()
     {
         if layout_set
             .name
-            .to_bytes()
-            .starts_with(name.to_bytes())
+            .starts_with(name)
         {
-            if matched != -1 {
-                return -1;
+            if matched.is_some() {
+                return None;
             }
-            matched = index as i32;
+            matched = Some(index);
         }
     }
     matched
@@ -142,10 +138,10 @@ pub fn layout_set_select(core: &CoreState, window_key: WindowKey, mut layout: u3
             .window_mut(window_key)
             .expect("layout window must be live");
         if window
-            .panes
+            .panes()
             .is_empty()
         {
-            window.lastlayout = layout as i32;
+            window.set_last_layout(Some(layout as usize));
             return true;
         }
         false
@@ -174,9 +170,11 @@ pub fn layout_set_select(core: &CoreState, window_key: WindowKey, mut layout: u3
         let window = registry
             .window(window_key)
             .expect("layout window must be live");
-        layout_set_print_tree(registry, window, header.to_bytes());
+        if let Some(root) = window.layout_root() {
+            layout_print_tree(Some(registry), window.layout(), root, header.to_bytes(), 1);
+        }
         let cells: Vec<_> = window
-            .panes
+            .panes()
             .iter()
             .map(|&key| {
                 let pane = registry
@@ -190,18 +188,19 @@ pub fn layout_set_select(core: &CoreState, window_key: WindowKey, mut layout: u3
             .iter()
             .filter(|&&cell| {
                 window
-                    .layout
+                    .layout()
                     .is_tiled(cell)
             })
             .count() as u32;
-        (cells, tiled_count, window.sx, window.sy)
+        let size = window.size();
+        (cells, tiled_count, size.width, size.height)
     });
     if tiled_count <= 1 {
         core.with_registry_mut(|registry| {
             registry
                 .window_mut(window_key)
                 .expect("layout window must be live")
-                .lastlayout = layout as i32
+                .set_last_layout(Some(layout as usize))
         });
         return layout;
     }
@@ -259,9 +258,9 @@ pub fn layout_set_select(core: &CoreState, window_key: WindowKey, mut layout: u3
         let window = registry
             .window(window_key)
             .expect("layout window must be live");
-        layout_print_tree(Some(registry), &window.layout, root, header.to_bytes(), 1);
+        layout_print_tree(Some(registry), window.layout(), root, header.to_bytes(), 1);
         window
-            .layout
+            .layout()
             .geometry(root)
     });
     core.windows()
@@ -271,8 +270,8 @@ pub fn layout_set_select(core: &CoreState, window_key: WindowKey, mut layout: u3
                 width: geometry.sx,
                 height: geometry.sy,
             },
-            -1,
-            -1,
+            None,
+            None,
         );
     Events::new(core).fire(layout_changed(core, window_key));
     crate::app::server_actions::ServerActions::new(core).redraw_window(window_key);
@@ -280,7 +279,7 @@ pub fn layout_set_select(core: &CoreState, window_key: WindowKey, mut layout: u3
         registry
             .window_mut(window_key)
             .expect("layout window must be live")
-            .lastlayout = layout as i32
+            .set_last_layout(Some(layout as usize))
     });
     layout
 }
@@ -289,13 +288,14 @@ pub fn layout_set_next(core: &CoreState, window_key: WindowKey) -> u32 {
         registry
             .window(window_key)
             .expect("layout window must be live")
-            .lastlayout
+            .last_layout()
     });
-    let layout = if last_layout == -1 {
-        0
-    } else {
-        let next = (last_layout + 1) as u32;
-        if next as usize >= LAYOUT_SETS.len() { 0 } else { next }
+    let layout = match last_layout {
+        None => 0,
+        Some(last) => {
+            let next = last + 1;
+            if next >= LAYOUT_SETS.len() { 0 } else { next as u32 }
+        }
     };
     layout_set_select(core, window_key, layout)
 }
@@ -304,17 +304,11 @@ pub fn layout_set_previous(core: &CoreState, window_key: WindowKey) -> u32 {
         registry
             .window(window_key)
             .expect("layout window must be live")
-            .lastlayout
+            .last_layout()
     });
-    let layout = if last_layout == -1 {
-        (LAYOUT_SETS.len() - 1) as u32
-    } else {
-        let previous = last_layout as u32;
-        if previous == 0 {
-            (LAYOUT_SETS.len() - 1) as u32
-        } else {
-            previous - 1
-        }
+    let layout = match last_layout {
+        None | Some(0) => (LAYOUT_SETS.len() - 1) as u32,
+        Some(last) => (last - 1) as u32,
     };
     layout_set_select(core, window_key, layout)
 }
@@ -328,15 +322,15 @@ fn main_pane_sizes(
     fallback: u32,
 ) -> MainPaneSizes {
     let mut main = layout_option_percentage(core, owner, main_option, available, fallback);
-    if main + PANE_MINIMUM as u32 >= available {
-        main = if available <= (PANE_MINIMUM * 2) as u32 {
-            PANE_MINIMUM as u32
+    if main + MIN_PANE_SIZE >= available {
+        main = if available <= MIN_PANE_SIZE * 2 {
+            MIN_PANE_SIZE
         } else {
-            available - PANE_MINIMUM as u32
+            available - MIN_PANE_SIZE
         };
         return MainPaneSizes {
             main,
-            other: PANE_MINIMUM as u32,
+            other: MIN_PANE_SIZE,
         };
     }
     let other = layout_option_percentage(core, owner, other_option, available, 0);
@@ -361,43 +355,32 @@ impl PresetLayout {
         tiled_count: u32,
         mut rules: LayoutResizeRules,
     ) -> LayoutNodeKey {
-        let minimum = tiled_count * (PANE_MINIMUM as u32 + 1) - 1;
+        let minimum = tiled_count * (MIN_PANE_SIZE + 1) - 1;
+        let size = window.size();
         let (width, height) = if kind == LayoutCellKind::LAYOUT_LEFTRIGHT {
             (
-                window
-                    .sx
+                size.width
                     .max(minimum),
-                window.sy,
+                size.height,
             )
         } else {
             (
-                window.sx,
-                window
-                    .sy
+                size.width,
+                size.height
                     .max(minimum),
             )
         };
         let root = window.new_arranged_root(core, kind, width, height);
         rules.root = Some(root);
+        let tree = window.layout_mut();
         for &cell in cells {
-            window
-                .layout
-                .append(root, cell);
-            if window
-                .layout
-                .is_tiled(cell)
-            {
-                window
-                    .layout
-                    .set_dimensions(cell, window.sx, window.sy);
+            tree.append(root, cell);
+            if tree.is_tiled(cell) {
+                tree.set_dimensions(cell, size.width, size.height);
             }
         }
-        window
-            .layout
-            .spread_cell(root, rules);
-        window
-            .layout
-            .fix_offsets(root);
+        tree.spread_cell(root, rules);
+        tree.fix_offsets(root);
         root
     }
 
@@ -416,9 +399,10 @@ impl PresetLayout {
             other,
         } = sizes;
         let other_count = tiled_count - 1;
-        let minimum_cross = other_count * (PANE_MINIMUM as u32 + 1) - 1;
+        let minimum_cross = other_count * (MIN_PANE_SIZE + 1) - 1;
         let vertical = kind == LayoutCellKind::LAYOUT_TOPBOTTOM;
-        let cross = if vertical { window.sx } else { window.sy }.max(minimum_cross);
+        let size = window.size();
+        let cross = if vertical { size.width } else { size.height }.max(minimum_cross);
         let (width, height) = if vertical {
             (cross, main + other + 1)
         } else {
@@ -433,81 +417,48 @@ impl PresetLayout {
             .iter()
             .find(|&&cell| {
                 window
-                    .layout
+                    .layout()
                     .is_tiled(cell)
             })
             .expect("main layout must have a tiled pane");
         let root = window.new_arranged_root(core, kind, width, height);
         rules.root = Some(root);
-        window
-            .layout
-            .set_partition_size(main_cell, kind, main, cross);
-        window
-            .layout
-            .append(root, main_cell);
+        let tree = window.layout_mut();
+        tree.set_partition_size(main_cell, kind, main, cross);
+        tree.append(root, main_cell);
         let other_cell = if other_count == 1 {
             let cell = *cells
                 .iter()
-                .find(|&&cell| {
-                    cell != main_cell
-                        && window
-                            .layout
-                            .is_tiled(cell)
-                })
+                .find(|&&cell| cell != main_cell && tree.is_tiled(cell))
                 .expect("main layout must have another tiled pane");
-            window
-                .layout
-                .set_partition_size(cell, kind, other, cross);
+            tree.set_partition_size(cell, kind, other, cross);
             cell
         } else {
-            let node = window
-                .layout
-                .create(Some(root));
-            window
-                .layout
-                .make_node(node, other_kind);
-            window
-                .layout
-                .set_partition_size(node, kind, other, cross);
+            let node = tree.create(Some(root));
+            tree.make_node(node, other_kind);
+            tree.set_partition_size(node, kind, other, cross);
             node
         };
         if mirrored {
-            window
-                .layout
-                .prepend(root, other_cell);
+            tree.prepend(root, other_cell);
         } else {
-            window
-                .layout
-                .append(root, other_cell);
+            tree.append(root, other_cell);
         }
         if other_count == 1 {
-            window
-                .layout
-                .link_floating_cells(root, cells);
+            tree.link_floating_cells(root, cells);
         } else {
             for &cell in cells {
                 if cell == main_cell {
                     continue;
                 }
-                window
-                    .layout
-                    .append(other_cell, cell);
-                if window
-                    .layout
-                    .is_tiled(cell)
-                {
-                    window
-                        .layout
-                        .set_partition_size(cell, kind, other, PANE_MINIMUM as u32);
+                tree.append(other_cell, cell);
+                if tree.is_tiled(cell) {
+                    tree.set_partition_size(cell, kind, other, MIN_PANE_SIZE);
                 }
             }
-            window
-                .layout
-                .spread_cell(other_cell, rules);
+            tree.spread_cell(other_cell, rules);
         }
-        window
-            .layout
-            .fix_offsets(root);
+        tree.fix_offsets(root);
         root
     }
 
@@ -526,124 +477,127 @@ impl PresetLayout {
                 columns += 1;
             }
         }
-        let cell_width = tiled_cell_size(window.sx, columns);
-        let cell_height = tiled_cell_size(window.sy, rows);
-        let width = cells_span(cell_width, columns).max(window.sx);
-        let height = cells_span(cell_height, rows).max(window.sy);
+        let size = window.size();
+        let cell_width = tiled_cell_size(size.width, columns);
+        let cell_height = tiled_cell_size(size.height, rows);
+        let width = cells_span(cell_width, columns).max(size.width);
+        let height = cells_span(cell_height, rows).max(size.height);
         let tiled_cells = cells
             .iter()
             .copied()
             .filter(|&cell| {
                 window
-                    .layout
+                    .layout()
                     .is_tiled(cell)
             });
         let tiled: Vec<_> = tiled_cells.collect();
         let root = window.new_arranged_root(core, LayoutCellKind::LAYOUT_TOPBOTTOM, width, height);
         rules.root = Some(root);
+        let tree = window.layout_mut();
         for row_cells in tiled.chunks(columns as usize) {
             if row_cells.len() == 1 {
                 let cell = row_cells[0];
-                window
-                    .layout
-                    .append(root, cell);
-                window
-                    .layout
-                    .set_size(cell, window.sx, cell_height, 0, 0);
+                tree.append(root, cell);
+                tree.set_size(cell, size.width, cell_height, 0, 0);
                 continue;
             }
-            let row = window
-                .layout
-                .create(Some(root));
-            window
-                .layout
-                .make_node(row, LayoutCellKind::LAYOUT_LEFTRIGHT);
-            window
-                .layout
-                .set_size(row, window.sx, cell_height, 0, 0);
-            window
-                .layout
-                .append(root, row);
+            let row = tree.create(Some(root));
+            tree.make_node(row, LayoutCellKind::LAYOUT_LEFTRIGHT);
+            tree.set_size(row, size.width, cell_height, 0, 0);
+            tree.append(root, row);
             for &cell in row_cells {
-                window
-                    .layout
-                    .append(row, cell);
-                window
-                    .layout
-                    .set_size(cell, cell_width, cell_height, 0, 0);
+                tree.append(row, cell);
+                tree.set_size(cell, cell_width, cell_height, 0, 0);
             }
             let used_width = cells_span(cell_width, row_cells.len() as u32);
-            if window.sx > used_width {
+            if size.width > used_width {
                 let last = *row_cells
                     .last()
                     .expect("nonempty tiled row");
-                window
-                    .layout
-                    .resize_adjust(
-                        last,
-                        LayoutCellKind::LAYOUT_LEFTRIGHT,
-                        (window.sx - used_width) as i32,
-                        rules.root,
-                        rules.pane_status,
-                        rules.horizontal_minimum,
-                    );
-            }
-        }
-        let used_height = cells_span(cell_height, rows);
-        if window.sy > used_height {
-            let last = window
-                .layout
-                .last_child(root)
-                .expect("layout root must have a row");
-            window
-                .layout
-                .resize_adjust(
+                tree.resize_adjust(
                     last,
-                    LayoutCellKind::LAYOUT_TOPBOTTOM,
-                    (window.sy - used_height) as i32,
+                    LayoutCellKind::LAYOUT_LEFTRIGHT,
+                    (size.width - used_width) as i32,
                     rules.root,
                     rules.pane_status,
                     rules.horizontal_minimum,
                 );
+            }
         }
-        window
-            .layout
-            .link_floating_cells(root, cells);
-        window
-            .layout
-            .fix_offsets(root);
+        let used_height = cells_span(cell_height, rows);
+        if size.height > used_height {
+            let last = tree
+                .last_child(root)
+                .expect("layout root must have a row");
+            tree.resize_adjust(
+                last,
+                LayoutCellKind::LAYOUT_TOPBOTTOM,
+                (size.height - used_height) as i32,
+                rules.root,
+                rules.pane_status,
+                rules.horizontal_minimum,
+            );
+        }
+        tree.link_floating_cells(root, cells);
+        tree.fix_offsets(root);
         root
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use {super::*, crate::mux::window::window_empty};
+    use {super::*, crate::mux::window::test_support::window_empty};
+
+    mod lookup {
+        use super::*;
+
+        /// Given exact names and prefixes, when resolved, then only exact or unambiguous names select a preset.
+        #[test]
+        fn exact_names_win_over_ambiguous_prefixes() {
+            // Given
+            let cases = [
+                (c"main-horizontal", 2),
+                (c"main-horizontal-m", 3),
+                (c"main-h", -1),
+                (c"even-h", 0),
+                (c"t", 6),
+                (c"", -1),
+                (c"missing", -1),
+            ];
+            // When / Then
+            for (name, expected) in cases {
+                let expected = if expected < 0 { None } else { Some(expected as usize) };
+                assert_eq!(preset_layout_index(name.to_bytes()), expected, "{name:?}");
+            }
+        }
+    }
 
     fn preset_window(count: u32) -> (Window, Vec<LayoutNodeKey>, LayoutResizeRules) {
         let mut window = window_empty();
-        window.sx = 120;
-        window.sy = 40;
+        window.set_size(crate::geometry::Size {
+            width: 120,
+            height: 40,
+        });
         let root = window
-            .layout
+            .layout_mut()
             .create(None);
         window
-            .layout
+            .layout_mut()
             .make_node(root, LayoutCellKind::LAYOUT_TOPBOTTOM);
         window
-            .layout
+            .layout_mut()
             .set_size(root, 120, 40, 0, 0);
         window.set_layout_root(Some(root));
         let mut cells = Vec::new();
         for _ in 0..count {
             let cell = window
-                .layout
+                .layout_mut()
                 .create(Some(root));
             window
-                .layout
+                .layout_mut()
                 .set_size(cell, 10, 10, 0, 0);
             window
-                .layout
+                .layout_mut()
                 .append(root, cell);
             cells.push(cell);
         }
@@ -652,7 +606,7 @@ mod tests {
             cells,
             LayoutResizeRules {
                 root: Some(root),
-                pane_status: 0,
+                pane_status: crate::mux::window::PaneStatus::Off,
                 horizontal_minimum: 1,
             },
         )
@@ -662,7 +616,7 @@ mod tests {
     fn even_and_tiled_arrangements_keep_rounding_and_last_row_expansion() {
         let (mut window, cells, rules) = preset_window(5);
         PresetLayout::arrange_even(
-            &crate::app::core::test_core(),
+            &crate::app::core::test_support::test_core(),
             &mut window,
             LayoutCellKind::LAYOUT_LEFTRIGHT,
             &cells,
@@ -670,31 +624,45 @@ mod tests {
             rules,
         );
         let first = window
-            .layout
+            .layout()
             .geometry(cells[0]);
         let last = window
-            .layout
+            .layout()
             .geometry(cells[4]);
         assert_eq!((first.sx, last.sx, last.xoff), (24, 23, 97));
 
         let (mut window, cells, rules) = preset_window(5);
-        PresetLayout::arrange_tiled(&crate::app::core::test_core(), &mut window, &cells, 5, 0, rules);
+        PresetLayout::arrange_tiled(
+            &crate::app::core::test_support::test_core(),
+            &mut window,
+            &cells,
+            5,
+            0,
+            rules,
+        );
         let first = window
-            .layout
+            .layout()
             .geometry(cells[0]);
         let second = window
-            .layout
+            .layout()
             .geometry(cells[1]);
         let last = window
-            .layout
+            .layout()
             .geometry(cells[4]);
         assert_eq!((first.sx, first.sy, second.sx, second.xoff), (59, 12, 60, 60));
         assert_eq!((last.sx, last.sy, last.xoff, last.yoff), (120, 14, 0, 26));
 
         let (mut window, cells, rules) = preset_window(5);
-        PresetLayout::arrange_tiled(&crate::app::core::test_core(), &mut window, &cells, 5, 1, rules);
+        PresetLayout::arrange_tiled(
+            &crate::app::core::test_support::test_core(),
+            &mut window,
+            &cells,
+            5,
+            1,
+            rules,
+        );
         let last = window
-            .layout
+            .layout()
             .geometry(cells[4]);
         assert_eq!((last.sx, last.sy, last.yoff), (120, 8, 32));
     }
@@ -705,16 +673,16 @@ mod tests {
             for mirrored in [false, true] {
                 let (mut window, mut cells, rules) = preset_window(2);
                 let floating = window
-                    .layout
+                    .layout_mut()
                     .create(rules.root);
                 window
-                    .layout
+                    .layout_mut()
                     .set_size(floating, 6, 7, 9, 10);
                 window
-                    .layout
+                    .layout_mut()
                     .set_floating(floating, true);
                 window
-                    .layout
+                    .layout_mut()
                     .append(
                         rules
                             .root
@@ -723,7 +691,7 @@ mod tests {
                     );
                 cells.insert(0, floating);
                 let root = PresetLayout::arrange_main(
-                    &crate::app::core::test_core(),
+                    &crate::app::core::test_support::test_core(),
                     &mut window,
                     (kind, mirrored),
                     MainPaneSizes {
@@ -735,12 +703,12 @@ mod tests {
                     rules,
                 );
                 let children = window
-                    .layout
+                    .layout()
                     .children(root);
                 assert_eq!(children[usize::from(mirrored)], cells[1]);
                 assert_eq!(children[2], floating);
                 let geometry = window
-                    .layout
+                    .layout()
                     .geometry(floating);
                 assert_eq!((geometry.sx, geometry.sy, geometry.xoff, geometry.yoff), (6, 7, 9, 10));
             }
@@ -749,12 +717,8 @@ mod tests {
 
     #[test]
     fn predefined_layouts_ignore_a_rootless_empty_window() {
-        let core = crate::app::core::test_core();
-        let key = core.with_registry_mut(|registry| {
-            registry
-                .try_insert_window(Box::new(window_empty()))
-                .unwrap_or_else(|_| panic!("test window registry full"))
-        });
+        let core = crate::app::core::test_support::test_core();
+        let key = core.with_registry_mut(|registry| registry.insert_window(Box::new(window_empty())));
         for layout in 0..7 {
             layout_set_select(&core, key, layout);
             assert_eq!(
@@ -763,6 +727,44 @@ mod tests {
                     .unwrap()
                     .layout_root()),
                 None
+            );
+        }
+    }
+
+    mod layout_history {
+        use super::*;
+
+        /// Given an empty window, when cycling layouts, then unknown history and both wrap edges are preserved.
+        #[test]
+        fn empty_windows_remember_clamped_and_cycled_layouts() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let key = core.with_registry_mut(|registry| {
+                let mut window = window_empty();
+                window.set_last_layout(None);
+                registry
+                    .window_registry_mut()
+                    .create_window(Box::new(window))
+            });
+            assert_eq!(
+                core.with_registry(|registry| registry
+                    .window(key)
+                    .unwrap()
+                    .last_layout()),
+                None
+            );
+
+            // When / Then
+            assert_eq!(layout_set_previous(&core, key), 6, "unknown previous starts at the last preset");
+            assert_eq!(layout_set_next(&core, key), 0, "next wraps to the first preset");
+            assert_eq!(layout_set_previous(&core, key), 6, "previous wraps to the last preset");
+            assert_eq!(layout_set_select(&core, key, u32::MAX), 6, "invalid indexes clamp");
+            assert_eq!(
+                core.with_registry(|registry| registry
+                    .window(key)
+                    .unwrap()
+                    .last_layout()),
+                Some(6)
             );
         }
     }
@@ -799,7 +801,7 @@ mod tests {
                     let (mut window, cells, rules) = preset_window(count);
                     // When
                     PresetLayout::arrange_even(
-                        &crate::app::core::test_core(),
+                        &crate::app::core::test_support::test_core(),
                         &mut window,
                         kind,
                         &cells,
@@ -812,7 +814,7 @@ mod tests {
                         .zip(*expected)
                     {
                         let geometry = window
-                            .layout
+                            .layout()
                             .geometry(cell);
                         let actual = if kind == LayoutCellKind::LAYOUT_LEFTRIGHT {
                             (geometry.sx, geometry.xoff, geometry.sy, geometry.yoff)
@@ -849,7 +851,7 @@ mod tests {
                 let (mut window, cells, rules) = preset_window(count);
                 // When
                 PresetLayout::arrange_tiled(
-                    &crate::app::core::test_core(),
+                    &crate::app::core::test_support::test_core(),
                     &mut window,
                     &cells,
                     count,
@@ -862,7 +864,7 @@ mod tests {
                     .zip(*expected)
                 {
                     let geometry = window
-                        .layout
+                        .layout()
                         .geometry(cell);
                     let actual = (geometry.sx, geometry.sy, geometry.xoff, geometry.yoff);
                     assert_eq!(actual, expected, "count {count}, cell {cell:?}");
@@ -899,7 +901,7 @@ mod tests {
                         let (mut window, cells, rules) = preset_window(count);
                         // When
                         PresetLayout::arrange_main(
-                            &crate::app::core::test_core(),
+                            &crate::app::core::test_support::test_core(),
                             &mut window,
                             (kind, mirrored),
                             MainPaneSizes {
@@ -916,7 +918,7 @@ mod tests {
                             .enumerate()
                         {
                             let geometry = window
-                                .layout
+                                .layout()
                                 .geometry(cell);
                             let actual = if kind == LayoutCellKind::LAYOUT_TOPBOTTOM {
                                 (geometry.sy, geometry.yoff, geometry.sx, geometry.xoff)

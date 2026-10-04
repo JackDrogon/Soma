@@ -15,17 +15,15 @@ pub use crate::mux::window::LayoutCellKind;
 
 use crate::mux::PaneId;
 use crate::mux::window::{
-    ModeCtx, ModeId, ModeInitArgs, ModeKeyArgs, ModeStateScreen, WindowModeDescriptor, window_pane_reset_mode,
-    window_zoom,
+    ModeCtx, ModeId, ModeInitArgs, ModeKeyArgs, ModeStateScreen, PaneStatus, WindowModeDescriptor,
 };
 pub use crate::mux::window::{Pane, Window};
-use crate::terminal::grid::{Cell, CellAttributes, grid_default_cell};
+use crate::terminal::grid::{Cell, CellAttributes, GRID_DEFAULT_CELL};
 pub use crate::terminal::screen::Screen;
 use crate::terminal::screen::ScreenMode;
-use crate::terminal::style::style_apply;
-use crate::terminal::utf8::Utf8Char;
+use crate::terminal::screen_write::BorderCellType;
 use crate::ui::mode_tree::ModePane;
-use crate::ui::window_clock::window_clock_table;
+use crate::ui::window_clock::WINDOW_CLOCK_TABLE;
 
 pub use crate::command::arguments::PreparedCommandState;
 
@@ -34,20 +32,32 @@ use std::time::Duration;
 use tokio::time::Instant;
 #[derive(Default)]
 pub struct DisplayPanesModeState {
-    pub(crate) pane: ModePane,
-    pub(crate) session: Option<SessionKey>,
-    pub(crate) source_session: Option<SessionKey>,
-    pub(crate) source_window: Option<WindowKey>,
-    pub screen: Screen,
-    pub preview: Option<Box<Screen>>,
-    pub state: Option<Box<PreparedCommandState>>,
-    pub delay: u32,
-    pub ignore_keys: bool,
-    pub zoomed: Option<bool>,
-    pub areas: Vec<DisplayPanesArea>,
+    pane: ModePane,
+    session: Option<SessionKey>,
+    source_session: Option<SessionKey>,
+    source_window: Option<WindowKey>,
+    screen: Option<Box<Screen>>,
+    preview: Option<Box<Screen>>,
+    state: Option<Box<PreparedCommandState>>,
+    delay: u32,
+    ignore_keys: bool,
+    zoomed: Option<bool>,
+    areas: Vec<DisplayPanesArea>,
 }
 
 impl DisplayPanesModeState {
+    fn screen(&self) -> &Screen {
+        self.screen
+            .as_deref()
+            .expect("mode screen is with its writer")
+    }
+
+    fn screen_mut(&mut self) -> &mut Screen {
+        self.screen
+            .as_deref_mut()
+            .expect("mode screen is with its writer")
+    }
+
     fn capture_preview(core: &CoreState, pane: ModePane) -> Box<Screen> {
         core.with_registry(|registry| {
             let pane = registry
@@ -58,17 +68,17 @@ impl DisplayPanesModeState {
                 .expect("display-panes pane");
             let source = pane.base();
             let grid = source.grid();
-            let width = grid.width;
-            let height = grid.height;
-            let history_size = grid.history_size;
+            let width = grid.width();
+            let height = grid.height();
+            let history_size = grid.history_size();
             let mut preview = Box::new(Screen::default());
             preview.init(core, width, height, 0);
-            let mut writer = ScreenWriter::start(core, &mut preview);
+            let mut writer = ScreenWriter::start(core, &mut *preview);
             writer.fast_copy(source, 0, history_size, width, height);
             writer.finish();
-            preview.mode = source.mode;
-            preview.cursor_x = source.cursor_x;
-            preview.cursor_y = source.cursor_y;
+            drop(writer);
+            preview.set_mode(source.mode());
+            preview.set_cursor(source.cursor());
             preview
         })
     }
@@ -120,7 +130,7 @@ impl DisplayPanesFormatContext<'_> {
                 Some(
                     registry
                         .pane(key)?
-                        .id,
+                        .id(),
                 )
             })
     }
@@ -162,9 +172,9 @@ impl<'a> DisplayPanesFormatContext<'a> {
                     registry
                         .winlinks()
                         .winlink_by_window(
-                            &registry
+                            registry
                                 .session(key)?
-                                .windows,
+                                .windows(),
                             window,
                         )
                 });
@@ -223,9 +233,8 @@ impl<'a> DisplayPanesFormatContext<'a> {
             target.winlink_key(),
             Some(pane_key),
         );
-        let mut cell = grid_default_cell;
-        style_apply(
-            &mut cell,
+        let mut cell = GRID_DEFAULT_CELL;
+        cell.apply_style(
             self.core
                 .options(owner),
             b"display-panes-border-style",
@@ -251,7 +260,7 @@ impl DisplayPanesSource {
             let link = session.and_then(|session| {
                 registry
                     .winlinks()
-                    .winlink_by_window(&session.windows, self.window)
+                    .winlink_by_window(session.windows(), self.window)
             });
             let mut target = crate::command::cmd_find::FindState::default();
             target.set_session(session);
@@ -263,17 +272,16 @@ impl DisplayPanesSource {
 }
 
 impl ModeStateScreen for DisplayPanesModeState {
-    fn lend_screen(&self, read: &mut dyn FnMut(&Screen)) {
-        read(&self.screen);
+    fn read_screen<R>(&self, read: impl FnOnce(&Screen) -> R) -> R {
+        read(self.screen())
     }
 
-    fn lend_screen_mut(&mut self, write: &mut dyn FnMut(&mut Screen)) {
-        write(&mut self.screen);
+    fn with_screen_slot<R>(&mut self, access: impl FnOnce(&mut Option<Box<Screen>>) -> R) -> R {
+        access(&mut self.screen)
     }
 }
 
 #[derive(Copy, Clone)]
-#[repr(C)]
 pub struct DisplayPanesArea {
     pub id: u32,
     pub x: u32,
@@ -281,35 +289,28 @@ pub struct DisplayPanesArea {
     pub sx: u32,
     pub sy: u32,
 }
-pub use crate::platform::libc_bindings::UINT_MAX;
-pub const CELL_UD: i32 = 1 as i32;
-pub const CELL_LR: i32 = 2 as i32;
-pub const CELL_RD: i32 = 3 as i32;
-pub const CELL_LD: i32 = 4 as i32;
-pub const CELL_RU: i32 = 5 as i32;
-pub const CELL_LU: i32 = 6 as i32;
-pub const CELL_LRD: i32 = 7 as i32;
-pub const CELL_LRU: i32 = 8 as i32;
-pub const CELL_URD: i32 = 9 as i32;
-pub const CELL_ULD: i32 = 10 as i32;
-pub const CELL_LRUD: i32 = 11 as i32;
-pub const CELL_NONE: i32 = 12 as i32;
-pub const CELL_BORDERS: [u8; 14] = *b" xqlkmjwvtun~\0";
-pub const WINDOW_MODE_HIDE_PANE_STATUS: i32 = 0x1 as i32;
-pub const WINDOW_MODE_NO_STACK: i32 = 0x2 as i32;
-pub const WINDOW_MODE_FILL_WINDOW: i32 = 0x4 as i32;
-pub const WINDOW_MODE_HIDE_SCROLLBARS: i32 = 0x8 as i32;
-pub const WINDOW_ZOOMED: i32 = 0x8 as i32;
-pub const PANE_STATUS_TOP: i32 = 1 as i32;
-pub const PANE_STATUS_BOTTOM: i32 = 2 as i32;
-pub static window_panes_mode: WindowModeDescriptor = {
+bitflags::bitflags! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) struct WindowPanesFlags: u8 {
+        const HIDE_PANE_STATUS = 0x1;
+        const NO_STACK = 0x2;
+        const FILL_WINDOW = 0x4;
+        const HIDE_SCROLLBARS = 0x8;
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct PaneBorderSides: u8 {
+        const LEFT = 0x1;
+        const RIGHT = 0x2;
+        const UP = 0x4;
+        const DOWN = 0x8;
+    }
+}
+pub static WINDOW_PANES_MODE: WindowModeDescriptor = {
     let mut descriptor = WindowModeDescriptor::native(
         c"panes-mode",
         None,
-        WINDOW_MODE_HIDE_PANE_STATUS
-            | WINDOW_MODE_NO_STACK
-            | WINDOW_MODE_FILL_WINDOW
-            | WINDOW_MODE_HIDE_SCROLLBARS,
+        WindowPanesFlags::all(),
         window_panes_init,
         window_panes_mode_teardown,
     );
@@ -317,11 +318,7 @@ pub static window_panes_mode: WindowModeDescriptor = {
     descriptor.key = Some(window_panes_mode_key);
     descriptor
 };
-pub const WINDOW_PANES_BORDER_L: i32 = 0x1 as i32;
-pub const WINDOW_PANES_BORDER_R: i32 = 0x2 as i32;
-pub const WINDOW_PANES_BORDER_U: i32 = 4;
-pub const WINDOW_PANES_BORDER_D: i32 = 8;
-fn pane_is_floating(window: &Window, pane: &Pane) -> bool {
+fn is_preview_pane_floating(window: &Window, pane: &Pane) -> bool {
     let cell = match pane.saved_layout_cell() {
         Some(cell) => Some(cell),
         None => pane.layout_cell(),
@@ -330,7 +327,7 @@ fn pane_is_floating(window: &Window, pane: &Pane) -> bool {
         return false;
     };
     window
-        .layout
+        .layout()
         .is_floating(cell)
 }
 fn window_panes_get_geometry(
@@ -339,7 +336,7 @@ fn window_panes_get_geometry(
     root: LayoutNodeKey,
     source: Size,
     destination: Size,
-    status: i32,
+    status: PaneStatus,
 ) -> Option<Rect> {
     let cell = pane
         .saved_layout_cell()
@@ -348,7 +345,7 @@ fn window_panes_get_geometry(
         return None;
     }
     let geometry = window
-        .layout
+        .layout()
         .geometry(cell);
     let scaled_x = geometry.xoff as u32;
     let scaled_y = geometry.yoff as u32;
@@ -380,11 +377,11 @@ fn window_panes_get_geometry(
         return None;
     }
     if window
-        .layout
+        .layout()
         .add_horizontal_border(root, cell, status)
         && height > 1
     {
-        if status == PANE_STATUS_TOP {
+        if status == PaneStatus::Top {
             y += 1;
         }
         height -= 1;
@@ -405,13 +402,13 @@ fn window_panes_map_x(x: u32, osx: u32, dsx: u32) -> i32 {
         return x as i32;
     }
     // osx > dsx, so osx != 0. The scaled column is at most x.
-    return (x * dsx / osx) as i32;
+    (x * dsx / osx) as i32
 }
 fn window_panes_map_y(y: u32, osy: u32, dsy: u32) -> i32 {
     if osy <= dsy {
         return y as i32;
     }
-    return (y * dsy / osy) as i32;
+    (y * dsy / osy) as i32
 }
 fn window_panes_next_tiled_cell(
     tree: &crate::mux::layout::LayoutTree,
@@ -430,65 +427,65 @@ fn border_cell_index(x: u32, y: u32, dsx: u32) -> usize {
     (y * dsx + x) as usize
 }
 
-fn window_panes_mark_border(map: &mut [u8], dsx: u32, dsy: u32, x: u32, y: u32, mask: u8) {
+fn mark_border(map: &mut [PaneBorderSides], dsx: u32, dsy: u32, x: u32, y: u32, mask: PaneBorderSides) {
     if x < dsx && y < dsy {
-        map[border_cell_index(x, y, dsx)] = (map[border_cell_index(x, y, dsx)] as i32 | mask as i32) as u8;
+        map[border_cell_index(x, y, dsx)].insert(mask);
     }
 }
-fn window_panes_mark_vline(map: &mut [u8], dsx: u32, dsy: u32, x: i32, mut y: i32, mut y2: i32) {
-    if x < 0 as i32 || x as u32 >= dsx || y2 <= y {
+fn window_panes_mark_vline(map: &mut [PaneBorderSides], dsx: u32, dsy: u32, x: i32, mut y: i32, mut y2: i32) {
+    if x < 0 || x as u32 >= dsx || y2 <= y {
         return;
     }
-    if y < 0 as i32 {
-        y = 0 as i32;
+    if y < 0 {
+        y = 0;
     }
     if y2 as u32 > dsy {
         y2 = dsy as i32;
     }
     let mut yy = y;
     while yy < y2 {
-        let mut mask = 0_u8;
+        let mut mask = PaneBorderSides::empty();
         if yy > y {
-            mask = (mask as i32 | WINDOW_PANES_BORDER_U) as u8;
+            mask.insert(PaneBorderSides::UP);
         }
-        if (yy + 1 as i32) < y2 {
-            mask = (mask as i32 | WINDOW_PANES_BORDER_D) as u8;
+        if yy + 1 < y2 {
+            mask.insert(PaneBorderSides::DOWN);
         }
-        if mask as i32 == 0 as i32 {
-            mask = (WINDOW_PANES_BORDER_U | WINDOW_PANES_BORDER_D) as u8;
+        if mask.is_empty() {
+            mask = PaneBorderSides::UP | PaneBorderSides::DOWN;
         }
-        window_panes_mark_border(map, dsx, dsy, x as u32, yy as u32, mask);
+        mark_border(map, dsx, dsy, x as u32, yy as u32, mask);
         yy += 1;
     }
 }
-fn window_panes_mark_hline(map: &mut [u8], dsx: u32, dsy: u32, mut x: i32, mut x2: i32, y: i32) {
-    if y < 0 as i32 || y as u32 >= dsy || x2 <= x {
+fn window_panes_mark_hline(map: &mut [PaneBorderSides], dsx: u32, dsy: u32, mut x: i32, mut x2: i32, y: i32) {
+    if y < 0 || y as u32 >= dsy || x2 <= x {
         return;
     }
-    if x < 0 as i32 {
-        x = 0 as i32;
+    if x < 0 {
+        x = 0;
     }
     if x2 as u32 > dsx {
         x2 = dsx as i32;
     }
     let mut xx = x;
     while xx < x2 {
-        let mut mask = 0_u8;
+        let mut mask = PaneBorderSides::empty();
         if xx > x {
-            mask = (mask as i32 | WINDOW_PANES_BORDER_L) as u8;
+            mask.insert(PaneBorderSides::LEFT);
         }
-        if (xx + 1 as i32) < x2 {
-            mask = (mask as i32 | WINDOW_PANES_BORDER_R) as u8;
+        if xx + 1 < x2 {
+            mask.insert(PaneBorderSides::RIGHT);
         }
-        if mask as i32 == 0 as i32 {
-            mask = (WINDOW_PANES_BORDER_L | WINDOW_PANES_BORDER_R) as u8;
+        if mask.is_empty() {
+            mask = PaneBorderSides::LEFT | PaneBorderSides::RIGHT;
         }
-        window_panes_mark_border(map, dsx, dsy, xx as u32, y as u32, mask);
+        mark_border(map, dsx, dsy, xx as u32, y as u32, mask);
         xx += 1;
     }
 }
 fn window_panes_mark_borders_cell(
-    map: &mut [u8],
+    map: &mut [PaneBorderSides],
     tree: &crate::mux::layout::LayoutTree,
     cell: LayoutNodeKey,
     osx: u32,
@@ -501,35 +498,33 @@ fn window_panes_mark_borders_cell(
     }
     for &child in tree.children(cell) {
         window_panes_mark_borders_cell(map, tree, child, osx, osy, dsx, dsy);
-        if !tree.is_floating(child) {
-            if window_panes_next_tiled_cell(tree, child).is_some() {
-                let geometry = tree.geometry(cell);
-                let child_geometry = tree.geometry(child);
-                if tree.kind(cell) == LayoutCellKind::LAYOUT_LEFTRIGHT {
-                    let x = window_panes_map_x(child_geometry.xoff as u32 + child_geometry.sx, osx, dsx);
-                    let y = window_panes_map_y(geometry.yoff as u32, osy, dsy);
-                    let y2 = window_panes_map_y(geometry.yoff as u32 + geometry.sy, osy, dsy);
-                    window_panes_mark_vline(map, dsx, dsy, x, y, y2);
-                } else {
-                    let x = window_panes_map_x(geometry.xoff as u32, osx, dsx);
-                    let x2 = window_panes_map_x(geometry.xoff as u32 + geometry.sx, osx, dsx);
-                    let y = window_panes_map_y(child_geometry.yoff as u32 + child_geometry.sy, osy, dsy);
-                    window_panes_mark_hline(map, dsx, dsy, x, x2, y);
-                }
+        if !tree.is_floating(child) && window_panes_next_tiled_cell(tree, child).is_some() {
+            let geometry = tree.geometry(cell);
+            let child_geometry = tree.geometry(child);
+            if tree.kind(cell) == LayoutCellKind::LAYOUT_LEFTRIGHT {
+                let x = window_panes_map_x(child_geometry.xoff as u32 + child_geometry.sx, osx, dsx);
+                let y = window_panes_map_y(geometry.yoff as u32, osy, dsy);
+                let y2 = window_panes_map_y(geometry.yoff as u32 + geometry.sy, osy, dsy);
+                window_panes_mark_vline(map, dsx, dsy, x, y, y2);
+            } else {
+                let x = window_panes_map_x(geometry.xoff as u32, osx, dsx);
+                let x2 = window_panes_map_x(geometry.xoff as u32 + geometry.sx, osx, dsx);
+                let y = window_panes_map_y(child_geometry.yoff as u32 + child_geometry.sy, osy, dsy);
+                window_panes_mark_hline(map, dsx, dsy, x, x2, y);
             }
         }
     }
 }
 fn window_panes_mark_pane_status_borders(
-    map: &mut [u8],
+    map: &mut [PaneBorderSides],
     registry: &ModelRegistry,
     window_key: WindowKey,
     root: LayoutNodeKey,
     source: Size,
     destination: Size,
-    status: i32,
+    status: PaneStatus,
 ) {
-    if status != PANE_STATUS_TOP && status != PANE_STATUS_BOTTOM {
+    if status == PaneStatus::Off {
         return;
     }
     let window = registry
@@ -551,17 +546,17 @@ fn window_panes_mark_pane_status_borders(
             .or_else(|| pane.layout_cell());
         let Some(cell) = cell else { continue };
         if !window
-            .layout
+            .layout()
             .add_horizontal_border(root, cell, status)
         {
             continue;
         }
         let geometry = window
-            .layout
+            .layout()
             .geometry(cell);
         let x = window_panes_map_x(geometry.xoff as u32, source.width, destination.width);
         let x2 = window_panes_map_x(geometry.xoff as u32 + geometry.sx, source.width, destination.width);
-        let y = if status == PANE_STATUS_TOP {
+        let y = if status == PaneStatus::Top {
             window_panes_map_y(geometry.yoff as u32, source.height, destination.height)
         } else {
             window_panes_map_y(geometry.yoff as u32 + geometry.sy, source.height, destination.height) - 1
@@ -579,13 +574,13 @@ fn window_panes_get_floating_borders(
         .saved_layout_cell()
         .or_else(|| pane.layout_cell())?;
     if !window
-        .layout
+        .layout()
         .is_floating(cell)
     {
         return None;
     }
     let geometry = window
-        .layout
+        .layout()
         .geometry(cell);
     let x = if geometry.xoff == 0 {
         -1
@@ -657,31 +652,36 @@ fn window_panes_clip_floating_pane(
     };
     true
 }
-fn window_panes_border_cell_type(mask: u8) -> i32 {
-    match mask as i32 {
-        15 => return CELL_LRUD,
-        7 => return CELL_LRU,
-        11 => return CELL_LRD,
-        3 | WINDOW_PANES_BORDER_L | WINDOW_PANES_BORDER_R => return CELL_LR,
-        13 => return CELL_ULD,
-        5 => return CELL_LU,
-        9 => return CELL_LD,
-        14 => return CELL_URD,
-        6 => return CELL_RU,
-        10 => return CELL_RD,
-        12 | WINDOW_PANES_BORDER_U | WINDOW_PANES_BORDER_D => return CELL_UD,
-        _ => {}
+fn window_panes_border_cell_type(mask: PaneBorderSides) -> BorderCellType {
+    let sides = (
+        mask.contains(PaneBorderSides::LEFT),
+        mask.contains(PaneBorderSides::RIGHT),
+        mask.contains(PaneBorderSides::UP),
+        mask.contains(PaneBorderSides::DOWN),
+    );
+    match sides {
+        (true, true, true, true) => BorderCellType::Cross,
+        (true, true, true, false) => BorderCellType::UpTee,
+        (true, true, false, true) => BorderCellType::DownTee,
+        (true, _, false, false) | (_, true, false, false) => BorderCellType::Horizontal,
+        (true, false, true, true) => BorderCellType::LeftTee,
+        (true, false, true, false) => BorderCellType::UpLeft,
+        (true, false, false, true) => BorderCellType::DownLeft,
+        (false, true, true, true) => BorderCellType::RightTee,
+        (false, true, true, false) => BorderCellType::UpRight,
+        (false, true, false, true) => BorderCellType::DownRight,
+        (false, false, true, _) | (false, false, _, true) => BorderCellType::Vertical,
+        _ => BorderCellType::None,
     }
-    return CELL_NONE;
 }
-fn window_panes_border_has_horizontal(mask: u8) -> i32 {
-    return (mask as i32 & (WINDOW_PANES_BORDER_L | WINDOW_PANES_BORDER_R) != 0 as i32) as i32;
+fn window_panes_border_has_horizontal(mask: PaneBorderSides) -> bool {
+    mask.intersects(PaneBorderSides::LEFT | PaneBorderSides::RIGHT)
 }
-fn window_panes_border_has_vertical(mask: u8) -> i32 {
-    return (mask as i32 & (WINDOW_PANES_BORDER_U | WINDOW_PANES_BORDER_D) != 0 as i32) as i32;
+fn window_panes_border_has_vertical(mask: PaneBorderSides) -> bool {
+    mask.intersects(PaneBorderSides::UP | PaneBorderSides::DOWN)
 }
 fn window_panes_mark_border_joins_cell(
-    map: &mut [u8],
+    map: &mut [PaneBorderSides],
     tree: &crate::mux::layout::LayoutTree,
     cell: LayoutNodeKey,
     osx: u32,
@@ -694,108 +694,47 @@ fn window_panes_mark_border_joins_cell(
     }
     for &child in tree.children(cell) {
         window_panes_mark_border_joins_cell(map, tree, child, osx, osy, dsx, dsy);
-        if !tree.is_floating(child) {
-            if window_panes_next_tiled_cell(tree, child).is_some() {
-                let geometry = tree.geometry(cell);
-                let child_geometry = tree.geometry(child);
-                if tree.kind(cell) == LayoutCellKind::LAYOUT_LEFTRIGHT {
-                    let x = window_panes_map_x(child_geometry.xoff as u32 + child_geometry.sx, osx, dsx);
-                    let y = window_panes_map_y(geometry.yoff as u32, osy, dsy);
-                    let y2 = window_panes_map_y(geometry.yoff as u32 + geometry.sy, osy, dsy);
-                    if !(x < 0 as i32 || x as u32 >= dsx) {
-                        if y > 0 as i32
-                            && window_panes_border_has_horizontal(
-                                map[border_cell_index(x as u32, (y - 1) as u32, dsx)],
-                            ) != 0
-                        {
-                            window_panes_mark_border(
-                                map,
-                                dsx,
-                                dsy,
-                                x as u32,
-                                (y - 1 as i32) as u32,
-                                WINDOW_PANES_BORDER_D as u8,
-                            );
-                            window_panes_mark_border(
-                                map,
-                                dsx,
-                                dsy,
-                                x as u32,
-                                y as u32,
-                                WINDOW_PANES_BORDER_U as u8,
-                            );
-                        }
-                        if (y2 as u32) < dsy
-                            && window_panes_border_has_horizontal(
-                                map[border_cell_index(x as u32, y2 as u32, dsx)],
-                            ) != 0
-                        {
-                            window_panes_mark_border(
-                                map,
-                                dsx,
-                                dsy,
-                                x as u32,
-                                y2 as u32,
-                                WINDOW_PANES_BORDER_U as u8,
-                            );
-                            window_panes_mark_border(
-                                map,
-                                dsx,
-                                dsy,
-                                x as u32,
-                                (y2 - 1 as i32) as u32,
-                                WINDOW_PANES_BORDER_D as u8,
-                            );
-                        }
+        if !tree.is_floating(child) && window_panes_next_tiled_cell(tree, child).is_some() {
+            let geometry = tree.geometry(cell);
+            let child_geometry = tree.geometry(child);
+            if tree.kind(cell) == LayoutCellKind::LAYOUT_LEFTRIGHT {
+                let x = window_panes_map_x(child_geometry.xoff as u32 + child_geometry.sx, osx, dsx);
+                let y = window_panes_map_y(geometry.yoff as u32, osy, dsy);
+                let y2 = window_panes_map_y(geometry.yoff as u32 + geometry.sy, osy, dsy);
+                if !(x < 0 || x as u32 >= dsx) {
+                    if y > 0
+                        && window_panes_border_has_horizontal(
+                            map[border_cell_index(x as u32, (y - 1) as u32, dsx)],
+                        )
+                    {
+                        mark_border(map, dsx, dsy, x as u32, (y - 1) as u32, PaneBorderSides::DOWN);
+                        mark_border(map, dsx, dsy, x as u32, y as u32, PaneBorderSides::UP);
                     }
-                } else {
-                    let x = window_panes_map_x(geometry.xoff as u32, osx, dsx);
-                    let x2 = window_panes_map_x(geometry.xoff as u32 + geometry.sx, osx, dsx);
-                    let y = window_panes_map_y(child_geometry.yoff as u32 + child_geometry.sy, osy, dsy);
-                    if !(y < 0 as i32 || y as u32 >= dsy) {
-                        if x > 0 as i32
-                            && window_panes_border_has_vertical(
-                                map[border_cell_index((x - 1) as u32, y as u32, dsx)],
-                            ) != 0
-                        {
-                            window_panes_mark_border(
-                                map,
-                                dsx,
-                                dsy,
-                                (x - 1 as i32) as u32,
-                                y as u32,
-                                WINDOW_PANES_BORDER_R as u8,
-                            );
-                            window_panes_mark_border(
-                                map,
-                                dsx,
-                                dsy,
-                                x as u32,
-                                y as u32,
-                                WINDOW_PANES_BORDER_L as u8,
-                            );
-                        }
-                        if (x2 as u32) < dsx
-                            && window_panes_border_has_vertical(map[border_cell_index(x2 as u32, y as u32, dsx)])
-                                != 0
-                        {
-                            window_panes_mark_border(
-                                map,
-                                dsx,
-                                dsy,
-                                x2 as u32,
-                                y as u32,
-                                WINDOW_PANES_BORDER_L as u8,
-                            );
-                            window_panes_mark_border(
-                                map,
-                                dsx,
-                                dsy,
-                                (x2 - 1 as i32) as u32,
-                                y as u32,
-                                WINDOW_PANES_BORDER_R as u8,
-                            );
-                        }
+                    if (y2 as u32) < dsy
+                        && window_panes_border_has_horizontal(map[border_cell_index(x as u32, y2 as u32, dsx)])
+                    {
+                        mark_border(map, dsx, dsy, x as u32, y2 as u32, PaneBorderSides::UP);
+                        mark_border(map, dsx, dsy, x as u32, (y2 - 1) as u32, PaneBorderSides::DOWN);
+                    }
+                }
+            } else {
+                let x = window_panes_map_x(geometry.xoff as u32, osx, dsx);
+                let x2 = window_panes_map_x(geometry.xoff as u32 + geometry.sx, osx, dsx);
+                let y = window_panes_map_y(child_geometry.yoff as u32 + child_geometry.sy, osy, dsy);
+                if !(y < 0 || y as u32 >= dsy) {
+                    if x > 0
+                        && window_panes_border_has_vertical(
+                            map[border_cell_index((x - 1) as u32, y as u32, dsx)],
+                        )
+                    {
+                        mark_border(map, dsx, dsy, (x - 1) as u32, y as u32, PaneBorderSides::RIGHT);
+                        mark_border(map, dsx, dsy, x as u32, y as u32, PaneBorderSides::LEFT);
+                    }
+                    if (x2 as u32) < dsx
+                        && window_panes_border_has_vertical(map[border_cell_index(x2 as u32, y as u32, dsx)])
+                    {
+                        mark_border(map, dsx, dsy, x2 as u32, y as u32, PaneBorderSides::LEFT);
+                        mark_border(map, dsx, dsy, (x2 - 1) as u32, y as u32, PaneBorderSides::RIGHT);
                     }
                 }
             }
@@ -814,15 +753,15 @@ fn window_panes_draw_borders(
     if destination.width == 0 || destination.height == 0 {
         return;
     }
-    let mut map = vec![0; destination.width as usize * destination.height as usize];
-    let status = i32::from(core.window_pane_status(window_key));
+    let mut map = vec![PaneBorderSides::empty(); destination.width as usize * destination.height as usize];
+    let status = core.window_pane_status(window_key);
     core.with_registry(|registry| {
         let window = registry
             .window_storage(window_key)
             .expect("display-panes source window");
         window_panes_mark_borders_cell(
             &mut map,
-            &window.layout,
+            window.layout(),
             root,
             source.width,
             source.height,
@@ -832,7 +771,7 @@ fn window_panes_draw_borders(
         window_panes_mark_pane_status_borders(&mut map, registry, window_key, root, source, destination, status);
         window_panes_mark_border_joins_cell(
             &mut map,
-            &window.layout,
+            window.layout(),
             root,
             source.width,
             source.height,
@@ -853,7 +792,7 @@ fn window_panes_draw_floating_border(
     }
     let Some((start, end)) = borders else { return };
     let (dsx, dsy) = (destination.width, destination.height);
-    let mut map = vec![0; dsx as usize * dsy as usize];
+    let mut map = vec![PaneBorderSides::empty(); dsx as usize * dsy as usize];
     window_panes_mark_hline(&mut map, dsx, dsy, start.x, end.x + 1, start.y);
     window_panes_mark_hline(&mut map, dsx, dsy, start.x, end.x + 1, end.y);
     window_panes_mark_vline(&mut map, dsx, dsy, start.x, start.y, end.y + 1);
@@ -861,17 +800,22 @@ fn window_panes_draw_floating_border(
     window_panes_draw_border_map(writer, cell, &map, destination);
 }
 
-fn window_panes_draw_border_map(writer: &mut ScreenWriter<'_>, cell: &Cell, map: &[u8], size: Size) {
+fn window_panes_draw_border_map(
+    writer: &mut ScreenWriter<'_>,
+    cell: &Cell,
+    map: &[PaneBorderSides],
+    size: Size,
+) {
     for y in 0..size.height {
         for x in 0..size.width {
             let mask = map[border_cell_index(x, y, size.width)];
-            if mask != 0 {
+            if !mask.is_empty() {
                 let cell_type = window_panes_border_cell_type(mask);
                 let mut border = *cell;
                 border
                     .attributes
                     .insert(CellAttributes::CHARSET);
-                border.character = Utf8Char::from_byte(CELL_BORDERS[cell_type as usize]);
+                border.character = cell_type.single();
                 writer.cursor_move(Some(x), Some(y), false);
                 writer.write_cell(&border);
             }
@@ -906,7 +850,7 @@ fn window_panes_clear_floating_area(
     for row in y..=y2 {
         writer.cursor_move(Some(x as u32), Some(row as u32), false);
         for _ in x..=x2 {
-            writer.put_char(&grid_default_cell, b' ');
+            writer.put_char(&GRID_DEFAULT_CELL, b' ');
         }
     }
 }
@@ -931,7 +875,7 @@ fn pane_digit_origin(sx: u32, sy: u32, len: u32, llen: u32, has_format: bool) ->
     let min_sy = if has_format { 7 } else { 5 };
     if sx < big_width || sy < min_sy {
         let mut width = len;
-        if llen != 0 && sx >= len + llen + 1 {
+        if llen != 0 && sx > len + llen {
             width += llen + 1;
         }
         return Some(PaneDigit {
@@ -1020,10 +964,10 @@ impl DisplayPanesFormatContext<'_> {
                 .core
                 .options(owner)
                 .style(style_name, Some(&mut format_tree));
-            let foreground = foreground.map_or(grid_default_cell, |style| style.cell);
+            let foreground = foreground.map_or(GRID_DEFAULT_CELL, |style| style.cell);
             (foreground, owner)
         };
-        let mut background = grid_default_cell;
+        let mut background = GRID_DEFAULT_CELL;
         background.background = foreground.foreground;
         let format = option_string(self.core, option_owner, b"display-panes-format");
         let has_format = !format.is_empty();
@@ -1129,7 +1073,7 @@ impl PreparedPaneNumber {
             let index = usize::from(byte - b'0');
             for row in 0..5 {
                 for digit_column in 0..5 {
-                    if window_clock_table[index][row as usize][digit_column as usize] != 0 {
+                    if WINDOW_CLOCK_TABLE[index][row as usize][digit_column as usize] != 0 {
                         writer.cursor_move(
                             Some(x + column + digit_column),
                             Some(
@@ -1205,7 +1149,7 @@ fn window_panes_prepare_pane(
     if osx == 0 || osy == 0 || dsx == 0 || dsy == 0 {
         return None;
     }
-    let status = i32::from(core.window_pane_status(window_key));
+    let status = core.window_pane_status(window_key);
     let geometry = core.with_registry(|registry| {
         let pane = registry.pane(pane_key)?;
         let window = registry.window_storage(window_key)?;
@@ -1285,11 +1229,11 @@ impl PreparedPane {
                 && self
                     .area
                     .sx
-                    <= grid.width
+                    <= grid.width()
                 && self
                     .area
                     .sy
-                    <= grid.height
+                    <= grid.height()
         });
         let mut copy = |source: &Screen| {
             if source_size.width <= destination_size.width && source_size.height <= destination_size.height {
@@ -1298,7 +1242,7 @@ impl PreparedPane {
                     0,
                     source
                         .grid()
-                        .history_size,
+                        .history_size(),
                     self.area
                         .sx,
                     self.area
@@ -1350,9 +1294,9 @@ impl DisplayPanesModeState {
         let (format_context, width, height) = {
             let data = state.borrow();
             let grid = data
-                .screen
+                .screen()
                 .grid();
-            (DisplayPanesFormatContext::from_state(core, &data), grid.width, grid.height)
+            (DisplayPanesFormatContext::from_state(core, &data), grid.width(), grid.height())
         };
         let Some(source) = format_context.source() else {
             return;
@@ -1363,7 +1307,7 @@ impl DisplayPanesModeState {
                 .saved_layout_root()
                 .or_else(|| window.layout_root())?;
             let geometry = window
-                .layout
+                .layout()
                 .geometry(root);
             let mut tiled = Vec::with_capacity(
                 window
@@ -1374,9 +1318,9 @@ impl DisplayPanesModeState {
                 let pane = registry
                     .pane(key)
                     .expect("source pane");
-                if !pane_is_floating(window, pane) {
+                if !is_preview_pane_floating(window, pane) {
                     tiled.push(
-                        pane.id
+                        pane.id()
                             .get(),
                     );
                 }
@@ -1393,9 +1337,9 @@ impl DisplayPanesModeState {
                 let pane = registry
                     .pane(key)
                     .expect("source z-order pane");
-                if pane_is_floating(window, pane) {
+                if is_preview_pane_floating(window, pane) {
                     floating.push(
-                        pane.id
+                        pane.id()
                             .get(),
                     );
                 }
@@ -1445,6 +1389,9 @@ impl DisplayPanesModeState {
             ..
         } = &mut *data;
         areas.clear();
+        let screen = screen
+            .as_deref_mut()
+            .expect("mode screen is with its writer");
         let mut writer = ScreenWriter::start(core, screen);
         writer.clear_screen(Colour::Default);
         let source_size = Size {
@@ -1489,8 +1436,7 @@ impl DisplayPanesModeState {
             registry
                 .pane_mut(context.pane_key())
                 .expect("display pane")
-                .flags
-                .insert(crate::mux::window::PaneFlags::REDRAW);
+                .insert_flags(crate::mux::window::PaneFlags::REDRAW);
         });
     }
 }
@@ -1500,7 +1446,10 @@ pub(crate) fn window_panes_handle_deadline(core: &CoreState, id: ModeId, due: Du
     }
     core.modes()
         .with_mode(id, |context| {
-            window_pane_reset_mode(context.core(), context.pane_key());
+            context
+                .core()
+                .modes()
+                .reset_pane(context.pane_key());
         });
 }
 fn window_panes_init(context: &mut ModeCtx<'_>, arguments: ModeInitArgs<'_>) -> bool {
@@ -1516,7 +1465,10 @@ fn window_panes_init(context: &mut ModeCtx<'_>, arguments: ModeInitArgs<'_>) -> 
         let window = registry
             .window(window_key)
             .expect("display-panes window");
-        (ModePane::new(pane), grid.width, grid.height, window.flags & WINDOW_ZOOMED != 0)
+        let zoomed = window
+            .flags()
+            .contains(crate::mux::window::WindowFlags::ZOOMED);
+        (ModePane::new(pane), grid.width(), grid.height(), zoomed)
     });
     let Some(item) = arguments.item else {
         return false;
@@ -1546,7 +1498,7 @@ fn window_panes_init(context: &mut ModeCtx<'_>, arguments: ModeInitArgs<'_>) -> 
     let delay = if arguments.flag_count(b'd') == 0 {
         option_number(context.core(), context.window_owner(), b"display-panes-time") as u32
     } else {
-        match arguments.number(b'd', 0, UINT_MAX as i64) {
+        match arguments.number(b'd', 0, i64::from(u32::MAX)) {
             Ok(value) => value as u32,
             Err(cause) => {
                 context
@@ -1563,18 +1515,17 @@ fn window_panes_init(context: &mut ModeCtx<'_>, arguments: ModeInitArgs<'_>) -> 
     };
     let deadline_order = context
         .core()
-        .allocate_deadline_order()
-        .unwrap_or_else(|_| crate::fatalx!("out of memory"));
+        .new_deadline_order();
     let mut data = DisplayPanesModeState {
+        screen: Some(Box::default()),
         pane: mode_pane,
         session: target.session_key(),
         ..Default::default()
     };
-    data.screen
+    data.screen_mut()
         .init(context.core(), width, height, 0);
-    data.screen
-        .mode
-        .remove(ScreenMode::CURSOR);
+    data.screen_mut()
+        .remove_mode(ScreenMode::CURSOR);
     let commands = args_make_commands_prepare(
         context.core(),
         &command_list.commands()[command_index],
@@ -1612,20 +1563,22 @@ fn window_panes_init(context: &mut ModeCtx<'_>, arguments: ModeInitArgs<'_>) -> 
         state
             .borrow_mut()
             .preview = Some(preview);
-        if window_zoom(core, context.pane_key()) {
+        if core
+            .windows()
+            .zoom(context.pane_key())
+        {
             crate::app::server_actions::ServerActions::new(context.core()).redraw_window(context.window_key());
         }
     }
     if delay != 0 {
         context
             .core()
-            .try_arm(
+            .arm(
                 deadline_owner,
                 DeadlineKind::DisplayPanes,
                 deadline_order,
                 Instant::now() + Duration::from_millis(u64::from(delay)),
-            )
-            .unwrap_or_else(|_| crate::fatalx!("out of memory"));
+            );
     }
     DisplayPanesModeState::draw_screen(context);
     true
@@ -1635,7 +1588,7 @@ fn window_panes_mode_resize(context: &mut ModeCtx<'_>, (sx, sy): (u32, u32)) {
         let state = context.state::<DisplayPanesModeState>();
         state
             .borrow_mut()
-            .screen
+            .screen_mut()
             .resize(sx, sy, false);
     }
     DisplayPanesModeState::draw_screen(context);
@@ -1672,7 +1625,7 @@ fn window_panes_mode_teardown(context: &mut ModeCtx<'_>, _args: ()) {
     {
         preview.free();
     }
-    data.screen
+    data.screen_mut()
         .free();
 }
 fn window_panes_run_command(context: &mut ModeCtx<'_>, client: Option<ClientKey>, target: PaneId) {
@@ -1710,7 +1663,10 @@ fn window_panes_run_command(context: &mut ModeCtx<'_>, client: Option<ClientKey>
 fn window_panes_mode_key(context: &mut ModeCtx<'_>, arguments: ModeKeyArgs<'_>) {
     let key = arguments.key;
     if key == Key::from_char('\u{1b}') || key == Key::from_char('q') {
-        window_pane_reset_mode(context.core(), context.pane_key());
+        context
+            .core()
+            .modes()
+            .reset_pane(context.pane_key());
         return;
     }
 
@@ -1749,7 +1705,10 @@ fn window_panes_mode_key(context: &mut ModeCtx<'_>, arguments: ModeKeyArgs<'_>) 
     };
     let Some(target) = target else {
         if !ignore_keys && !key.is_mouse() {
-            window_pane_reset_mode(context.core(), context.pane_key());
+            context
+                .core()
+                .modes()
+                .reset_pane(context.pane_key());
         }
         return;
     };
@@ -1760,44 +1719,220 @@ fn window_panes_mode_key(context: &mut ModeCtx<'_>, arguments: ModeKeyArgs<'_>) 
         registry
             .window(window_key)
             .expect("display-panes window")
-            .flags
-            & WINDOW_ZOOMED
-            != 0
+            .flags()
+            .contains(crate::mux::window::WindowFlags::ZOOMED)
     });
     if zoomed {
         crate::app::server_actions::ServerActions::new(core).unzoom_window(window_key);
     }
     window_panes_run_command(context, arguments.client, target);
-    window_pane_reset_mode(context.core(), context.pane_key());
+    context
+        .core()
+        .modes()
+        .reset_pane(context.pane_key());
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{pane_digit_origin, window_panes_mark_hline, window_panes_mark_vline};
+    use super::*;
+    use crate::terminal::utf8::Utf8Char;
+
+    mod preview {
+        use super::*;
+
+        /// Given a pane with history and a hidden cursor, when captured, then visible cells, modes and cursor survive.
+        #[test]
+        fn capture_keeps_visible_cells_modes_and_cursor_without_history() {
+            // Given
+            let options = crate::terminal::screen_write::test_support::ScreenOptions::install();
+            let core = options.core();
+            let mut pane = Pane::empty();
+            let source = pane.base_mut();
+            source.init(core, 4, 2, 5);
+            source
+                .grid_mut()
+                .set_cell(
+                    0,
+                    0,
+                    &Cell {
+                        character: Utf8Char::from_byte(b'h'),
+                        ..GRID_DEFAULT_CELL
+                    },
+                );
+            source
+                .grid_mut()
+                .scroll_history(core, Colour::Default);
+            for (row, byte) in (*b"ab")
+                .into_iter()
+                .enumerate()
+            {
+                source
+                    .grid_mut()
+                    .view_set_cell(
+                        0,
+                        row as u32,
+                        &Cell {
+                            character: Utf8Char::from_byte(byte),
+                            ..GRID_DEFAULT_CELL
+                        },
+                    );
+            }
+            let mut writer = ScreenWriter::start(core, &mut *source);
+            writer.mode_clear(ScreenMode::CURSOR);
+            writer.mode_set(ScreenMode::MOUSE_ALL | ScreenMode::BRACKET_PASTE);
+            writer.cursor_move(Some(3), Some(1), false);
+            writer.finish();
+            drop(writer);
+            let expected_mode = source.mode();
+            assert_eq!(
+                source
+                    .grid()
+                    .history_size(),
+                1
+            );
+            let key = core.with_registry_mut(|registry| {
+                let id = registry.allocate_pane_id();
+                let key = registry.insert_pane(Box::new(pane));
+                registry
+                    .pane_mut(key)
+                    .unwrap()
+                    .bind(id, key);
+                key
+            });
+            let pane = core.with_registry(|registry| {
+                ModePane::new(
+                    registry
+                        .pane(key)
+                        .unwrap(),
+                )
+            });
+
+            // When
+            let preview = DisplayPanesModeState::capture_preview(core, pane);
+
+            // Then
+            let grid = preview.grid();
+            assert_eq!((grid.width(), grid.height()), (4, 2));
+            assert_eq!(grid.history_size(), 0);
+            assert_eq!(preview.mode(), expected_mode);
+            assert_eq!(
+                preview.cursor(),
+                Point {
+                    x: 3,
+                    y: 1
+                }
+            );
+            for (row, byte) in (*b"ab")
+                .into_iter()
+                .enumerate()
+            {
+                let cell = grid.view_cell(0, row as u32);
+                assert_eq!(
+                    cell.character
+                        .as_bytes(),
+                    &[byte]
+                );
+            }
+        }
+    }
 
     mod border_mapping {
         use super::*;
+
+        /// Given every preview border mask, when drawn, then ACS bytes and the supplied style are preserved.
+        #[test]
+        fn every_border_mask_draws_the_upstream_glyph() {
+            // Given
+            let masks: Vec<_> = (0..16)
+                .map(PaneBorderSides::from_bits_truncate)
+                .collect();
+            let template = Cell {
+                attributes: CellAttributes::BRIGHT,
+                foreground: Colour::Palette(2),
+                ..GRID_DEFAULT_CELL
+            };
+            // When
+            let rows = crate::terminal::screen_write::test_support::render(16, 1, |writer| {
+                window_panes_draw_border_map(
+                    writer,
+                    &template,
+                    &masks,
+                    Size {
+                        width: 16,
+                        height: 1,
+                    },
+                );
+            });
+            // Then
+            assert_eq!(rows[0][0], GRID_DEFAULT_CELL, "an empty mask must not draw");
+            for (cell, glyph) in rows[0][1..]
+                .iter()
+                .zip(*b"qqqxjmvxklwxutn")
+            {
+                let mut expected = template;
+                expected.character = Utf8Char::from_byte(glyph);
+                expected
+                    .attributes
+                    .insert(CellAttributes::CHARSET);
+                assert_eq!(*cell, expected, "preview glyph {}", char::from(glyph));
+            }
+        }
+
+        /// Given every reachable border mask, when rendered, then joins and one-sided lines keep their glyphs.
+        #[test]
+        fn every_border_mask_keeps_its_cell_type() {
+            // Given
+            let expected = [
+                BorderCellType::None,
+                BorderCellType::Horizontal,
+                BorderCellType::Horizontal,
+                BorderCellType::Horizontal,
+                BorderCellType::Vertical,
+                BorderCellType::UpLeft,
+                BorderCellType::UpRight,
+                BorderCellType::UpTee,
+                BorderCellType::Vertical,
+                BorderCellType::DownLeft,
+                BorderCellType::DownRight,
+                BorderCellType::DownTee,
+                BorderCellType::Vertical,
+                BorderCellType::LeftTee,
+                BorderCellType::RightTee,
+                BorderCellType::Cross,
+            ];
+            for (mask, expected) in expected
+                .into_iter()
+                .enumerate()
+            {
+                // When / Then
+                assert_eq!(
+                    window_panes_border_cell_type(PaneBorderSides::from_bits_truncate(mask as u8)),
+                    expected,
+                    "mask {mask:#x}"
+                );
+            }
+        }
 
         /// Given an existing border, when perpendicular clipped lines meet, then both directions survive.
         #[test]
         fn intersecting_lines_preserve_existing_border_bits() {
             // Given
-            let mut cells = [0; 9];
-            cells[4] = 1;
+            let mut cells = [PaneBorderSides::empty(); 9];
+            cells[4] = PaneBorderSides::LEFT;
 
             // When
             window_panes_mark_hline(&mut cells, 3, 3, -1, 4, 1);
             window_panes_mark_vline(&mut cells, 3, 3, 1, -1, 4);
 
             // Then
-            assert_eq!(cells, [0, 8, 0, 2, 15, 1, 0, 4, 0], "border map: {cells:?}");
+            assert_eq!(cells.map(|sides| sides.bits()), [0, 8, 0, 2, 15, 1, 0, 4, 0], "border map: {cells:?}");
         }
 
         /// Given a visible map, when empty or reversed lines are marked, then no cell changes.
         #[test]
         fn empty_and_reversed_lines_leave_the_map_unchanged() {
             // Given
-            let mut cells = [7; 4];
+            let mut cells = [PaneBorderSides::LEFT | PaneBorderSides::RIGHT | PaneBorderSides::UP; 4];
 
             // When
             window_panes_mark_hline(&mut cells, 2, 2, 1, 1, 0);
@@ -1806,32 +1941,32 @@ mod tests {
             window_panes_mark_vline(&mut cells, 2, 2, 0, 1, 0);
 
             // Then
-            assert_eq!(cells, [7; 4], "border map: {cells:?}");
+            assert_eq!(cells.map(|sides| sides.bits()), [7; 4], "border map: {cells:?}");
         }
     }
 
     #[test]
     fn border_lines_clip_to_the_visible_map() {
-        let mut cells = [0; 6];
+        let mut cells = [PaneBorderSides::empty(); 6];
         window_panes_mark_hline(&mut cells, 3, 2, -2, 5, 0);
         window_panes_mark_vline(&mut cells, 3, 2, 1, -1, 4);
-        assert_eq!(cells, [2, 11, 1, 0, 4, 0]);
+        assert_eq!(cells.map(|sides| sides.bits()), [2, 11, 1, 0, 4, 0]);
     }
 
     #[test]
     fn single_cell_lines_keep_both_directions() {
-        let mut cells = [0];
+        let mut cells = [PaneBorderSides::empty()];
         window_panes_mark_hline(&mut cells, 1, 1, 0, 1, 0);
         window_panes_mark_vline(&mut cells, 1, 1, 0, 0, 1);
-        assert_eq!(cells, [15]);
+        assert_eq!(cells.map(|sides| sides.bits()), [15]);
     }
 
     #[test]
     fn lines_outside_the_map_do_not_write() {
-        let mut cells = [0; 4];
+        let mut cells = [PaneBorderSides::empty(); 4];
         window_panes_mark_hline(&mut cells, 2, 2, 0, 2, -1);
         window_panes_mark_vline(&mut cells, 2, 2, 2, 0, 2);
-        assert_eq!(cells, [0; 4]);
+        assert_eq!(cells.map(|sides| sides.bits()), [0; 4]);
     }
 
     #[test]

@@ -40,8 +40,8 @@ fn sextet(byte: u8) -> Option<u8> {
 #[must_use]
 pub(crate) fn b64_ntop(src: &[u8], target: &mut [u8]) -> Option<usize> {
     let mut length = 0;
-    let mut chunks = src.chunks_exact(3);
-    for chunk in &mut chunks {
+    let (chunks, rest) = src.as_chunks::<3>();
+    for chunk in chunks {
         let quantum = [
             chunk[0] >> 2,
             ((chunk[0] & 0x03) << 4) | (chunk[1] >> 4),
@@ -59,7 +59,6 @@ pub(crate) fn b64_ntop(src: &[u8], target: &mut [u8]) -> Option<usize> {
     }
 
     // Final partial quantum: zero-fill the missing input and pad the output.
-    let rest = chunks.remainder();
     if !rest.is_empty() {
         let input = [
             rest[0],
@@ -152,11 +151,7 @@ pub(crate) fn b64_pton(src: &[u8], target: &mut [u8]) -> Option<usize> {
         .copied();
     match state {
         0 | 1 => return None,
-        2 => {
-            if rest.find(|&b| !is_c_space(b)) != Some(PAD) {
-                return None;
-            }
-        }
+        2 if rest.find(|&b| !is_c_space(b)) != Some(PAD) => return None,
         _ => {}
     }
     if rest.any(|b| !is_c_space(b)) {

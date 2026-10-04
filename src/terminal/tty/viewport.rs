@@ -25,17 +25,14 @@ impl From<&Client> for ViewportInput {
                 .expect("attached client has no session"),
             size: Size {
                 width: client
-                    .tty
+                    .tty()
                     .width,
                 height: client
-                    .tty
+                    .tty()
                     .height,
             },
             pan_window: client.pan_window_key(),
-            pan: Point {
-                x: client.pan_ox,
-                y: client.pan_oy,
-            },
+            pan: client.pan(),
         }
     }
 }
@@ -64,112 +61,106 @@ fn current_window(core: &CoreState, session: SessionKey) -> (WindowKey, Size, Op
         let window = registry
             .window(key)
             .expect("linked window is live");
-        (
-            key,
-            Size {
-                width: window.sx,
-                height: window.sy,
-            },
-            window.active_key(),
-        )
+        (key, window.size(), window.active_key())
     })
 }
 
-/// Works out which part of the current window the client's terminal shows,
-/// and whether the window is bigger than the terminal. A window that does not
-/// fit follows the client's pan position, or else the active pane's cursor.
-fn tty_window_view(core: &CoreState, client: &mut ViewportInput, status_lines: u32) -> (bool, Rect) {
-    let size = client.size;
-    let (window_key, window_size, active_pane) = current_window(core, client.session);
-    let rows = window_rows(size.height, status_lines);
-    if size.width >= window_size.width && rows >= window_size.height {
-        client.pan_window = None;
-        let view = Rect {
-            origin: Point::default(),
-            size: window_size,
-        };
-        return (false, view);
-    }
-    let (width, height) = (size.width, rows);
+impl ViewportInput {
+    /// Computes the visible area and commits pan clamping before the client is borrowed again.
+    fn window_view(&mut self, core: &CoreState, status_lines: u32) -> (bool, Rect) {
+        let size = self.size;
+        let (window_key, window_size, active_pane) = current_window(core, self.session);
+        let rows = window_rows(size.height, status_lines);
+        if size.width >= window_size.width && rows >= window_size.height {
+            self.pan_window = None;
+            let view = Rect {
+                origin: Point::default(),
+                size: window_size,
+            };
+            return (false, view);
+        }
+        let (width, height) = (size.width, rows);
 
-    // Step 1: the client has panned this window: keep the pan inside it.
-    if client.pan_window == Some(window_key) {
-        let pan = &mut client.pan;
-        pan.x = pan
-            .x
-            .min(
-                window_size
-                    .width
-                    .saturating_sub(width),
-            );
-        pan.y = pan
-            .y
-            .min(
-                window_size
-                    .height
-                    .saturating_sub(height),
-            );
-        let view = Rect {
-            origin: *pan,
-            size: Size {
-                width,
-                height,
-            },
-        };
-        return (true, view);
-    }
+        // Explicit pan takes precedence over following the active pane's cursor.
+        if self.pan_window == Some(window_key) {
+            let pan = &mut self.pan;
+            pan.x = pan
+                .x
+                .min(
+                    window_size
+                        .width
+                        .saturating_sub(width),
+                );
+            pan.y = pan
+                .y
+                .min(
+                    window_size
+                        .height
+                        .saturating_sub(height),
+                );
+            let view = Rect {
+                origin: *pan,
+                size: Size {
+                    width,
+                    height,
+                },
+            };
+            return (true, view);
+        }
 
-    // Step 2: otherwise keep the active pane's cursor in view.
-    let (mut x, mut y) = (0, 0);
-    let cursor = core.with_registry(|registry| {
-        let pane = registry
-            .pane(active_pane.expect("window has an active pane"))
-            .expect("active pane is live");
-        pane.with_screen(|screen| {
-            if screen
-                .mode
-                .contains(ScreenMode::CURSOR)
-            {
-                Some(Point {
-                    x: pane.xoff as u32 + screen.cursor_x,
-                    y: pane.yoff as u32 + screen.cursor_y,
-                })
+        let (mut x, mut y) = (0, 0);
+        let cursor = core.with_registry(|registry| {
+            let pane = registry
+                .pane(active_pane.expect("window has an active pane"))
+                .expect("active pane is live");
+            let position = pane.position();
+            pane.with_screen(|screen| {
+                if screen
+                    .mode()
+                    .contains(ScreenMode::CURSOR)
+                {
+                    let cursor = screen.cursor();
+                    Some(Point {
+                        x: position.x as u32 + cursor.x,
+                        y: position.y as u32 + cursor.y,
+                    })
+                } else {
+                    None
+                }
+            })
+        });
+        if let Some(cursor) = cursor {
+            let (cursor_x, cursor_y) = (cursor.x, cursor.y);
+            if cursor_x < width {
+                x = 0;
+            } else if cursor_x > window_size.width - width {
+                x = window_size.width - width;
             } else {
-                None
+                x = cursor_x - width / 2;
             }
-        })
-    });
-    if let Some(cursor) = cursor {
-        let (cursor_x, cursor_y) = (cursor.x, cursor.y);
-        if cursor_x < width {
-            x = 0;
-        } else if cursor_x > window_size.width - width {
-            x = window_size.width - width;
-        } else {
-            x = cursor_x - width / 2;
+            if cursor_y < height {
+                y = 0;
+            } else if cursor_y > window_size.height - height {
+                y = window_size.height - height;
+            } else {
+                y = cursor_y - height + 1;
+            }
         }
-        if cursor_y < height {
-            y = 0;
-        } else if cursor_y > window_size.height - height {
-            y = window_size.height - height;
-        } else {
-            y = cursor_y - height + 1;
-        }
+        self.pan_window = None;
+        (
+            true,
+            Rect {
+                origin: Point {
+                    x,
+                    y,
+                },
+                size: Size {
+                    width,
+                    height,
+                },
+            },
+        )
     }
-    client.pan_window = None;
-    (
-        true,
-        Rect {
-            origin: Point {
-                x,
-                y,
-            },
-            size: Size {
-                width,
-                height,
-            },
-        },
-    )
 }
 
 impl TtyViewport {
@@ -178,7 +169,7 @@ impl TtyViewport {
         let input = core.with_registry(|registry| {
             let client = registry.client(key)?;
             client
-                .flags
+                .flags()
                 .contains(ClientFlags::TERMINAL)
                 .then(|| ViewportInput::from(client))
         });
@@ -186,7 +177,7 @@ impl TtyViewport {
         let lines = core
             .status_line()
             .line_size(key);
-        let (bigger, area) = tty_window_view(core, &mut input, lines);
+        let (bigger, area) = input.window_view(core, lines);
         let view = Self {
             area,
             window_bigger: bigger,
@@ -206,7 +197,7 @@ impl TtyViewport {
                 .filter(|&key| {
                     registry
                         .client_current_window(key)
-                        .is_some_and(|current| current.key == Some(window))
+                        .is_some_and(|current| current.key() == Some(window))
                 })
                 .collect::<Vec<_>>()
         });
@@ -217,9 +208,8 @@ impl TtyViewport {
 
     fn apply(self, client: &mut Client, input: ViewportInput) {
         client.set_pan_window_key(input.pan_window);
-        let pan = input.pan;
-        (client.pan_ox, client.pan_oy) = (pan.x, pan.y);
-        let tty = &mut client.tty;
+        client.set_pan(input.pan);
+        let tty = client.tty_mut();
         tty.window_bigger = self.window_bigger;
         let view = self.area;
         let (_, old) = tty.window_view();
@@ -240,17 +230,15 @@ impl TtyViewport {
             size.width,
             size.height
         );
-        let tty = &mut client.tty;
+        let tty = client.tty_mut();
         tty.offset_x = origin.x;
         tty.offset_y = origin.y;
         tty.offset_width = size.width;
         tty.offset_height = size.height;
-        client
-            .flags
-            .insert(
-                crate::app::server_client::ClientFlags::REDRAW_WINDOW
-                    | crate::app::server_client::ClientFlags::REDRAW_STATUS,
-            );
+        client.request_redraw_of(
+            crate::app::server_client::ClientFlags::REDRAW_WINDOW
+                | crate::app::server_client::ClientFlags::REDRAW_STATUS,
+        );
     }
 }
 
@@ -302,11 +290,11 @@ mod tests {
                 registry
                     .session_mut(session)
                     .unwrap()
-                    .curw = Some(link);
+                    .set_current_key(Some(link));
             });
             let pane = core
                 .panes()
-                .add(window, None, 0, 0);
+                .add(window, None, 0, Default::default());
             core.with_registry_mut(|registry| {
                 registry
                     .window_mut(window)
@@ -316,11 +304,75 @@ mod tests {
             (session, window)
         }
 
+        /// Given an attached client panned past its window, when updated, then pan, view and redraw agree.
+        #[test]
+        fn client_update_commits_clamped_pan_and_requests_redraw() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let (session, window) = current_window_fixture(&core);
+            let key = crate::app::server_client::test_support::register_test_client_with_flags_and_session(
+                &core,
+                b"viewport\xff",
+                ClientFlags::TERMINAL | ClientFlags::READ_ONLY,
+                Some(session),
+            );
+            core.with_registry_mut(|registry| {
+                let client = registry
+                    .client_mut(key)
+                    .unwrap();
+                client.set_pan_window_key(Some(window));
+                client.set_pan(Point {
+                    x: 90,
+                    y: 45,
+                });
+                let tty = client.tty_mut();
+                tty.width = 40;
+                tty.height = 20;
+            });
+
+            // When
+            TtyViewport::update_client(&core, key);
+
+            // Then
+            core.with_registry(|registry| {
+                let client = registry
+                    .client(key)
+                    .unwrap();
+                let expected = Rect {
+                    origin: Point {
+                        x: 60,
+                        y: 30,
+                    },
+                    size: Size {
+                        width: 40,
+                        height: 20,
+                    },
+                };
+                assert_eq!(client.pan(), expected.origin, "clamped pan was not committed");
+                assert_eq!(client.pan_window_key(), Some(window), "pan ownership changed");
+                assert_eq!(
+                    client
+                        .tty()
+                        .window_view(),
+                    (true, expected),
+                    "cached viewport differs from pan"
+                );
+                assert!(
+                    client
+                        .flags()
+                        .contains(
+                            ClientFlags::READ_ONLY | ClientFlags::REDRAW_WINDOW | ClientFlags::REDRAW_STATUS
+                        ),
+                    "redraw lost existing client flags"
+                );
+            });
+        }
+
         /// Given a mode cursor outside the terminal, when its mode is popped, then the view follows the base cursor.
         #[test]
         fn mode_cursor_steers_the_view() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let (session, window) = current_window_fixture(&core);
             let pane = core.with_registry(|registry| {
                 let window = registry
@@ -332,8 +384,10 @@ mod tests {
             });
             let mut screen = Screen::default();
             screen.init(&core, 100, 50, 0);
-            screen.cursor_x = 70;
-            screen.cursor_y = 40;
+            screen.set_cursor(Point {
+                x: 70,
+                y: 40,
+            });
             crate::mux::window::test_support::install_mode_screen(&core, pane, screen);
             let mut input = ViewportInput {
                 session,
@@ -346,7 +400,7 @@ mod tests {
             };
 
             // When / Then
-            let (bigger, area) = tty_window_view(&core, &mut input, 2);
+            let (bigger, area) = input.window_view(&core, 2);
             assert!(bigger, "mode cursor still belongs to an oversized window");
             assert_eq!(
                 area.origin,
@@ -357,8 +411,9 @@ mod tests {
                 "mode cursor sets the viewport origin"
             );
 
-            crate::mux::window::window_pane_reset_mode(&core, pane);
-            let (bigger, area) = tty_window_view(&core, &mut input, 2);
+            core.modes()
+                .reset_pane(pane);
+            let (bigger, area) = input.window_view(&core, 2);
             assert!(bigger, "popping a mode does not resize the window");
             assert_eq!(area.origin, Point::default(), "base cursor restores the viewport origin");
         }
@@ -367,7 +422,7 @@ mod tests {
         #[test]
         fn pan_is_clamped_after_reserving_status_rows() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let (session, window) = current_window_fixture(&core);
             let mut input = ViewportInput {
                 session,
@@ -383,7 +438,7 @@ mod tests {
             };
 
             // When
-            let (bigger, area) = tty_window_view(&core, &mut input, 2);
+            let (bigger, area) = input.window_view(&core, 2);
 
             // Then
             assert!(bigger, "oversized window was not marked bigger");
@@ -408,7 +463,7 @@ mod tests {
         #[test]
         fn fitting_window_clears_retained_pan() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let (session, window) = current_window_fixture(&core);
             let mut input = ViewportInput {
                 session,
@@ -424,7 +479,7 @@ mod tests {
             };
 
             // When
-            let (bigger, area) = tty_window_view(&core, &mut input, 2);
+            let (bigger, area) = input.window_view(&core, 2);
 
             // Then
             assert!(!bigger, "fitting window was marked bigger");

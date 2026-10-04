@@ -44,3 +44,87 @@ impl<'a> WindowRegistry<'a> {
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mux::window::test_support;
+
+    /// Given tiled and floating panes, when ranked, then floating panes come first and a dead window keeps its storage.
+    #[test]
+    fn zindex_and_count_read_retained_window_storage() {
+        let core = crate::app::core::test_support::test_core();
+        core.with_registry_mut(|registry| {
+            let window = Box::new(test_support::window(&core, crate::geometry::Size::default()));
+            let window_key = registry.insert_window(window);
+            let window = registry
+                .window_mut(window_key)
+                .unwrap();
+            window.bind(WindowId::new(0), window_key);
+            let pane = Box::new(Pane::new(&core, window_key, 0, 0));
+            let key = PaneRecordsMut::new(registry).create_pane(pane);
+            let window = registry
+                .window_mut(window_key)
+                .unwrap();
+            window.insert_pane_at(0, 0, key);
+            assert_eq!(WindowRegistry::new(registry).pane_zindex(key), Some(1));
+            let window = registry
+                .window_storage(window_key)
+                .unwrap();
+            assert_eq!(window.count_panes(registry, false), 1);
+            assert_eq!(window.count_panes(registry, true), 1);
+            let mut floating = Vec::new();
+            for _ in 0..2 {
+                let window = registry
+                    .window_mut(window_key)
+                    .unwrap();
+                let cell = window
+                    .layout_mut()
+                    .create(None);
+                window
+                    .layout_mut()
+                    .set_floating(cell, true);
+                let mut pane = Box::new(Pane::new(&core, window_key, 0, 0));
+                pane.set_layout_cell(Some(cell));
+                let pane_key = PaneRecordsMut::new(registry).create_pane(pane);
+                let window = registry
+                    .window_mut(window_key)
+                    .unwrap();
+                window.insert_pane_at(
+                    window
+                        .panes()
+                        .len(),
+                    0,
+                    pane_key,
+                );
+                floating.push(pane_key);
+            }
+            assert_eq!(WindowRegistry::new(registry).pane_zindex(floating[1]), Some(0));
+            assert_eq!(WindowRegistry::new(registry).pane_zindex(floating[0]), Some(1));
+            assert_eq!(WindowRegistry::new(registry).pane_zindex(key), Some(3));
+            let window = registry
+                .window_storage(window_key)
+                .unwrap();
+            assert_eq!(window.count_panes(registry, false), 1);
+            assert_eq!(window.count_panes(registry, true), 3);
+            WindowRegistryMut::new(registry).move_floating_pane_back(window_key, floating[1]);
+            assert_eq!(
+                registry
+                    .window(window_key)
+                    .unwrap()
+                    .z_order(),
+                [floating[0], floating[1], key]
+            );
+            registry
+                .window_mut(window_key)
+                .unwrap()
+                .mark_destroyed();
+            assert!(
+                registry
+                    .window(window_key)
+                    .is_none()
+            );
+            assert_eq!(WindowRegistry::new(registry).pane_zindex(key), Some(3));
+        });
+    }
+}

@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::window_panes::WindowPanesFlags;
 
 pub(crate) type ModeCallback<Args, Output = ()> = for<'a> fn(&mut ModeCtx<'a>, Args) -> Output;
 pub(crate) type ModeInit = for<'root, 'args> fn(&mut ModeCtx<'root>, ModeInitArgs<'args>) -> bool;
@@ -30,7 +31,7 @@ pub(crate) struct ModeCommandArgs<'a> {
 pub struct WindowModeDescriptor {
     pub name: &'static CStr,
     pub default_format: Option<&'static CStr>,
-    pub flags: i32,
+    pub(crate) flags: WindowPanesFlags,
     pub(crate) init: ModeInit,
     pub(crate) free: ModeCallback<()>,
     pub(crate) resize: Option<ModeCallback<(u32, u32)>>,
@@ -48,7 +49,7 @@ impl WindowModeDescriptor {
     pub(crate) const fn native(
         name: &'static CStr,
         default_format: Option<&'static CStr>,
-        flags: i32,
+        flags: WindowPanesFlags,
         init: ModeInit,
         free: ModeCallback<()>,
     ) -> Self {

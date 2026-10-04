@@ -3,9 +3,7 @@ use smallvec::SmallVec;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PaneLifecycleResult {
-    Ready,
     Pending,
-    Busy,
 }
 
 pub(super) enum PaneCloseAction {
@@ -19,34 +17,34 @@ pub(super) enum PaneCloseAction {
 }
 
 pub(super) struct PaneCloseSet {
-    pub(super) pane: PaneKey,
+    pane: PaneKey,
     close_pty: bool,
     close_pipe: bool,
-    pub(super) started: bool,
-    pub(super) failure_reported: bool,
+    started: bool,
+    failure_reported: bool,
 }
 
 impl PaneCloseSet {
+    pub(super) fn pane(&self) -> PaneKey {
+        self.pane
+    }
+
+    /// Report a close failure once while the owner retains the barrier for another turn.
+    pub(super) fn report_failure(&mut self, error: &EndpointCloseError) {
+        if !self.failure_reported {
+            eprintln!("pane endpoint close failed: {error:?}");
+            self.failure_reported = true;
+        }
+    }
+
     pub(super) fn from_owner(pane: &Pane) -> Self {
         Self {
             pane: pane.model_key(),
             close_pty: pane
-                .endpoint
+                .endpoint()
                 .is_some(),
             close_pipe: pane
-                .pipe_endpoint
-                .is_some(),
-            started: false,
-            failure_reported: false,
-        }
-    }
-
-    fn pipe_from_owner(pane: &Pane) -> Self {
-        Self {
-            pane: pane.model_key(),
-            close_pty: false,
-            close_pipe: pane
-                .pipe_endpoint
+                .pipe_endpoint()
                 .is_some(),
             started: false,
             failure_reported: false,
@@ -61,20 +59,14 @@ impl PaneCloseSet {
     }
 
     pub(super) fn take_closed_endpoints(&self, pane: &mut Pane) -> [Option<NativeEndpoint>; 2] {
-        let pane_endpoint = if self.close_pty {
-            pane.endpoint
-                .take()
-        } else {
-            None
-        };
+        let pane_endpoint = if self.close_pty { pane.take_endpoint() } else { None };
         let pipe_endpoint = if self.close_pipe {
             crate::runtime::probe::observe_pipe_before_drop(
-                pane.id
+                pane.id()
                     .get(),
                 || pane.pipe_queue(),
             );
-            pane.pipe_endpoint
-                .take()
+            pane.take_pipe_endpoint()
         } else {
             None
         };
@@ -99,20 +91,10 @@ fn advance_close_barrier(
                 else {
                     continue;
                 };
-                for (slot, (close, endpoint)) in [
-                    (
-                        owner.close_pty,
-                        pane.endpoint
-                            .as_mut(),
-                    ),
-                    (
-                        owner.close_pipe,
-                        pane.pipe_endpoint
-                            .as_mut(),
-                    ),
-                ]
-                .into_iter()
-                .enumerate()
+                for (slot, (close, endpoint)) in [owner.close_pty, owner.close_pipe]
+                    .into_iter()
+                    .zip(pane.endpoints_mut())
+                    .enumerate()
                 {
                     if close && let Some(endpoint) = endpoint {
                         ordered.push((order, slot, endpoint));
@@ -136,22 +118,62 @@ fn advance_close_barrier(
 
 impl PaneCloseAction {
     pub(super) fn close_set(&self, pane: &Pane) -> PaneCloseSet {
-        match self {
-            Self::PipeClose | Self::PipeCommand(_) => PaneCloseSet::pipe_from_owner(pane),
-            Self::ServerDestroy {
-                ..
-            }
-            | Self::Reclaim
-            | Self::Respawn(_) => PaneCloseSet::from_owner(pane),
+        let mut close = PaneCloseSet::from_owner(pane);
+        if matches!(self, Self::PipeClose | Self::PipeCommand(_)) {
+            close.close_pty = false;
         }
+        close
     }
 }
 
 pub(super) struct PanePendingLifecycle {
-    pub(super) pane: PaneKey,
-    pub(super) close: Option<PaneCloseSet>,
-    pub(super) action: Option<PaneCloseAction>,
-    pub(super) queued: VecDeque<PaneCloseAction>,
+    close: Option<PaneCloseSet>,
+    action: Option<PaneCloseAction>,
+    queued: VecDeque<PaneCloseAction>,
+}
+
+impl PanePendingLifecycle {
+    pub(super) fn new(pane: &Pane, action: PaneCloseAction) -> Self {
+        Self {
+            close: Some(action.close_set(pane)),
+            action: Some(action),
+            queued: VecDeque::new(),
+        }
+    }
+
+    pub(super) fn enqueue(&mut self, action: PaneCloseAction) {
+        self.queued
+            .push_back(action);
+    }
+
+    pub(super) fn next_action(&mut self) -> Option<PaneCloseAction> {
+        self.queued
+            .pop_front()
+    }
+
+    /// Only owner-field reads occur during advancement; the same allocation keeps the remaining queue.
+    pub(super) fn advance(mut self: Box<Self>, pane: &Pane) -> Option<Box<Self>> {
+        let action = self.next_action()?;
+        self.close = Some(action.close_set(pane));
+        self.action = Some(action);
+        Some(self)
+    }
+
+    pub(super) fn take_close(&mut self) -> PaneCloseSet {
+        self.close
+            .take()
+            .expect("active pane lifecycle must retain its close set")
+    }
+
+    pub(super) fn restore_close(&mut self, close: PaneCloseSet) {
+        self.close = Some(close);
+    }
+
+    pub(super) fn take_action(&mut self) -> PaneCloseAction {
+        self.action
+            .take()
+            .expect("completed pane lifecycle lost its action")
+    }
 }
 
 pub(super) struct PaneLifecycleCompletion {
@@ -164,7 +186,7 @@ pub(super) struct PaneLifecycleCompletion {
 
 pub(super) struct WindowCloseSet {
     owners: Vec<PaneCloseSet>,
-    pub(super) started: bool,
+    started: bool,
 }
 
 impl WindowCloseSet {
@@ -189,10 +211,61 @@ pub(super) enum WindowQueuedAction {
 }
 
 pub(super) struct WindowPendingLifecycle {
-    pub(super) window: WindowKey,
-    pub(super) close: Option<WindowCloseSet>,
-    pub(super) respawn: Option<OwnedRespawnRequest>,
-    pub(super) queued: VecDeque<WindowQueuedAction>,
+    window: WindowKey,
+    close: Option<WindowCloseSet>,
+    respawn: Option<OwnedRespawnRequest>,
+    queued: VecDeque<WindowQueuedAction>,
+}
+
+impl WindowPendingLifecycle {
+    pub(super) fn new(window: WindowKey, respawn: Option<OwnedRespawnRequest>) -> Self {
+        Self {
+            window,
+            close: None,
+            respawn,
+            queued: VecDeque::new(),
+        }
+    }
+
+    pub(super) fn window(&self) -> WindowKey {
+        self.window
+    }
+
+    pub(super) fn enqueue(&mut self, action: WindowQueuedAction) {
+        self.queued
+            .push_back(action);
+    }
+
+    pub(super) fn next_action(&mut self) -> Option<WindowQueuedAction> {
+        self.queued
+            .pop_front()
+    }
+
+    /// A queued respawn starts a fresh barrier; its request stays owner-visible while the barrier runs.
+    pub(super) fn begin_respawn(&mut self, request: OwnedRespawnRequest) {
+        self.respawn = Some(request);
+        self.close = None;
+    }
+
+    pub(super) fn has_respawn(&self) -> bool {
+        self.respawn
+            .is_some()
+    }
+
+    pub(super) fn take_close(&mut self) -> Option<WindowCloseSet> {
+        self.close
+            .take()
+    }
+
+    pub(super) fn restore_close(&mut self, close: WindowCloseSet) {
+        self.close = Some(close);
+    }
+
+    pub(super) fn take_respawn(&mut self) -> OwnedRespawnRequest {
+        self.respawn
+            .take()
+            .expect("completed window lifecycle lost its respawn request")
+    }
 }
 
 pub(crate) fn window_pane_request_server_destroy(
@@ -208,72 +281,19 @@ pub(crate) fn window_pane_request_server_destroy(
     )
 }
 
-pub(crate) fn window_pane_request_pipe_close(core: &CoreState, key: PaneKey) -> PaneLifecycleResult {
-    core.with_registry_mut(|registry| {
-        let pane = registry
-            .pane_mut(key)
-            .expect("pipe pane disappeared");
-        if pane
-            .pending_lifecycle
-            .is_some()
-        {
-            return PaneLifecycleResult::Pending;
-        }
-        pane.enqueue_lifecycle(PaneCloseAction::PipeClose)
-    })
-}
-
-pub(crate) fn window_pane_request_pipe_command(
-    core: &CoreState,
-    key: PaneKey,
-    request: OwnedPipePaneRequest,
-) -> PaneLifecycleResult {
-    Panes::new(core).enqueue_pane_lifecycle(key, PaneCloseAction::PipeCommand(request))
-}
-
 impl CoreState {
-    pub(super) fn release_window(&self, key: WindowKey, source: &[u8]) {
-        let (id, references) = self.with_registry(|registry| {
-            let references = registry
-                .window_registry()
-                .window_references(key);
-            let window = registry
-                .window(key)
-                .expect("released window disappeared");
-            (window.id, references)
-        });
-        // The existing pin keeps storage alive. Notifications run before unpinning,
-        // with no registry borrow held; teardown happens only once both links and pins are zero.
-        if references == 1 {
-            self.events()
-                .fire(Notification::WindowClosed(NotificationData::for_window(self, key)));
-        }
-        let remaining = self.with_registry_mut(|registry| {
-            registry
-                .unpin_window(key)
-                .expect("failed to unpin window");
-            registry
-                .window_registry()
-                .window_references(key)
-        });
-        crate::log_debug!("window_remove_ref: @{} {}, now {}", id.get(), LogBytes::new(source), remaining);
-        if remaining == 0 {
-            self.windows()
-                .destroy_window(key);
-        }
-    }
-
     pub(super) fn clear_window_lifecycle(&self, key: WindowKey) {
         let pending = self.with_registry_mut(|registry| {
             registry
                 .window_mut(key)
                 .expect("lifecycle window disappeared")
-                .pending_lifecycle
+                .pending_lifecycle_mut()
                 .take()
         });
         if pending.is_some() {
             drop(pending);
-            self.release_window(key, b"window lifecycle");
+            self.windows()
+                .release_window(key, b"window lifecycle");
         }
     }
 }
@@ -296,6 +316,50 @@ impl CoreState {
 mod tests {
     use super::*;
     use crate::mux::model::ModelRegistry;
+    use crate::mux::window::test_support::window_empty;
+
+    mod lifecycle {
+        use super::*;
+
+        /// Given queued pane actions, when each advances, then FIFO order is kept and exhausted state clears.
+        #[test]
+        fn advancing_pane_lifecycle_keeps_fifo_order_and_clears_exhausted_state() {
+            // Given
+            let mut registry = ModelRegistry::new();
+            let key = PaneRecordsMut::new(&mut registry).create_pane(Box::new(Pane::empty()));
+            let pane = registry
+                .pane_mut(key)
+                .unwrap();
+            pane.enqueue_lifecycle(PaneCloseAction::PipeClose);
+            pane.enqueue_lifecycle(PaneCloseAction::ServerDestroy {
+                notify: false,
+            });
+            pane.enqueue_lifecycle(PaneCloseAction::Reclaim);
+
+            // When / Then
+            pane.advance_lifecycle();
+            assert!(matches!(
+                pane.pending_lifecycle()
+                    .unwrap()
+                    .action,
+                Some(PaneCloseAction::ServerDestroy {
+                    notify: false
+                })
+            ));
+            pane.advance_lifecycle();
+            assert!(matches!(
+                pane.pending_lifecycle()
+                    .unwrap()
+                    .action,
+                Some(PaneCloseAction::Reclaim)
+            ));
+            pane.advance_lifecycle();
+            assert!(
+                pane.pending_lifecycle()
+                    .is_none()
+            );
+        }
+    }
 
     mod barriers {
         use super::*;
@@ -311,19 +375,12 @@ mod tests {
                 peer.set_read_timeout(Some(Duration::from_secs(1)))
                     .expect("bounded peer read");
             }
-            let mut pane = Box::new(Pane::empty());
-            pane.id = io
+            let mut pane = Box::new(Pane::new(io.core(), window, 0, 0));
+            let id = io
                 .core()
                 .with_registry_mut(|registry| registry.allocate_pane_id());
-            pane.window = Some(window);
-            pane.model = Some(
-                io.core()
-                    .handle(),
-            );
-            pane.endpoint =
-                Some(NativeEndpoint::create(pty_socket.into(), ModelLink::Pane(pane.id), true, true));
-            pane.pipe_endpoint =
-                Some(NativeEndpoint::create(pipe_socket.into(), ModelLink::Pane(pane.id), true, true));
+            pane.install_endpoint(NativeEndpoint::create(pty_socket.into(), ModelLink::Pane(id), true, true));
+            pane.start_pipe(NativeEndpoint::create(pipe_socket.into(), ModelLink::Pane(id), true, true));
             pane.endpoint_mut()
                 .expect("PTY endpoint")
                 .open(io);
@@ -341,18 +398,18 @@ mod tests {
             let key = io
                 .core()
                 .with_registry_mut(|registry| {
-                    let key = registry
-                        .try_insert_pane(pane)
-                        .unwrap_or_else(|_| panic!("pane registry"));
+                    let key = registry.insert_pane(pane);
                     registry
                         .pane_mut(key)
-                        .expect("registered pane")
-                        .key = Some(key);
-                    registry
+                        .unwrap()
+                        .bind(id, key);
+                    let window = registry
                         .window_mut(window)
-                        .expect("parent window")
-                        .panes
-                        .push(key);
+                        .expect("parent window");
+                    let index = window
+                        .panes()
+                        .len();
+                    window.insert_pane_at(index, index, key);
                     key
                 });
             (key, [pty_peer, pipe_peer])
@@ -363,7 +420,7 @@ mod tests {
         fn window_close_set_retires_every_endpoint_before_release() {
             // Given
             crate::app::driver::run_role(|| async {
-                let core = crate::app::core::test_core();
+                let core = crate::app::core::test_support::test_core();
                 let window = core.with_registry_mut(|registry| {
                     registry
                         .window_registry_mut()
@@ -460,7 +517,7 @@ mod tests {
         fn pipe_close_set_keeps_the_pty_open() {
             // Given
             crate::app::driver::run_role(|| async {
-                let core = crate::app::core::test_core();
+                let core = crate::app::core::test_support::test_core();
                 let window = core.with_registry_mut(|registry| {
                     registry
                         .window_registry_mut()
@@ -548,6 +605,106 @@ mod tests {
             .expect("test runtime");
         }
 
+        /// Given a pipe close followed by pane actions, when completing the barrier, then the owner retains
+        /// its queue until advance and the next action captures only the endpoints that remain.
+        #[test]
+        fn completion_retains_the_queue_and_next_action_captures_remaining_endpoints() {
+            // Given
+            crate::app::driver::run_role(|| async {
+                let core = crate::app::core::test_support::test_core();
+                let window = core.with_registry_mut(|registry| {
+                    registry
+                        .window_registry_mut()
+                        .create_window(Box::new(window_empty()))
+                });
+                let root = core.shared_state();
+                let mut driver = crate::app::driver::RoleDriver::start(core).expect("test driver");
+                let (key, _peers) = open_pane(&mut driver.io_context(), window);
+                root.with_registry_mut(|registry| {
+                    let pane = registry
+                        .pane_mut(key)
+                        .unwrap();
+                    pane.enqueue_lifecycle(PaneCloseAction::PipeClose);
+                    pane.enqueue_lifecycle(PaneCloseAction::Reclaim);
+                });
+
+                // When
+                let completion = Panes::new(&root)
+                    .step_pane_lifecycle(key, &mut driver.io_context())
+                    .expect("pipe close completed");
+
+                // Then
+                assert_eq!(completion.pane, key);
+                assert!(completion.release_endpoints && completion.close_succeeded);
+                assert!(matches!(completion.action, PaneCloseAction::PipeClose));
+                assert!(
+                    !completion
+                        .close
+                        .close_pty
+                        && completion
+                            .close
+                            .close_pipe
+                );
+                root.with_registry_mut(|registry| {
+                    let pane = registry
+                        .pane_mut(key)
+                        .unwrap();
+                    assert!(
+                        pane.pending_lifecycle()
+                            .is_some(),
+                        "completion must retain the owner state"
+                    );
+                    assert_eq!(
+                        pane.enqueue_lifecycle(PaneCloseAction::ServerDestroy {
+                            notify: true
+                        }),
+                        PaneLifecycleResult::Pending
+                    );
+                });
+
+                // When
+                Panes::new(&root).finish_pane_close_set(completion.close);
+                root.with_registry_mut(|registry| {
+                    let pane = registry
+                        .pane_mut(key)
+                        .unwrap();
+                    pane.advance_lifecycle();
+
+                    // Then
+                    let pending = pane
+                        .pending_lifecycle()
+                        .unwrap();
+                    assert!(matches!(pending.action, Some(PaneCloseAction::Reclaim)));
+                    let close = pending
+                        .close
+                        .as_ref()
+                        .unwrap();
+                    assert!(close.close_pty && !close.close_pipe, "the released pipe must not be closed twice");
+                    assert!(!close.started, "the next action needs a fresh barrier");
+                    pane.advance_lifecycle();
+                    assert!(matches!(
+                        pane.pending_lifecycle()
+                            .unwrap()
+                            .action,
+                        Some(PaneCloseAction::ServerDestroy {
+                            notify: true
+                        })
+                    ));
+                    pane.advance_lifecycle();
+                    assert!(
+                        pane.pending_lifecycle()
+                            .is_none(),
+                        "the exhausted queue must release its state"
+                    );
+                });
+                driver
+                    .shutdown()
+                    .await
+                    .expect("test shutdown");
+            })
+            .expect("test runtime");
+        }
+
         /// Given an empty window, when preparing its close set, then it has no owners and has not started.
         #[test]
         fn empty_windows_have_an_unstarted_empty_close_set() {
@@ -572,7 +729,7 @@ mod tests {
         /// A registered pane without endpoints, attached to the given parent storage.
         fn pane(registry: &mut ModelRegistry, window: WindowKey) -> PaneKey {
             let mut pane = Box::new(Pane::empty());
-            pane.window = Some(window);
+            pane.move_to_window(window);
             PaneRecordsMut::new(registry).create_pane(pane)
         }
 
@@ -586,11 +743,11 @@ mod tests {
                 .create_window(Box::new(window_empty()));
             let first = pane(&mut registry, window);
             let second = pane(&mut registry, window);
-            registry
+            let owner = registry
                 .window_mut(window)
-                .unwrap()
-                .panes
-                .extend([second, first]);
+                .unwrap();
+            owner.insert_pane_at(0, 0, second);
+            owner.insert_pane_at(1, 1, first);
             // When
             let close = PaneRecords::new(&registry).window_close_set(window);
             // Then
@@ -621,17 +778,11 @@ mod tests {
             registry
                 .window_mut(window)
                 .unwrap()
-                .panes
-                .push(pane);
+                .insert_pane_at(0, 0, pane);
             registry
                 .window_mut(window)
                 .unwrap()
-                .pending_lifecycle = Some(Box::new(WindowPendingLifecycle {
-                window,
-                close: None,
-                respawn: None,
-                queued: VecDeque::new(),
-            }));
+                .start_pending_lifecycle(WindowPendingLifecycle::new(window, None));
             // When / Then
             assert_eq!(
                 PaneRecordsMut::new(&mut registry).enqueue_pane_lifecycle(pane, PaneCloseAction::Reclaim),
@@ -641,23 +792,29 @@ mod tests {
                 registry
                     .pane(pane)
                     .unwrap()
-                    .pending_lifecycle
+                    .pending_lifecycle()
                     .is_none()
             );
             assert!(!PaneRecords::new(&registry).window_has_pending_pane_lifecycle(window));
             let pending = registry
                 .window_mut(window)
                 .unwrap()
-                .pending_lifecycle
+                .pending_lifecycle_mut()
                 .as_mut()
                 .unwrap();
             assert!(matches!(pending.queued.pop_front(), Some(WindowQueuedAction::Pane {
                 pane: queued, action: PaneCloseAction::Reclaim,
             }) if queued == pane));
-            registry
+            assert!(
+                pending
+                    .queued
+                    .is_empty(),
+                "the pane action was queued exactly once"
+            );
+            *registry
                 .window_mut(window)
                 .unwrap()
-                .pending_lifecycle = None;
+                .pending_lifecycle_mut() = None;
             PaneRecordsMut::new(&mut registry).enqueue_pane_lifecycle(
                 pane,
                 PaneCloseAction::ServerDestroy {
@@ -665,6 +822,54 @@ mod tests {
                 },
             );
             assert!(PaneRecords::new(&registry).window_has_pending_pane_lifecycle(window));
+        }
+
+        /// Given a pane barrier, when another close request arrives, then the current action remains first.
+        #[test]
+        fn pane_barrier_retains_current_action_until_advance() {
+            // Given
+            let mut registry = ModelRegistry::new();
+            let key = PaneRecordsMut::new(&mut registry).create_pane(Box::new(Pane::empty()));
+            let pane = registry
+                .pane_mut(key)
+                .unwrap();
+            assert_eq!(pane.enqueue_lifecycle(PaneCloseAction::PipeClose), PaneLifecycleResult::Pending);
+
+            // When
+            assert_eq!(pane.enqueue_lifecycle(PaneCloseAction::Reclaim), PaneLifecycleResult::Pending);
+            let current = pane
+                .pending_lifecycle()
+                .unwrap();
+
+            // Then
+            assert_eq!(
+                current
+                    .close
+                    .as_ref()
+                    .unwrap()
+                    .pane(),
+                key
+            );
+            assert!(matches!(current.action, Some(PaneCloseAction::PipeClose)));
+            assert_eq!(
+                current
+                    .queued
+                    .len(),
+                1
+            );
+            assert!(matches!(
+                current
+                    .queued
+                    .front(),
+                Some(PaneCloseAction::Reclaim)
+            ));
+            assert!(
+                !current
+                    .close
+                    .as_ref()
+                    .unwrap()
+                    .started
+            );
         }
     }
 }

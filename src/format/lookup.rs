@@ -68,12 +68,17 @@ impl<'tree, 'core> FormatLookup<'tree, 'core> {
             .map_or(b"".as_slice(), |flags| flags.as_slice());
         let found = self
             .tree
-            .with_pane(|pane| window_pane_search(pane, text, flags.contains(&b'r'), flags.contains(&b'i')))
+            .with_pane(|pane| pane.search_visible_line(text, flags.contains(&b'r'), flags.contains(&b'i')))
             .unwrap_or(0);
         composed_value(|message| write!(message, "{found}"))
     }
 
-    pub(super) fn find(&mut self, key: &[u8], modifiers: u64, time_format: Option<&[u8]>) -> Option<BString> {
+    pub(super) fn find(
+        &mut self,
+        key: &[u8],
+        modifiers: ModifierFlags,
+        time_format: Option<&[u8]>,
+    ) -> Option<BString> {
         let tree = &mut *self.tree;
         let key = c_string_bytes(key);
         let core = tree.core();
@@ -115,11 +120,11 @@ impl<'tree, 'core> FormatLookup<'tree, 'core> {
             tree.get(key)
         } else {
             let mut value = None;
-            if modifiers & FORMAT_TIMESTRING as u64 == 0 {
+            if !modifiers.contains(ModifierFlags::TIME_STRING) {
                 value = tree
                     .with_session(|session| {
                         session
-                            .environ
+                            .environ()
                             .find(key)
                             .and_then(|entry| entry.value())
                     })
@@ -136,50 +141,60 @@ impl<'tree, 'core> FormatLookup<'tree, 'core> {
             }
             Some(value?)
         };
-        if modifiers & FORMAT_TIMESTRING as u64 != 0 {
+        if modifiers.contains(ModifierFlags::TIME_STRING) {
             if seconds == 0
                 && let Some(value) = found.take()
             {
-                seconds = strtonum(&value, 0, INT64_MAX).unwrap_or_default();
+                seconds = strtonum(&value, 0, i64::MAX).unwrap_or_default();
             }
             if seconds == 0 {
                 return None;
             }
-            let now = rustix::time::clock_gettime(rustix::time::ClockId::Realtime).tv_sec;
-            if modifiers & FORMAT_RELATIVE as u64 != 0 {
+            let now = jiff::Timestamp::now().as_second();
+            if modifiers.contains(ModifierFlags::RELATIVE) {
                 return relative_time(seconds, now);
             }
-            if modifiers & FORMAT_DIFFERENCE != 0 {
+            if modifiers.contains(ModifierFlags::DIFFERENCE) {
                 return Some(time_difference(seconds, now));
             }
-            if modifiers & FORMAT_PRETTY as u64 != 0 {
-                return Some(PrettyTime::new(seconds, false).format());
+            if modifiers.contains(ModifierFlags::PRETTY) {
+                return Some(
+                    PrettyTime::new(seconds, false).format(
+                        tree.core()
+                            .time_locale(),
+                    ),
+                );
             }
             if let Some(format) = time_format {
-                let format = build_c_string_or_fatal(|message| message.bytes(format));
+                let format = build_c_string(|message| message.bytes(format));
                 let mut buffer = [0u8; 512];
-                LocalTime::new(seconds).write(&mut buffer, &format);
+                LocalTime::new(
+                    seconds,
+                    tree.core()
+                        .time_locale(),
+                )
+                .write(&mut buffer, &format);
                 return Some(BString::from(c_string_bytes(&buffer)));
             }
             return Some(clock_string(seconds));
         }
         let mut value = if seconds != 0 { seconds_value(seconds) } else { found? };
-        for (flag, is_basename) in [(FORMAT_BASENAME, true), (FORMAT_DIRNAME, false)] {
-            if modifiers & flag as u64 != 0 {
+        for (flag, is_basename) in [(ModifierFlags::BASENAME, true), (ModifierFlags::DIRNAME, false)] {
+            if modifiers.contains(flag) {
                 value = BString::from(path_component(&value, is_basename));
             }
         }
-        if modifiers & FORMAT_QUOTE_SHELL as u64 != 0 {
+        if modifiers.contains(ModifierFlags::QUOTE_SHELL) {
             value = quote_shell(&value);
         }
-        if modifiers & FORMAT_QUOTE_SHELL_SQ as u64 != 0 {
+        if modifiers.contains(ModifierFlags::QUOTE_SHELL_SINGLE) {
             value = quote_shell_single(&value);
         }
-        if modifiers & FORMAT_QUOTE_STYLE as u64 != 0 {
+        if modifiers.contains(ModifierFlags::QUOTE_STYLE) {
             value = quote_style(&value);
         }
-        if modifiers & FORMAT_QUOTE_ARGUMENTS as u64 != 0 {
-            value = args_escape(&value).into();
+        if modifiers.contains(ModifierFlags::QUOTE_ARGUMENTS) {
+            value = args_escape(core.utf8(), &value).into();
         }
         Some(value)
     }
@@ -234,7 +249,7 @@ mod tests {
         #[test]
         fn path_components_preserve_posix_slashes_and_non_utf8() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let mut tree = tree(&core);
             for (path, basename, dirname) in [
                 (b"".as_slice(), b".".as_slice(), b".".as_slice()),
@@ -273,7 +288,7 @@ mod tests {
         #[test]
         fn calendar_lookup_preserves_custom_format_and_missing_time() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let mut tree = tree(&core);
             for (timestamp, expected) in [(b"86400".as_slice(), b"1970".as_slice()), (b"0", b""), (b"bad", b"")]
             {

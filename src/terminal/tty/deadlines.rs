@@ -16,24 +16,7 @@ fn deadline_order_index(kind: DeadlineKind) -> usize {
     }
 }
 
-/// Builds the owner for the TTY's current registered resource epoch.
-/// The TTY must have completed resource registration. All production arm and
-/// disarm paths run after `server_client_open` installs the resource and epoch.
 impl TtyDeadlines {
-    /// Builds the owner for this TTY's current registered resource epoch.
-    pub(super) fn owner(native: &TtyNative) -> DeadlineOwner {
-        let resource = native
-            .resource
-            .expect("TTY deadline operation before resource registration");
-        let source = native
-            .source
-            .expect("TTY deadline operation before epoch registration");
-        DeadlineOwner::Tty {
-            resource,
-            epoch: source.epoch(),
-        }
-    }
-
     /// Returns one rank allocated once and retained across disarm and epoch changes.
     /// The TTY client and its role-local core must still be alive, and this call
     /// must not overlap another access to the role's deadline table.
@@ -45,10 +28,7 @@ impl TtyDeadlines {
         let orders = if let Some(orders) = self.orders {
             orders
         } else {
-            let orders = [(); 4].map(|()| {
-                core.allocate_deadline_order()
-                    .unwrap_or_else(|_| crate::fatalx!("TTY deadline order allocation failed"))
-            });
+            let orders = [(); 4].map(|()| core.new_deadline_order());
             self.orders = Some(orders);
             orders
         };
@@ -61,6 +41,40 @@ mod tests {
     use super::*;
     use crate::runtime::identity::IoEpoch;
     use crate::terminal::tty::tests::Fixture;
+
+    mod dispatch_orders {
+        use super::*;
+
+        /// Given two TTYs, when requesting each deadline rank repeatedly, then ranks stay distinct and stable.
+        #[test]
+        fn ranks_are_unique_and_retained() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let mut first = TtyDeadlines::default();
+            let mut second = TtyDeadlines::default();
+            let kinds = [
+                DeadlineKind::TtyKey,
+                DeadlineKind::TtyStart,
+                DeadlineKind::TtyClipboard,
+                DeadlineKind::TtyBlock,
+            ];
+
+            // When
+            let first_orders = kinds.map(|kind| first.order(&core, kind));
+            let second_orders = kinds.map(|kind| second.order(&core, kind));
+
+            // Then
+            for (index, kind) in kinds
+                .into_iter()
+                .enumerate()
+            {
+                assert_eq!(first.order(&core, kind), first_orders[index], "first TTY {kind:?}");
+                assert_eq!(second.order(&core, kind), second_orders[index], "second TTY {kind:?}");
+                assert!(!second_orders.contains(&first_orders[index]), "rank shared by both TTYs");
+                assert!(!first_orders[..index].contains(&first_orders[index]), "rank shared by deadline kinds");
+            }
+        }
+    }
 
     mod clipboard_timeout {
         use super::*;
@@ -79,26 +93,14 @@ mod tests {
             let owner = fixture.owner();
             let revision = fixture
                 .core()
-                .try_arm(
-                    owner,
-                    DeadlineKind::TtyClipboard,
-                    DeadlineDispatchOrder::new(99).unwrap(),
-                    Instant::now(),
-                )
-                .unwrap();
+                .arm(owner, DeadlineKind::TtyClipboard, DeadlineDispatchOrder::new(99).unwrap(), Instant::now());
             let due = DueDeadline {
                 owner,
                 kind: DeadlineKind::TtyClipboard,
                 revision,
             };
             // When
-            TtyClient::new(
-                fixture.core(),
-                fixture
-                    .tty()
-                    .client_key(),
-            )
-            .handle_deadline(due);
+            TtyClient::new(fixture.core(), fixture.client_key()).handle_deadline(due);
             // Then
             let flags = fixture.with_registered_tty(|tty| tty.flags);
             assert!(!flags.contains(TtyFlags::OSC52_QUERY), "clipboard wait ended");
@@ -127,8 +129,7 @@ mod tests {
         );
         let revision = fixture
             .core()
-            .try_arm(owner, DeadlineKind::TtyBlock, DeadlineDispatchOrder::new(99).unwrap(), Instant::now())
-            .unwrap();
+            .arm(owner, DeadlineKind::TtyBlock, DeadlineDispatchOrder::new(99).unwrap(), Instant::now());
         assert!(
             fixture
                 .core()
@@ -139,13 +140,7 @@ mod tests {
             tty.output
                 .queue(&[0; 300], true);
         });
-        TtyClient::new(
-            fixture.core(),
-            fixture
-                .tty()
-                .client_key(),
-        )
-        .handle_deadline(DueDeadline {
+        TtyClient::new(fixture.core(), fixture.client_key()).handle_deadline(DueDeadline {
             owner,
             kind: DeadlineKind::TtyBlock,
             revision,
@@ -193,17 +188,20 @@ mod tests {
         let resource = fixture
             .tty()
             .native
-            .resource
+            .resource()
             .unwrap();
         fixture
             .tty_mut()
             .native
-            .source = Some(ResourceEpoch::new(
-            resource,
-            IoEpoch::INITIAL
-                .checked_next()
-                .unwrap(),
-        ));
+            .register(
+                ResourceEpoch::new(
+                    resource,
+                    IoEpoch::INITIAL
+                        .checked_next()
+                        .unwrap(),
+                ),
+                Rc::new(TransportProgress::default()),
+            );
         let resumed_owner = fixture.owner();
         fixture.with_tty(|core, tty| tty.arm_deadline(core, DeadlineKind::TtyKey, Duration::from_secs(1)));
         assert!(
@@ -235,11 +233,8 @@ mod tests {
     fn arm_before_resource_registration_is_not_silently_discarded() {
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
-        let mut fixture = Fixture::new();
-        fixture
-            .tty_mut()
-            .native
-            .resource = None;
-        fixture.with_tty(|core, tty| tty.arm_deadline(core, DeadlineKind::TtyKey, Duration::from_secs(1)));
+        let core = crate::app::core::test_support::test_core();
+        let mut tty = Tty::new();
+        tty.arm_deadline(&core, DeadlineKind::TtyKey, Duration::from_secs(1));
     }
 }

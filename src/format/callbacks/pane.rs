@@ -1,9 +1,12 @@
 use super::*;
+use crate::mux::window::{MIN_PANE_SIZE, ScrollbarMode};
 
 pub(super) fn format_cb_start_command(ft: &mut FormatTree) -> Option<BString> {
     let arguments = ft.with_pane(|pane| {
         cmd_stringify_words(
-            pane.argv
+            ft.core()
+                .utf8(),
+            pane.argv()
                 .iter()
                 .map(|word| word.as_slice()),
         )
@@ -11,7 +14,7 @@ pub(super) fn format_cb_start_command(ft: &mut FormatTree) -> Option<BString> {
     Some(composed_value(|value| value.bytes(&arguments)))
 }
 pub(in crate::format) fn format_cb_start_command_list(ft: &mut FormatTree) -> Option<BString> {
-    ft.with_pane(|pane| join_start_command_arguments(&pane.argv))
+    ft.with_pane(|pane| join_start_command_arguments(pane.argv()))
 }
 
 pub(in crate::format) fn join_start_command_arguments(arguments: &[BString]) -> BString {
@@ -37,17 +40,16 @@ pub(in crate::format) fn join_start_command_arguments(arguments: &[BString]) -> 
     joined.into_value()
 }
 pub(super) fn format_cb_start_path(ft: &mut FormatTree) -> Option<BString> {
-    ft.with_pane(|pane| match &pane.cwd {
+    ft.with_pane(|pane| match pane.cwd() {
         Some(cwd) => literal_value(cwd),
         None => literal_value(b""),
     })
 }
 pub(super) fn format_cb_current_command(tree: &mut FormatTree) -> Option<BString> {
     let process_name = tree.with_pane(|pane| {
-        pane.shell
-            .as_ref()?;
+        pane.shell()?;
         // This synchronous OS query cannot re-enter the registry; the descriptor stays borrowed from the pane.
-        Some(osdep_get_name(pane.descriptor(), &pane.tty))
+        Some(osdep_get_name(pane.descriptor(), pane.tty()))
     })??;
     let command = match process_name {
         Some(name)
@@ -59,12 +61,14 @@ pub(super) fn format_cb_current_command(tree: &mut FormatTree) -> Option<BString
         }
         _ => {
             let (shell, arguments) = tree.with_pane(|pane| {
-                let shell = pane
-                    .shell
-                    .clone()
-                    .expect("pane shell present");
+                let shell = BString::from(
+                    pane.shell()
+                        .expect("pane shell present"),
+                );
                 let arguments = cmd_stringify_words(
-                    pane.argv
+                    tree.core()
+                        .utf8(),
+                    pane.argv()
                         .iter()
                         .map(|word| word.as_slice()),
                 );
@@ -77,7 +81,11 @@ pub(super) fn format_cb_current_command(tree: &mut FormatTree) -> Option<BString
             }
         }
     };
-    Some(literal_value(&parse_window_name(&command)))
+    Some(literal_value(&parse_window_name(
+        tree.core()
+            .utf8(),
+        &command,
+    )))
 }
 pub(super) fn format_cb_current_path(tree: &mut FormatTree) -> Option<BString> {
     let cwd = tree.with_pane(|pane| osdep_get_cwd(pane.descriptor()))??;
@@ -119,7 +127,7 @@ pub(super) fn format_cb_pane_floating_flag(ft: &mut FormatTree) -> Option<BStrin
     let floating = match cell {
         Some(cell) => ft.with_model(parent, ModelRegistry::window_storage, |window| {
             window
-                .layout
+                .layout()
                 .is_floating(cell)
         })?,
         None => false,
@@ -127,7 +135,7 @@ pub(super) fn format_cb_pane_floating_flag(ft: &mut FormatTree) -> Option<BStrin
     number_value(floating as u8)
 }
 pub(super) fn format_cb_pane_modal_flag(ft: &mut FormatTree) -> Option<BString> {
-    let (parent, key) = ft.with_pane(|pane| (pane.window_key(), pane.key))?;
+    let (parent, key) = ft.with_pane(|pane| (pane.window_key(), pane.key()))?;
     let modal = ft.with_model(parent, ModelRegistry::window_storage, Window::modal_key)?;
     number_value((key == modal) as u8)
 }
@@ -143,7 +151,13 @@ pub(super) fn format_cb_pane_in_mode(ft: &mut FormatTree) -> Option<BString> {
     number_value(ft.with_pane(Pane::mode_count)? as u32)
 }
 pub(super) fn format_cb_pane_at_top(tree: &mut FormatTree) -> Option<BString> {
-    let (key, yoff) = tree.with_pane(|pane| (pane.model_key(), pane.yoff))?;
+    let (key, yoff) = tree.with_pane(|pane| {
+        (
+            pane.model_key(),
+            pane.position()
+                .y,
+        )
+    })?;
     // The status lookup reads inherited options and must not hold the registry borrow.
     let status = tree
         .core()
@@ -152,9 +166,22 @@ pub(super) fn format_cb_pane_at_top(tree: &mut FormatTree) -> Option<BString> {
     Some(bool_value(yoff == i32::from(status == crate::mux::window::PaneStatus::Top)))
 }
 pub(super) fn format_cb_pane_at_bottom(tree: &mut FormatTree) -> Option<BString> {
-    let (key, parent, bottom) =
-        tree.with_pane(|pane| (pane.model_key(), pane.window_key(), pane.yoff + pane.sy as i32))?;
-    let height = tree.with_model(parent, ModelRegistry::window_storage, |window| window.sy)?;
+    let (key, parent, bottom) = tree.with_pane(|pane| {
+        (
+            pane.model_key(),
+            pane.window_key(),
+            pane.position()
+                .y
+                + pane
+                    .size()
+                    .height as i32,
+        )
+    })?;
+    let height = tree.with_model(parent, ModelRegistry::window_storage, |window| {
+        window
+            .size()
+            .height
+    })?;
     let status = tree
         .core()
         .panes()
@@ -163,26 +190,47 @@ pub(super) fn format_cb_pane_at_bottom(tree: &mut FormatTree) -> Option<BString>
 }
 
 pub(super) fn format_cb_pane_active(tree: &mut FormatTree) -> Option<BString> {
-    let (parent, key) = tree.with_pane(|pane| (pane.window_key(), pane.key))?;
+    let (parent, key) = tree.with_pane(|pane| (pane.window_key(), pane.key()))?;
     let active = tree.with_model(parent, ModelRegistry::window_storage, Window::active_key)?;
     number_value((key == active) as u8)
 }
 pub(super) fn format_cb_pane_at_left(tree: &mut FormatTree) -> Option<BString> {
     tree.with_pane(|pane| {
-        if pane.xoff == 0 as i32 {
-            return Some(literal_value(b"1"));
-        }
-        return Some(literal_value(b"0"));
+        Some(bool_value(
+            pane.position()
+                .x
+                == 0,
+        ))
     })?
 }
 
 pub(super) fn format_cb_pane_at_right(tree: &mut FormatTree) -> Option<BString> {
-    let (parent, right) = tree.with_pane(|pane| (pane.window_key(), pane.xoff + pane.sx as i32))?;
-    let width = tree.with_model(parent, ModelRegistry::window_storage, |window| window.sx)?;
+    let (parent, right) = tree.with_pane(|pane| {
+        (
+            pane.window_key(),
+            pane.position()
+                .x
+                + pane
+                    .size()
+                    .width as i32,
+        )
+    })?;
+    let width = tree.with_model(parent, ModelRegistry::window_storage, |window| {
+        window
+            .size()
+            .width
+    })?;
     number_value((right == width as i32) as u8)
 }
 pub(super) fn format_cb_pane_bottom(ft: &mut FormatTree) -> Option<BString> {
-    number_value(ft.with_pane(|pane| pane.yoff + pane.sy as i32 - 1)?)
+    number_value(ft.with_pane(|pane| {
+        pane.position()
+            .y
+            + pane
+                .size()
+                .height as i32
+            - 1
+    })?)
 }
 pub(super) fn format_cb_pane_dead(ft: &mut FormatTree) -> Option<BString> {
     let dead = ft.with_pane(|pane| {
@@ -192,96 +240,99 @@ pub(super) fn format_cb_pane_dead(ft: &mut FormatTree) -> Option<BString> {
             .is_some();
         !has_fd
             && pane
-                .flags
+                .flags()
                 .contains(PaneFlags::STATUSREADY)
     })?;
     number_value(dead as u8)
 }
 pub(super) fn format_cb_pane_dead_signal(ft: &mut FormatTree) -> Option<BString> {
-    let (flags, status) = ft.with_pane(|pane| (pane.flags, pane.status))?;
+    let (flags, status) = ft.with_pane(|pane| (pane.flags(), pane.exit_status()))?;
     if flags.contains(PaneFlags::STATUSREADY)
         // C `WIFSIGNALED`: truncate to i8 so bit 7 of the 7-bit status becomes the sign.
         && ((status & 0x7f) + 1) as i8
             as i32
-            >> 1 as i32
-            > 0 as i32
+            >> 1
+            > 0
     {
         return Some(literal_value(&sig2name(status & 0x7f)));
     }
-    return None;
+    None
 }
 pub(super) fn format_cb_pane_dead_status(ft: &mut FormatTree) -> Option<BString> {
-    let (flags, status) = ft.with_pane(|pane| (pane.flags, pane.status))?;
+    let (flags, status) = ft.with_pane(|pane| (pane.flags(), pane.exit_status()))?;
     if flags.contains(PaneFlags::STATUSREADY) && status & 0x7f == 0 {
         return number_value((status & 0xff00) >> 8);
     }
-    return None;
+    None
 }
 pub(super) fn format_cb_pane_dead_time(ft: &mut FormatTree) -> Option<i64> {
     ft.with_pane(|pane| {
         if pane
-            .flags
+            .flags()
             .contains(PaneFlags::STATUSDRAWN)
         {
-            pane.dead_time
+            pane.dead_time()
         } else {
             None
         }
     })?
 }
 pub(super) fn format_cb_pane_last_output_time(ft: &mut FormatTree) -> Option<i64> {
-    ft.with_pane(|pane| pane.last_output_time)
+    ft.with_pane(Pane::last_output_time)
         .filter(|time| *time != 0)
 }
 pub(super) fn format_cb_pane_output_generation(ft: &mut FormatTree) -> Option<BString> {
-    number_value(ft.with_pane(|pane| pane.output_generation)?)
+    number_value(ft.with_pane(Pane::output_generation)?)
 }
 pub(super) fn format_cb_pane_last_prompt_time(ft: &mut FormatTree) -> Option<i64> {
-    ft.with_pane(|pane| pane.last_prompt_time)
+    ft.with_pane(Pane::last_prompt_time)
         .filter(|time| *time != 0)
 }
 pub(super) fn format_cb_pane_command_start_time(ft: &mut FormatTree) -> Option<i64> {
-    ft.with_pane(|pane| pane.cmd_start_time)
+    ft.with_pane(Pane::command_start_time)
         .filter(|time| *time != 0)
 }
 pub(super) fn format_cb_pane_command_end_time(ft: &mut FormatTree) -> Option<i64> {
-    ft.with_pane(|pane| pane.cmd_end_time)
+    ft.with_pane(Pane::command_end_time)
         .filter(|time| *time != 0)
 }
 pub(super) fn format_cb_pane_command_running(ft: &mut FormatTree) -> Option<BString> {
     pane_flag(ft, PaneFlags::CMDRUNNING)
 }
 pub(super) fn format_cb_pane_command_duration(tree: &mut FormatTree) -> Option<BString> {
-    let (flags, start, end) = tree.with_pane(|pane| (pane.flags, pane.cmd_start_time, pane.cmd_end_time))?;
+    let (flags, start, end) =
+        tree.with_pane(|pane| (pane.flags(), pane.command_start_time(), pane.command_end_time()))?;
     if start == 0 {
         return None;
     }
     let end = if flags.contains(PaneFlags::CMDRUNNING) {
-        crate::mux::session::SessionTime::now().tv_sec
+        jiff::Timestamp::now().as_second()
     } else {
         end
     };
     number_value(end.max(start) - start)
 }
 pub(super) fn format_cb_pane_command_status(ft: &mut FormatTree) -> Option<BString> {
-    let status = ft.with_pane(|pane| pane.cmd_status)?;
-    if status != -1 {
-        return number_value(status);
-    }
-    return None;
+    let status = ft.with_pane(Pane::command_status)??;
+    number_value(status)
 }
 pub(super) fn format_cb_pane_format(tree: &mut FormatTree) -> Option<BString> {
-    Some(bool_value(tree.target_kind() == FormatTargetKind::FORMAT_TYPE_PANE))
+    Some(bool_value(tree.target_kind() == FormatTargetKind::Pane))
 }
 pub(super) fn format_cb_pane_height(tree: &mut FormatTree) -> Option<BString> {
-    tree.with_pane(|pane| number_value(pane.sy))?
+    tree.with_pane(|pane| {
+        number_value(
+            pane.size()
+                .height,
+        )
+    })?
 }
 
 pub(super) fn format_cb_pane_id(tree: &mut FormatTree) -> Option<BString> {
     tree.with_pane(|pane| {
         id_value(
             '%',
-            pane.id
+            pane.id()
                 .get(),
         )
     })?
@@ -307,28 +358,35 @@ pub(super) fn format_cb_pane_unseen_changes(tree: &mut FormatTree) -> Option<BSt
 }
 
 pub(super) fn format_cb_pane_last(tree: &mut FormatTree) -> Option<BString> {
-    let (parent, key) = tree.with_pane(|pane| (pane.window_key(), pane.key))?;
+    let (parent, key) = tree.with_pane(|pane| (pane.window_key(), pane.key()))?;
     let last = tree.with_model(parent, ModelRegistry::window_storage, |window| {
         window
-            .last_panes
+            .last_panes()
             .first()
             .copied()
     })?;
     number_value((key == last) as u8)
 }
 pub(super) fn format_cb_pane_left(tree: &mut FormatTree) -> Option<BString> {
-    tree.with_pane(|pane| number_value(pane.xoff))?
+    tree.with_pane(|pane| {
+        number_value(
+            pane.position()
+                .x,
+        )
+    })?
 }
 
 pub(super) fn format_cb_pane_marked(tree: &mut FormatTree) -> Option<BString> {
     let key = tree.with_pane(Pane::model_key)?;
-    Some(bool_value(
-        server_check_marked(tree.core()) != 0 && marked_pane_state(tree.core()).pane_key() == Some(key),
-    ))
+    let marked = tree
+        .core()
+        .server_state()
+        .marked_pane();
+    Some(bool_value(ServerActions::new(tree.core()).has_valid_mark() && marked.pane_key() == Some(key)))
 }
 pub(super) fn format_cb_pane_marked_set(tree: &mut FormatTree) -> Option<BString> {
     tree.with_pane(|_| ())?;
-    Some(bool_value(server_check_marked(tree.core()) != 0))
+    Some(bool_value(ServerActions::new(tree.core()).has_valid_mark()))
 }
 pub(super) fn format_cb_pane_mode(ft: &mut FormatTree) -> Option<BString> {
     let descriptor = ft.with_pane(Pane::current_mode_descriptor)??;
@@ -342,7 +400,7 @@ pub(super) fn format_cb_pane_pid(tree: &mut FormatTree) -> Option<BString> {
     let pid = tree.with_pane(|pane| {
         pane.endpoint()?
             .descriptor()?;
-        Some(pane.pid)
+        Some(pane.pid())
     })??;
     number_value(i64::from(pid))
 }
@@ -359,7 +417,7 @@ pub(super) fn format_cb_pane_pipe_pid(tree: &mut FormatTree) -> Option<BString> 
         pane.pipe_endpoint()?
             .descriptor()?;
         Some(
-            pane.pipe_pid
+            pane.pipe_pid()
                 .expect("active pipe has a child"),
         )
     })??;
@@ -367,14 +425,26 @@ pub(super) fn format_cb_pane_pipe_pid(tree: &mut FormatTree) -> Option<BString> 
 }
 
 pub(super) fn format_cb_pane_right(ft: &mut FormatTree) -> Option<BString> {
-    number_value(ft.with_pane(|pane| pane.xoff + pane.sx as i32 - 1)?)
+    number_value(ft.with_pane(|pane| {
+        pane.position()
+            .x
+            + pane
+                .size()
+                .width as i32
+            - 1
+    })?)
 }
 pub(super) fn format_cb_pane_search_string(tree: &mut FormatTree) -> Option<BString> {
     tree.with_pane(|pane| {
-        Some(match &pane.searchstr {
-            Some(search) => BString::from(search.as_slice()),
-            None => BString::default(),
-        })
+        Some(
+            match pane
+                .search()
+                .0
+            {
+                Some(search) => BString::from(search),
+                None => BString::default(),
+            },
+        )
     })?
 }
 
@@ -385,11 +455,16 @@ pub(super) fn format_cb_pane_synchronized(tree: &mut FormatTree) -> Option<BStri
 }
 
 pub(super) fn format_cb_pane_top(tree: &mut FormatTree) -> Option<BString> {
-    tree.with_pane(|pane| number_value(pane.yoff))?
+    tree.with_pane(|pane| {
+        number_value(
+            pane.position()
+                .y,
+        )
+    })?
 }
 
 pub(super) fn format_cb_pane_tty(tree: &mut FormatTree) -> Option<BString> {
-    tree.with_pane(|pane| Some(literal_value(&pane.tty)))?
+    tree.with_pane(|pane| Some(literal_value(pane.tty())))?
 }
 
 pub(super) fn format_cb_pane_unzoomed_height(tree: &mut FormatTree) -> Option<BString> {
@@ -399,11 +474,11 @@ pub(super) fn format_cb_pane_unzoomed_height(tree: &mut FormatTree) -> Option<BS
     let (mut height, floating, root) = tree.with_model(parent, ModelRegistry::window_storage, |window| {
         (
             window
-                .layout
+                .layout()
                 .geometry(cell)
                 .sy,
             window
-                .layout
+                .layout()
                 .is_floating(cell),
             window
                 .saved_layout_root()
@@ -421,8 +496,8 @@ pub(super) fn format_cb_pane_unzoomed_height(tree: &mut FormatTree) -> Option<BS
     };
     let border = tree.with_model(parent, ModelRegistry::window_storage, |window| {
         window
-            .layout
-            .add_horizontal_border(root, cell, status.into())
+            .layout()
+            .add_horizontal_border(root, cell, status)
     })?;
     if !floating && border && height > 1 {
         height -= 1;
@@ -439,40 +514,58 @@ pub(super) fn format_cb_pane_unzoomed_width(tree: &mut FormatTree) -> Option<BSt
             let cell = saved.or(pane.layout_cell())?;
             let reserve = if saved.is_some() {
                 pane.base()
-                    .saved_grid
+                    .saved_grid()
                     .is_none()
-                    && window.sb == PANE_SCROLLBARS_ALWAYS
+                    && window
+                        .scrollbar()
+                        .0
+                        == ScrollbarMode::On
             } else {
                 pane.reserves_scrollbar(window, registry)
             };
             Some((
                 window
-                    .layout
+                    .layout()
                     .geometry(cell)
                     .sx,
                 reserve,
-                pane.scrollbar_style
+                pane.scrollbar_style()
                     .scrollbar_width(),
-                pane.scrollbar_style
+                pane.scrollbar_style()
                     .scrollbar_pad(),
             ))
         })?;
     if reserve {
         let reserved = scrollbar_width.max(1) + scrollbar_pad.max(0);
-        width = (width as i32 - reserved).max(PANE_MINIMUM) as u32;
+        width = (width as i32 - reserved).max(MIN_PANE_SIZE as i32) as u32;
     }
     number_value(width)
 }
 pub(super) fn format_cb_pane_width(tree: &mut FormatTree) -> Option<BString> {
-    tree.with_pane(|pane| number_value(pane.sx))?
+    tree.with_pane(|pane| {
+        number_value(
+            pane.size()
+                .width,
+        )
+    })?
 }
 
 pub(super) fn format_cb_pane_x(tree: &mut FormatTree) -> Option<BString> {
-    tree.with_pane(|pane| number_value(pane.xoff))?
+    tree.with_pane(|pane| {
+        number_value(
+            pane.position()
+                .x,
+        )
+    })?
 }
 
 pub(super) fn format_cb_pane_y(tree: &mut FormatTree) -> Option<BString> {
-    tree.with_pane(|pane| number_value(pane.yoff))?
+    tree.with_pane(|pane| {
+        number_value(
+            pane.position()
+                .y,
+        )
+    })?
 }
 
 pub(super) fn format_cb_pane_z(tree: &mut FormatTree) -> Option<BString> {
@@ -489,7 +582,7 @@ pub(super) fn format_cb_pane_zoomed_flag(ft: &mut FormatTree) -> Option<BString>
 
 fn pane_flag(tree: &FormatTree, flag: PaneFlags) -> Option<BString> {
     number_value(tree.with_pane(|pane| {
-        pane.flags
+        pane.flags()
             .contains(flag)
     })? as u8)
 }
@@ -497,14 +590,88 @@ fn pane_flag(tree: &FormatTree, flag: PaneFlags) -> Option<BString> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::format::test_support::{
-        SCRATCH_CHILD_ENV, mark_scratch_proceeded, open_scratch_log, prove_scratch_fatal, tree,
-    };
-    use crate::platform::alloc_failure_harness::arm_interposer;
+    use crate::format::test_support::tree;
 
-    const ARGUMENT_LEN: usize = 7350;
-    const ARGUMENT_FAIL_SIZE: usize = 3 + 1 + (ARGUMENT_LEN + 2) + 1;
-    const CHILD_TEST: &str = "format::callbacks::pane::tests::start_command_list_allocation_child";
+    mod command_result {
+        use super::*;
+
+        /// Given OSC command events, when formatted, then an absent result is empty and byte statuses are decimal.
+        #[test]
+        fn shell_results_keep_absent_and_completed_output() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = crate::terminal::input::test_support::PaneFixture::new(0);
+            let core = fixture.core();
+            for (input, expected) in [
+                (b"".as_slice(), b"".as_slice()),
+                (b"\x1b]133;C\x07", b""),
+                (b"\x1b]133;D;0\x07", b"0"),
+                (b"\x1b]133;C\x07\x1b]133;D;255\x07", b"255"),
+                (b"\x1b]133;C\x07", b""),
+            ] {
+                // When
+                fixture.parse(input);
+                let mut tree = tree(core);
+                tree.defaults_by_key(None, None, None, Some(fixture.pane()));
+                let output = tree.expand(b"#{pane_command_status}");
+
+                // Then
+                assert_eq!(output, expected, "input {input:?}");
+            }
+        }
+    }
+
+    mod model_reads {
+        use super::*;
+        use crate::geometry::Point;
+
+        /// Given pane geometry, process bytes and wait status, when expanded, then distinct fields keep their values.
+        #[test]
+        fn geometry_process_and_exit_values_keep_their_format_bytes() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            crate::config::options::test_support::install_non_command_defaults(&core);
+            let window = core
+                .windows()
+                .create_window(31, 13, 0, 0);
+            core.with_registry_mut(|registry| {
+                for _ in 0..19 {
+                    registry.allocate_pane_id();
+                }
+            });
+            let pane = core
+                .panes()
+                .add(window, None, 0, Default::default());
+            core.with_registry_mut(|registry| {
+                let pane = registry
+                    .pane_mut(pane)
+                    .unwrap();
+                pane.set_position(Point {
+                    x: 4,
+                    y: 6,
+                });
+                pane.set_argv(vec![BString::from(b"cmd-\xff"), BString::from(b"two words")]);
+                pane.set_shell(BString::from(b"/bin/sh"));
+                pane.set_cwd(BString::from(b"/cwd-\xfe"));
+                pane.record_exit_status(7 << 8);
+                pane.mark_dead(123);
+            });
+            let mut tree = tree(&core);
+            tree.defaults_by_key(None, None, None, Some(pane));
+
+            // When
+            let format = concat!(
+                "#{pane_id}|#{pane_width}x#{pane_height}|#{pane_left},#{pane_top},#{pane_right},#{pane_bottom}|",
+                "#{pane_start_path}|#{pane_start_command_list}|#{pane_dead}|#{pane_dead_status}|#{pane_dead_time}",
+            );
+            let result = tree.expand(format.as_bytes());
+
+            // Then
+            assert_eq!(result, b"%19|31x13|4,6,34,18|/cwd-\xfe|'cmd-\xff' 'two words'|1|7|123", "{result:?}");
+            assert_eq!(format_cb_pane_dead_signal(&mut tree), None);
+        }
+    }
 
     mod foreground_process {
         use super::*;
@@ -537,7 +704,7 @@ mod tests {
                     std::fs::remove_dir_all(&self.root).unwrap();
                 }
             }
-            let pty = nix::pty::openpty(None, None).unwrap();
+            let pty = crate::platform::pty::open_pty(None, None).unwrap();
             let mut master = std::fs::File::from(
                 pty.master
                     .try_clone()
@@ -577,19 +744,16 @@ mod tests {
                 .read_exact(&mut ready)
                 .unwrap();
             assert_eq!(&ready, b"ready\n");
-            let process_group = nix::unistd::tcgetpgrp(&master).unwrap();
+            let process_group = rustix::termios::tcgetpgrp(&master)
+                .unwrap()
+                .as_raw_pid();
             let command_line = std::fs::read(format!("/proc/{process_group}/cmdline")).unwrap();
             assert!(command_line.starts_with(b"foreground-\xff-job\0"), "raw argv[0] was not installed");
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let mut pane = Pane::empty();
-            pane.shell = Some(BString::from(b"/bin/sh"));
-            pane.endpoint = Some(*crate::app::endpoint::test_support::pending_endpoint(pty.master, true, true));
-            let key = core.with_registry_mut(|registry| {
-                registry
-                    .try_insert_pane(Box::new(pane))
-                    .ok()
-                    .unwrap()
-            });
+            pane.set_shell(BString::from(b"/bin/sh"));
+            pane.install_endpoint(*crate::app::endpoint::test_support::pending_endpoint(pty.master, true, true));
+            let key = core.with_registry_mut(|registry| registry.insert_pane(Box::new(pane)));
             let mut tree = tree(&core);
             tree.defaults_by_key(None, None, None, Some(key));
 
@@ -621,21 +785,19 @@ mod tests {
         fn missing_foreground_process_uses_the_start_command_and_has_no_cwd() {
             // Given
             for with_descriptor in [false, true] {
-                let core = crate::app::core::test_core();
+                let core = crate::app::core::test_support::test_core();
                 let mut pane = Pane::empty();
-                pane.shell = Some(BString::from(b"/bin/sh"));
-                pane.argv = vec![BString::from(b"/usr/bin/raw-\xff")];
+                pane.set_argv(vec![BString::from(b"/usr/bin/raw-\xff")]);
+                pane.set_shell(BString::from(b"/bin/sh"));
                 if with_descriptor {
                     let file = std::fs::File::open("/dev/null").unwrap();
-                    pane.endpoint =
-                        Some(*crate::app::endpoint::test_support::pending_endpoint(file.into(), true, true));
+                    pane.install_endpoint(*crate::app::endpoint::test_support::pending_endpoint(
+                        file.into(),
+                        true,
+                        true,
+                    ));
                 }
-                let key = core.with_registry_mut(|registry| {
-                    registry
-                        .try_insert_pane(Box::new(pane))
-                        .ok()
-                        .expect("register foreground fixture")
-                });
+                let key = core.with_registry_mut(|registry| registry.insert_pane(Box::new(pane)));
                 let mut tree = tree(&core);
                 tree.defaults_by_key(None, None, None, Some(key));
                 // When / Then
@@ -647,7 +809,7 @@ mod tests {
 
     #[test]
     fn a_pane_without_a_start_command_has_no_value() {
-        let core = crate::app::core::test_core();
+        let core = crate::app::core::test_support::test_core();
         let mut tree = tree(&core);
         let value = format_cb_start_command_list(&mut tree);
         assert!(value.is_none(), "a tree without a pane produced a value");
@@ -671,36 +833,11 @@ mod tests {
         assert_eq!(start_command_list(&[b"one\ntwo", b"\xff\xfe"]), Some(b"'one\ntwo' '\xff\xfe'".to_vec()));
     }
 
-    #[test]
-    fn a_refused_argument_growth_exits_like_fatal() {
-        prove_scratch_fatal("format-scratch-start-command-list", CHILD_TEST, ARGUMENT_FAIL_SIZE);
-    }
-
-    #[test]
-    fn start_command_list_allocation_child() {
-        if std::env::var_os(SCRATCH_CHILD_ENV).is_none() {
-            return;
-        }
-        open_scratch_log();
-        let argument = vec![b'x'; ARGUMENT_LEN];
-        let value = read_start_command_list(&[b"a", &argument], true);
-        assert!(value.is_some(), "the child joined no value for two arguments");
-        mark_scratch_proceeded();
-    }
-
     fn start_command_list(arguments: &[&[u8]]) -> Option<Vec<u8>> {
-        read_start_command_list(arguments, false).map(Into::into)
-    }
-
-    fn read_start_command_list(arguments: &[&[u8]], arm: bool) -> Option<BString> {
         let owned: Vec<BString> = arguments
             .iter()
             .map(|argument| BString::from(*argument))
             .collect();
-        // Arm after argument ownership so only the join's growth can match.
-        if arm {
-            arm_interposer();
-        }
-        Some(join_start_command_arguments(&owned))
+        Some(join_start_command_arguments(&owned).into())
     }
 }

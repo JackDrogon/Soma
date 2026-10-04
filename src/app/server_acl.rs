@@ -1,11 +1,9 @@
 use crate::app::core::CoreState;
 pub use crate::app::server_client::Client;
-use crate::app::server_client::ClientFlags;
 use crate::command::cmd_queue::QueueItemId;
 use crate::platform::account;
-use crate::process::proc::{PeerId, proc_get_peer_gid, proc_get_peer_uid};
 use bstr::BString;
-use nix::unistd::{Gid, Uid};
+use rustix::process::{Gid, Uid, getuid};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
@@ -113,15 +111,10 @@ impl<'a> ServerAcl<'a> {
 
     /// Resets access to root and the server owner.
     pub(crate) fn init(&self) {
-        self.with_acl_entries(|acl| acl.init(Uid::current()));
+        self.with_acl_entries(|acl| acl.init(getuid()));
     }
 
-    fn access(&self, peer: Option<PeerId>) -> Option<bool> {
-        let peer = peer?;
-        let (uid, gid) = self
-            .core
-            .server_state()
-            .with_process(|process| (proc_get_peer_uid(process, peer), proc_get_peer_gid(process, peer)));
+    fn access(&self, uid: u32, gid: u32) -> Option<bool> {
         if uid == u32::MAX {
             return None;
         }
@@ -139,12 +132,12 @@ impl<'a> ServerAcl<'a> {
                     let client = registry
                         .client(key)
                         .expect("active client disappeared");
-                    clients.push((key, client.peer_id()));
+                    clients.push((key, client.peer_uid(), client.peer_gid()));
                 }
                 clients
             });
-        for (key, peer) in clients {
-            let access = self.access(peer);
+        for (key, uid, gid) in clients {
+            let access = self.access(uid, gid);
             self.core
                 .with_registry_mut(|registry| {
                     let client = registry
@@ -152,14 +145,9 @@ impl<'a> ServerAcl<'a> {
                         .expect("checked client disappeared");
                     match access {
                         None => {
-                            client.exit_message = Some(BString::from(b"access not allowed"));
-                            client
-                                .flags
-                                .insert(ClientFlags::EXIT);
+                            client.exit_with_message(BString::from(b"access not allowed"));
                         }
-                        Some(read_only) => client
-                            .flags
-                            .set(ClientFlags::READ_ONLY, read_only),
+                        Some(read_only) => client.set_read_only(read_only),
                     }
                 });
         }
@@ -167,13 +155,11 @@ impl<'a> ServerAcl<'a> {
 
     /// Checks a new client's credentials and applies read-only access when required.
     pub(crate) fn join(&self, client: &mut Client) -> bool {
-        let Some(read_only) = self.access(client.peer_id()) else {
+        let Some(read_only) = self.access(client.peer_uid(), client.peer_gid()) else {
             return false;
         };
         if read_only {
-            client
-                .flags
-                .insert(ClientFlags::READ_ONLY);
+            client.set_read_only(true);
         }
         true
     }
@@ -246,6 +232,7 @@ impl<'a> ServerAcl<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::server_client::ClientFlags;
 
     mod account_names {
         use super::*;
@@ -277,8 +264,8 @@ mod tests {
                 assert_eq!(server_acl_principal_name(principal), expected, "{principal:?}");
             }
             for principal in [
-                ServerAclPrincipal::User(Uid::from_raw(u32::MAX)),
-                ServerAclPrincipal::Group(Gid::from_raw(u32::MAX)),
+                ServerAclPrincipal::User(Uid::from_raw_unchecked(u32::MAX)),
+                ServerAclPrincipal::Group(Gid::from_raw_unchecked(u32::MAX)),
             ] {
                 assert_eq!(server_acl_principal_name(principal), b"unknown", "{principal:?}");
             }
@@ -360,14 +347,10 @@ mod tests {
         #[test]
         fn clients_without_peer_credentials_are_rejected_and_flagged_for_exit() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let acl = ServerAcl::new(&core);
             acl.init();
-            let key = core.with_registry_mut(|registry| {
-                registry
-                    .try_insert_client(Box::new(Client::empty()))
-                    .unwrap_or_else(|_| panic!("client fixture"))
-            });
+            let key = core.with_registry_mut(|registry| registry.insert_client(Box::new(Client::empty())));
             // When
             acl.update_clients();
             // Then
@@ -377,14 +360,13 @@ mod tests {
                     .unwrap();
                 assert!(
                     client
-                        .flags
+                        .flags()
                         .contains(ClientFlags::EXIT)
                 );
                 assert_eq!(
                     client
-                        .exit_message
-                        .as_ref()
-                        .map(|message| message.as_slice()),
+                        .exit_message()
+                        .map(|message| message.as_ref()),
                     Some(b"access not allowed".as_slice())
                 );
             });

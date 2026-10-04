@@ -1,33 +1,32 @@
-use crate::app::server_client::server_client_how_many;
+use crate::app::server_actions::ServerActions;
 use crate::command::arguments::Args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
-use crate::mux::window::window_pane_set_mode;
 use std::ptr;
 
 pub use crate::command::arguments::{ArgumentParseKind, ArgumentParseSpec};
 pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 pub use crate::mux::window::WindowModeDescriptor;
-use crate::ui::window_buffer::window_buffer_mode;
-use crate::ui::window_client::window_client_mode;
-use crate::ui::window_customize::window_customize_mode;
-use crate::ui::window_panes::window_panes_mode;
-use crate::ui::window_switch::window_switch_mode;
-use crate::ui::window_tree::window_tree_mode;
+use crate::ui::window_buffer::WINDOW_BUFFER_MODE;
+use crate::ui::window_client::WINDOW_CLIENT_MODE;
+use crate::ui::window_customize::WINDOW_CUSTOMIZE_MODE;
+use crate::ui::window_panes::WINDOW_PANES_MODE;
+use crate::ui::window_switch::WINDOW_SWITCH_MODE;
+use crate::ui::window_tree::WINDOW_TREE_MODE;
 
-const _: [*const WindowModeDescriptor; 6] = [
-    &raw const window_buffer_mode,
-    &raw const window_tree_mode,
-    &raw const window_switch_mode,
-    &raw const window_panes_mode,
-    &raw const window_client_mode,
-    &raw const window_customize_mode,
+const _: [&WindowModeDescriptor; 6] = [
+    &WINDOW_BUFFER_MODE,
+    &WINDOW_TREE_MODE,
+    &WINDOW_SWITCH_MODE,
+    &WINDOW_PANES_MODE,
+    &WINDOW_CLIENT_MODE,
+    &WINDOW_CUSTOMIZE_MODE,
 ];
 
 use crate::app::paste::paste_is_empty;
 use crate::command::cmd::CmdEntryFlags;
 use crate::ui::sort::{SortOrder, sort_order_from_string};
-pub static cmd_choose_tree_entry: CommandEntry = CommandEntry {
+pub static CMD_CHOOSE_TREE_ENTRY: CommandEntry = CommandEntry {
     name: c"choose-tree",
     alias: None,
     args: ArgumentParseSpec {
@@ -46,7 +45,7 @@ pub static cmd_choose_tree_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_choose_tree_exec,
 };
-pub static cmd_choose_client_entry: CommandEntry = CommandEntry {
+pub static CMD_CHOOSE_CLIENT_ENTRY: CommandEntry = CommandEntry {
     name: c"choose-client",
     alias: None,
     args: ArgumentParseSpec {
@@ -65,7 +64,7 @@ pub static cmd_choose_client_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_choose_tree_exec,
 };
-pub static cmd_choose_buffer_entry: CommandEntry = CommandEntry {
+pub static CMD_CHOOSE_BUFFER_ENTRY: CommandEntry = CommandEntry {
     name: c"choose-buffer",
     alias: None,
     args: ArgumentParseSpec {
@@ -84,7 +83,7 @@ pub static cmd_choose_buffer_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_choose_tree_exec,
 };
-pub static cmd_customize_mode_entry: CommandEntry = CommandEntry {
+pub static CMD_CUSTOMIZE_MODE_ENTRY: CommandEntry = CommandEntry {
     name: c"customize-mode",
     alias: None,
     args: ArgumentParseSpec {
@@ -103,7 +102,7 @@ pub static cmd_customize_mode_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_choose_tree_exec,
 };
-pub static cmd_switch_mode_entry: CommandEntry = CommandEntry {
+pub static CMD_SWITCH_MODE_ENTRY: CommandEntry = CommandEntry {
     name: c"switch-mode",
     alias: None,
     args: ArgumentParseSpec {
@@ -122,7 +121,7 @@ pub static cmd_switch_mode_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_choose_tree_exec,
 };
-pub static cmd_display_panes_entry: CommandEntry = CommandEntry {
+pub static CMD_DISPLAY_PANES_ENTRY: CommandEntry = CommandEntry {
     name: c"display-panes",
     alias: Some(c"displayp"),
     args: ArgumentParseSpec {
@@ -162,39 +161,40 @@ fn cmd_choose_tree_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
         Some(value) => sort_order_from_string(value),
         None => sort_order_from_string(b""),
     };
-    if order.0 == SortOrder::SORT_END.0 && arguments.flag_count(b'O') != 0 {
+    if order == SortOrder::SORT_END && arguments.flag_count(b'O') != 0 {
         ctx.error_fmt(|message| message.bytes(b"invalid sort order"));
         return Err(CmdError);
     }
-    let mode = if ptr::eq(command.entry(), &cmd_choose_buffer_entry) {
+    let mode = if ptr::eq(command.entry(), &CMD_CHOOSE_BUFFER_ENTRY) {
         if paste_is_empty(ctx.core()) {
             return Ok(CmdFlow::Normal);
         }
-        &window_buffer_mode
-    } else if ptr::eq(command.entry(), &cmd_choose_client_entry) {
-        if server_client_how_many(ctx.core()) == 0 {
+        &WINDOW_BUFFER_MODE
+    } else if ptr::eq(command.entry(), &CMD_CHOOSE_CLIENT_ENTRY) {
+        if ServerActions::new(ctx.core()).attached_client_count() == 0 {
             return Ok(CmdFlow::Normal);
         }
-        &window_client_mode
-    } else if ptr::eq(command.entry(), &cmd_customize_mode_entry) {
-        &window_customize_mode
-    } else if ptr::eq(command.entry(), &cmd_switch_mode_entry) {
-        &window_switch_mode
-    } else if ptr::eq(command.entry(), &cmd_display_panes_entry) {
-        &window_panes_mode
+        &WINDOW_CLIENT_MODE
+    } else if ptr::eq(command.entry(), &CMD_CUSTOMIZE_MODE_ENTRY) {
+        &WINDOW_CUSTOMIZE_MODE
+    } else if ptr::eq(command.entry(), &CMD_SWITCH_MODE_ENTRY) {
+        &WINDOW_SWITCH_MODE
+    } else if ptr::eq(command.entry(), &CMD_DISPLAY_PANES_ENTRY) {
+        &WINDOW_PANES_MODE
     } else {
-        &window_tree_mode
+        &WINDOW_TREE_MODE
     };
-    window_pane_set_mode(
-        ctx.core(),
-        target
-            .pane_key()
-            .expect("mode target has a pane"),
-        None,
-        mode,
-        Some(ctx.item_id()),
-        Some(target),
-        Some(&mut mode_arguments),
-    );
+    ctx.core()
+        .modes()
+        .set_pane(
+            target
+                .pane_key()
+                .expect("mode target has a pane"),
+            None,
+            mode,
+            Some(ctx.item_id()),
+            Some(target),
+            Some(&mut mode_arguments),
+        );
     Ok(CmdFlow::Normal)
 }

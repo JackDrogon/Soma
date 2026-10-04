@@ -1,24 +1,7 @@
-use std::ptr;
-
 use crate::app::core::CoreState;
 use crate::app::log::LogBytes;
 use crate::mux::model::SessionKey;
 use crate::ui::sort::{SortCriteria, sort_get_sessions};
-
-use super::{Session, Sessions};
-
-// layout-shim
-pub fn session_find(core: &CoreState, name: &[u8]) -> *mut Session {
-    Sessions::new(core)
-        .find(name)
-        .map_or(ptr::null_mut(), |key| {
-            core.with_registry_mut(|registry| {
-                registry
-                    .session_mut(key)
-                    .map_or(ptr::null_mut(), ptr::from_mut)
-            })
-        })
-}
 
 pub(crate) fn session_adjacent(
     core: &CoreState,
@@ -43,7 +26,7 @@ pub(crate) fn session_adjacent(
             let session = registry
                 .session(key)
                 .expect("indexed session disappeared");
-            crate::fatalx!("session {} not found in sorted list", LogBytes(&session.name));
+            crate::fatalx!("session {} not found in sorted list", LogBytes::new(session.name()));
         }),
     };
     let adjacent = if forward {
@@ -61,9 +44,9 @@ mod tests {
     use bstr::BString;
 
     use crate::mux::SessionId;
-    use crate::mux::session::WINLINK_ALERTFLAGS;
+    use crate::mux::session::fixtures::register_session;
     use crate::mux::session::tests::insert_session;
-    use crate::mux::window::CurrentLinkChange;
+    use crate::mux::window::{CurrentLinkChange, WinLinkFlags};
 
     use super::*;
 
@@ -75,7 +58,7 @@ mod tests {
         #[test]
         fn cycling_preserves_ties_wraps_and_detached_membership() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let names: [&[u8]; 3] = [b"alpha", b"middle", b"z\xff"];
             let keys = names.map(|name| {
                 let key = insert_session(&core, 0);
@@ -83,7 +66,7 @@ mod tests {
                     let session = registry
                         .session_mut(key)
                         .unwrap();
-                    session.name = BString::from(name);
+                    session.rename(BString::from(name));
                     registry.index_session(key);
                 });
                 key
@@ -116,21 +99,15 @@ mod tests {
         #[test]
         fn numeric_ids_resolve_only_indexed_sessions() {
             // Given
-            let fixture = crate::mux::session::tests::RegisteredSession::new(0);
-            let core = &fixture._core;
+            let core = crate::app::core::test_support::test_core();
             let id = SessionId::new(10);
-            core.with_registry_mut(|registry| {
-                registry
-                    .session_mut(fixture.key)
-                    .unwrap()
-                    .id = id;
-                registry.index_session(fixture.key);
-            });
+            let key = register_session(&core, id.get(), b"", 0);
+            core.with_registry_mut(|registry| registry.index_session(key));
             // When / Then
             assert_eq!(
                 core.sessions()
                     .find_by_id(id),
-                Some(fixture.key),
+                Some(key),
                 "indexed public ID"
             );
             assert_eq!(
@@ -139,7 +116,7 @@ mod tests {
                 None,
                 "missing public ID"
             );
-            core.with_registry_mut(|registry| registry.detach_session_indices(fixture.key));
+            core.with_registry_mut(|registry| registry.detach_session_indices(key));
             assert_eq!(
                 core.sessions()
                     .find_by_id(id),
@@ -148,7 +125,7 @@ mod tests {
             );
             assert!(
                 core.with_registry(|registry| registry
-                    .session(fixture.key)
+                    .session(key)
                     .is_some()),
                 "still retained"
             );
@@ -159,17 +136,9 @@ mod tests {
         #[test]
         fn maximum_id_and_nul_boundary_are_preserved() {
             // Given
-            let fixture = crate::mux::session::tests::RegisteredSession::new(0);
-            let core = &fixture._core;
-            let key = fixture.key;
-            core.with_registry_mut(|registry| {
-                let session = registry
-                    .session_mut(key)
-                    .unwrap();
-                session.id = SessionId::new(u32::MAX);
-                session.name = BString::from(b"maximum");
-                registry.index_session(key);
-            });
+            let core = crate::app::core::test_support::test_core();
+            let key = register_session(&core, u32::MAX, b"maximum", 0);
+            core.with_registry_mut(|registry| registry.index_session(key));
 
             // When / Then
             core.with_registry(|registry| {
@@ -197,58 +166,45 @@ mod tests {
 
     #[test]
     fn keyed_queries_preserve_index_order_alert_wrap_and_detached_current() {
-        let core = crate::app::core::test_core();
+        let core = crate::app::core::test_support::test_core();
         let session = insert_session(&core, 0);
-        core.with_registry_mut(|registry| {
+        let (window_key, links) = core.with_registry_mut(|registry| {
             assert_eq!(
                 registry
                     .session_records()
                     .adjacent_winlink(session, true, false),
                 None
             );
-            let mut window = Box::new(crate::mux::window::window_empty());
-            window.id = crate::mux::WindowId::new(29);
-            let window_key = registry
-                .try_insert_window(window)
-                .unwrap_or_else(|_| panic!("window fixture"));
+            let window = Box::new(crate::mux::window::test_support::window_empty());
+            let window_key = registry.insert_window(window);
+            registry
+                .window_mut(window_key)
+                .unwrap()
+                .bind(crate::mux::WindowId::new(29), window_key);
             let mut links = Vec::new();
             for index in [9, 2, 5] {
-                let link = Box::new(crate::mux::window::WinLink {
-                    idx: index,
-                    model: core.handle(),
-                    key: None,
-                    session,
-                    window_key: Some(window_key),
-                    flags: 0,
-                });
                 let key = registry
-                    .try_insert_winlink(link)
-                    .unwrap_or_else(|_| panic!("link fixture"));
-                registry
-                    .winlink_mut(key)
-                    .unwrap()
-                    .key = Some(key);
-                registry
-                    .session_mut(session)
-                    .unwrap()
-                    .windows
-                    .insert(index, key);
-                registry
-                    .window_mut(window_key)
-                    .unwrap()
-                    .winlinks
-                    .push(key);
+                    .winlinks_mut()
+                    .add_winlink(session, index)
+                    .expect("link fixture");
                 links.push(key);
             }
+            (window_key, links)
+        });
+        for &link in &links {
+            core.windows()
+                .set_link_window(link, window_key);
+        }
+        core.with_registry_mut(|registry| {
             let [last, first, middle] = links.as_slice() else {
                 unreachable!()
             };
             let owner = registry
                 .session_mut(session)
                 .unwrap();
-            owner.curw = Some(*last);
+            owner.set_current_key(Some(*last));
             owner
-                .lastw
+                .last_windows_mut()
                 .push(*middle);
             assert_eq!(
                 owner
@@ -265,7 +221,7 @@ mod tests {
                     .session_records()
                     .current(session)
                     .unwrap()
-                    .idx,
+                    .index(),
                 9
             );
             assert_eq!(
@@ -273,7 +229,7 @@ mod tests {
                     .session_records()
                     .last_link(session)
                     .unwrap()
-                    .idx,
+                    .index(),
                 5
             );
             assert_eq!(
@@ -297,7 +253,7 @@ mod tests {
             registry
                 .winlink_mut(*middle)
                 .unwrap()
-                .flags = WINLINK_ALERTFLAGS;
+                .add_alerts(WinLinkFlags::ALERTS);
             assert_eq!(
                 registry
                     .session_records()
@@ -333,26 +289,26 @@ mod tests {
             assert_eq!(
                 registry
                     .winlinks()
-                    .winlink_by_window(&owner.windows, window_key),
+                    .winlink_by_window(owner.windows(), window_key),
                 Some(*first)
             );
             assert_eq!(
                 registry
                     .winlinks()
-                    .winlink_by_window_id(&owner.windows, crate::mux::WindowId::new(29)),
+                    .winlink_by_window_id(owner.windows(), crate::mux::WindowId::new(29)),
                 Some(*first)
             );
             registry
                 .session_mut(session)
                 .unwrap()
-                .windows
+                .windows_mut()
                 .remove(&9);
             assert_eq!(
                 registry
                     .session_records()
                     .current(session)
                     .unwrap()
-                    .idx,
+                    .index(),
                 9
             );
             assert_eq!(
@@ -376,7 +332,7 @@ mod tests {
             registry
                 .winlink_mut(*middle)
                 .unwrap()
-                .flags |= super::super::WINLINK_VISITED;
+                .mark_visited();
             assert_eq!(
                 registry
                     .winlinks_mut()
@@ -387,8 +343,8 @@ mod tests {
                 registry
                     .session(session)
                     .unwrap()
-                    .lastw,
-                [*last, *middle]
+                    .last_windows(),
+                &[*last, *middle]
             );
             assert_eq!(
                 registry
@@ -400,16 +356,16 @@ mod tests {
                 registry
                     .session(session)
                     .unwrap()
-                    .lastw,
-                [*first, *last]
+                    .last_windows(),
+                &[*first, *last]
             );
             assert_eq!(
                 registry
                     .winlink(*middle)
                     .unwrap()
-                    .flags
-                    & super::super::WINLINK_VISITED,
-                0
+                    .flags()
+                    & WinLinkFlags::VISITED,
+                WinLinkFlags::empty()
             );
         });
     }
@@ -417,24 +373,10 @@ mod tests {
     /// Given byte-indexed sessions, when detaching and renaming, then lookups exclude the old name before reindexing.
     #[test]
     fn name_index_uses_bytes_and_reindexes_before_publishing_a_rename() {
-        let core = crate::app::core::test_core();
+        let core = crate::app::core::test_support::test_core();
         // Given
-        let [first_key, second_key] = [(10, b"alpha".as_slice()), (11, b"z\xff")].map(|(id, name)| {
-            core.with_registry_mut(|registry| {
-                let mut session = Box::new(Session::new(Box::default()));
-                session.model = Some(core.handle());
-                session.id = SessionId::new(id);
-                session.name = BString::from(name);
-                let key = registry
-                    .try_insert_session(session)
-                    .unwrap_or_else(|_| panic!("session fixture"));
-                registry
-                    .session_mut(key)
-                    .unwrap()
-                    .key = Some(key);
-                key
-            })
-        });
+        let [first_key, second_key] =
+            [(10, b"alpha".as_slice()), (11, b"z\xff")].map(|(id, name)| register_session(&core, id, name, 1));
         // When / Then
         assert_eq!(core.with_registry_mut(|registry| registry.index_session(first_key)), None);
         assert_eq!(core.with_registry_mut(|registry| registry.index_session(second_key)), None);
@@ -498,7 +440,7 @@ mod tests {
             registry
                 .session_mut(first_key)
                 .unwrap()
-                .name = BString::from(renamed)
+                .rename(BString::from(renamed))
         });
         assert_eq!(core.with_registry_mut(|registry| registry.index_session(first_key)), None);
         assert_eq!(

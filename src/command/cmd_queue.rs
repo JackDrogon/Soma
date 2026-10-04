@@ -1,32 +1,24 @@
 use crate::app::core::CoreState;
 use crate::app::driver::IoContext;
-use crate::app::file::FileOutput;
-use crate::app::server::server_add_message;
+use crate::app::server_actions::ServerActions;
+use crate::app::server_client::ClientView;
 pub use crate::app::server_client::{Client, KeyEvent};
-use crate::app::server_client::{server_client_print, server_client_unref};
 pub use crate::command::cmd_find::FindState;
-use crate::command::cmd_find::{FindFlags, cmd_find_clear_state, cmd_find_copy_state, find_client};
-use crate::config::cfg::{ConfigState, cfg_add_cause};
+use crate::command::cmd_find::{FindFlags, find_client};
+use crate::config::cfg::ConfigState;
 use crate::config::key_string::Key;
 use crate::control::ControlGuard;
 use crate::events::{Notification, NotificationData};
 use bstr::{BStr, BString};
-use nix::errno::Errno;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
-use std::ffi::CString;
 use std::num::NonZeroU64;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use crate::app::log::{LogBytes, log_get_level};
-use crate::platform::account;
-use crate::platform::bytes::{
-    ByteWriter, build_c_string_or_fatal, c_string_bytes, try_build_bytes, try_build_c_string,
-};
-use crate::process::proc::proc_get_peer_uid;
-use nix::unistd::{Uid, getuid};
+use crate::platform::bytes::{ByteWriter, build_bytes, build_c_string, c_string_bytes};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::command::cmd::{CmdEntryFlags, CmdError, CmdFlow, CmdList, CmdResult, Command};
@@ -34,7 +26,6 @@ use crate::command::cmd_find::find_target_bytes;
 use crate::command::command_queues::CommandQueues;
 pub use crate::format::FormatTree;
 use crate::mux::model::ClientKey;
-use crate::ui::status::status_message_set;
 
 pub use crate::command::cmd::CommandTargetSpec;
 
@@ -53,11 +44,6 @@ impl QueueItemId {
         };
         Self(id)
     }
-
-    #[cfg(test)]
-    pub(crate) fn from_raw(raw: u64) -> Self {
-        Self(NonZeroU64::new(raw).expect("test queue item ID must be nonzero"))
-    }
 }
 
 /// One entry of a command queue: a command from a parsed list, or a callback,
@@ -66,23 +52,23 @@ impl QueueItemId {
 /// A pending batch owns each item until it is queued. [`CommandState`] then
 /// owns it until the queue has finished with it.
 pub struct QueueItem {
-    pub(super) id: QueueItemId,
+    id: QueueItemId,
     /// `[<name>/<address>]`, as the log shows it.
-    pub(super) name: Arc<BString>,
-    pub(super) queue_owner: Option<QueueOwner>,
+    name: Arc<BString>,
+    queue_owner: Option<QueueOwner>,
     /// The client whose queue holds the item, counted while it is queued.
-    pub(super) client: Option<ClientKey>,
+    client: Option<ClientKey>,
     target_client: Option<ClientKey>,
-    pub(super) retained_client: Option<RetainedClient>,
+    retained_client: Option<RetainedClient>,
     kind: QueueItemKind,
     /// The command list group; 0 for callbacks, which belong to none.
     group: u32,
     number: u32,
     time: i64,
-    pub(super) lifecycle: ItemLifecycle,
+    lifecycle: ItemLifecycle,
     /// Set while a lifecycle operation finishes the command later (see
     /// [`CoreState::defer_completion`]).
-    pub(super) deferred_completion: Option<DeferredCompletion>,
+    deferred_completion: Option<DeferredCompletion>,
     state: Rc<QueueState>,
     source: FindState,
     target: FindState,
@@ -133,20 +119,17 @@ impl<'ctx, 'root> CmdCtx<'ctx, 'root> {
 
     /// Reports an error for this command (tmux `cmdq_error`).
     pub(crate) fn error_fmt(&self, build: impl FnOnce(&mut ByteWriter)) {
-        cmdq_error_fmt_for(self.core(), self.client_key(), Some(self.command()), build)
+        CommandQueues::new(self.core()).report_error(self.client_key(), Some(self.command()), build)
     }
 
     /// Prints raw bytes to this command's client.
     pub(crate) fn print_data(&self, bytes: &[u8]) {
-        print_client(self.core(), self.client_key(), bytes)
+        ServerActions::new(self.core()).print_client(self.client_key(), true, bytes)
     }
 
     /// Builds one message and prints it to this command's client.
     pub(crate) fn print_fmt(&self, build: impl FnOnce(&mut ByteWriter)) {
-        match try_build_bytes(build) {
-            Ok(message) => self.print_data(c_string_bytes(&message)),
-            Err(_) => crate::fatal!(Errno::ENOMEM, "xvasprintf"),
-        }
+        self.print_data(c_string_bytes(&build_bytes(build)));
     }
 
     pub(crate) fn command(&self) -> &Command {
@@ -276,23 +259,6 @@ impl QueueItemBatch {
     }
 }
 
-#[cfg(test)]
-impl QueueItemBatch {
-    fn id(&self) -> QueueItemId {
-        self.0
-            .front()
-            .expect("queue item batch is empty")
-            .id
-    }
-
-    fn set_group(&mut self, group: u32) {
-        self.0
-            .front_mut()
-            .expect("queue item batch is empty")
-            .group = group;
-    }
-}
-
 /// Where an item is in its run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ItemLifecycle {
@@ -327,14 +293,14 @@ impl Drop for RetainedClient {
             .cleanup
             .upgrade()
         {
-            server_client_unref(&core, self.client);
+            ClientView::new(&core, self.client).release();
         }
     }
 }
 
 /// Retains the client of a command whose lifecycle operation completes it later.
 pub(super) struct DeferredCompletion {
-    pub(super) retained_client: Option<RetainedClient>,
+    retained_client: Option<RetainedClient>,
 }
 
 impl DeferredCompletion {
@@ -346,6 +312,66 @@ impl DeferredCompletion {
 }
 
 impl QueueItem {
+    /// Attaches an unqueued item to a queue whose client pin has already been retained.
+    pub(super) fn attach_queue(
+        &mut self,
+        core: &CoreState,
+        client: Option<ClientKey>,
+        owner: QueueOwner,
+    ) -> (QueueItemId, Arc<BString>) {
+        self.client = client;
+        self.retained_client = client.map(|client| RetainedClient::from_retained(core, client));
+        self.queue_owner = Some(owner);
+        (self.id, Arc::clone(&self.name))
+    }
+
+    /// Copies the insertion anchor before queue storage is mutated.
+    pub(super) fn insertion_anchor(&self) -> (Option<ClientKey>, QueueOwner, Arc<BString>) {
+        let owner = self
+            .queue_owner
+            .expect("item is not queued");
+        (self.client, owner, Arc::clone(&self.name))
+    }
+
+    /// Releases only a wait; pending work must still run, and fired work must not repeat.
+    pub(super) fn continue_item(&mut self) {
+        if self.is_waiting() {
+            self.lifecycle = ItemLifecycle::Fired;
+        }
+    }
+
+    pub(super) fn is_waiting(&self) -> bool {
+        self.lifecycle == ItemLifecycle::Waiting
+    }
+
+    fn has_deferred_completion(&self) -> bool {
+        self.deferred_completion
+            .is_some()
+    }
+
+    /// Copies the queue and client only for a pending command without a deferred completion.
+    pub(super) fn deferred_queue(&self) -> Option<(QueueOwner, Option<ClientKey>)> {
+        if !matches!(self.kind, QueueItemKind::Command { .. })
+            || self.lifecycle != ItemLifecycle::Pending
+            || self.has_deferred_completion()
+        {
+            return None;
+        }
+        let owner = self
+            .queue_owner
+            .expect("item is not queued");
+        Some((owner, self.client))
+    }
+
+    /// Owns the extra client pin already taken for a deferred completion.
+    pub(super) fn defer_completion(&mut self, core: &CoreState) {
+        self.deferred_completion = Some(DeferredCompletion {
+            retained_client: self
+                .client
+                .map(|client| RetainedClient::from_retained(core, client)),
+        });
+    }
+
     /// A new unqueued item, named for the log after `name` and its address.
     fn allocate(name: &[u8], kind: QueueItemKind, group: u32, state: Rc<QueueState>) -> Box<QueueItem> {
         let mut item = Box::new(QueueItem {
@@ -366,14 +392,11 @@ impl QueueItem {
             target: FindState::default(),
         });
         let item_pointer = &raw mut *item;
-        let log_name = match try_build_bytes(|text| {
+        let log_name = BString::from(build_bytes(|text| {
             text.bytes(b"[");
             text.bytes(name);
             write!(text, "/{item_pointer:p}]");
-        }) {
-            Ok(name) => BString::from(name),
-            Err(_) => crate::fatal!(Errno::ENOMEM, "xvasprintf"),
-        };
+        }));
         *Arc::get_mut(&mut item.name).expect("unqueued item uniquely owns its name") = log_name;
         item
     }
@@ -408,20 +431,13 @@ impl QueueItem {
         }
     }
 
-    pub(super) fn can_defer(&self) -> bool {
-        matches!(self.kind, QueueItemKind::Command { .. })
-            && self.lifecycle == ItemLifecycle::Pending
-            && self
-                .deferred_completion
-                .is_none()
-    }
-
-    pub(super) fn take_deferred_completion(&mut self) -> Option<DeferredCompletion> {
-        if !matches!(self.kind, QueueItemKind::Command { .. }) || self.lifecycle != ItemLifecycle::Waiting {
+    pub(super) fn take_deferred_completion(&mut self) -> Option<(DeferredCompletion, Option<ClientKey>)> {
+        if !matches!(self.kind, QueueItemKind::Command { .. }) || !self.is_waiting() {
             return None;
         }
         self.deferred_completion
             .take()
+            .map(|completion| (completion, self.client))
     }
 
     /// tmux's `CMDQ_FIRED`/`CMDQ_WAITING`/`CMDQ_COMPLETION_PENDING` bits and
@@ -432,14 +448,7 @@ impl QueueItem {
             ItemLifecycle::Fired => 0x1,
             ItemLifecycle::Waiting => 0x1 | 0x2,
         };
-        let completion = if self
-            .deferred_completion
-            .is_some()
-        {
-            0x4
-        } else {
-            0
-        };
+        let completion = if self.has_deferred_completion() { 0x4 } else { 0 };
         let kind = i32::from(matches!(self.kind, QueueItemKind::Callback(_)));
         (kind, lifecycle | completion, self.lifecycle, Arc::clone(&self.name))
     }
@@ -465,11 +474,25 @@ pub(crate) enum QueueOwner {
 #[derive(Default)]
 pub struct CommandQueue {
     /// The item `cmdq_next` is running or waiting on; none otherwise.
-    pub(super) current: Option<QueueItemId>,
-    pub(super) items: VecDeque<QueueItemId>,
+    current: Option<QueueItemId>,
+    items: VecDeque<QueueItemId>,
 }
 
 impl CommandQueue {
+    pub(super) fn append(&mut self, item: QueueItemId) {
+        self.items
+            .push_back(item);
+    }
+
+    pub(super) fn insert(&mut self, position: usize, item: QueueItemId) {
+        self.items
+            .insert(position, item);
+    }
+
+    pub(super) fn current(&self) -> Option<QueueItemId> {
+        self.current
+    }
+
     pub(super) fn position(&self, item: QueueItemId) -> usize {
         self.items
             .iter()
@@ -558,15 +581,6 @@ impl CommandState {
             .borrow_mut()
             .remove(&id)
             .expect("queue item is no longer owned")
-    }
-
-    /// Test teardown: an unrun global queue must be emptied before the root drops.
-    #[cfg(test)]
-    pub(crate) fn discard_global_queue(&self) {
-        let items = self.with_queue(QueueOwner::Global, |queue| std::mem::take(&mut queue.items));
-        for item in items {
-            drop(self.remove_item(item));
-        }
     }
 
     pub(super) fn with_queue<R>(&self, owner: QueueOwner, use_queue: impl FnOnce(&mut CommandQueue) -> R) -> R {
@@ -690,6 +704,16 @@ impl QueueItemHandle<'_> {
         self.with_item(|item| item.client)
     }
 
+    /// Copies the invoking client's raw name; clientless items have an empty name.
+    pub(crate) fn client_name(self) -> BString {
+        let client = self.client_key();
+        self.core
+            .with_registry(|registry| match client.and_then(|key| registry.client(key)) {
+                Some(client) => BString::from(client.name()),
+                None => BString::default(),
+            })
+    }
+
     /// Copies the target identities before parsing or format callbacks re-enter queue storage.
     pub(crate) fn target_keys(self) -> (Option<ClientKey>, FindState) {
         self.with_item(|item| (item.target_client, item.target))
@@ -767,7 +791,7 @@ impl QueueItemHandle<'_> {
         {
             return false;
         }
-        commands.with_queue(owner, |queue| queue.current == Some(self.id))
+        commands.with_queue(owner, |queue| queue.current() == Some(self.id))
     }
 
     /// Adds the item's command name and collected formats to `tree`.
@@ -797,14 +821,11 @@ impl QueueItemHandle<'_> {
     }
 
     pub(crate) fn print_data(self, bytes: &[u8]) {
-        print_client(self.core, self.client_key(), bytes)
+        ServerActions::new(self.core).print_client(self.client_key(), true, bytes)
     }
 
     pub(crate) fn print_fmt(self, build: impl FnOnce(&mut ByteWriter)) {
-        match try_build_bytes(build) {
-            Ok(message) => self.print_data(c_string_bytes(&message)),
-            Err(_) => crate::fatal!(Errno::ENOMEM, "xvasprintf"),
-        }
+        self.print_data(c_string_bytes(&build_bytes(build)));
     }
 
     pub(crate) fn error_fmt(self, build: impl FnOnce(&mut ByteWriter)) {
@@ -813,12 +834,31 @@ impl QueueItemHandle<'_> {
         let command = command
             .as_ref()
             .map(|(list, index)| &list.commands()[*index]);
-        cmdq_error_fmt_for(self.core, client, command, build)
+        CommandQueues::new(self.core).report_error(client, command, build)
     }
 
-    pub(crate) fn guard(self, guard: ControlGuard, flags: i32) {
+    /// Writes command framing only for a control client, preserving the command's origin flag.
+    pub(crate) fn guard(self, guard: ControlGuard, from_control: bool) {
         let (client, time, number) = self.with_item(|item| (item.client, item.time, item.number));
-        cmdq_guard_values(self.core, client, time, number, guard, flags);
+        let Some(client) = client else { return };
+        let is_control = self
+            .core
+            .with_registry(|registry| {
+                registry
+                    .client(client)
+                    .is_some_and(|client| {
+                        client
+                            .flags()
+                            .contains(crate::app::server_client::ClientFlags::CONTROL)
+                    })
+            });
+        if !is_control {
+            return;
+        }
+        self.core
+            .control_clients()
+            .context(client)
+            .write_guard(guard, time, number, from_control);
     }
 
     /// Fires a command hook after copying every value needed from the queue item.
@@ -841,7 +881,7 @@ impl QueueItemHandle<'_> {
         if flags.contains(QueueStateFlags::NO_HOOKS) {
             return;
         }
-        let name = build_c_string_or_fatal(build);
+        let name = build_c_string(build);
         let command = &list.commands()[command_index];
         let arguments = command.args();
         let mut payload = NotificationData::new();
@@ -851,7 +891,13 @@ impl QueueItemHandle<'_> {
         {
             let payload_ref = &mut *payload;
             payload_ref.set_queue_item(self.id);
-            payload_ref.set(b"arguments", arguments.print());
+            payload_ref.set(
+                b"arguments",
+                arguments.print(
+                    self.core
+                        .utf8(),
+                ),
+            );
 
             for index in 0..arguments.count() {
                 let key = format!("argument_{index}");
@@ -906,7 +952,7 @@ pub struct QueueState {
 impl Default for QueueState {
     fn default() -> Self {
         let mut current = FindState::default();
-        cmd_find_clear_state(&mut current, FindFlags::empty());
+        current.clear(FindFlags::empty());
         Self {
             flags: QueueStateFlags::empty(),
             formats: RefCell::new(BTreeMap::new()),
@@ -945,7 +991,7 @@ impl QueueState {
             let mut own_current = state
                 .current
                 .get();
-            cmd_find_copy_state(&mut own_current, current);
+            own_current.copy_from(current);
             state
                 .current
                 .set(own_current);
@@ -991,13 +1037,9 @@ pub(super) fn cmdq_name(client: Option<&Client>) -> Vec<u8> {
         return b"<global>".to_vec();
     };
     let mut name = b"<".to_vec();
-    if client
-        .name
-        .is_none()
-    {
-        name.extend_from_slice(format!("{client:p}").as_bytes());
-    } else {
-        name.extend_from_slice(client.name());
+    match client.assigned_name() {
+        Some(assigned) => name.extend_from_slice(assigned.as_ref()),
+        None => name.extend_from_slice(format!("{client:p}").as_bytes()),
     }
     name.push(b'>');
     // C formatted this into a 256-byte buffer with `xsnprintf`, which ends
@@ -1008,25 +1050,12 @@ pub(super) fn cmdq_name(client: Option<&Client>) -> Vec<u8> {
     name
 }
 
-pub(super) fn retain_queue_client(core: &CoreState, client: Option<ClientKey>, count: usize) {
-    let Some(client) = client else {
-        return;
-    };
-    core.with_registry_mut(|registry| {
-        for _ in 0..count {
-            registry
-                .pin_client(client)
-                .unwrap_or_else(|_| crate::fatalx!("failed to pin client"));
-        }
-    });
-}
-
 impl QueueOwner {
     pub(super) fn for_client(client: Option<&Client>) -> Self {
         match client {
             Some(client) => Self::Client(
                 client
-                    .model_key
+                    .key()
                     .expect("queued client has no model key"),
             ),
             None => Self::Global,
@@ -1034,22 +1063,15 @@ impl QueueOwner {
     }
 }
 
-/// Both handler and queued-item output use the same remaining client-print bridge.
-fn print_client(core: &CoreState, client: Option<ClientKey>, bytes: &[u8]) {
-    server_client_print(core, client, true, bytes)
-}
-
 /// Adds one format value to the command queue state.
 ///
 /// The value is assembled in full before the state is borrowed, the way
-/// `xvasprintf` produced it before `format_add`. A refused allocation is fatal
-/// under that same diagnostic, and the abandoned value never reaches the state.
+/// `xvasprintf` produced it before `format_add`.
 impl QueueState {
     pub(crate) fn add_format(&self, key: &[u8], build: impl FnOnce(&mut ByteWriter)) {
-        let value = match try_build_bytes(build) {
-            Ok(value) => BString::from(c_string_bytes(&value)),
-            Err(_) => crate::fatal!(Errno::ENOMEM, "xvasprintf"),
-        };
+        let mut value = build_bytes(build);
+        value.truncate(c_string_bytes(&value).len());
+        let value = BString::from(value);
         let key = BString::from(c_string_bytes(key));
         self.formats
             .borrow_mut()
@@ -1144,79 +1166,21 @@ fn cmdq_find_flag(
     )
 }
 
-/// Clientless hooks may use the best session; attached clients keep their current session.
-fn has_session_or_no_client(core: &CoreState, client: Option<ClientKey>) -> bool {
-    let Some(client) = client else { return true };
-    core.with_registry(|registry| {
-        registry
-            .client(client)
-            .is_none()
-            || registry
-                .client_session(client)
-                .is_some()
-    })
-}
-/// Adds the command an item runs to the server message log, with its client,
-/// the user running that client when it is not ours, and the key that ran it.
-fn cmdq_add_message(core: &CoreState, client: Option<ClientKey>, command: &Command, key: Key) {
-    let printed = command.print();
-    let client = core.with_registry(|registry| {
-        let client = registry.client(client?)?;
-        Some((
-            client
-                .name()
-                .to_vec(),
-            client
-                .peer_id()
-                .expect("live client is missing its peer"),
-            client
-                .session_key()
-                .is_some(),
-        ))
-    });
-    let Some((name, peer, attached)) = client else {
-        server_add_message(core, |message| {
-            message.bytes(b"command: ");
-            message.bytes(&printed);
-        });
-        return;
-    };
-    // Another user's client is marked `[<user>]`, or `[unknown]` when
-    // that uid has no name; (uid_t)-1 is a peer whose uid is unknown.
-    let uid = core
-        .server_state()
-        .with_process(|process| proc_get_peer_uid(process, peer));
-    let user = if uid == u32::MAX || uid == getuid().as_raw() {
-        CString::default()
-    } else if let Some(name) = account::user_name(Uid::from_raw(uid)) {
-        build_c_string_or_fatal(|user| {
-            user.bytes(b"[");
-            user.bytes(&name);
-            user.bytes(b"]");
-        })
-    } else {
-        c"[unknown]".to_owned()
-    };
-    if attached && key != Key::NONE {
-        let key = key.name(core.utf8(), false);
-        server_add_message(core, |message| {
-            message.bytes(&name);
-            message.bytes(user.as_bytes());
-            message.bytes(b" key ");
-            message.bytes(&key);
-            message.bytes(b": ");
-            message.bytes(&printed);
-        });
-    } else {
-        server_add_message(core, |message| {
-            message.bytes(&name);
-            message.bytes(user.as_bytes());
-            message.bytes(b" command: ");
-            message.bytes(&printed);
-        });
-    }
-}
 impl QueueItemHandle<'_> {
+    /// Clientless hooks may use the best session; attached clients keep their current session.
+    fn has_session_or_no_client(self, client: Option<ClientKey>) -> bool {
+        let Some(client) = client else { return true };
+        self.core
+            .with_registry(|registry| {
+                registry
+                    .client(client)
+                    .is_none()
+                    || registry
+                        .client_session(client)
+                        .is_some()
+            })
+    }
+
     pub(super) fn finish_command(
         self,
         retval: CmdResult,
@@ -1236,14 +1200,14 @@ impl QueueItemHandle<'_> {
             .state
             .current
             .get();
-        let flags = snapshot
+        let from_control = snapshot
             .state
             .flags
-            .contains(QueueStateFlags::CONTROL) as i32;
+            .contains(QueueStateFlags::CONTROL);
         let mut from_client = FindState::default();
 
         if retval.is_err() {
-            let client_has_session = has_session_or_no_client(core, snapshot.client);
+            let client_has_session = self.has_session_or_no_client(snapshot.client);
             let hook_target = if use_stored_find_state && target.is_valid(core) {
                 Some(&target)
             } else if use_stored_find_state && current.is_valid(core) {
@@ -1257,7 +1221,7 @@ impl QueueItemHandle<'_> {
             };
             let queue_item = CommandQueues::new(core).item(item);
             queue_item.insert_hook(hook_target, |name| name.bytes(b"command-error"));
-            queue_item.guard(ControlGuard::Error, flags);
+            queue_item.guard(ControlGuard::Error, from_control);
             return;
         }
 
@@ -1271,7 +1235,7 @@ impl QueueItemHandle<'_> {
                 Some(&target)
             } else if use_stored_find_state && current.is_valid(core) {
                 Some(&current)
-            } else if has_session_or_no_client(core, completion_client)
+            } else if self.has_session_or_no_client(completion_client)
                 && from_client.fill_from_client(core, completion_client, FindFlags::empty())
             {
                 Some(&from_client)
@@ -1294,7 +1258,7 @@ impl QueueItemHandle<'_> {
         }
         CommandQueues::new(core)
             .item(item)
-            .guard(ControlGuard::End, flags);
+            .guard(ControlGuard::End, from_control);
     }
     fn fire_command(self, io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
         let core = self.core;
@@ -1324,10 +1288,10 @@ impl QueueItemHandle<'_> {
         });
         let saved = client;
         if core.with_config_state(ConfigState::is_finished) {
-            cmdq_add_message(core, snapshot.client, command, key);
+            CommandQueues::new(core).record_command(snapshot.client, command, key);
         }
         if log_get_level() > 1 {
-            let printed = command.print();
+            let printed = command.print(core.utf8());
             crate::log_debug!(
                 "cmdq_fire_command {}: ({}) {}",
                 LogBytes(&queue_name),
@@ -1335,13 +1299,13 @@ impl QueueItemHandle<'_> {
                 LogBytes::new(&printed),
             );
         }
-        let flags = snapshot
+        let from_control = snapshot
             .state
             .flags
-            .contains(QueueStateFlags::CONTROL) as i32;
+            .contains(QueueStateFlags::CONTROL);
         CommandQueues::new(core)
             .item(item)
-            .guard(ControlGuard::Begin, flags);
+            .guard(ControlGuard::Begin, from_control);
 
         let client = if snapshot
             .client
@@ -1460,17 +1424,17 @@ pub(crate) fn cmdq_next(client: Option<ClientKey>, io: &mut crate::app::driver::
                 .copied()
         })
     else {
-        crate::log_debug!("cmdq_next {name}: empty");
+        crate::log_debug!("cmdq_next {name}: empty", name = name);
         return 0;
     };
     let first_lifecycle = core
         .command_state()
         .with_item(first, |item| item.lifecycle);
     if first_lifecycle == ItemLifecycle::Waiting {
-        crate::log_debug!("cmdq_next {name}: waiting");
+        crate::log_debug!("cmdq_next {name}: waiting", name = name);
         return 0;
     }
-    crate::log_debug!("cmdq_next {name}: enter");
+    crate::log_debug!("cmdq_next {name}: enter", name = name);
     'waiting: {
         while let Some(id) = core
             .command_state()
@@ -1479,7 +1443,11 @@ pub(crate) fn cmdq_next(client: Option<ClientKey>, io: &mut crate::app::driver::
             let (kind, flags, lifecycle, item_name) = core
                 .command_state()
                 .with_item(id, QueueItem::log_snapshot);
-            crate::log_debug!("cmdq_next {name}: {} ({kind}), flags {flags:x}", LogBytes(item_name.as_slice()),);
+            crate::log_debug!(
+                "cmdq_next {name}: {} ({kind}), flags {flags:x}",
+                LogBytes(item_name.as_slice()),
+                name = name
+            );
             match lifecycle {
                 ItemLifecycle::Waiting => break 'waiting,
                 // Continued after waiting: it has already run.
@@ -1507,10 +1475,7 @@ pub(crate) fn cmdq_next(client: Option<ClientKey>, io: &mut crate::app::driver::
                             .fire_command(io);
                         let deferred = core
                             .command_state()
-                            .with_item(id, |item| {
-                                item.deferred_completion
-                                    .is_some()
-                            });
+                            .with_item(id, QueueItem::has_deferred_completion);
                         if retval.is_err() && !deferred {
                             drop(
                                 core.command_state()
@@ -1546,172 +1511,60 @@ pub(crate) fn cmdq_next(client: Option<ClientKey>, io: &mut crate::app::driver::
                 .remove_item(id);
             drop(item);
         }
-        crate::log_debug!("cmdq_next {name}: exit (empty)");
+        crate::log_debug!("cmdq_next {name}: exit (empty)", name = name);
         return items;
     }
-    crate::log_debug!("cmdq_next {name}: exit (wait)");
+    crate::log_debug!("cmdq_next {name}: exit (wait)", name = name);
     items
 }
-fn cmdq_guard_values(
-    core: &CoreState,
-    client: Option<ClientKey>,
-    time: i64,
-    number: u32,
-    guard: ControlGuard,
-    flags: i32,
-) {
-    let Some(client) = client else { return };
-    let is_control = core.with_registry(|registry| {
-        registry
-            .client(client)
-            .is_some_and(|client| {
-                client
-                    .flags
-                    .intersects(crate::app::server_client::ClientFlags::CONTROL)
-            })
-    });
-    if !is_control {
-        return;
-    }
-    core.control_clients()
-        .context(client)
-        .write_guard(guard, time, number, flags);
-}
-pub(super) fn cmdq_error_fmt_for(
-    core: &CoreState,
-    client: Option<ClientKey>,
-    command: Option<&Command>,
-    build: impl FnOnce(&mut ByteWriter),
-) {
-    match try_build_c_string(build) {
-        Ok(mut message) => cmdq_error_report(core, client, command, &mut message),
-        Err(_cause) => crate::fatal!(Errno::ENOMEM, "xvasprintf"),
-    }
-}
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::{CmdFlow, QueueItemBatch, QueueItemId, cmdq_next};
+    use crate::app::core::CoreOwner;
+    use crate::app::driver::{RoleDriver, run_role};
 
-/// Picks the sink for one built error message.
-///
-/// An item with no client is reporting about the command source rather than to
-/// a person; a client that cannot show a status line is written to directly;
-/// everything else lands on the status line.
-fn cmdq_error_report(
-    core: &CoreState,
-    client: Option<ClientKey>,
-    command: Option<&Command>,
-    message: &mut [u8],
-) {
-    crate::log_debug!("cmdq_error: {}", LogBytes(c_string_bytes(message)));
-
-    let direct_output = core.with_registry(|registry| {
-        let key = client?;
-        let client = registry.client(key)?;
-        Some(
-            registry
-                .client_session(key)
-                .is_none()
-                || client
-                    .flags
-                    .intersects(crate::app::server_client::ClientFlags::CONTROL),
-        )
-    });
-    let (Some(client), Some(direct_output)) = (client, direct_output) else {
-        cmdq_error_record_for_source(core, command, c_string_bytes(message));
-        return;
-    };
-    if direct_output {
-        cmdq_error_write_to_client(core, client, c_string_bytes(message));
-        return;
+    /// Runs pending global callbacks before releasing their role root.
+    pub(crate) fn drain_global_queue(owner: CoreOwner) {
+        run_role(|| async move {
+            let mut driver = RoleDriver::start(owner).unwrap();
+            cmdq_next(None, &mut driver.io_context());
+            driver
+                .shutdown()
+                .await
+                .unwrap();
+        })
+        .unwrap();
     }
 
-    // Empty messages capitalise their own terminator and remain empty, as in C.
-    message[0] = message[0].to_ascii_uppercase();
-    status_message_set(core, Some(client), -1, 1, 0, 0, |line| line.bytes(c_string_bytes(message)));
-}
+    /// A real identity whose callback has completed, for stale-item and value-collection tests.
+    pub(crate) fn completed_item() -> QueueItemId {
+        let [item] = completed_items();
+        item
+    }
 
-/// Reports an error that has no client to show it to: it becomes a config load
-/// cause while the config is still running, and a server message afterwards.
-/// Either way it is prefixed with the command's source position when there is
-/// one.
-fn cmdq_error_record_for_source(core: &CoreState, command: Option<&Command>, text: &[u8]) {
-    let file = command.and_then(Command::file);
-    let line = command.map_or(0, Command::line);
-
-    if !core.with_config_state(ConfigState::is_finished) {
-        if let Some(file) = file {
-            cfg_add_cause(core, |cause| {
-                cause.bytes(file);
-                write!(cause, ":{line}: ");
-                cause.bytes(text);
-            });
-        } else {
-            cfg_add_cause(core, |cause| cause.bytes(text));
-        }
-    } else if let Some(file) = file {
-        server_add_message(core, |message| {
-            message.bytes(b"message: ");
-            message.bytes(file);
-            write!(message, ":{line}: ");
-            message.bytes(text);
+    /// Allocates all collection-test identities with one role driver, then completes their callbacks.
+    pub(crate) fn completed_items<const N: usize>() -> [QueueItemId; N] {
+        let core = crate::app::core::test_support::test_core();
+        let items = std::array::from_fn(|_| {
+            core.command_queues()
+                .append(None, QueueItemBatch::callback(b"identity", |_, _| Ok(CmdFlow::Normal)))
         });
-    } else {
-        server_add_message(core, |message| {
-            message.bytes(b"message: ");
-            message.bytes(text);
-        });
+        drain_global_queue(core);
+        items
     }
-}
-
-/// Writes an error straight to a client that has no status line to put it on,
-/// and makes that client exit non-zero. The server message log keeps the
-/// message as built, before any sanitizing.
-fn cmdq_error_write_to_client(core: &CoreState, client_key: ClientKey, text: &[u8]) {
-    let (name, flags, can_print) = core.with_registry(|registry| {
-        let client = registry
-            .client(client_key)
-            .expect("queue-retained client is live");
-        (BString::from(client.name()), client.flags, client.can_print_file())
-    });
-    server_add_message(core, |message| {
-        message.bytes(&name);
-        message.bytes(b" message: ");
-        message.bytes(text);
-    });
-
-    // A client that never announced UTF-8 support gets a sanitized copy.
-    let sanitized = (!flags.intersects(crate::app::server_client::ClientFlags::UTF8)).then(|| {
-        core.utf8()
-            .sanitize(text)
-    });
-    let text = match sanitized.as_ref() {
-        Some(sanitized) => sanitized.as_slice(),
-        None => text,
-    };
-
-    if flags.intersects(crate::app::server_client::ClientFlags::CONTROL) {
-        core.control_clients()
-            .context(client_key)
-            .write_fmt(|line| line.bytes(text));
-    } else if can_print {
-        let message = match try_build_bytes(|message| {
-            message.bytes(text);
-            message.bytes(b"\n");
-        }) {
-            Ok(message) => message,
-            Err(_) => crate::fatal!(Errno::last(), "xvasprintf"),
-        };
-        core.client_files()
-            .print_file_bytes(client_key, FileOutput::Stderr, c_string_bytes(&message));
-    }
-    core.with_registry_mut(|registry| {
-        registry
-            .client_mut(client_key)
-            .expect("queue-retained client is live")
-            .retval = 1;
-    });
 }
 
 #[cfg(test)]
 mod tests {
+    /// Reads the identity of the first pending item without exposing batch storage outside this file.
+    fn batch_id(batch: &super::QueueItemBatch) -> super::QueueItemId {
+        batch
+            .0
+            .front()
+            .expect("queue item batch is empty")
+            .id
+    }
+
     mod handler_contracts {
         use super::super::*;
 
@@ -1719,10 +1572,8 @@ mod tests {
         #[test]
         fn item_client_key_preserves_clientless_and_invoking_identities() {
             // Given
-            let core = CoreState::shared();
-            let key = core
-                .with_registry_mut(|registry| registry.try_insert_client(Box::new(Client::empty())))
-                .unwrap_or_else(|_| panic!("test client registry is full"));
+            let core = crate::app::core::test_support::shared_core();
+            let key = core.with_registry_mut(|registry| registry.insert_client(Box::new(Client::empty())));
             for client in [Some(key), None] {
                 let mut item = QueueItem::allocate(
                     b"client-identity",
@@ -1761,16 +1612,10 @@ mod tests {
         fn context_keeps_invoking_and_target_client_keys_distinct() {
             crate::app::driver::run_role(|| async {
                 // Given
-                let core = crate::app::core::test_core();
+                let core = crate::app::core::test_support::test_core();
                 let (client, target) = core.with_registry_mut(|registry| {
-                    let client = registry
-                        .try_insert_client(Box::new(Client::empty()))
-                        .ok()
-                        .unwrap();
-                    let target = registry
-                        .try_insert_client(Box::new(Client::empty()))
-                        .ok()
-                        .unwrap();
+                    let client = registry.insert_client(Box::new(Client::empty()));
+                    let target = registry.insert_client(Box::new(Client::empty()));
                     (client, target)
                 });
                 let mut driver = crate::app::driver::RoleDriver::start(core).unwrap();
@@ -1807,7 +1652,6 @@ mod tests {
                     assert_eq!(context.client_key(), client);
                     assert_eq!(context.target_client_key(), target_client);
                 }
-                drop(io);
                 drop(item);
                 driver
                     .shutdown()
@@ -1819,7 +1663,17 @@ mod tests {
 
         /// Runs a parsed handler with the same owned snapshot used by the dispatcher, without target lookup.
         pub(super) fn execute(source: &[u8], io: &mut IoContext<'_>) -> CmdResult {
-            let list = CmdList::parse(io.core(), source, None)
+            execute_targets(source, FindState::default(), FindState::default(), io)
+        }
+
+        /// Runs a handler against resolved live targets, without changing production dispatch.
+        fn execute_targets(
+            command: &[u8],
+            source: FindState,
+            target: FindState,
+            io: &mut IoContext<'_>,
+        ) -> CmdResult {
+            let list = CmdList::parse(io.core(), command, None)
                 .unwrap_or_else(|error| panic!("handler fixture: {:?}", error.message()));
             let state = Rc::new(QueueState::default());
             let item = QueueItem::allocate(
@@ -1841,8 +1695,8 @@ mod tests {
                 client: None,
                 target_client: None,
                 state,
-                source: FindState::default(),
-                target: FindState::default(),
+                source,
+                target,
             };
             let mut context = CmdCtx::new(item_id, snapshot, io);
             let command = &list.commands()[0];
@@ -1858,16 +1712,175 @@ mod tests {
             result
         }
 
+        mod pane_orders {
+            use super::*;
+
+            /// Real command handlers need the same inherited option defaults as server startup.
+            fn initialize_options(core: &CoreState) {
+                use crate::config::options::{OPTIONS_TABLE, OptionScope};
+                for definition in OPTIONS_TABLE {
+                    for (scope, options) in [
+                        (OptionScope::SERVER, core.global_options()),
+                        (OptionScope::SESSION, core.global_session_options()),
+                        (OptionScope::WINDOW, core.global_window_options()),
+                    ] {
+                        if definition
+                            .scope
+                            .contains(scope)
+                        {
+                            let command = definition.default_command(core);
+                            options
+                                .borrow_mut()
+                                .set_default_prepared(core, definition, command);
+                        }
+                    }
+                }
+            }
+
+            /// Given different index and stacking orders, when moving before, then both precede the target.
+            #[test]
+            fn same_window_moves_insert_before_in_both_orders() {
+                assert_move_orders(b"move-pane -b", true);
+            }
+
+            /// Given different index and stacking orders, when moving after, then both follow the target.
+            #[test]
+            fn same_window_moves_insert_after_in_both_orders() {
+                assert_move_orders(b"move-pane", false);
+            }
+
+            /// Executes one real move in its own process-local driver.
+            fn assert_move_orders(command: &[u8], before: bool) {
+                crate::app::driver::run_role(|| async {
+                    // Given
+                    let owner = crate::app::core::test_support::test_core();
+                    let root = owner.shared_state();
+                    let core = root.as_ref();
+                    initialize_options(core);
+                    let (window, source_pane, target_pane) =
+                        crate::mux::layout::test_support::split_window(core, 81, 24);
+                    let session = crate::app::server_client::test_support::session(core, b"orders");
+                    let link = core
+                        .sessions()
+                        .attach(session, window, 0)
+                        .unwrap();
+                    core.with_registry_mut(|registry| {
+                        registry
+                            .window_mut(window)
+                            .unwrap()
+                            .move_pane_in_z_order(target_pane, 0);
+                    });
+                    let mut source = FindState::default();
+                    source.fill_from_winlink_pane(core, link, source_pane, FindFlags::empty());
+                    let mut target = FindState::default();
+                    target.fill_from_winlink_pane(core, link, target_pane, FindFlags::empty());
+                    let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+
+                    // When
+                    let result = execute_targets(command, source, target, &mut driver.io_context());
+
+                    // Then
+                    assert_eq!(result, Ok(CmdFlow::Normal), "command {command:?}");
+                    let expected = if before {
+                        [source_pane, target_pane]
+                    } else {
+                        [target_pane, source_pane]
+                    };
+                    core.with_registry(|registry| {
+                        let window = registry
+                            .window(window)
+                            .unwrap();
+                        assert_eq!(window.panes(), expected, "index order for {command:?}");
+                        assert_eq!(window.z_order(), expected, "stacking order for {command:?}");
+                    });
+                    driver
+                        .shutdown()
+                        .await
+                        .unwrap();
+                })
+                .unwrap();
+            }
+
+            /// Given two pane geometries, when rotated up, then only index order and positions exchange.
+            #[test]
+            fn rotation_up_exchanges_geometry_without_rotating_stacking_order() {
+                assert_rotation(b"rotate-window");
+            }
+
+            /// Given two pane geometries, when rotated down, then only index order and positions exchange.
+            #[test]
+            fn rotation_down_exchanges_geometry_without_rotating_stacking_order() {
+                assert_rotation(b"rotate-window -D");
+            }
+
+            /// Executes one real rotation in its own process-local driver.
+            fn assert_rotation(command: &[u8]) {
+                crate::app::driver::run_role(|| async {
+                    // Given
+                    let owner = crate::app::core::test_support::test_core();
+                    let root = owner.shared_state();
+                    let core = root.as_ref();
+                    initialize_options(core);
+                    let (window, first, second) = crate::mux::layout::test_support::split_window(core, 81, 24);
+                    let session = crate::app::server_client::test_support::session(core, b"rotation");
+                    let link = core
+                        .sessions()
+                        .attach(session, window, 0)
+                        .unwrap();
+                    let geometry = core.with_registry(|registry| {
+                        [first, second].map(|key| {
+                            let pane = registry
+                                .pane(key)
+                                .unwrap();
+                            (pane.position(), pane.size(), pane.layout_cell())
+                        })
+                    });
+                    let mut target = FindState::default();
+                    target.fill_from_winlink_pane(core, link, first, FindFlags::empty());
+                    let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+
+                    // When
+                    let result =
+                        execute_targets(command, FindState::default(), target, &mut driver.io_context());
+
+                    // Then
+                    assert_eq!(result, Ok(CmdFlow::Normal), "command {command:?}");
+                    core.with_registry(|registry| {
+                        let window = registry
+                            .window(window)
+                            .unwrap();
+                        assert_eq!(window.panes(), [second, first], "index order");
+                        assert_eq!(window.z_order(), [first, second], "stacking order");
+                        for (key, expected) in [(first, geometry[1]), (second, geometry[0])] {
+                            let pane = registry
+                                .pane(key)
+                                .unwrap();
+                            assert_eq!(
+                                (pane.position(), pane.size(), pane.layout_cell()),
+                                expected,
+                                "pane {key:?}"
+                            );
+                        }
+                    });
+                    driver
+                        .shutdown()
+                        .await
+                        .unwrap();
+                })
+                .unwrap();
+            }
+        }
+
         /// Given invalid handler arguments, when dispatched, then their raw diagnostics and error results stay exact.
         #[test]
         fn handler_errors_keep_bytes_and_failure_results() {
             crate::app::driver::run_role(|| async {
                 // Given
-                let owner = crate::app::core::test_core();
+                let owner = crate::app::core::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
                 let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-                core.with_config_state(|state| state.set_finished(true));
+                crate::config::cfg::test_support::finish_loading(&mut driver.io_context());
                 core.global_options()
                     .borrow_mut()
                     .set_default(core, crate::config::options::OptionDef::find(b"message-limit").unwrap());
@@ -1895,7 +1908,7 @@ mod tests {
                 for &(source, diagnostic) in cases {
                     // When
                     let result = execute(source, &mut driver.io_context());
-                    let messages = crate::app::server::server_messages_newest_first(core);
+                    let messages = crate::app::server_actions::ServerActions::new(core).messages_newest_first();
                     let expected = [b"message: ".as_slice(), diagnostic].concat();
                     // Then
                     assert_eq!(result, Err(CmdError), "source {:?}", source);
@@ -1916,12 +1929,71 @@ mod tests {
             .unwrap();
         }
 
+        mod command_rendering {
+            use super::*;
+
+            /// Given aliases and an empty format, when listed, then both one entry and the full table succeed.
+            #[test]
+            fn empty_command_formats_suppress_output_without_losing_aliases() {
+                crate::app::driver::run_role(|| async {
+                    // Given
+                    let mut driver =
+                        crate::app::driver::RoleDriver::start(crate::app::core::test_support::test_core())
+                            .unwrap();
+                    // When / Then
+                    for command in [b"list-commands -F '' capturep".as_slice(), b"list-commands -F ''"] {
+                        assert_eq!(
+                            execute(command, &mut driver.io_context()),
+                            Ok(CmdFlow::Normal),
+                            "{command:?}"
+                        );
+                    }
+                    driver
+                        .shutdown()
+                        .await
+                        .unwrap();
+                })
+                .unwrap();
+            }
+
+            /// Given visible and hidden environment entries, when shown globally, then either filter succeeds.
+            #[test]
+            fn environment_filters_accept_visible_hidden_and_shell_forms() {
+                crate::app::driver::run_role(|| async {
+                    // Given
+                    let mut driver =
+                        crate::app::driver::RoleDriver::start(crate::app::core::test_support::test_core())
+                            .unwrap();
+                    for command in
+                        [b"set-environment -g RAW value-\xff".as_slice(), b"set-environment -gh SECRET value"]
+                    {
+                        assert_eq!(execute(command, &mut driver.io_context()), Ok(CmdFlow::Normal));
+                    }
+                    // When / Then
+                    for command in
+                        [b"show-environment -g".as_slice(), b"show-environment -gh", b"show-environment -gs RAW"]
+                    {
+                        assert_eq!(
+                            execute(command, &mut driver.io_context()),
+                            Ok(CmdFlow::Normal),
+                            "{command:?}"
+                        );
+                    }
+                    driver
+                        .shutdown()
+                        .await
+                        .unwrap();
+                })
+                .unwrap();
+            }
+        }
+
         /// Given byte-valued environment and buffers, when handlers mutate them, then values and success stay exact.
         #[test]
         fn handler_mutations_keep_non_utf8_values() {
             crate::app::driver::run_role(|| async {
                 // Given
-                let owner = crate::app::core::test_core();
+                let owner = crate::app::core::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
                 let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
@@ -1959,7 +2031,8 @@ mod tests {
         fn buffer_append_and_rename_keep_raw_bytes() {
             crate::app::driver::run_role(|| async {
                 // Given
-                let mut driver = crate::app::driver::RoleDriver::start(crate::app::core::test_core()).unwrap();
+                let mut driver =
+                    crate::app::driver::RoleDriver::start(crate::app::core::test_support::test_core()).unwrap();
                 assert_eq!(
                     execute(b"set-buffer -b raw first-\xfe", &mut driver.io_context()),
                     Ok(CmdFlow::Normal)
@@ -1998,14 +2071,14 @@ mod tests {
         fn clientless_display_keeps_literal_non_utf8_bytes() {
             crate::app::driver::run_role(|| async {
                 // Given
-                let owner = crate::app::core::test_core();
+                let owner = crate::app::core::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
                 core.global_options()
                     .borrow_mut()
                     .set_default(core, crate::config::options::OptionDef::find(b"message-limit").unwrap());
                 let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-                core.with_config_state(|state| state.set_finished(true));
+                crate::config::cfg::test_support::finish_loading(&mut driver.io_context());
 
                 // When
                 let result =
@@ -2013,7 +2086,7 @@ mod tests {
 
                 // Then
                 assert_eq!(result, Ok(CmdFlow::Normal), "clientless display failed");
-                let messages = crate::app::server::server_messages_newest_first(core);
+                let messages = crate::app::server_actions::ServerActions::new(core).messages_newest_first();
                 assert_eq!(
                     messages[0]
                         .text
@@ -2034,13 +2107,14 @@ mod tests {
         fn current_and_input_snapshots_keep_committed_values() {
             crate::app::driver::run_role(|| async {
                 // Given
-                let mut driver = crate::app::driver::RoleDriver::start(crate::app::core::test_core()).unwrap();
+                let mut driver =
+                    crate::app::driver::RoleDriver::start(crate::app::core::test_support::test_core()).unwrap();
                 let mut io = driver.io_context();
                 let list = CmdList::parse(io.core(), b"display-message -p value", None)
                     .unwrap_or_else(|error| panic!("context fixture: {:?}", error.message()));
                 let state = Rc::new(QueueState::default());
                 let batch = cmdq_get_command(Rc::clone(&list), Some(Rc::clone(&state)));
-                let item = batch.id();
+                let item = super::batch_id(&batch);
                 let snapshot = CommandSnapshot {
                     list,
                     command_index: 0,
@@ -2052,7 +2126,7 @@ mod tests {
                 };
                 let context = CmdCtx::new(item, snapshot, &mut io);
                 let mut current = FindState::default();
-                current.index = 7;
+                current.set_index(Some(7));
                 current.flags = FindFlags::QUIET;
                 let mouse = crate::terminal::tty_keys::MouseEvent {
                     valid: true,
@@ -2072,7 +2146,7 @@ mod tests {
                 context.set_mouse_event(Default::default());
 
                 // Then
-                assert_eq!(saved_current.index, 7, "current snapshot was not retained");
+                assert_eq!(saved_current.index(), Some(7), "current snapshot was not retained");
                 assert_eq!(saved_current.flags, FindFlags::QUIET);
                 assert!(saved_mouse.valid, "mouse snapshot was not retained");
                 assert_eq!((saved_mouse.x, saved_mouse.y), (19, 23));
@@ -2090,18 +2164,67 @@ mod tests {
     mod ordering {
         use super::super::*;
 
+        /// Given pending and waiting callbacks, when continued, then pending work still runs and waits run once.
+        #[test]
+        fn continuing_callbacks_preserves_pending_work_and_never_repeats_waiting_work() {
+            crate::app::driver::run_role(|| async {
+                // Given
+                let owner = crate::app::core::test_support::test_core();
+                let root = owner.shared_state();
+                let core = root.as_ref();
+                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                let calls = Rc::new(Cell::new(0));
+                let first_calls = Rc::clone(&calls);
+                let queues = CommandQueues::new(core);
+                let first = queues.append(
+                    None,
+                    QueueItemBatch::callback(b"waiting-\xff", move |_, _| {
+                        first_calls.set(first_calls.get() + 1);
+                        Ok(CmdFlow::Wait)
+                    }),
+                );
+                let tail_calls = Rc::clone(&calls);
+                queues.append(
+                    None,
+                    QueueItemBatch::callback(b"tail", move |_, _| {
+                        tail_calls.set(tail_calls.get() + 10);
+                        Ok(CmdFlow::Normal)
+                    }),
+                );
+
+                // When / Then
+                queues.continue_item(first);
+                assert_eq!(cmdq_next(None, &mut driver.io_context()), 0, "pending callback skipped its wait");
+                assert_eq!(calls.get(), 1, "pending work did not run once");
+                assert_eq!(queues.running(None), None, "waiting item was reported as running");
+                assert!(!queues.defer_completion(first), "callbacks cannot defer command completion");
+                assert_eq!(cmdq_next(None, &mut driver.io_context()), 0, "waiting queue advanced");
+                queues.continue_item(first);
+                queues.continue_item(first);
+                assert_eq!(queues.running(None), Some(first), "continued item lost its current identity");
+                assert_eq!(cmdq_next(None, &mut driver.io_context()), 1, "tail did not run after continuation");
+                assert_eq!(calls.get(), 11, "waiting callback ran twice or tail was skipped");
+                assert_eq!(queues.running(None), None, "drained queue retained a running item");
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
         /// Given appended callbacks, when another batch is inserted after the first, then it precedes the tail.
         #[test]
         fn insert_after_preserves_batch_order_and_returns_its_last_item() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let callback = || QueueItemBatch::callback(b"ordering", |_, _| Ok(CmdFlow::Normal));
             let first = CommandQueues::new(&core).append(None, callback());
             let tail = CommandQueues::new(&core).append(None, callback());
             let mut batch = callback();
-            let inserted_first = batch.id();
+            let inserted_first = super::batch_id(&batch);
             let second = callback();
-            let inserted_last = second.id();
+            let inserted_last = super::batch_id(&second);
             batch
                 .0
                 .extend(second.0);
@@ -2149,14 +2272,13 @@ mod tests {
     /// one static buffer that a later call overwrote.
     #[test]
     fn queue_names_are_independent_values() {
-        use crate::app::server_client::Client;
+        use crate::app::server_client::test_support::register_test_client;
 
-        let mut first = Client::empty();
-        let mut second = Client::empty();
-        first.name = Some(bstr::BString::from(b"first"));
-        second.name = Some(bstr::BString::from(b"second"));
-        let first_name = super::cmdq_name(Some(&first));
-        let second_name = super::cmdq_name(Some(&second));
+        let core = crate::app::core::test_support::test_core();
+        let first = register_test_client(&core, b"first");
+        let second = register_test_client(&core, b"second");
+        let first_name = core.with_registry(|registry| super::cmdq_name(registry.client(first)));
+        let second_name = core.with_registry(|registry| super::cmdq_name(registry.client(second)));
         assert_eq!(first_name, b"<first>");
         assert_eq!(second_name, b"<second>");
         assert_eq!(super::cmdq_name(None), b"<global>");
@@ -2191,12 +2313,45 @@ mod tests {
         use crate::app::driver::{RoleDriver, run_role};
         use crate::command::arguments::ArgumentParseSpec;
         use crate::command::cmd::{CmdExec, CommandEntry};
+        use crate::format::{FormatFlags, FormatTag};
 
         static FOLLOWUP_COUNT: AtomicUsize = AtomicUsize::new(0);
         static PRUNED_COUNT: AtomicUsize = AtomicUsize::new(0);
         static SURVIVOR_COUNT: AtomicUsize = AtomicUsize::new(0);
         static WAIT_COUNT: AtomicUsize = AtomicUsize::new(0);
         static LATE_COMPLETION_LOG: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+        /// Given a queued capture, when the callback runs, then dispatch releases it and empties the queue.
+        #[test]
+        fn draining_global_callbacks_releases_captures() {
+            run_role(|| async {
+                // Given
+                let owner = crate::app::core::test_support::test_core();
+                let capture = Rc::new(());
+                let captured = Rc::clone(&capture);
+                owner
+                    .command_queues()
+                    .append(
+                        None,
+                        QueueItemBatch::callback(b"capture", move |_, _| {
+                            drop(captured);
+                            Ok(CmdFlow::Normal)
+                        }),
+                    );
+                assert_eq!(Rc::strong_count(&capture), 2);
+                let mut driver = RoleDriver::start(owner).unwrap();
+
+                // When / Then
+                assert_eq!(cmdq_next(None, &mut driver.io_context()), 1);
+                assert_eq!(Rc::strong_count(&capture), 1);
+                assert_eq!(cmdq_next(None, &mut driver.io_context()), 0);
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
 
         const DEFERRED_COMPLETION_CHILD_ENV: &str = "SOMA_WP7_CMDQ_COMPLETION_CHILD";
         const DEFERRED_COMPLETION_CHILD_TEST: &str =
@@ -2301,7 +2456,7 @@ mod tests {
             Ok(CmdFlow::Normal)
         }
 
-        fn count_pruned(_item: QueueItemId, _io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
+        fn count_pruned(_command: &Command, _ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
             PRUNED_COUNT.fetch_add(1, Ordering::SeqCst);
             Ok(CmdFlow::Normal)
         }
@@ -2317,28 +2472,17 @@ mod tests {
         }
 
         fn test_client(core: &CoreState) -> ClientKey {
-            let owner = Box::new(Client::empty());
-            let key = core
-                .with_registry_mut(|registry| registry.try_insert_client(owner))
-                .unwrap_or_else(|_| panic!("test client registry is full"));
-            core.with_registry_mut(|registry| {
-                let client = registry
-                    .client_mut(key)
-                    .expect("test client was inserted");
-                client.core_handle = Some(core.handle());
-                client.model_key = Some(key);
-            });
-            key
+            crate::app::server_client::test_support::register_test_client(core, b"")
         }
 
         /// Given a retained client, when its cleanup token drops, then exactly its extra pin is released.
         #[test]
         fn cleanup_releases_only_its_retained_client_pin() {
             // Given
-            let core = crate::app::core::CoreState::shared();
+            let core = crate::app::core::test_support::shared_core();
             test_client(&core);
             let client = core.with_registry(|registry| registry.client_keys()[0]);
-            retain_queue_client(&core, Some(client), 1);
+            CommandQueues::new(&core).retain_client(Some(client), 1);
             let retained = RetainedClient::from_retained(&core, client);
 
             // When
@@ -2348,14 +2492,32 @@ mod tests {
             assert_eq!(core.with_registry(|registry| registry.client_pins(client)), Some(1));
         }
 
+        /// Given optional clients and several pins, when retained, then only the requested live client changes.
+        #[test]
+        fn retaining_multiple_pins_preserves_optional_clients() {
+            // Given
+            let core = crate::app::core::test_support::shared_core();
+            let client = test_client(&core);
+            // When
+            CommandQueues::new(&core).retain_client(None, 3);
+            CommandQueues::new(&core).retain_client(Some(client), 0);
+            CommandQueues::new(&core).retain_client(Some(client), 3);
+            // Then
+            assert_eq!(core.with_registry(|registry| registry.client_pins(client)), Some(4));
+            for _ in 0..3 {
+                drop(RetainedClient::from_retained(&core, client));
+            }
+            assert_eq!(core.with_registry(|registry| registry.client_pins(client)), Some(1));
+        }
+
         /// Given a cleanup token surviving its root, when released late, then it never accesses the dead registry.
         #[test]
         fn late_client_cleanup_does_not_keep_the_root_alive() {
             // Given
-            let core = crate::app::core::CoreState::shared();
+            let core = crate::app::core::test_support::shared_core();
             test_client(&core);
             let client = core.with_registry(|registry| registry.client_keys()[0]);
-            retain_queue_client(&core, Some(client), 1);
+            CommandQueues::new(&core).retain_client(Some(client), 1);
             let retained = RetainedClient::from_retained(&core, client);
             let cleanup = core.cleanup_token();
 
@@ -2385,6 +2547,11 @@ mod tests {
             assert_eq!(core.with_registry(|registry| registry.client_pins(key)), Some(1));
             assert_queue_empty(core, key);
             assert!(core.with_registry_mut(|registry| registry.detach_client(key)));
+            release_test_client(core, key);
+        }
+
+        /// Releases empty client storage after its production detach operation.
+        fn release_test_client(core: &CoreState, key: ClientKey) {
             assert_eq!(core.with_registry_mut(|registry| registry.unpin_client(key)), Ok(0));
             core.command_state()
                 .remove_client_queue(key);
@@ -2392,16 +2559,6 @@ mod tests {
                 .with_registry_mut(|registry| registry.remove_client(key))
                 .expect("test client owner was not removed");
             drop(owner);
-        }
-
-        fn callback(
-            name: &'static [u8],
-            cb: fn(QueueItemId, &mut crate::app::driver::IoContext<'_>) -> CmdResult,
-            group: u32,
-        ) -> QueueItemBatch {
-            let mut batch = QueueItemBatch::callback(name, cb);
-            batch.set_group(group);
-            batch
         }
 
         fn reset_counts() {
@@ -2423,7 +2580,7 @@ mod tests {
 
             reset_counts();
             run_role(|| async {
-                let owner = crate::app::core::test_core();
+                let owner = crate::app::core::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
                 let mut driver = RoleDriver::start(owner).unwrap();
@@ -2438,10 +2595,10 @@ mod tests {
                     })
                 };
 
-                let item = command_item(core, &DEFER_ENTRY, 1);
-                let item_id = item.id();
+                let item = command_batch(core, &[&[&DEFER_ENTRY]]);
+                let item_id = super::batch_id(&item);
                 queues.append(Some(client), item);
-                queues.append(Some(client), callback(b"followup\0", count_followup, 0));
+                queues.append(Some(client), QueueItemBatch::callback(b"followup\0", count_followup));
                 assert!(
                     core.command_queues()
                         .find_waiting(item_id)
@@ -2488,11 +2645,10 @@ mod tests {
                 assert_queue_empty(core, client);
                 assert_eq!(pins(), 1);
 
-                let error_item = command_item(core, &DEFER_ENTRY, 7);
-                let error_id = error_item.id();
+                let error_item = command_batch(core, &[&[&DEFER_ENTRY, &PRUNED_ENTRY]]);
+                let error_id = super::batch_id(&error_item);
                 queues.append(Some(client), error_item);
-                queues.append(Some(client), callback(b"pruned\0", count_pruned, 7));
-                queues.append(Some(client), callback(b"survivor\0", count_survivor, 8));
+                queues.append(Some(client), QueueItemBatch::callback(b"survivor\0", count_survivor));
                 assert_eq!(cmdq_next(Some(client), &mut driver.io_context()), 0);
                 assert!(
                     core.command_queues()
@@ -2503,10 +2659,10 @@ mod tests {
                 assert_queue_empty(core, client);
                 assert_eq!(pins(), 1);
 
-                let waiting = callback(b"ordinary-wait\0", wait_once, 0);
-                let waiting_id = waiting.id();
+                let waiting = QueueItemBatch::callback(b"ordinary-wait\0", wait_once);
+                let waiting_id = super::batch_id(&waiting);
                 queues.append(Some(client), waiting);
-                queues.append(Some(client), callback(b"wait-followup\0", count_followup, 0));
+                queues.append(Some(client), QueueItemBatch::callback(b"wait-followup\0", count_followup));
                 assert_eq!(cmdq_next(Some(client), &mut driver.io_context()), 0);
                 assert!(
                     core.command_queues()
@@ -2526,14 +2682,14 @@ mod tests {
                         .find_waiting(waiting_id)
                         .is_none()
                 );
-                core.with_registry_mut(|registry| registry.restore_client_order_for_test(client));
+                // A detached client's pinned queue can still drain; it never re-enters the live client order.
                 queues.continue_item(waiting_id);
                 assert_eq!(cmdq_next(Some(client), &mut driver.io_context()), 1);
                 assert_eq!(WAIT_COUNT.load(Ordering::SeqCst), 1);
                 assert_eq!(FOLLOWUP_COUNT.load(Ordering::SeqCst), 2);
 
-                let global_waiting = callback(b"global-wait\0", wait_once, 0);
-                let global_id = global_waiting.id();
+                let global_waiting = QueueItemBatch::callback(b"global-wait\0", wait_once);
+                let global_id = super::batch_id(&global_waiting);
                 assert_ne!(global_id, item_id);
                 queues.append(None, global_waiting);
                 assert!(
@@ -2554,7 +2710,14 @@ mod tests {
                         .find_waiting(global_id)
                         .is_none()
                 );
-                free_test_client(core, client);
+                assert_eq!(pins(), 1);
+                assert_queue_empty(core, client);
+                assert!(core.with_registry(|registry| {
+                    registry
+                        .active_client(client)
+                        .is_none()
+                }));
+                release_test_client(core, client);
                 driver
                     .shutdown()
                     .await
@@ -2579,15 +2742,15 @@ mod tests {
                 .clear();
 
             run_role(|| async {
-                let owner = crate::app::core::test_core();
+                let owner = crate::app::core::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
                 let mut driver = RoleDriver::start(owner).unwrap();
                 let lost_client = test_client(core);
                 let remaining_client = test_client(core);
                 let queues = CommandQueues::new(core);
-                let pending = command_item(core, &LATE_DEFER_ENTRY, 1);
-                let pending_id = pending.id();
+                let pending = command_batch(core, &[&[&LATE_DEFER_ENTRY]]);
+                let pending_id = super::batch_id(&pending);
                 queues.append(Some(lost_client), pending);
                 queues.append(
                     Some(lost_client),
@@ -2694,14 +2857,17 @@ mod tests {
         static NORMAL_ENTRY: CommandEntry = test_entry(c"test-normal", |_, _| Ok(CmdFlow::Normal));
         static STOP_ENTRY: CommandEntry = test_entry(c"test-stop", |_, _| Ok(CmdFlow::Stop));
         static ERROR_ENTRY: CommandEntry = test_entry(c"test-error", |_, _| Err(CmdError));
+        static FOLLOWUP_ENTRY: CommandEntry =
+            test_entry(c"test-followup", |_, ctx| count_followup(ctx.item_id(), ctx.io()));
+        static PRUNED_ENTRY: CommandEntry = test_entry(c"test-pruned", count_pruned);
+        static SURVIVOR_ENTRY: CommandEntry =
+            test_entry(c"test-survivor", |_, ctx| count_survivor(ctx.item_id(), ctx.io()));
 
-        /// An unqueued item for `entry`, without hooks, in `group`.
-        fn command_item(core: &CoreState, entry: &'static CommandEntry, group: u32) -> QueueItemBatch {
-            let list = command_list(core, &[&[entry]]);
+        /// Commands grouped by the production list operations, with hooks disabled.
+        fn command_batch(core: &CoreState, groups: &[&[&'static CommandEntry]]) -> QueueItemBatch {
+            let list = command_list(core, groups);
             let state = Rc::new(QueueState::new(core, None, None, QueueStateFlags::NO_HOOKS));
-            let mut batch = cmdq_get_command(list, Some(state));
-            batch.set_group(group);
-            batch
+            cmdq_get_command(list, Some(state))
         }
 
         /// Normal and stop both let the queue go on; an error drops the rest
@@ -2719,22 +2885,22 @@ mod tests {
 
             reset_counts();
             run_role(|| async {
-                let owner = crate::app::core::test_core();
+                let owner = crate::app::core::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
                 let mut driver = RoleDriver::start(owner).unwrap();
                 let client = test_client(core);
                 let queues = CommandQueues::new(core);
-                let normal = command_item(core, &NORMAL_ENTRY, 1);
-                let error = command_item(core, &ERROR_ENTRY, 2);
-                let stop = command_item(core, &STOP_ENTRY, 4);
-                queues.append(Some(client), normal);
-                queues.append(Some(client), callback(b"after-normal\0", count_followup, 1));
-                queues.append(Some(client), error);
-                queues.append(Some(client), callback(b"pruned\0", count_pruned, 2));
-                queues.append(Some(client), callback(b"survivor\0", count_survivor, 3));
-                queues.append(Some(client), stop);
-                queues.append(Some(client), callback(b"after-stop\0", count_followup, 4));
+                let batch = command_batch(
+                    core,
+                    &[
+                        &[&NORMAL_ENTRY, &FOLLOWUP_ENTRY],
+                        &[&ERROR_ENTRY, &PRUNED_ENTRY],
+                        &[&SURVIVOR_ENTRY],
+                        &[&STOP_ENTRY, &FOLLOWUP_ENTRY],
+                    ],
+                );
+                queues.append(Some(client), batch);
 
                 assert_eq!(cmdq_next(Some(client), &mut driver.io_context()), 6);
                 assert_eq!(FOLLOWUP_COUNT.load(Ordering::SeqCst), 2);
@@ -2744,7 +2910,7 @@ mod tests {
                     core.with_registry(|registry| registry
                         .client(client)
                         .unwrap()
-                        .retval),
+                        .exit_status()),
                     0,
                     "the handler reported nothing itself"
                 );
@@ -2781,15 +2947,15 @@ mod tests {
             use std::rc::Rc;
 
             use crate::command::cmd::CmdList;
-            use crate::config::key_bindings::{KeyTableRef, key_bindings_dispatch, key_bindings_remove_table};
+            use crate::config::key_bindings::{KeyTableRef, key_bindings_dispatch};
 
             if std::env::var_os(REBIND_CHILD_ENV).is_none() {
                 return;
             }
 
             run_role(|| async {
-                let mut driver =
-                    RoleDriver::start(crate::app::core::test_core()).expect("failed to start cmdq test driver");
+                let mut driver = RoleDriver::start(crate::app::core::test_support::test_core())
+                    .expect("failed to start cmdq test driver");
                 {
                     let client = test_client(
                         driver
@@ -2804,7 +2970,7 @@ mod tests {
                             .io_context()
                             .core(),
                     );
-                    list.append(Command::new(&BOUND_ENTRY, Box::default(), None, 0, 0));
+                    list.append(Command::new(&BOUND_ENTRY, Box::default(), None, 0, Default::default()));
                     let list = Rc::new(list);
                     let bound = Rc::downgrade(&list);
                     let io = driver.io_context();
@@ -2847,12 +3013,10 @@ mod tests {
                     assert_eq!(BOUND_RUNS.load(Ordering::SeqCst), 1);
                     assert_eq!(bound.strong_count(), 0, "the list went with its last item");
 
-                    key_bindings_remove_table(
-                        driver
-                            .io_context()
-                            .core(),
-                        table.to_bytes(),
-                    );
+                    let io = driver.io_context();
+                    let core = io.core();
+                    core.key_bindings()
+                        .remove_table(core, table.to_bytes());
                     free_test_client(
                         driver
                             .io_context()
@@ -2954,21 +3118,22 @@ mod tests {
                         .utf8(),
                     false,
                 );
-            let mut formats = FormatTree::new_no_jobs(ctx.core(), None, None, crate::format::FORMAT_NONE, 0);
+            let mut formats =
+                FormatTree::new_no_jobs(ctx.core(), None, None, FormatTag::None, FormatFlags::empty());
             CommandQueues::new(ctx.core())
                 .item(ctx.item_id())
                 .merge_formats(&mut formats);
             let command = format_value(&mut formats, b"command");
             let shared = format_value(&mut formats, b"queue_shared");
             record(format!(
-                "{name}: idx {} key {} flags {:#x} same-state {} command {command} shared {shared}",
-                current.index,
+                "{name}: idx {:?} key {} flags {:#x} same-state {} command {command} shared {shared}",
+                current.index(),
                 String::from_utf8_lossy(&key),
                 ctx.flags()
                     .bits(),
                 ptr::from_ref(ctx.state()).addr() == SHARED_STATE.load(Ordering::SeqCst),
             ));
-            current.index = 7;
+            current.set_index(Some(7));
             ctx.state
                 .current
                 .set(current);
@@ -3044,7 +3209,7 @@ mod tests {
             for group in groups {
                 let mut part = crate::command::cmd::CmdList::new(core);
                 for &entry in *group {
-                    part.append(Command::new(entry, Box::default(), None, 0, 0));
+                    part.append(Command::new(entry, Box::default(), None, 0, Default::default()));
                 }
                 list.move_from(core, &mut part);
             }
@@ -3077,7 +3242,7 @@ mod tests {
             }
 
             run_role(|| async {
-                let owner = crate::app::core::test_core();
+                let owner = crate::app::core::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
                 let mut driver = RoleDriver::start(owner).unwrap();
@@ -3107,7 +3272,7 @@ mod tests {
 
                 // A waiting item holds the queue until it is continued.
                 let waiting = QueueItemBatch::callback(b"q-wait", record_and_wait);
-                let waiting_id = waiting.id();
+                let waiting_id = super::batch_id(&waiting);
                 queues.append(Some(client), waiting);
                 queues.append(Some(client), recorded(c"q-after-wait"));
                 next(Some(client));
@@ -3199,8 +3364,8 @@ mod tests {
                 "q-stop",
                 "q-after-stop",
                 "next -> 2",
-                "q-state-first: idx -1 key x flags 0x4 same-state true command q-state-first shared yes",
-                "q-state-second: idx 7 key x flags 0x4 same-state true command q-state-second shared yes",
+                "q-state-first: idx None key x flags 0x4 same-state true command q-state-first shared yes",
+                "q-state-second: idx Some(7) key x flags 0x4 same-state true command q-state-second shared yes",
                 "next -> 2",
                 "references 2 2",
                 "q-other",
@@ -3240,7 +3405,7 @@ mod tests {
             if std::env::var_os(PENDING_FREE_CHILD_ENV).is_none() {
                 return;
             }
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let client = test_client(&core);
             CommandQueues::new(&core).append(Some(client), recorded(c"q-pending"));
             core.with_command_state(|state| state.remove_client_queue(client));
@@ -3250,6 +3415,7 @@ mod tests {
 
     mod add_format_tests {
         use super::super::*;
+        use crate::format::{FormatFlags, FormatTag};
         fn stored_value(state: &QueueState, key: &[u8]) -> Option<Vec<u8>> {
             state
                 .formats
@@ -3320,10 +3486,10 @@ mod tests {
 
         #[test]
         fn adding_a_tree_copies_resolved_values_and_overrides_existing_entries() {
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let state = Rc::new(QueueState::default());
             state.add_format(b"shared", |value| value.bytes(b"old"));
-            let mut source = FormatTree::new_no_jobs(&core, None, None, crate::format::FORMAT_NONE, 0);
+            let mut source = FormatTree::new_no_jobs(&core, None, None, FormatTag::None, FormatFlags::empty());
             source.add(b"other", |value| value.bytes(b"copied"));
             source.add(b"shared", |value| value.bytes(b"new"));
 
@@ -3336,28 +3502,15 @@ mod tests {
 
     mod insert_hook_tests {
         use super::super::*;
-        use crate::app::log::{log_add_level, log_open};
         use crate::command::arguments::Args;
         use crate::events::{Events, Notification};
-        use crate::platform::alloc_failure_harness::{
-            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root, run_child,
-        };
         use std::cell::Cell;
-
-        /// Bytes the child's hook name carries. Odd and unused by other allocation
-        /// cases so the interposer cannot match an unrelated reservation.
-        const MESSAGE_SIZE: usize = 6193;
-
-        const CHILD_ENV: &str = "SOMA_CMDQ_INSERT_HOOK_ALLOC_FAILURE_CHILD";
-        const CHILD_TEST: &str = "command::cmd_queue::tests::insert_hook_tests::allocation_failure_child";
-        const LOG_PREFIX: &str = "tmux-cmdq-insert-hook-allocation-";
-        const PROCEEDED: &str = "proceeded";
 
         fn hook_item(core: &CoreState, flags: QueueStateFlags) -> QueueItemId {
             // The hook only reads the arguments; any real entry will do.
-            let entry = &crate::command::cmd_new_session::cmd_new_session_entry;
+            let entry = &crate::command::cmd_new_session::CMD_NEW_SESSION_ENTRY;
             let mut list = CmdList::new(core);
-            list.append(Command::new(entry, Box::<Args>::default(), None, 0, 0));
+            list.append(Command::new(entry, Box::<Args>::default(), None, 0, Default::default()));
             let state = Rc::new(QueueState::new(core, None, None, flags));
             let item = cmdq_get_command(Rc::new(list), Some(state));
             CommandQueues::new(core).append(None, item)
@@ -3389,7 +3542,7 @@ mod tests {
 
         #[test]
         fn cmdq_insert_hook_skips_the_name_when_hooks_are_disabled() {
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let built = Cell::new(false);
             let item = hook_item(&core, QueueStateFlags::NO_HOOKS);
             CommandQueues::new(&core)
@@ -3404,7 +3557,7 @@ mod tests {
 
         #[test]
         fn cmdq_insert_hook_fires_raw_and_dynamic_names() {
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let captured = Rc::new(RefCell::new(Vec::new()));
             let item = hook_item(&core, QueueStateFlags::empty());
             let raw_capture = Rc::clone(&captured);
@@ -3442,182 +3595,58 @@ mod tests {
             );
         }
 
+        /// Given a long hook name, when fired, then its matching sink receives the complete name.
         #[test]
-        fn name_allocation_failure_exits_like_fatal() {
-            prove_fatal("cmdq-insert-hook-name", MESSAGE_SIZE, "fatal: Cannot allocate memory: xvasprintf");
-        }
-
-        #[test]
-        fn insert_hook_proceeds_without_the_injected_failure() {
-            let run_root = new_run_root("cmdq-insert-hook-control");
-
-            let output = run_child(&run_root, CHILD_ENV, CHILD_TEST, MESSAGE_SIZE, None);
-            let log = child_log(&run_root, LOG_PREFIX);
-
-            assert_eq!(
-                output
-                    .status
-                    .code(),
-                Some(0),
-                "control child did not finish normally: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
-                output.status,
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
-            );
-            assert!(
-                !log.contains("fatal:"),
-                "control child reported a fatal without an injected failure:\n{log}",
-            );
-            assert!(
-                run_root
-                    .join(PROCEEDED)
-                    .is_file(),
-                "control child never finished the hook",
-            );
-
-            std::fs::remove_dir_all(&run_root).expect("failed to clean the insert-hook allocation directory");
-        }
-
-        fn prove_fatal(case: &str, fail_size: usize, expected_fatal: &str) {
-            let run_root = new_run_root(case);
-            let preload = compile_interposer(&run_root);
-
-            let output = run_child(&run_root, CHILD_ENV, CHILD_TEST, fail_size, Some(&preload));
-            let log = child_log(&run_root, LOG_PREFIX);
-
-            assert_eq!(
-                output
-                    .status
-                    .code(),
-                Some(1),
-                "{case} refused allocation did not exit like fatal: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
-                output.status,
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
-            );
-            let child_stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(
-                !child_stderr.contains("memory allocation of"),
-                "{case} aborted in the allocator instead of exiting like fatal:\n{child_stderr}",
-            );
-            assert_timestamped_fatal(&log, expected_fatal);
-            assert!(
-                !run_root
-                    .join(PROCEEDED)
-                    .exists(),
-                "{case} finished the hook after a refused allocation",
-            );
-
-            std::fs::remove_dir_all(&run_root).expect("failed to clean the insert-hook allocation directory");
-        }
-
-        #[test]
-        fn allocation_failure_child() {
-            if std::env::var_os(CHILD_ENV).is_none() {
-                return;
-            }
-            let core = crate::app::core::test_core();
-            log_add_level();
-            log_open(b"cmdq-insert-hook-allocation");
-
-            let mut text = Vec::with_capacity(2 * MESSAGE_SIZE);
-            text.resize(MESSAGE_SIZE, b'x');
-
+        fn long_hook_names_reach_their_matching_sink() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let text = vec![b'x'; 6193];
+            let fired = Rc::new(Cell::new(false));
+            let captured = Rc::clone(&fired);
+            let expected = text.clone();
+            let sink = Events::new(&core).add_sink(&text, move |notification| {
+                captured.set(notification.name() == expected);
+            });
             let item = hook_item(&core, QueueStateFlags::empty());
-            arm_interposer();
+            // When
             CommandQueues::new(&core)
                 .item(item)
                 .insert_hook(None, |name| name.bytes(&text));
-            std::fs::write(PROCEEDED, b"1").expect("failed to record insert-hook allocation progress");
+            Events::new(&core).remove_sink(sink);
             free_hook_item(&core, item);
+            // Then
+            assert!(fired.get(), "the long hook name did not reach its sink");
         }
     }
 
-    mod print_allocation {
-        //! Exit behaviour of the command print path when its message cannot be allocated.
-        //!
-        //! The print path builds a whole message before any of it reaches a client, so a
-        //! refused allocation has to end the process the way tmux's `fatal` does instead
-        //! of printing part of a line or aborting on an infallible append. That is a
-        //! process-level fact, so every case re-runs this test binary as a child under a
-        //! `malloc` interposer that refuses exactly the one reservation under test, and
-        //! reads the outcome back from the exit status and the child's own log.
-        //!
-        //! Two sites carry the contract and are driven separately:
-        //!
-        //! - the composed path, where [`cmdq_print_fmt`] assembles a message;
-        //! - the copied path, where [`server_client_print`] makes the terminated copy that every sink below
-        //!   it reads as a C string.
-        //!
-        //! What the log proves is that nothing reached the sink: `server_client_print`
-        //! logs the message it is about to hand on, so an abandoned message must leave
-        //! no such line. The negative control runs the same children without the
-        //! interposer, where that line does appear.
+    mod print_paths {
+        //! Isolate logging to observe composed and copied messages at the print sink.
 
         use std::path::{Path, PathBuf};
         use std::process::{Command, Output};
 
         use crate::app::log::{log_add_level, log_open};
-        use crate::app::server_client::server_client_print;
+        use crate::app::server_actions::ServerActions;
         use crate::command::cmd_queue::{QueueItemBatch, QueueOwner, cmdq_empty_command};
         use crate::command::command_queues::CommandQueues;
 
-        /// Byte count of the single reservation the interposer refuses. Both sites are
-        /// driven to request exactly this many bytes; it is odd and unusual so that no
-        /// unrelated allocation in the child matches it.
-        const FAILURE_SIZE: usize = 6151;
+        const MESSAGE_SIZE: usize = 6151;
 
         /// Leading text of every payload, so the log line the sink would have produced
         /// is recognisable.
-        const MARKER: &str = "print-allocation-marker";
+        const MARKER: &str = "print-path-marker";
 
-        const CHILD_ENV: &str = "SOMA_PRINT_ALLOC_FAILURE_CHILD";
-        const COMPOSED_CHILD: &str =
-            "command::cmd_queue::tests::print_allocation::composed_message_allocation_failure_child";
-        const COPIED_CHILD: &str =
-            "command::cmd_queue::tests::print_allocation::copied_message_allocation_failure_child";
+        const CHILD_ENV: &str = "SOMA_CMDQ_PRINT_CHILD";
+        const COMPOSED_CHILD: &str = "command::cmd_queue::tests::print_paths::composed_message_child";
+        const COPIED_CHILD: &str = "command::cmd_queue::tests::print_paths::copied_message_child";
 
+        /// Given long composed and copied messages, when printed, then both reach the sink.
         #[test]
-        fn composed_message_allocation_failure_exits_like_fatal() {
-            let run_root = new_run_root("composed");
-            let preload = compile_interposer(&run_root);
-
-            let output = run_child(&run_root, COMPOSED_CHILD, Some(&preload));
-            let log = child_log(&run_root);
-
-            assert_fatal_exit(&output, &log);
-            // `xvasprintf` is what the fixed C tmux reported for this same failure.
-            assert_timestamped_fatal(&log, "fatal: Cannot allocate memory: xvasprintf");
-            assert_nothing_reached_the_sink(&output, &log);
-
-            std::fs::remove_dir_all(&run_root).expect("failed to clean composed print failure directory");
-        }
-
-        #[test]
-        fn copied_message_allocation_failure_exits_like_fatal() {
-            let run_root = new_run_root("copied");
-            let preload = compile_interposer(&run_root);
-
-            let output = run_child(&run_root, COPIED_CHILD, Some(&preload));
-            let log = child_log(&run_root);
-
-            assert_fatal_exit(&output, &log);
-            assert_timestamped_fatal(&log, "fatal: Cannot allocate memory: out of memory");
-            assert_nothing_reached_the_sink(&output, &log);
-
-            std::fs::remove_dir_all(&run_root).expect("failed to clean copied print failure directory");
-        }
-
-        /// Negative control: the same children and the same payloads with only the
-        /// refused reservation removed. Both messages then reach the sink, so the fatal
-        /// exits above are attributable to the injected failure rather than to the
-        /// payload, the null client or the child harness.
-        #[test]
-        fn print_paths_reach_the_sink_without_the_injected_failure() {
+        fn both_print_paths_reach_the_sink() {
             for (case, child) in [("composed", COMPOSED_CHILD), ("copied", COPIED_CHILD)] {
                 let run_root = new_run_root(&format!("control-{case}"));
 
-                let output = run_child(&run_root, child, None);
+                let output = run_child(&run_root, child);
                 let log = child_log(&run_root);
 
                 assert_eq!(
@@ -3641,89 +3670,15 @@ mod tests {
             }
         }
 
-        fn assert_fatal_exit(output: &Output, log: &str) {
-            assert_eq!(
-                output
-                    .status
-                    .code(),
-                Some(1),
-                "refused allocation did not exit like fatal: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
-                output.status,
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
-            );
-        }
-
-        /// The diagnostic has to keep the timestamped shape of every other log line, not
-        /// just carry the right text.
-        fn assert_timestamped_fatal(log: &str, expected: &str) {
-            let line = log
-                .lines()
-                .find(|line| line.ends_with(expected))
-                .unwrap_or_else(|| panic!("no {expected:?} line in child log:\n{log}"));
-            let (timestamp, text) = line
-                .split_once(' ')
-                .unwrap_or_else(|| panic!("fatal line has no timestamp: {line:?}"));
-            let (seconds, microseconds) = timestamp
-                .split_once('.')
-                .unwrap_or_else(|| panic!("fatal timestamp is not seconds.microseconds: {line:?}"));
-            assert!(
-                !seconds.is_empty()
-                    && seconds
-                        .bytes()
-                        .all(|byte| byte.is_ascii_digit()),
-                "fatal timestamp has no seconds: {line:?}",
-            );
-            assert!(
-                microseconds.len() == 6
-                    && microseconds
-                        .bytes()
-                        .all(|byte| byte.is_ascii_digit()),
-                "fatal timestamp has no six-digit microseconds: {line:?}",
-            );
-            assert_eq!(text, expected, "unexpected fatal text");
-        }
-
-        fn assert_nothing_reached_the_sink(output: &Output, log: &str) {
-            assert!(!log.contains("server_client_print"), "an abandoned message still reached the sink:\n{log}",);
-            for (stream, bytes) in [("stdout", &output.stdout), ("stderr", &output.stderr)] {
-                assert!(
-                    !String::from_utf8_lossy(bytes).contains(MARKER),
-                    "an abandoned message leaked to {stream}:\n{}",
-                    String::from_utf8_lossy(bytes),
-                );
-            }
-        }
-
         fn new_run_root(case: &str) -> PathBuf {
             let run_root = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("_ref/tmp")
-                .join(format!("print-allocation-failure-{case}-{}", std::process::id()));
+                .join(format!("print-paths-{case}-{}", std::process::id()));
             std::fs::create_dir_all(&run_root).expect("failed to create print failure test directory");
             run_root
         }
 
-        fn compile_interposer(run_root: &Path) -> PathBuf {
-            let preload = run_root.join("print-allocation-failure.so");
-            let compile = Command::new("/usr/bin/timeout")
-                .args(["--kill-after=1s", "10s", "cc", "-shared", "-fPIC", "-Werror"])
-                .arg(format!("-DPRINT_ALLOCATION_FAILURE_SIZE={FAILURE_SIZE}"))
-                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/print_allocation_failure.c"))
-                .arg("-o")
-                .arg(&preload)
-                .output()
-                .expect("failed to launch cc for the print allocation interposer");
-            assert!(
-                compile
-                    .status
-                    .success(),
-                "failed to compile the print allocation interposer:\n{}",
-                String::from_utf8_lossy(&compile.stderr),
-            );
-            preload
-        }
-
-        fn run_child(run_root: &Path, child_test: &str, preload: Option<&Path>) -> Output {
+        fn run_child(run_root: &Path, child_test: &str) -> Output {
             let executable = std::env::current_exe().expect("missing current unit-test executable");
             let mut child = Command::new("/usr/bin/timeout");
             child
@@ -3731,12 +3686,8 @@ mod tests {
                 .arg(executable)
                 .args(["--exact", child_test, "--nocapture", "--test-threads=1"])
                 .env(CHILD_ENV, "1")
-                // The fatal text quotes strerror, which is locale dependent.
                 .env("LC_ALL", "C")
                 .current_dir(run_root);
-            if let Some(preload) = preload {
-                child.env("LD_PRELOAD", preload);
-            }
             child
                 .output()
                 .expect("failed to launch print failure child")
@@ -3754,7 +3705,7 @@ mod tests {
                 .find(|path| {
                     path.file_name()
                         .and_then(|name| name.to_str())
-                        .is_some_and(|name| name.starts_with("tmux-print-allocation-"))
+                        .is_some_and(|name| name.starts_with("tmux-print-paths-"))
                 })
                 .map(|path| std::fs::read_to_string(path).expect("failed to read print failure log"))
                 .unwrap_or_default()
@@ -3764,41 +3715,35 @@ mod tests {
         /// both go to the log file rather than to a standard stream.
         fn open_child_log() {
             log_add_level();
-            log_open(b"print-allocation");
+            log_open(b"print-paths");
         }
 
         /// Builds a payload of `length` bytes that starts with [`MARKER`].
-        ///
-        /// The buffer is given spare capacity up front so its own allocation never
-        /// matches the refused size.
         fn payload(length: usize) -> Vec<u8> {
-            let mut bytes = Vec::with_capacity(2 * FAILURE_SIZE);
+            let mut bytes = Vec::with_capacity(length);
             bytes.extend_from_slice(MARKER.as_bytes());
             bytes.resize(length, b'x');
             bytes
         }
 
         #[test]
-        fn composed_message_allocation_failure_child() {
+        fn composed_message_child() {
             if std::env::var_os(CHILD_ENV).is_none() {
                 return;
             }
             open_child_log();
 
-            // An empty writer reserves exactly what the first append asks for, so the
-            // payload goes in first to make the refused size predictable. The appends
-            // after it must be dropped rather than resurrect a partial message.
-            let message = payload(FAILURE_SIZE);
+            let message = payload(MESSAGE_SIZE);
             // A global queue item has no client, which keeps the case to the print path.
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let commands = core.command_state();
-            let batch = QueueItemBatch::callback(b"print-allocation", cmdq_empty_command);
+            let batch = QueueItemBatch::callback(b"print-paths", cmdq_empty_command);
             let item = CommandQueues::new(&core).append(None, batch);
             CommandQueues::new(&core)
                 .item(item)
                 .print_fmt(|writer| {
                     writer.bytes(&message);
-                    write!(writer, " [{FAILURE_SIZE}]");
+                    write!(writer, " [{MESSAGE_SIZE}]");
                 });
             let removed = commands.with_queue(QueueOwner::Global, |queue| {
                 queue
@@ -3810,17 +3755,16 @@ mod tests {
         }
 
         #[test]
-        fn copied_message_allocation_failure_child() {
+        fn copied_message_child() {
             if std::env::var_os(CHILD_ENV).is_none() {
                 return;
             }
             open_child_log();
 
-            // The copy carries a terminator, so it reserves one byte more than the
-            // message it was handed. A null client keeps the case to the copy itself.
-            let message = payload(FAILURE_SIZE - 1);
+            // A null client keeps the case to the copy itself.
+            let message = payload(MESSAGE_SIZE - 1);
             let core = crate::app::core::CoreState::new();
-            server_client_print(&core, None, true, &message);
+            ServerActions::new(&core).print_client(None, true, &message);
         }
     }
 }

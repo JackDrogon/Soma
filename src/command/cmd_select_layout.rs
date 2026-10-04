@@ -10,12 +10,10 @@ use crate::command::cmd::{CMD_TARGET_WINDOW_USAGE, CmdEntryFlags};
 use crate::events::{Events, Notification, NotificationData};
 use crate::mux::layout::layout_spread_out;
 use crate::mux::layout_custom::{layout_dump, layout_parse};
-use crate::mux::layout_set::{layout_set_lookup, layout_set_next, layout_set_previous, layout_set_select};
-use crate::mux::resize::recalculate_sizes;
-use crate::platform::bytes::build_c_string_or_fatal;
+use crate::mux::layout_set::{layout_set_next, layout_set_previous, layout_set_select, preset_layout_index};
+use crate::mux::resize::WindowResizes;
 
-pub const LAYOUT_CUSTOM_OLD_FORMAT: i32 = 1;
-pub static cmd_select_layout_entry: CommandEntry = CommandEntry {
+pub static CMD_SELECT_LAYOUT_ENTRY: CommandEntry = CommandEntry {
     name: c"select-layout",
     alias: Some(c"selectl"),
     args: ArgumentParseSpec {
@@ -34,7 +32,7 @@ pub static cmd_select_layout_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_select_layout_exec,
 };
-pub static cmd_next_layout_entry: CommandEntry = CommandEntry {
+pub static CMD_NEXT_LAYOUT_ENTRY: CommandEntry = CommandEntry {
     name: c"next-layout",
     alias: Some(c"nextl"),
     args: ArgumentParseSpec {
@@ -53,7 +51,7 @@ pub static cmd_next_layout_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_select_layout_exec,
 };
-pub static cmd_previous_layout_entry: CommandEntry = CommandEntry {
+pub static CMD_PREVIOUS_LAYOUT_ENTRY: CommandEntry = CommandEntry {
     name: c"previous-layout",
     alias: Some(c"prevl"),
     args: ArgumentParseSpec {
@@ -81,34 +79,32 @@ fn cmd_select_layout_exec(command: &Command, ctx: &mut crate::command::cmd_queue
         .window_key()
         .expect("layout target window key");
     crate::app::server_actions::ServerActions::new(core).unzoom_window(window);
-    let next = ptr::eq(command.entry(), &cmd_next_layout_entry) || arguments.flag_count(b'n') != 0;
-    let previous = ptr::eq(command.entry(), &cmd_previous_layout_entry) || arguments.flag_count(b'p') != 0;
+    let next = ptr::eq(command.entry(), &CMD_NEXT_LAYOUT_ENTRY) || arguments.flag_count(b'n') != 0;
+    let previous = ptr::eq(command.entry(), &CMD_PREVIOUS_LAYOUT_ENTRY) || arguments.flag_count(b'p') != 0;
     let old_format = core.with_registry(|registry| {
         ctx.target_client_key()
             .and_then(|key| registry.client(key))
             .is_some_and(|client| {
                 client
-                    .flags
+                    .flags()
                     .contains(crate::app::server_client::ClientFlags::CONTROL)
                     && !client
-                        .flags
+                        .flags()
                         .contains(crate::app::server_client::ClientFlags::CONTROL_NEW_LAYOUTS)
             })
     });
-    let flags = if old_format { LAYOUT_CUSTOM_OLD_FORMAT } else { 0 };
     let old_layout = core.with_registry_mut(|registry| {
         registry
             .window_mut(window)
             .expect("layout window must be live")
-            .old_layout
-            .take()
+            .replace_old_layout(None)
     });
-    let saved_layout = layout_dump(core, window, false, flags);
+    let saved_layout = layout_dump(core, window, false, old_format);
     core.with_registry_mut(|registry| {
         registry
             .window_mut(window)
             .expect("layout window must be live")
-            .old_layout = saved_layout;
+            .replace_old_layout(saved_layout);
     });
 
     '_changed: {
@@ -143,16 +139,16 @@ fn cmd_select_layout_exec(command: &Command, ctx: &mut crate::command::cmd_queue
             };
             if arguments.flag_count(b'o') == 0 {
                 let layout = if let Some(layout_name) = layout_name {
-                    layout_set_lookup(build_c_string_or_fatal(|output| output.bytes(layout_name)).as_c_str())
+                    preset_layout_index(layout_name)
                 } else {
                     core.with_registry(|registry| {
                         registry
                             .window(window)
                             .expect("layout window must be live")
-                            .lastlayout
+                            .last_layout()
                     })
                 };
-                if layout != -1 {
+                if let Some(layout) = layout {
                     layout_set_select(core, window, layout as u32);
                     break '_changed;
                 }
@@ -170,14 +166,14 @@ fn cmd_select_layout_exec(command: &Command, ctx: &mut crate::command::cmd_queue
                     registry
                         .window_mut(window)
                         .expect("layout window must be live")
-                        .old_layout = old_layout;
+                        .replace_old_layout(old_layout);
                 });
                 return Err(CmdError);
             }
         }
     }
 
-    recalculate_sizes(core);
+    WindowResizes::new(core).recalculate_all(false);
     crate::app::server_actions::ServerActions::new(core).redraw_window(window);
     Events::new(core).fire(Notification::WindowLayoutChanged(NotificationData::for_window(core, window)));
     Ok(CmdFlow::Normal)

@@ -1,5 +1,6 @@
 use crate::app::log::LogBytes;
 use crate::format::format_skip_bytes;
+use crate::geometry::Point;
 use crate::platform::bytes::c_string_bytes;
 pub use crate::terminal::screen::Screen;
 pub use crate::terminal::screen_write::ScreenWriter;
@@ -7,7 +8,7 @@ use bstr::BString;
 
 use crate::terminal::colour::Colour;
 pub use crate::terminal::grid::Cell;
-use crate::terminal::grid::grid_default_cell;
+use crate::terminal::grid::GRID_DEFAULT_CELL;
 
 use crate::terminal::style::{Align, DefaultType, List, RangeString, RangeType, Style};
 
@@ -16,8 +17,35 @@ use crate::terminal::utf8::{Utf8Char, Utf8State};
 /// Cached text and mouse ranges for one rendered status line.
 #[derive(Default)]
 pub struct StyleLine {
-    pub expanded: Option<BString>,
-    pub ranges: StyleRanges,
+    expanded: Option<BString>,
+    ranges: StyleRanges,
+}
+
+impl StyleLine {
+    pub(crate) fn new(expanded: BString, ranges: StyleRanges) -> Self {
+        Self {
+            expanded: Some(expanded),
+            ranges,
+        }
+    }
+
+    pub(crate) fn expanded(&self) -> Option<&BString> {
+        self.expanded
+            .as_ref()
+    }
+
+    pub(crate) fn ranges(&self) -> &StyleRanges {
+        &self.ranges
+    }
+
+    pub(crate) fn ranges_mut(&mut self) -> &mut StyleRanges {
+        &mut self.ranges
+    }
+
+    /// Commits the format only after its new ranges have been drawn.
+    pub(crate) fn cache_expanded(&mut self, expanded: Option<BString>) {
+        self.expanded = expanded;
+    }
 }
 /// Mouse-sensitive spans in the order produced while drawing a status line.
 #[derive(Default)]
@@ -66,10 +94,30 @@ struct FormatDrawRange {
     range_argument: u32,
     range_string: RangeString,
 }
+impl FormatDrawRange {
+    fn matches_style(&self, style: &Style) -> bool {
+        if self.range_type != style.range_type {
+            return false;
+        }
+        match self.range_type {
+            RangeType::None | RangeType::Left | RangeType::Right | RangeType::Control => true,
+            RangeType::Pane | RangeType::Window | RangeType::Session => {
+                self.range_argument == style.range_argument
+            }
+            RangeType::User => self.range_string == style.range_string,
+        }
+    }
+}
 type FormatDrawRanges = Vec<FormatDrawRange>;
+#[derive(PartialEq, Eq)]
+enum ListState {
+    NotStarted,
+    Active,
+    Finished,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct DrawSegment(pub u32);
+pub struct DrawSegment(u32);
 impl DrawSegment {
     pub const LEFT: Self = Self(0);
     pub const CENTRE: Self = Self(1);
@@ -79,21 +127,10 @@ impl DrawSegment {
     pub const LIST_LEFT: Self = Self(5);
     pub const LIST_RIGHT: Self = Self(6);
     pub const AFTER: Self = Self(7);
-}
-fn format_is_type(range: &FormatDrawRange, style: &Style) -> bool {
-    if range.range_type != style.range_type {
-        return false;
-    }
-    match range.range_type {
-        RangeType::None | RangeType::Left | RangeType::Right | RangeType::Control => {
-            return true;
-        }
-        RangeType::Pane | RangeType::Window | RangeType::Session => {
-            return range.range_argument == style.range_argument;
-        }
-        RangeType::User => {
-            return range.range_string == style.range_string;
-        }
+
+    /// The segment's slot in the drawing screens, widths and log names.
+    const fn index(self) -> usize {
+        self.0 as usize
     }
 }
 fn format_update_ranges(
@@ -132,552 +169,375 @@ fn format_cursor_column(origin: u32, offset: u32) -> Option<u32> {
     if column == u32::MAX { None } else { Some(column) }
 }
 
-fn format_draw_put(
-    output: &mut ScreenWriter,
-    output_x: u32,
-    output_y: u32,
-    source: &mut Screen,
-    segment: DrawSegment,
-    ranges: &mut FormatDrawRanges,
-    offset: u32,
-    start: u32,
-    width: u32,
-) {
-    output.cursor_move(format_cursor_column(output_x, offset), Some(output_y), false);
-    output.fast_copy(source, start, 0, width, 1);
-    format_update_ranges(ranges, segment, offset, start, width);
-}
-fn format_draw_put_list(
-    output: &mut ScreenWriter,
-    output_x: u32,
-    output_y: u32,
-    mut offset: u32,
-    mut width: u32,
-    list: &mut Screen,
-    list_left: &mut Screen,
-    list_right: &mut Screen,
-    focus_start: i32,
-    focus_end: i32,
-    ranges: &mut FormatDrawRanges,
-) {
-    let mut start;
-    if width >= list.cursor_x {
-        format_draw_put(output, output_x, output_y, list, DrawSegment::LIST, ranges, offset, 0, width);
-        return;
-    }
-    let focus_centre = u32::try_from(focus_start + (focus_end - focus_start) / 2).expect("nonnegative focus");
-    if focus_centre < width / 2 {
-        start = 0;
-    } else {
-        start = focus_centre - width / 2;
-    }
-    if start + width > list.cursor_x {
-        start = list.cursor_x - width;
-    }
-    if start != 0 && width > list_left.cursor_x {
-        output.cursor_move(format_cursor_column(output_x, offset), Some(output_y), false);
-        output.fast_copy(list_left, 0, 0, list_left.cursor_x, 1);
-        offset += list_left.cursor_x;
-        start += list_left.cursor_x;
-        width -= list_left.cursor_x;
-    }
-    if start + width < list.cursor_x && width > list_right.cursor_x {
-        let right_part = width - list_right.cursor_x;
-        let column_offset = offset + right_part;
-        output.cursor_move(format_cursor_column(output_x, column_offset), Some(output_y), false);
-        output.fast_copy(list_right, 0, 0, list_right.cursor_x, 1);
-        width -= list_right.cursor_x;
-    }
-    format_draw_put(output, output_x, output_y, list, DrawSegment::LIST, ranges, offset, start, width);
-}
-fn format_draw_none(
-    output: &mut ScreenWriter,
+/// Composes segments while translating their mouse ranges into the same output coordinates.
+struct FormatDrawOutput<'draw, 'screen> {
+    writer: &'draw mut ScreenWriter<'screen>,
+    origin: Point,
     available: u32,
-    output_x: u32,
-    output_y: u32,
-    left: &mut Screen,
-    centre: &mut Screen,
-    right: &mut Screen,
-    absolute_centre: &mut Screen,
-    ranges: &mut FormatDrawRanges,
-) {
-    let mut width_left = left.cursor_x;
-    let mut width_centre = centre.cursor_x;
-    let mut width_right = right.cursor_x;
-    let mut width_absolute_centre = absolute_centre.cursor_x;
-    while width_left + width_centre + width_right > available {
-        if width_centre > 0 {
-            width_centre -= 1;
-        } else if width_right > 0 {
-            width_right -= 1;
-        } else {
-            width_left -= 1;
-        }
-    }
-    format_draw_put(output, output_x, output_y, left, DrawSegment::LEFT, ranges, 0, 0, width_left);
-    format_draw_put(
-        output,
-        output_x,
-        output_y,
-        right,
-        DrawSegment::RIGHT,
-        ranges,
-        available - width_right,
-        right.cursor_x - width_right,
-        width_right,
-    );
-    format_draw_put(
-        output,
-        output_x,
-        output_y,
-        centre,
-        DrawSegment::CENTRE,
-        ranges,
-        width_left + (available - width_right - width_left) / 2 - width_centre / 2,
-        centre.cursor_x / 2 - width_centre / 2,
-        width_centre,
-    );
-    if width_absolute_centre > available {
-        width_absolute_centre = available;
-    }
-    format_draw_put(
-        output,
-        output_x,
-        output_y,
-        absolute_centre,
-        DrawSegment::ABSOLUTE_CENTRE,
-        ranges,
-        (available - width_absolute_centre) / 2,
-        0,
-        width_absolute_centre,
-    );
+    ranges: &'draw mut FormatDrawRanges,
 }
-fn format_draw_left(
-    output: &mut ScreenWriter,
-    available: u32,
-    output_x: u32,
-    output_y: u32,
-    left: &mut Screen,
-    centre: &mut Screen,
-    right: &mut Screen,
-    absolute_centre: &mut Screen,
-    list: &mut Screen,
-    list_left: &mut Screen,
-    list_right: &mut Screen,
-    after: &mut Screen,
-    mut focus_start: i32,
-    mut focus_end: i32,
-    ranges: &mut FormatDrawRanges,
-) {
-    let mut width_left = left.cursor_x;
-    let mut width_centre = centre.cursor_x;
-    let mut width_right = right.cursor_x;
-    let mut width_absolute_centre = absolute_centre.cursor_x;
-    let mut width_list = list.cursor_x;
-    let mut width_after = after.cursor_x;
-    while width_left + width_centre + width_right + width_list + width_after > available {
-        if width_centre > 0 {
-            width_centre -= 1;
-        } else if width_list > 0 {
-            width_list -= 1;
-        } else if width_right > 0 {
-            width_right -= 1;
-        } else if width_after > 0 {
-            width_after -= 1;
-        } else {
-            width_left -= 1;
+
+impl FormatDrawOutput<'_, '_> {
+    fn put(&mut self, source: &mut Screen, segment: DrawSegment, offset: u32, start: u32, width: u32) {
+        let origin = self.origin;
+        self.writer
+            .cursor_move(format_cursor_column(origin.x, offset), Some(origin.y), false);
+        self.writer
+            .fast_copy(source, start, 0, width, 1);
+        format_update_ranges(self.ranges, segment, offset, start, width);
+    }
+    fn put_list(
+        &mut self,
+        mut offset: u32,
+        mut width: u32,
+        list: &mut Screen,
+        list_left: &mut Screen,
+        list_right: &mut Screen,
+        focus: (u32, u32),
+    ) {
+        let mut start;
+        if width >= list.cursor_x() {
+            self.put(list, DrawSegment::LIST, offset, 0, width);
+            return;
         }
-    }
-    if width_list == 0 {
-        let mut writer = ScreenWriter::start(output.core(), left);
-        writer.fast_copy(after, 0, 0, width_after, 1);
-        writer.finish();
-        format_draw_none(output, available, output_x, output_y, left, centre, right, absolute_centre, ranges);
-        return;
-    }
-    format_draw_put(output, output_x, output_y, left, DrawSegment::LEFT, ranges, 0, 0, width_left);
-    format_draw_put(
-        output,
-        output_x,
-        output_y,
-        right,
-        DrawSegment::RIGHT,
-        ranges,
-        available - width_right,
-        right.cursor_x - width_right,
-        width_right,
-    );
-    format_draw_put(
-        output,
-        output_x,
-        output_y,
-        after,
-        DrawSegment::AFTER,
-        ranges,
-        width_left + width_list,
-        0,
-        width_after,
-    );
-    let left_block = width_left + width_list + width_after;
-    format_draw_put(
-        output,
-        output_x,
-        output_y,
-        centre,
-        DrawSegment::CENTRE,
-        ranges,
-        left_block + (available - width_right - left_block) / 2 - width_centre / 2,
-        centre.cursor_x / 2 - width_centre / 2,
-        width_centre,
-    );
-    if focus_start == -1 || focus_end == -1 {
-        focus_end = 0;
-        focus_start = focus_end;
-    }
-    format_draw_put_list(
-        output,
-        output_x,
-        output_y,
-        width_left,
-        width_list,
-        list,
-        list_left,
-        list_right,
-        focus_start,
-        focus_end,
-        ranges,
-    );
-    if width_absolute_centre > available {
-        width_absolute_centre = available;
-    }
-    format_draw_put(
-        output,
-        output_x,
-        output_y,
-        absolute_centre,
-        DrawSegment::ABSOLUTE_CENTRE,
-        ranges,
-        (available - width_absolute_centre) / 2,
-        0,
-        width_absolute_centre,
-    );
-}
-fn format_draw_centre(
-    output: &mut ScreenWriter,
-    available: u32,
-    output_x: u32,
-    output_y: u32,
-    left: &mut Screen,
-    centre: &mut Screen,
-    right: &mut Screen,
-    absolute_centre: &mut Screen,
-    list: &mut Screen,
-    list_left: &mut Screen,
-    list_right: &mut Screen,
-    after: &mut Screen,
-    mut focus_start: i32,
-    mut focus_end: i32,
-    ranges: &mut FormatDrawRanges,
-) {
-    let mut width_left = left.cursor_x;
-    let mut width_centre = centre.cursor_x;
-    let mut width_right = right.cursor_x;
-    let mut width_absolute_centre = absolute_centre.cursor_x;
-    let mut width_list = list.cursor_x;
-    let mut width_after = after.cursor_x;
-    while width_left + width_centre + width_right + width_list + width_after > available {
-        if width_list > 0 {
-            width_list -= 1;
-        } else if width_after > 0 {
-            width_after -= 1;
-        } else if width_centre > 0 {
-            width_centre -= 1;
-        } else if width_right > 0 {
-            width_right -= 1;
+        let origin = self.origin;
+        let (focus_start, focus_end) = focus;
+        let focus_centre = focus_start + (focus_end - focus_start) / 2;
+        if focus_centre < width / 2 {
+            start = 0;
         } else {
-            width_left -= 1;
+            start = focus_centre - width / 2;
         }
-    }
-    if width_list == 0 {
-        let mut writer = ScreenWriter::start(output.core(), centre);
-        writer.fast_copy(after, 0, 0, width_after, 1);
-        writer.finish();
-        format_draw_none(output, available, output_x, output_y, left, centre, right, absolute_centre, ranges);
-        return;
-    }
-    format_draw_put(output, output_x, output_y, left, DrawSegment::LEFT, ranges, 0, 0, width_left);
-    format_draw_put(
-        output,
-        output_x,
-        output_y,
-        right,
-        DrawSegment::RIGHT,
-        ranges,
-        available - width_right,
-        right.cursor_x - width_right,
-        width_right,
-    );
-    let middle = width_left + (available - width_right - width_left) / 2;
-    // The centre block can start left of column 0. C stores that column as
-    // u32; screen_write_cursormove then clamps the translated coordinate.
-    let list_at = middle - width_list / 2;
-    // A wide centre segment can start left of the box when the list takes the middle.
-    let centre_at = list_at.wrapping_sub(width_centre);
-    format_draw_put(output, output_x, output_y, centre, DrawSegment::CENTRE, ranges, centre_at, 0, width_centre);
-    format_draw_put(
-        output,
-        output_x,
-        output_y,
-        after,
-        DrawSegment::AFTER,
-        ranges,
-        list_at + width_list,
-        0,
-        width_after,
-    );
-    if focus_start == -1 || focus_end == -1 {
-        focus_end = (list.cursor_x / 2) as i32;
-        focus_start = focus_end;
-    }
-    format_draw_put_list(
-        output,
-        output_x,
-        output_y,
-        list_at,
-        width_list,
-        list,
-        list_left,
-        list_right,
-        focus_start,
-        focus_end,
-        ranges,
-    );
-    if width_absolute_centre > available {
-        width_absolute_centre = available;
-    }
-    format_draw_put(
-        output,
-        output_x,
-        output_y,
-        absolute_centre,
-        DrawSegment::ABSOLUTE_CENTRE,
-        ranges,
-        (available - width_absolute_centre) / 2,
-        0,
-        width_absolute_centre,
-    );
-}
-fn format_draw_right(
-    output: &mut ScreenWriter,
-    available: u32,
-    output_x: u32,
-    output_y: u32,
-    left: &mut Screen,
-    centre: &mut Screen,
-    right: &mut Screen,
-    absolute_centre: &mut Screen,
-    list: &mut Screen,
-    list_left: &mut Screen,
-    list_right: &mut Screen,
-    after: &mut Screen,
-    mut focus_start: i32,
-    mut focus_end: i32,
-    ranges: &mut FormatDrawRanges,
-) {
-    let mut width_left = left.cursor_x;
-    let mut width_centre = centre.cursor_x;
-    let mut width_right = right.cursor_x;
-    let mut width_absolute_centre = absolute_centre.cursor_x;
-    let mut width_list = list.cursor_x;
-    let mut width_after = after.cursor_x;
-    while width_left + width_centre + width_right + width_list + width_after > available {
-        if width_centre > 0 {
-            width_centre -= 1;
-        } else if width_list > 0 {
-            width_list -= 1;
-        } else if width_right > 0 {
-            width_right -= 1;
-        } else if width_after > 0 {
-            width_after -= 1;
-        } else {
-            width_left -= 1;
+        if start + width > list.cursor_x() {
+            start = list.cursor_x() - width;
         }
-    }
-    if width_list == 0 {
-        let mut writer = ScreenWriter::start(output.core(), right);
-        writer.fast_copy(after, 0, 0, width_after, 1);
-        writer.finish();
-        format_draw_none(output, available, output_x, output_y, left, centre, right, absolute_centre, ranges);
-        return;
-    }
-    format_draw_put(output, output_x, output_y, left, DrawSegment::LEFT, ranges, 0, 0, width_left);
-    format_draw_put(
-        output,
-        output_x,
-        output_y,
-        after,
-        DrawSegment::AFTER,
-        ranges,
-        available - width_after,
-        after.cursor_x - width_after,
-        width_after,
-    );
-    format_draw_put(
-        output,
-        output_x,
-        output_y,
-        right,
-        DrawSegment::RIGHT,
-        ranges,
-        available - width_right - width_list - width_after,
-        0,
-        width_right,
-    );
-    let right_block = width_right + width_list + width_after;
-    format_draw_put(
-        output,
-        output_x,
-        output_y,
-        centre,
-        DrawSegment::CENTRE,
-        ranges,
-        width_left + (available - right_block - width_left) / 2 - width_centre / 2,
-        centre.cursor_x / 2 - width_centre / 2,
-        width_centre,
-    );
-    if focus_start == -1 || focus_end == -1 {
-        focus_end = 0;
-        focus_start = focus_end;
-    }
-    format_draw_put_list(
-        output,
-        output_x,
-        output_y,
-        available - width_list - width_after,
-        width_list,
-        list,
-        list_left,
-        list_right,
-        focus_start,
-        focus_end,
-        ranges,
-    );
-    if width_absolute_centre > available {
-        width_absolute_centre = available;
-    }
-    format_draw_put(
-        output,
-        output_x,
-        output_y,
-        absolute_centre,
-        DrawSegment::ABSOLUTE_CENTRE,
-        ranges,
-        (available - width_absolute_centre) / 2,
-        0,
-        width_absolute_centre,
-    );
-}
-fn format_draw_absolute_centre(
-    output: &mut ScreenWriter,
-    available: u32,
-    output_x: u32,
-    output_y: u32,
-    left: &mut Screen,
-    centre: &mut Screen,
-    right: &mut Screen,
-    absolute_centre: &mut Screen,
-    list: &mut Screen,
-    list_left: &mut Screen,
-    list_right: &mut Screen,
-    after: &mut Screen,
-    mut focus_start: i32,
-    mut focus_end: i32,
-    ranges: &mut FormatDrawRanges,
-) {
-    let mut width_left = left.cursor_x;
-    let mut width_centre = centre.cursor_x;
-    let mut width_right = right.cursor_x;
-    let mut width_absolute_centre = absolute_centre.cursor_x;
-    let mut width_list = list.cursor_x;
-    let mut width_after = after.cursor_x;
-    while width_left + width_centre + width_right > available {
-        if width_centre > 0 {
-            width_centre -= 1;
-        } else if width_right > 0 {
-            width_right -= 1;
-        } else {
-            width_left -= 1;
+        if start != 0 && width > list_left.cursor_x() {
+            self.writer
+                .cursor_move(format_cursor_column(origin.x, offset), Some(origin.y), false);
+            self.writer
+                .fast_copy(list_left, 0, 0, list_left.cursor_x(), 1);
+            offset += list_left.cursor_x();
+            start += list_left.cursor_x();
+            width -= list_left.cursor_x();
         }
-    }
-    while width_list + width_after + width_absolute_centre > available {
-        if width_list > 0 {
-            width_list -= 1;
-        } else if width_after > 0 {
-            width_after -= 1;
-        } else {
-            width_absolute_centre -= 1;
+        if start + width < list.cursor_x() && width > list_right.cursor_x() {
+            let right_part = width - list_right.cursor_x();
+            let column_offset = offset + right_part;
+            self.writer
+                .cursor_move(format_cursor_column(origin.x, column_offset), Some(origin.y), false);
+            self.writer
+                .fast_copy(list_right, 0, 0, list_right.cursor_x(), 1);
+            width -= list_right.cursor_x();
         }
+        self.put(list, DrawSegment::LIST, offset, start, width);
     }
-    format_draw_put(output, output_x, output_y, left, DrawSegment::LEFT, ranges, 0, 0, width_left);
-    format_draw_put(
-        output,
-        output_x,
-        output_y,
-        right,
-        DrawSegment::RIGHT,
-        ranges,
-        available - width_right,
-        right.cursor_x - width_right,
-        width_right,
-    );
-    let middle = width_left + (available - width_right - width_left) / 2;
-    // The centre block can start left of column 0. C stores that column as
-    // u32; screen_write_cursormove then clamps the translated coordinate.
-    // A wide centre segment can start left of the available space.
-    let centre_at = middle.wrapping_sub(width_centre);
-    format_draw_put(output, output_x, output_y, centre, DrawSegment::CENTRE, ranges, centre_at, 0, width_centre);
-    if focus_start == -1 || focus_end == -1 {
-        focus_end = (list.cursor_x / 2) as i32;
-        focus_start = focus_end;
+    fn without_list(&mut self, screens: &mut [Screen; 8]) {
+        let [left, centre, right, absolute_centre, ..] = screens;
+        let available = self.available;
+        let mut width_left = left.cursor_x();
+        let mut width_centre = centre.cursor_x();
+        let mut width_right = right.cursor_x();
+        let mut width_absolute_centre = absolute_centre.cursor_x();
+        while width_left + width_centre + width_right > available {
+            if width_centre > 0 {
+                width_centre -= 1;
+            } else if width_right > 0 {
+                width_right -= 1;
+            } else {
+                width_left -= 1;
+            }
+        }
+        self.put(left, DrawSegment::LEFT, 0, 0, width_left);
+        self.put(
+            right,
+            DrawSegment::RIGHT,
+            available - width_right,
+            right.cursor_x() - width_right,
+            width_right,
+        );
+        self.put(
+            centre,
+            DrawSegment::CENTRE,
+            width_left + (available - width_right - width_left) / 2 - width_centre / 2,
+            centre.cursor_x() / 2 - width_centre / 2,
+            width_centre,
+        );
+        if width_absolute_centre > available {
+            width_absolute_centre = available;
+        }
+        self.put(
+            absolute_centre,
+            DrawSegment::ABSOLUTE_CENTRE,
+            (available - width_absolute_centre) / 2,
+            0,
+            width_absolute_centre,
+        );
     }
-    let mut absolute_centre_offset = (available - width_list - width_absolute_centre) / 2;
-    format_draw_put(
-        output,
-        output_x,
-        output_y,
-        absolute_centre,
-        DrawSegment::ABSOLUTE_CENTRE,
-        ranges,
-        absolute_centre_offset,
-        0,
-        width_absolute_centre,
-    );
-    absolute_centre_offset += width_absolute_centre;
-    format_draw_put_list(
-        output,
-        output_x,
-        output_y,
-        absolute_centre_offset,
-        width_list,
-        list,
-        list_left,
-        list_right,
-        focus_start,
-        focus_end,
-        ranges,
-    );
-    absolute_centre_offset += width_list;
-    format_draw_put(
-        output,
-        output_x,
-        output_y,
-        after,
-        DrawSegment::AFTER,
-        ranges,
-        absolute_centre_offset,
-        0,
-        width_after,
-    );
+    fn left(&mut self, screens: &mut [Screen; 8], focus: Option<(u32, u32)>) {
+        let [left, centre, right, absolute_centre, list, list_left, list_right, after] = screens;
+        let available = self.available;
+        let mut width_left = left.cursor_x();
+        let mut width_centre = centre.cursor_x();
+        let mut width_right = right.cursor_x();
+        let mut width_absolute_centre = absolute_centre.cursor_x();
+        let mut width_list = list.cursor_x();
+        let mut width_after = after.cursor_x();
+        while width_left + width_centre + width_right + width_list + width_after > available {
+            if width_centre > 0 {
+                width_centre -= 1;
+            } else if width_list > 0 {
+                width_list -= 1;
+            } else if width_right > 0 {
+                width_right -= 1;
+            } else if width_after > 0 {
+                width_after -= 1;
+            } else {
+                width_left -= 1;
+            }
+        }
+        if width_list == 0 {
+            let mut writer = ScreenWriter::start(
+                self.writer
+                    .core(),
+                &mut *left,
+            );
+            writer.fast_copy(after, 0, 0, width_after, 1);
+            writer.finish();
+            drop(writer);
+            self.without_list(screens);
+            return;
+        }
+        self.put(left, DrawSegment::LEFT, 0, 0, width_left);
+        self.put(
+            right,
+            DrawSegment::RIGHT,
+            available - width_right,
+            right.cursor_x() - width_right,
+            width_right,
+        );
+        self.put(after, DrawSegment::AFTER, width_left + width_list, 0, width_after);
+        let left_block = width_left + width_list + width_after;
+        self.put(
+            centre,
+            DrawSegment::CENTRE,
+            left_block + (available - width_right - left_block) / 2 - width_centre / 2,
+            centre.cursor_x() / 2 - width_centre / 2,
+            width_centre,
+        );
+        self.put_list(width_left, width_list, list, list_left, list_right, focus.unwrap_or((0, 0)));
+        if width_absolute_centre > available {
+            width_absolute_centre = available;
+        }
+        self.put(
+            absolute_centre,
+            DrawSegment::ABSOLUTE_CENTRE,
+            (available - width_absolute_centre) / 2,
+            0,
+            width_absolute_centre,
+        );
+    }
+    fn centre(&mut self, screens: &mut [Screen; 8], focus: Option<(u32, u32)>) {
+        let [left, centre, right, absolute_centre, list, list_left, list_right, after] = screens;
+        let available = self.available;
+        let mut width_left = left.cursor_x();
+        let mut width_centre = centre.cursor_x();
+        let mut width_right = right.cursor_x();
+        let mut width_absolute_centre = absolute_centre.cursor_x();
+        let mut width_list = list.cursor_x();
+        let mut width_after = after.cursor_x();
+        while width_left + width_centre + width_right + width_list + width_after > available {
+            if width_list > 0 {
+                width_list -= 1;
+            } else if width_after > 0 {
+                width_after -= 1;
+            } else if width_centre > 0 {
+                width_centre -= 1;
+            } else if width_right > 0 {
+                width_right -= 1;
+            } else {
+                width_left -= 1;
+            }
+        }
+        if width_list == 0 {
+            let mut writer = ScreenWriter::start(
+                self.writer
+                    .core(),
+                &mut *centre,
+            );
+            writer.fast_copy(after, 0, 0, width_after, 1);
+            writer.finish();
+            drop(writer);
+            self.without_list(screens);
+            return;
+        }
+        self.put(left, DrawSegment::LEFT, 0, 0, width_left);
+        self.put(
+            right,
+            DrawSegment::RIGHT,
+            available - width_right,
+            right.cursor_x() - width_right,
+            width_right,
+        );
+        let middle = width_left + (available - width_right - width_left) / 2;
+        // The centre block can start left of column 0. C stores that column as
+        // u32; screen_write_cursormove then clamps the translated coordinate.
+        let list_at = middle - width_list / 2;
+        // A wide centre segment can start left of the box when the list takes the middle.
+        let centre_at = list_at.wrapping_sub(width_centre);
+        self.put(centre, DrawSegment::CENTRE, centre_at, 0, width_centre);
+        self.put(after, DrawSegment::AFTER, list_at + width_list, 0, width_after);
+        let focus_centre = list.cursor_x() / 2;
+        self.put_list(
+            list_at,
+            width_list,
+            list,
+            list_left,
+            list_right,
+            focus.unwrap_or((focus_centre, focus_centre)),
+        );
+        if width_absolute_centre > available {
+            width_absolute_centre = available;
+        }
+        self.put(
+            absolute_centre,
+            DrawSegment::ABSOLUTE_CENTRE,
+            (available - width_absolute_centre) / 2,
+            0,
+            width_absolute_centre,
+        );
+    }
+    fn right(&mut self, screens: &mut [Screen; 8], focus: Option<(u32, u32)>) {
+        let [left, centre, right, absolute_centre, list, list_left, list_right, after] = screens;
+        let available = self.available;
+        let mut width_left = left.cursor_x();
+        let mut width_centre = centre.cursor_x();
+        let mut width_right = right.cursor_x();
+        let mut width_absolute_centre = absolute_centre.cursor_x();
+        let mut width_list = list.cursor_x();
+        let mut width_after = after.cursor_x();
+        while width_left + width_centre + width_right + width_list + width_after > available {
+            if width_centre > 0 {
+                width_centre -= 1;
+            } else if width_list > 0 {
+                width_list -= 1;
+            } else if width_right > 0 {
+                width_right -= 1;
+            } else if width_after > 0 {
+                width_after -= 1;
+            } else {
+                width_left -= 1;
+            }
+        }
+        if width_list == 0 {
+            let mut writer = ScreenWriter::start(
+                self.writer
+                    .core(),
+                &mut *right,
+            );
+            writer.fast_copy(after, 0, 0, width_after, 1);
+            writer.finish();
+            drop(writer);
+            self.without_list(screens);
+            return;
+        }
+        self.put(left, DrawSegment::LEFT, 0, 0, width_left);
+        self.put(
+            after,
+            DrawSegment::AFTER,
+            available - width_after,
+            after.cursor_x() - width_after,
+            width_after,
+        );
+        self.put(right, DrawSegment::RIGHT, available - width_right - width_list - width_after, 0, width_right);
+        let right_block = width_right + width_list + width_after;
+        self.put(
+            centre,
+            DrawSegment::CENTRE,
+            width_left + (available - right_block - width_left) / 2 - width_centre / 2,
+            centre.cursor_x() / 2 - width_centre / 2,
+            width_centre,
+        );
+        self.put_list(
+            available - width_list - width_after,
+            width_list,
+            list,
+            list_left,
+            list_right,
+            focus.unwrap_or((0, 0)),
+        );
+        if width_absolute_centre > available {
+            width_absolute_centre = available;
+        }
+        self.put(
+            absolute_centre,
+            DrawSegment::ABSOLUTE_CENTRE,
+            (available - width_absolute_centre) / 2,
+            0,
+            width_absolute_centre,
+        );
+    }
+    fn absolute_centre(&mut self, screens: &mut [Screen; 8], focus: Option<(u32, u32)>) {
+        let [left, centre, right, absolute_centre, list, list_left, list_right, after] = screens;
+        let available = self.available;
+        let mut width_left = left.cursor_x();
+        let mut width_centre = centre.cursor_x();
+        let mut width_right = right.cursor_x();
+        let mut width_absolute_centre = absolute_centre.cursor_x();
+        let mut width_list = list.cursor_x();
+        let mut width_after = after.cursor_x();
+        while width_left + width_centre + width_right > available {
+            if width_centre > 0 {
+                width_centre -= 1;
+            } else if width_right > 0 {
+                width_right -= 1;
+            } else {
+                width_left -= 1;
+            }
+        }
+        while width_list + width_after + width_absolute_centre > available {
+            if width_list > 0 {
+                width_list -= 1;
+            } else if width_after > 0 {
+                width_after -= 1;
+            } else {
+                width_absolute_centre -= 1;
+            }
+        }
+        self.put(left, DrawSegment::LEFT, 0, 0, width_left);
+        self.put(
+            right,
+            DrawSegment::RIGHT,
+            available - width_right,
+            right.cursor_x() - width_right,
+            width_right,
+        );
+        let middle = width_left + (available - width_right - width_left) / 2;
+        // The centre block can start left of column 0. C stores that column as
+        // u32; screen_write_cursormove then clamps the translated coordinate.
+        // A wide centre segment can start left of the available space.
+        let centre_at = middle.wrapping_sub(width_centre);
+        self.put(centre, DrawSegment::CENTRE, centre_at, 0, width_centre);
+        let focus_centre = list.cursor_x() / 2;
+        let mut absolute_centre_offset = (available - width_list - width_absolute_centre) / 2;
+        self.put(
+            absolute_centre,
+            DrawSegment::ABSOLUTE_CENTRE,
+            absolute_centre_offset,
+            0,
+            width_absolute_centre,
+        );
+        absolute_centre_offset += width_absolute_centre;
+        self.put_list(
+            absolute_centre_offset,
+            width_list,
+            list,
+            list_left,
+            list_right,
+            focus.unwrap_or((focus_centre, focus_centre)),
+        );
+        absolute_centre_offset += width_list;
+        self.put(after, DrawSegment::AFTER, absolute_centre_offset, 0, width_after);
+    }
 }
 fn format_leading_hashes(expanded: &[u8], start: usize) -> (usize, u32, u32) {
     let mut count = 0;
@@ -691,12 +551,12 @@ fn format_leading_hashes(expanded: &[u8], start: usize) -> (usize, u32, u32) {
     if expanded.get(start + count as usize) != Some(&b'[') {
         return (start + count as usize, count, count.div_ceil(2));
     }
-    if count % 2 == 0 {
+    if count.is_multiple_of(2) {
         return (start + count as usize, count, count / 2);
     }
     (start + count as usize - 1, count, count / 2)
 }
-fn format_draw_many(writer: &mut ScreenWriter, style: &mut Style, character: u8, count: u32) {
+fn draw_repeated_character(writer: &mut ScreenWriter, style: &mut Style, character: u8, count: u32) {
     style
         .cell
         .character = Utf8Char::from_byte(character);
@@ -709,7 +569,7 @@ pub fn format_draw(
     base: &Cell,
     available: u32,
     expanded: &[u8],
-    mut output_ranges: Option<&mut StyleRanges>,
+    output_ranges: Option<&mut StyleRanges>,
     default_colours: bool,
 ) {
     const SEGMENT_NAMES: [&str; 8] =
@@ -719,16 +579,13 @@ pub fn format_draw(
     let mut last = DrawSegment::LEFT;
     let mut screens: [Screen; 8] = std::array::from_fn(|_| Screen::default());
     let hyperlinks = output
-        .screen
-        .hyperlinks
-        .clone();
+        .screen()
+        .hyperlinks()
+        .cloned();
     let core = output.core();
-    let output_x = output
-        .screen
-        .cursor_x;
-    let output_y = output
-        .screen
-        .cursor_y;
+    let origin = output
+        .screen()
+        .cursor();
     let mut width: [u32; 8] = [0; 8];
     let mut map = [
         DrawSegment::LEFT,
@@ -737,9 +594,9 @@ pub fn format_draw(
         DrawSegment::RIGHT,
         DrawSegment::ABSOLUTE_CENTRE,
     ];
-    let mut focus_start: i32 = -1;
-    let mut focus_end: i32 = -1;
-    let mut list_state: i32 = -1;
+    let mut focus_start: Option<u32> = None;
+    let mut focus_end: Option<u32> = None;
+    let mut list_state = ListState::NotStarted;
     let mut fill: Option<Colour> = None;
     let mut list_align: Align = Align::Default;
     let mut current_default = *base;
@@ -752,15 +609,15 @@ pub fn format_draw(
         // A C string larger than u32::MAX truncates its grid width in tmux.
         screen.init(core, expanded.len() as u32, 1, 0);
     }
-    let mut writers: Vec<_> = screens
-        .iter_mut()
-        .map(|screen| ScreenWriter::start(core, screen))
-        .collect();
-    for writer in &mut writers {
-        writer.clear_end_of_line(current_default.background);
-    }
     let mut index = 0;
     '_out: {
+        let mut writers: Vec<_> = screens
+            .iter_mut()
+            .map(|screen| ScreenWriter::start(core, screen))
+            .collect();
+        for writer in &mut writers {
+            writer.clear_end_of_line(current_default.background);
+        }
         while index < expanded.len() {
             let next = expanded
                 .get(index + 1)
@@ -770,8 +627,8 @@ pub fn format_draw(
                 let even = hash_count % 2 == 0;
                 if expanded.get(index + hash_count as usize) != Some(&b'[') {
                     index += hash_count as usize;
-                    width[current.0 as usize] += hash_width;
-                    format_draw_many(&mut writers[current.0 as usize], &mut style, b'#', hash_width);
+                    width[current.index()] += hash_width;
+                    draw_repeated_character(&mut writers[current.index()], &mut style, b'#', hash_width);
                 } else {
                     if even {
                         index += hash_count as usize + 1;
@@ -781,14 +638,14 @@ pub fn format_draw(
                     if style.ignore {
                         continue;
                     }
-                    format_draw_many(&mut writers[current.0 as usize], &mut style, b'#', hash_count / 2);
-                    width[current.0 as usize] += hash_count / 2;
+                    draw_repeated_character(&mut writers[current.index()], &mut style, b'#', hash_count / 2);
+                    width[current.index()] += hash_count / 2;
                     if even {
                         style
                             .cell
                             .character = Utf8Char::from_byte(b'[');
-                        writers[current.0 as usize].write_cell(&style.cell);
-                        width[current.0 as usize] += 1;
+                        writers[current.index()].write_cell(&style.cell);
+                        width[current.index()] += 1;
                     }
                 }
             } else if expanded[index] != b'#' || next != Some(b'[') || style.ignore {
@@ -827,8 +684,8 @@ pub fn format_draw(
                         .character = Utf8Char::from_byte(byte);
                     index += 1;
                 }
-                writers[current.0 as usize].write_cell(&style.cell);
-                width[current.0 as usize] += u32::from(
+                writers[current.index()].write_cell(&style.cell);
+                width[current.index()] += u32::from(
                     style
                         .cell
                         .character
@@ -838,7 +695,6 @@ pub fn format_draw(
                 let Some(end) = format_skip_bytes(None, expanded, index + 2, b"]") else {
                     crate::log_debug!("format_draw: no terminating ] at '{}'", LogBytes(&expanded[index + 2..]),);
                     ranges.clear();
-                    drop(current_range.take());
                     break '_out;
                 };
                 let style_bytes = &expanded[index + 2..end];
@@ -886,107 +742,98 @@ pub fn format_draw(
                         current_default = saved_style.cell;
                         style.default_type = DefaultType::Base;
                     }
+                    if focus_start.is_some()
+                        && focus_end.is_none()
+                        && (style.list == List::On || style.list == List::Off && list_state == ListState::Active)
+                    {
+                        focus_end = Some(
+                            writers[DrawSegment::LIST.index()]
+                                .screen()
+                                .cursor_x(),
+                        );
+                    }
                     match style.list {
                         List::On => {
-                            if list_state != 0 {
+                            if list_state != ListState::Active {
                                 current_range = None;
-                                list_state = 0;
+                                list_state = ListState::Active;
                                 list_align = style.align;
-                            }
-                            if focus_start != -1 && focus_end == -1 {
-                                focus_end = writers[DrawSegment::LIST.0 as usize]
-                                    .screen
-                                    .cursor_x as i32;
                             }
                             current = DrawSegment::LIST;
                         }
                         List::Focus => {
-                            if list_state == 0 && focus_start == -1 {
-                                focus_start = writers[DrawSegment::LIST.0 as usize]
-                                    .screen
-                                    .cursor_x as i32;
+                            if list_state == ListState::Active && focus_start.is_none() {
+                                focus_start = Some(
+                                    writers[DrawSegment::LIST.index()]
+                                        .screen()
+                                        .cursor_x(),
+                                );
                             }
                         }
                         List::Off => {
-                            if list_state == 0 {
+                            if list_state == ListState::Active {
                                 current_range = None;
-                                if focus_start != -1 && focus_end == -1 {
-                                    focus_end = writers[DrawSegment::LIST.0 as usize]
-                                        .screen
-                                        .cursor_x as i32;
-                                }
                                 map[list_align as usize] = DrawSegment::AFTER;
                                 if list_align == Align::Left {
                                     map[Align::Default as usize] = DrawSegment::AFTER;
                                 }
-                                list_state = 1;
+                                list_state = ListState::Finished;
                             }
                             current = map[style.align as usize];
                         }
-                        List::LeftMarker => {
-                            if list_state == 0
-                                && writers[DrawSegment::LIST_LEFT.0 as usize]
-                                    .screen
-                                    .cursor_x
+                        List::LeftMarker | List::RightMarker => {
+                            let marker = if style.list == List::LeftMarker {
+                                DrawSegment::LIST_LEFT
+                            } else {
+                                DrawSegment::LIST_RIGHT
+                            };
+                            if list_state == ListState::Active
+                                && writers[marker.index()]
+                                    .screen()
+                                    .cursor_x()
                                     == 0
                             {
                                 current_range = None;
-                                if focus_start != -1 && focus_end == -1 {
-                                    focus_end = -1;
-                                    focus_start = focus_end;
+                                if focus_end.is_none() {
+                                    focus_start = None;
                                 }
-                                current = DrawSegment::LIST_LEFT;
-                            }
-                        }
-                        List::RightMarker => {
-                            if list_state == 0
-                                && writers[DrawSegment::LIST_RIGHT.0 as usize]
-                                    .screen
-                                    .cursor_x
-                                    == 0
-                            {
-                                current_range = None;
-                                if focus_start != -1 && focus_end == -1 {
-                                    focus_end = -1;
-                                    focus_start = focus_end;
-                                }
-                                current = DrawSegment::LIST_RIGHT;
+                                current = marker;
                             }
                         }
                     }
                     if current != last {
                         crate::log_debug!(
                             "format_draw: change {} -> {}",
-                            SEGMENT_NAMES[last.0 as usize],
-                            SEGMENT_NAMES[current.0 as usize],
+                            SEGMENT_NAMES[last.index()],
+                            SEGMENT_NAMES[current.index()],
                         );
                         last = current;
                     }
                     if output_ranges.is_some() {
                         let range_changed = current_range
                             .as_ref()
-                            .is_some_and(|range| !format_is_type(range, &style));
+                            .is_some_and(|range| !range.matches_style(&style));
                         if range_changed {
                             let mut range = current_range
                                 .take()
                                 .expect("changed range is present");
-                            if writers[current.0 as usize]
-                                .screen
-                                .cursor_x
+                            if writers[current.index()]
+                                .screen()
+                                .cursor_x()
                                 != range.start
                             {
-                                range.end = writers[current.0 as usize]
-                                    .screen
-                                    .cursor_x;
+                                range.end = writers[current.index()]
+                                    .screen()
+                                    .cursor_x();
                                 ranges.push(range);
                             }
                         }
                         if current_range.is_none() && style.range_type != RangeType::None {
                             current_range = Some(FormatDrawRange {
                                 segment: current,
-                                start: writers[current.0 as usize]
-                                    .screen
-                                    .cursor_x,
+                                start: writers[current.index()]
+                                    .screen()
+                                    .cursor_x(),
                                 end: 0,
                                 range_type: style.range_type,
                                 range_argument: style.range_argument,
@@ -998,7 +845,6 @@ pub fn format_draw(
                 }
             }
         }
-        drop(current_range.take());
         for (i, writer) in writers
             .iter_mut()
             .enumerate()
@@ -1007,7 +853,8 @@ pub fn format_draw(
             crate::log_debug!("format_draw: width {} is {}", SEGMENT_NAMES[i], width[i]);
         }
         drop(writers);
-        if focus_start != -1 && focus_end != -1 {
+        let focus = focus_start.zip(focus_end);
+        if let Some((focus_start, focus_end)) = focus {
             crate::log_debug!("format_draw: focus {focus_start}-{focus_end}");
         }
         for range in &ranges {
@@ -1017,111 +864,32 @@ pub fn format_draw(
                 range.range_argument,
                 SEGMENT_NAMES[range
                     .segment
-                    .0 as usize],
+                    .index()],
                 range.start,
                 range.end,
             );
         }
         if let Some(fill) = fill {
-            let mut cell = grid_default_cell;
+            let mut cell = GRID_DEFAULT_CELL;
             cell.background = fill;
             for _ in 0..available {
                 output.put_char(&cell, b' ');
             }
         }
-        let [left, centre, right, absolute_centre, list, list_left, list_right, after] = &mut screens;
+        let mut destination = FormatDrawOutput {
+            writer: output,
+            origin,
+            available,
+            ranges: &mut ranges,
+        };
         match list_align {
-            Align::Default => {
-                format_draw_none(
-                    output,
-                    available,
-                    output_x,
-                    output_y,
-                    left,
-                    centre,
-                    right,
-                    absolute_centre,
-                    &mut ranges,
-                );
-            }
-            Align::Left => {
-                format_draw_left(
-                    output,
-                    available,
-                    output_x,
-                    output_y,
-                    left,
-                    centre,
-                    right,
-                    absolute_centre,
-                    list,
-                    list_left,
-                    list_right,
-                    after,
-                    focus_start,
-                    focus_end,
-                    &mut ranges,
-                );
-            }
-            Align::Centre => {
-                format_draw_centre(
-                    output,
-                    available,
-                    output_x,
-                    output_y,
-                    left,
-                    centre,
-                    right,
-                    absolute_centre,
-                    list,
-                    list_left,
-                    list_right,
-                    after,
-                    focus_start,
-                    focus_end,
-                    &mut ranges,
-                );
-            }
-            Align::Right => {
-                format_draw_right(
-                    output,
-                    available,
-                    output_x,
-                    output_y,
-                    left,
-                    centre,
-                    right,
-                    absolute_centre,
-                    list,
-                    list_left,
-                    list_right,
-                    after,
-                    focus_start,
-                    focus_end,
-                    &mut ranges,
-                );
-            }
-            Align::AbsoluteCentre => {
-                format_draw_absolute_centre(
-                    output,
-                    available,
-                    output_x,
-                    output_y,
-                    left,
-                    centre,
-                    right,
-                    absolute_centre,
-                    list,
-                    list_left,
-                    list_right,
-                    after,
-                    focus_start,
-                    focus_end,
-                    &mut ranges,
-                );
-            }
+            Align::Default => destination.without_list(&mut screens),
+            Align::Left => destination.left(&mut screens, focus),
+            Align::Centre => destination.centre(&mut screens, focus),
+            Align::Right => destination.right(&mut screens, focus),
+            Align::AbsoluteCentre => destination.absolute_centre(&mut screens, focus),
         }
-        if let Some(output_ranges) = output_ranges.as_deref_mut() {
+        if let Some(output_ranges) = output_ranges {
             for range in ranges.drain(..) {
                 let range = StyleRange {
                     range_type: range.range_type,
@@ -1186,7 +954,7 @@ pub fn format_draw(
     for screen in &mut screens {
         screen.free();
     }
-    output.cursor_move(Some(output_x), Some(output_y), false);
+    output.cursor_move(Some(origin.x), Some(origin.y), false);
 }
 pub(crate) fn format_width(utf8: &Utf8State, expanded: &[u8]) -> u32 {
     let expanded = c_string_bytes(expanded);
@@ -1350,6 +1118,426 @@ fn decode_utf8(utf8: &Utf8State, text: &[u8], character: &mut Utf8Char) -> Optio
 mod tests {
     use super::*;
 
+    mod segment_slots {
+        use super::*;
+
+        /// Given all drawing segments, when selecting a screen slot, then their fixed order is preserved.
+        #[test]
+        fn every_segment_selects_its_original_screen_slot() {
+            for (index, segment) in [
+                DrawSegment::LEFT,
+                DrawSegment::CENTRE,
+                DrawSegment::RIGHT,
+                DrawSegment::ABSOLUTE_CENTRE,
+                DrawSegment::LIST,
+                DrawSegment::LIST_LEFT,
+                DrawSegment::LIST_RIGHT,
+                DrawSegment::AFTER,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                assert_eq!(segment.index(), index);
+            }
+        }
+    }
+
+    mod range_identity {
+        use super::*;
+
+        /// Given ranges of each kind, when compared to a style, then only that kind's identity fields matter.
+        #[test]
+        fn range_kinds_choose_their_identity_fields() {
+            // Given
+            for kind in [
+                RangeType::None,
+                RangeType::Left,
+                RangeType::Right,
+                RangeType::Control,
+                RangeType::Pane,
+                RangeType::Window,
+                RangeType::Session,
+                RangeType::User,
+            ] {
+                let range = FormatDrawRange {
+                    range_type: kind,
+                    ..format_range_at(DrawSegment::LEFT, 0, 1)
+                };
+                let mut style = Style {
+                    range_type: kind,
+                    ..Style::default()
+                };
+
+                // When / Then
+                assert!(range.matches_style(&style), "equal identity for {kind:?}");
+                style.range_argument = 1;
+                assert_eq!(
+                    range.matches_style(&style),
+                    !matches!(kind, RangeType::Pane | RangeType::Window | RangeType::Session),
+                    "argument for {kind:?}",
+                );
+                style.range_argument = 0;
+                style.range_string = RangeString::truncated(b"other");
+                assert_eq!(range.matches_style(&style), kind != RangeType::User, "string for {kind:?}");
+                style.range_type = if kind == RangeType::None {
+                    RangeType::Left
+                } else {
+                    RangeType::None
+                };
+                assert!(!range.matches_style(&style), "different kinds must not match");
+            }
+        }
+    }
+
+    mod translated_columns {
+        use super::*;
+
+        /// Given a centre offset left of zero, when translated, then C's sentinel and origin addition remain.
+        #[test]
+        fn negative_offsets_translate_before_cursor_clamping() {
+            // Given / When / Then
+            assert_eq!(format_cursor_column(0, u32::MAX), None);
+            assert_eq!(format_cursor_column(2, u32::MAX), Some(1));
+            assert_eq!(format_cursor_column(2, u32::MAX - 1), Some(0));
+            assert_eq!(format_cursor_column(2, 3), Some(5));
+        }
+    }
+
+    mod screen_drawing {
+        use super::*;
+        use crate::geometry::Point;
+        use crate::terminal::screen_write::test_support::ScreenOptions;
+
+        /// Given escaped hash runs, when drawn, then repetition and an escaped style opener emit literal cells.
+        #[test]
+        fn hash_runs_draw_repeated_cells_and_literal_style_openers() {
+            // Given
+            let options = ScreenOptions::install();
+            let core = options.core();
+            for (input, expected) in [(b"####tail".as_slice(), b"##tail".as_slice()), (b"##[x]", b"#[x]")] {
+                let mut screen = Screen::default();
+                screen.init(core, 12, 1, 0);
+
+                // When
+                let mut writer = ScreenWriter::start(core, &mut screen);
+                format_draw(&mut writer, &GRID_DEFAULT_CELL, 12, input, None, false);
+                writer.finish();
+                drop(writer);
+
+                // Then
+                let line = screen
+                    .grid()
+                    .line_text(0)
+                    .unwrap();
+                assert_eq!(line.as_bytes(), expected, "input {input:?}");
+            }
+        }
+
+        /// Given a list in each alignment, when composed, then all surrounding segments retain their columns.
+        #[test]
+        fn list_alignments_preserve_segment_positions() {
+            // Given
+            let options = ScreenOptions::install();
+            let core = options.core();
+            let cases: [(&[u8], &[u8]); 4] = [
+                (b"#[align=left]L#[list=on]123#[list=off]A#[align=centre]C#[align=right]R", b"L123ACR"),
+                (b"L#[align=centre]C#[list=on]123#[list=off]A#[align=right]R", b"L  C123AR"),
+                (b"L#[align=centre]C#[align=right]R#[list=on]123#[list=off]A", b"L   C  R123A"),
+                (
+                    b"L#[align=centre]C#[align=right]R#[align=absolute-centre]X#[list=on]123#[list=off]A",
+                    b"L  X123A   R",
+                ),
+            ];
+            let mut lines = Vec::new();
+            for (format, _) in cases {
+                let mut screen = Screen::default();
+                screen.init(core, 12, 1, 0);
+
+                // When
+                {
+                    let mut writer = ScreenWriter::start(core, &mut screen);
+                    format_draw(&mut writer, &GRID_DEFAULT_CELL, 12, format, None, false);
+                    writer.finish();
+                }
+
+                // Then
+                lines.push(
+                    screen
+                        .grid()
+                        .line_text(0)
+                        .unwrap()
+                        .into_bytes(),
+                );
+                assert_eq!(screen.cursor(), Point::default(), "{format:?}");
+            }
+            assert_eq!(lines, cases.map(|(_, expected)| expected));
+        }
+
+        /// Given a clipped list and markers, when focused or unfocused, then the selected columns stay visible.
+        #[test]
+        fn clipped_lists_keep_focus_and_markers() {
+            // Given
+            let options = ScreenOptions::install();
+            let core = options.core();
+            for (alignment, unfocused) in [
+                ("left", b"01234>".as_slice()),
+                ("centre", b"<3456>"),
+                ("right", b"01234>"),
+                ("absolute-centre", b"<3456>"),
+            ] {
+                for (focus, expected) in [("", unfocused), ("#[list=focus]", b"<3456>")] {
+                    let format = format!(
+                        "#[align={alignment},list=on]0123{focus}45#[list=on]6789#[list=left-marker]<#[list=right-marker]>#[list=off]"
+                    );
+                    let mut screen = Screen::default();
+                    screen.init(core, 6, 1, 0);
+
+                    // When
+                    {
+                        let mut writer = ScreenWriter::start(core, &mut screen);
+                        format_draw(&mut writer, &GRID_DEFAULT_CELL, 6, format.as_bytes(), None, false);
+                        writer.finish();
+                    }
+
+                    // Then
+                    assert_eq!(
+                        screen
+                            .grid()
+                            .line_text(0)
+                            .unwrap()
+                            .as_bytes(),
+                        expected,
+                        "{format}"
+                    );
+                }
+            }
+        }
+
+        /// Given focus near either edge or the middle, when clipped, then only hidden sides get markers.
+        #[test]
+        fn focus_clipping_selects_columns_and_available_markers() {
+            // Given
+            let options = ScreenOptions::install();
+            let core = options.core();
+            let cases = [
+                (b"#[list=focus]01#[list=on]23456789".as_slice(), 6, b"01234>".as_slice()),
+                (b"0123#[list=focus]45#[list=on]6789", 6, b"<3456>"),
+                (b"01234567#[list=focus]89#[list=on]", 6, b"<56789"),
+                (b"0123#[list=focus]45#[list=on]6789", 1, b"5"),
+                (b"0123#[list=focus]45#[list=on]6789", 2, b"<5"),
+                (b"0123#[list=focus]45#[list=on]6789", 10, b"0123456789"),
+            ];
+            for (list, width, expected) in cases {
+                let mut format = b"#[align=left,list=on]".to_vec();
+                format.extend_from_slice(list);
+                format.extend_from_slice(b"#[list=left-marker]<#[list=right-marker]>#[nolist]");
+                let mut screen = Screen::default();
+                screen.init(core, width, 1, 0);
+
+                // When
+                {
+                    let mut writer = ScreenWriter::start(core, &mut screen);
+                    format_draw(&mut writer, &GRID_DEFAULT_CELL, width, &format, None, false);
+                    writer.finish();
+                }
+
+                // Then
+                let line = screen
+                    .grid()
+                    .line_text(0)
+                    .unwrap();
+                assert_eq!(line.as_bytes(), expected, "list {list:?}, width {width}");
+            }
+        }
+
+        /// Given an open focus, when a marker or list-off is encountered, then the focus is discarded or closed.
+        #[test]
+        fn markers_discard_open_focus_but_list_off_closes_it() {
+            // Given
+            let options = ScreenOptions::install();
+            let core = options.core();
+            let cases: [(&[u8], &[u8]); 3] = [
+                (b"01234567#[list=focus]89#[list=left-marker]<#[list=right-marker]>#[nolist]", b"01234>"),
+                (b"01234567#[list=focus]89#[list=right-marker]>#[list=left-marker]<#[nolist]", b"01234>"),
+                (
+                    b"#[list=left-marker]<#[list=right-marker]>#[list=on]01234567#[list=focus]89#[nolist]",
+                    b"<56789",
+                ),
+            ];
+            for (list, expected) in cases {
+                let mut format = b"#[align=left,list=on]".to_vec();
+                format.extend_from_slice(list);
+                let mut screen = Screen::default();
+                screen.init(core, 6, 1, 0);
+
+                // When
+                {
+                    let mut writer = ScreenWriter::start(core, &mut screen);
+                    format_draw(&mut writer, &GRID_DEFAULT_CELL, 6, &format, None, false);
+                    writer.finish();
+                }
+
+                // Then
+                let line = screen
+                    .grid()
+                    .line_text(0)
+                    .unwrap();
+                assert_eq!(line.as_bytes(), expected, "list {list:?}");
+            }
+        }
+
+        /// Given a closed focus and a reopened list, when focused again, then the first focus remains selected.
+        #[test]
+        fn reopened_lists_keep_the_first_completed_focus() {
+            // Given
+            let options = ScreenOptions::install();
+            let core = options.core();
+            let mut screen = Screen::default();
+            screen.init(core, 6, 1, 0);
+            let format = b"#[list=focus]#[align=left,list=on]#[list=focus]01#[nolist]#[list=on]234567#[list=focus]89#[list=on]#[list=left-marker]<#[list=right-marker]>#[nolist]";
+
+            // When
+            {
+                let mut writer = ScreenWriter::start(core, &mut screen);
+                format_draw(&mut writer, &GRID_DEFAULT_CELL, 6, format, None, false);
+                writer.finish();
+            }
+
+            // Then
+            let line = screen
+                .grid()
+                .line_text(0)
+                .unwrap();
+            assert_eq!(line.as_bytes(), b"01234>");
+        }
+
+        /// Given hash escapes and an unterminated style, when drawn, then composition is skipped without ranges.
+        #[test]
+        fn unterminated_styles_skip_composition() {
+            // Given
+            let options = ScreenOptions::install();
+            let core = options.core();
+            let mut screen = Screen::default();
+            screen.init(core, 16, 1, 0);
+            let mut ranges = StyleRanges::default();
+
+            // When
+            {
+                let mut writer = ScreenWriter::start(core, &mut screen);
+                format_draw(
+                    &mut writer,
+                    &GRID_DEFAULT_CELL,
+                    16,
+                    b"##[x]##tail#[broken",
+                    Some(&mut ranges),
+                    false,
+                );
+                writer.finish();
+            }
+
+            // Then
+            assert!(
+                ranges
+                    .iter()
+                    .next()
+                    .is_none()
+            );
+            assert!(
+                screen
+                    .grid()
+                    .line_text(0)
+                    .is_none(),
+                "an unterminated style skips composition"
+            );
+            assert_eq!(format_width(core.utf8(), b"##[x]##tail"), 9);
+        }
+
+        /// Given aligned linked text at a nonzero origin, when drawn, then cells, ranges and cursor agree.
+        #[test]
+        fn alignment_preserves_origin_ranges_and_hyperlinks() {
+            // Given
+            let options = ScreenOptions::install();
+            let core = options.core();
+            let mut screen = Screen::default();
+            screen.init(core, 18, 3, 0);
+            let origin = Point {
+                x: 2,
+                y: 1,
+            };
+            screen.set_cursor(origin);
+            let base = GRID_DEFAULT_CELL;
+            let mut ranges = StyleRanges::default();
+
+            // When
+            let mut writer = ScreenWriter::start(core, &mut screen);
+            format_draw(
+                &mut writer,
+                &base,
+                12,
+                b"#[range=window|3,link=https://example.invalid/]ab#[norange]#[align=centre]cd#[align=right]ef",
+                Some(&mut ranges),
+                false,
+            );
+            writer.finish();
+            drop(writer);
+
+            // Then
+            assert_eq!(screen.cursor(), origin, "drawing moved the caller's cursor");
+            assert_eq!(
+                screen
+                    .grid()
+                    .line_text(1)
+                    .unwrap()
+                    .as_bytes(),
+                b"  ab   cd   ef"
+            );
+            let range = ranges
+                .get_range(0)
+                .expect("the left segment has a mouse range");
+            assert_eq!((range.start, range.end, range.range_argument), (0, 2, 3));
+            assert_eq!(
+                screen
+                    .grid()
+                    .hyperlink_uri(
+                        2,
+                        1,
+                        screen
+                            .hyperlinks()
+                            .unwrap()
+                    )
+                    .as_deref(),
+                Some(c"https://example.invalid/")
+            );
+        }
+    }
+
+    mod cached_line {
+        use super::*;
+
+        /// Given cached text and mouse spans, when the line is discarded, then neither cache survives.
+        #[test]
+        fn replacing_a_line_clears_text_and_mouse_ranges() {
+            // Given
+            let mut line = StyleLine {
+                expanded: Some(BString::from(b"text-\xff")),
+                ..StyleLine::default()
+            };
+            line.ranges
+                .push(style_range_at(RangeType::Window, 1, 2, 6));
+
+            // When
+            line = StyleLine::default();
+
+            // Then
+            assert_eq!(line.expanded, None);
+            assert!(
+                line.ranges
+                    .get_range(2)
+                    .is_none()
+            );
+        }
+    }
+
     fn style_range_at(range_type: RangeType, range_argument: u32, start: u32, end: u32) -> StyleRange {
         StyleRange {
             range_type,
@@ -1445,7 +1633,7 @@ mod tests {
 
     #[test]
     fn wide_characters_count_and_trim_by_columns() {
-        let ctype = crate::terminal::utf8::tests::utf8_ctype();
+        let ctype = crate::terminal::utf8::tests::utf8_fixture();
         let text = "a世😀".as_bytes();
         assert_eq!(format_width(ctype.utf8(), text), 5);
         assert_eq!(format_trim_left(ctype.utf8(), text, 3), "a世".as_bytes());

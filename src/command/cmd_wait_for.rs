@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, VecDeque};
+use std::mem;
 use std::sync::Arc;
 
 use bstr::BString;
@@ -10,7 +11,7 @@ use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::{CmdCtx, QueueItemId};
 use crate::command::command_queues::CommandQueues;
 use crate::command::wait_channels::WaitChannels;
-use crate::format::{FormatTree, format_true};
+use crate::format::{FormatFlags, FormatTag, FormatTree, format_true};
 
 use crate::events::hooks::hooks_valid_event_name;
 use crate::events::{EventContext, EventSinkKey};
@@ -23,25 +24,53 @@ pub use crate::command::cmd::CommandTargetSpec;
 pub(super) struct WaitChannel {
     locked: bool,
     woken: bool,
-    pub(super) waiters: VecDeque<QueueItemId>,
-    pub(super) lockers: VecDeque<QueueItemId>,
+    waiters: VecDeque<QueueItemId>,
+    lockers: VecDeque<QueueItemId>,
+}
+
+impl WaitChannel {
+    /// Consumes a detached channel in flush order: ordinary waiters, then pending lockers, both FIFO.
+    pub(super) fn into_waiting_items(self) -> impl Iterator<Item = QueueItemId> {
+        self.waiters
+            .into_iter()
+            .chain(self.lockers)
+    }
 }
 
 pub(super) struct WaitEventItem {
-    pub(super) item: QueueItemId,
-    pub(super) sink: EventSinkKey,
+    item: QueueItemId,
+    sink: EventSinkKey,
     name: BString,
     filter: Option<Arc<[u8]>>,
     verbose: bool,
 }
 
+impl WaitEventItem {
+    /// Resumes the queue before releasing its sink; the waiter has already left the wait state.
+    pub(super) fn wake(self, core: &CoreState) {
+        CommandQueues::new(core).continue_item(self.item);
+        core.events()
+            .remove_sink(self.sink);
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct WaitForState {
-    pub(super) event_items: Vec<WaitEventItem>,
-    pub(super) channels: BTreeMap<BString, WaitChannel>,
+    event_items: Vec<WaitEventItem>,
+    channels: BTreeMap<BString, WaitChannel>,
 }
 
 impl WaitForState {
+    /// Takes the event flush phase out of the state borrow before sinks are released.
+    pub(super) fn take_event_waiters(&mut self) -> Vec<WaitEventItem> {
+        mem::take(&mut self.event_items)
+    }
+
+    /// Takes channels only after event cleanup, which may have re-entered the wait state.
+    pub(super) fn take_channels(&mut self) -> BTreeMap<BString, WaitChannel> {
+        mem::take(&mut self.channels)
+    }
+
     fn event_waiter(&self, item: QueueItemId) -> Option<&WaitEventItem> {
         self.event_items
             .iter()
@@ -148,13 +177,6 @@ impl WaitForState {
             if channel.woken {
                 return CmdFlow::Normal;
             }
-            if channel
-                .waiters
-                .try_reserve(1)
-                .is_err()
-            {
-                crate::fatalx!("out of memory")
-            }
             channel
                 .waiters
                 .push_back(item);
@@ -171,13 +193,6 @@ impl WaitForState {
             if !channel.locked {
                 channel.locked = true;
                 return CmdFlow::Normal;
-            }
-            if channel
-                .lockers
-                .try_reserve(1)
-                .is_err()
-            {
-                crate::fatalx!("out of memory")
             }
             channel
                 .lockers
@@ -278,10 +293,8 @@ impl std::fmt::Display for ChannelNotLocked {
 
 impl std::error::Error for ChannelNotLocked {}
 
-pub const FORMAT_NOJOBS: i32 = 0x4;
-pub const FORMAT_NONE: i32 = 0;
 use crate::command::cmd::CmdEntryFlags;
-pub static cmd_wait_for_entry: CommandEntry = CommandEntry {
+pub static CMD_WAIT_FOR_ENTRY: CommandEntry = CommandEntry {
     name: c"wait-for",
     alias: Some(c"wait"),
     args: ArgumentParseSpec {
@@ -296,15 +309,6 @@ pub static cmd_wait_for_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_wait_for_exec,
 };
-fn cmd_wait_for_item_client_name(core: &CoreState, item: QueueItemId) -> BString {
-    let client_key = CommandQueues::new(core)
-        .item(item)
-        .client_key();
-    core.with_registry(|registry| match client_key.and_then(|key| registry.client(key)) {
-        Some(client) => BString::from(client.name()),
-        None => BString::default(),
-    })
-}
 fn cmd_wait_for_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
     let arguments = command.args();
     let name = arguments
@@ -368,8 +372,8 @@ fn cmd_wait_for_event_cb(context: &EventContext<'_>, item: QueueItemId) {
                 .item(item)
                 .client_key(),
             item,
-            FORMAT_NONE,
-            FORMAT_NOJOBS,
+            FormatTag::None,
+            FormatFlags::NO_JOBS,
         );
         context
             .data()
@@ -404,16 +408,6 @@ fn cmd_wait_for_event(ctx: &CmdCtx<'_, '_>, name: &[u8], arguments: &Args) -> Cm
         ctx.error_fmt(|message| message.bytes(b"not able to wait"));
         return Err(CmdError);
     }
-    ctx.core()
-        .with_wait_for(|state| {
-            if state
-                .event_items
-                .try_reserve(1)
-                .is_err()
-            {
-                crate::fatalx!("out of memory");
-            }
-        });
     let owned_name = BString::from(name);
     let filter = filter.map(|filter| {
         let bytes: &[u8] = filter.as_ref();
@@ -444,7 +438,9 @@ fn cmd_wait_for_event_list(ctx: &CmdCtx<'_, '_>, name: &[u8]) -> CmdResult {
         .core()
         .with_wait_for(|state| state.event_waiters(name));
     for item in items {
-        let client_name = cmd_wait_for_item_client_name(ctx.core(), item);
+        let client_name = CommandQueues::new(ctx.core())
+            .item(item)
+            .client_name();
         ctx.print_fmt(|message| message.bytes(&client_name));
     }
     Ok(CmdFlow::Normal)
@@ -457,7 +453,9 @@ fn cmd_wait_for_event_wake(ctx: &CmdCtx<'_, '_>, name: &[u8], arguments: &Args) 
         .core()
         .with_wait_for(|state| state.event_waiters(name));
     for item in items {
-        let waiting_client_name = cmd_wait_for_item_client_name(ctx.core(), item);
+        let waiting_client_name = CommandQueues::new(ctx.core())
+            .item(item)
+            .client_name();
         if waiting_client_name.as_slice() == client_name {
             WaitChannels::new(ctx.core()).wake_event_waiter(item);
             return Ok(CmdFlow::Normal);
@@ -475,7 +473,9 @@ fn cmd_wait_for_list(ctx: &CmdCtx<'_, '_>, name: &[u8]) -> CmdResult {
         .core()
         .with_wait_for(|state| state.waiting_items(name));
     for item in items {
-        let client_name = cmd_wait_for_item_client_name(ctx.core(), item);
+        let client_name = CommandQueues::new(ctx.core())
+            .item(item)
+            .client_name();
         ctx.print_fmt(|message| message.bytes(&client_name));
     }
     Ok(CmdFlow::Normal)
@@ -488,7 +488,10 @@ fn cmd_wait_for_wake(ctx: &CmdCtx<'_, '_>, name: &[u8], arguments: &Args) -> Cmd
         .expect("-w has a value");
     let items = core.with_wait_for(|state| state.waiting_items(name));
     for item in items {
-        if cmd_wait_for_item_client_name(core, item).as_slice() == client_name {
+        let waiting_client_name = CommandQueues::new(core)
+            .item(item)
+            .client_name();
+        if waiting_client_name.as_slice() == client_name {
             core.with_wait_for(|state| state.wake(name, item));
             CommandQueues::new(core).continue_item(item);
             break;
@@ -546,6 +549,164 @@ fn cmd_wait_for_unlock(ctx: &CmdCtx<'_, '_>, name: &[u8]) -> CmdResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::command::cmd_queue::test_support::{completed_item, completed_items};
+
+    mod waiter_names {
+        use super::*;
+        use crate::app::server_client::test_support::register_test_client;
+        use crate::command::cmd_queue::QueueItemBatch;
+
+        /// Given named and clientless waiters, when listed by identity, then raw names and empty names survive.
+        #[test]
+        fn names_come_from_the_invoking_client() {
+            crate::app::driver::run_role(|| async {
+                // Given
+                let owner = crate::app::core::test_support::test_core();
+                let root = owner.shared_state();
+                let core = root.as_ref();
+                let client = register_test_client(core, b"waiter-\xff");
+                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                for (client, expected) in [(Some(client), b"waiter-\xff".as_slice()), (None, b"")] {
+                    let item = CommandQueues::new(core)
+                        .append(client, QueueItemBatch::callback(b"waiter-name", |_, _| Ok(CmdFlow::Normal)));
+                    // When / Then
+                    let name = CommandQueues::new(core)
+                        .item(item)
+                        .client_name();
+                    assert_eq!(name.as_slice(), expected);
+                    crate::command::cmd_queue::cmdq_next(client, &mut driver.io_context());
+                }
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+    }
+
+    mod flushing {
+        use super::*;
+        use crate::command::cmd_queue::{QueueItemBatch, cmdq_next};
+
+        /// Given channel waiters or lockers, when flushed, then their queues resume and channel state is gone.
+        #[test]
+        fn flush_resumes_channel_waiters_and_lockers() {
+            crate::app::driver::run_role(|| async {
+                let owner = crate::app::core::test_support::test_core();
+                let root = owner.shared_state();
+                let core = root.as_ref();
+                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                for locked in [false, true] {
+                    // Given
+                    let item = CommandQueues::new(core)
+                        .append(None, QueueItemBatch::callback(b"flush", |_, _| Ok(CmdFlow::Wait)));
+                    assert_eq!(cmdq_next(None, &mut driver.io_context()), 0);
+                    core.with_wait_for(|state| {
+                        if locked {
+                            assert_eq!(state.lock(b"channel-\xff", item), CmdFlow::Normal);
+                            assert_eq!(state.lock(b"channel-\xff", item), CmdFlow::Wait);
+                        } else {
+                            assert_eq!(state.wait(b"channel-\xff", item), CmdFlow::Wait);
+                        }
+                    });
+
+                    // When
+                    WaitChannels::new(core).flush();
+
+                    // Then
+                    assert_eq!(CommandQueues::new(core).running(None), Some(item), "queue was not continued");
+                    assert!(
+                        core.with_wait_for(|state| state
+                            .channels
+                            .is_empty()),
+                        "flush retained a channel"
+                    );
+                    assert_eq!(cmdq_next(None, &mut driver.io_context()), 0, "continued callback ran twice");
+                }
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        /// A witness held by a real event sink until its registration is released.
+        struct SinkDrop(std::rc::Rc<std::cell::Cell<bool>>);
+
+        impl Drop for SinkDrop {
+            fn drop(&mut self) {
+                self.0
+                    .set(true);
+            }
+        }
+
+        /// Given a waiting event queue and a live sink, when woken or flushed, then both are released once.
+        #[test]
+        fn wake_and_flush_resume_event_waiters_and_release_their_sinks() {
+            crate::app::driver::run_role(|| async {
+                let owner = crate::app::core::test_support::test_core();
+                let root = owner.shared_state();
+                let core = root.as_ref();
+                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                for flush in [false, true] {
+                    // Given
+                    let item = CommandQueues::new(core)
+                        .append(None, QueueItemBatch::callback(b"event", |_, _| Ok(CmdFlow::Wait)));
+                    assert_eq!(cmdq_next(None, &mut driver.io_context()), 0);
+                    let dropped = std::rc::Rc::new(std::cell::Cell::new(false));
+                    let witness = SinkDrop(std::rc::Rc::clone(&dropped));
+                    let sink = core
+                        .events()
+                        .add_sink(b"event-\xff", move |_| {
+                            let _ = &witness;
+                        });
+                    core.with_wait_for(|state| {
+                        state
+                            .event_items
+                            .push(WaitEventItem {
+                                item,
+                                sink,
+                                name: BString::from(b"event-\xff".as_slice()),
+                                filter: None,
+                                verbose: false,
+                            })
+                    });
+
+                    // When
+                    let channels = WaitChannels::new(core);
+                    if flush {
+                        channels.flush();
+                    } else {
+                        channels.wake_event_waiter(item);
+                    }
+                    channels.wake_event_waiter(item);
+                    channels.flush();
+
+                    // Then
+                    assert!(dropped.get(), "event sink outlived its waiter");
+                    assert!(
+                        core.with_wait_for(|state| state
+                            .event_items
+                            .is_empty()),
+                        "event waiter remained"
+                    );
+                    assert_eq!(
+                        CommandQueues::new(core).running(None),
+                        Some(item),
+                        "event queue was not continued"
+                    );
+                    assert_eq!(cmdq_next(None, &mut driver.io_context()), 0, "continued callback ran twice");
+                }
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+    }
 
     mod channels {
         use super::*;
@@ -556,7 +717,7 @@ mod tests {
             // Given
             let mut state = WaitForState::default();
             let name = b"channel-\xff";
-            let item = command_item(1);
+            let item = completed_item();
             state.signal(name);
 
             // When / Then
@@ -569,9 +730,8 @@ mod tests {
         fn unlock_transfers_ownership_without_releasing_the_lock() {
             // Given
             let mut state = WaitForState::default();
-            let first = command_item(1);
-            let second = command_item(2);
-            assert_eq!(state.lock(b"lock", command_item(3)), CmdFlow::Normal);
+            let [first, second, owner] = completed_items();
+            assert_eq!(state.lock(b"lock", owner), CmdFlow::Normal);
             assert_eq!(state.lock(b"lock", first), CmdFlow::Wait);
             assert_eq!(state.lock(b"lock", second), CmdFlow::Wait);
 
@@ -607,13 +767,44 @@ mod tests {
         }
     }
 
-    fn command_item(address: usize) -> QueueItemId {
-        QueueItemId::from_raw(address as u64)
+    mod channel_flush {
+        use super::*;
+
+        /// Given waiters and lockers, when channels are taken for flush, then both queues survive outside the state.
+        #[test]
+        fn taking_channels_keeps_waiters_before_lockers() {
+            // Given
+            let mut state = WaitForState::default();
+            let [waiter, locker, owner] = completed_items();
+            state.wait(b"channel-\xff", waiter);
+            state.lock(b"channel-\xff", owner);
+            state.lock(b"channel-\xff", locker);
+
+            // When
+            let channels = state.take_channels();
+            let channel = channels
+                .into_values()
+                .next()
+                .unwrap();
+            let items: Vec<_> = channel
+                .waiters
+                .into_iter()
+                .chain(channel.lockers)
+                .collect();
+
+            // Then
+            assert_eq!(items, [waiter, locker]);
+            assert!(
+                state
+                    .take_channels()
+                    .is_empty()
+            );
+        }
     }
 
-    fn event_item(core: &CoreState, address: usize, name: &[u8]) -> WaitEventItem {
+    fn event_item(core: &CoreState, item: QueueItemId, name: &[u8]) -> WaitEventItem {
         WaitEventItem {
-            item: command_item(address),
+            item,
             sink: core
                 .events()
                 .add_sink(name, |_| {}),
@@ -625,9 +816,7 @@ mod tests {
 
     #[test]
     fn channel_waiters_and_lockers_are_fifo_queues() {
-        let first = command_item(1);
-        let second = command_item(2);
-        let third = command_item(3);
+        let [first, second, third] = completed_items();
         let mut channel = WaitChannel::default();
 
         channel
@@ -672,27 +861,30 @@ mod tests {
 
     #[test]
     fn event_callback_identity_survives_growth_and_removal_during_a_walk() {
-        let core = crate::app::core::test_core();
-        let mut state = WaitForState::default();
-        state.event_items = vec![
-            event_item(&core, 1, b"first"),
-            event_item(&core, 2, b"second"),
-            event_item(&core, 3, b"third"),
-        ];
+        let core = crate::app::core::test_support::test_core();
+        let items: [QueueItemId; 31] = completed_items();
+        let mut state = WaitForState {
+            event_items: vec![
+                event_item(&core, items[0], b"first"),
+                event_item(&core, items[1], b"second"),
+                event_item(&core, items[2], b"third"),
+            ],
+            ..Default::default()
+        };
         let callback_order: Vec<QueueItemId> = state
             .event_items
             .iter_mut()
             .map(|event_item| event_item.item)
             .collect();
 
-        for address in 4..32 {
+        for &item in &items[3..] {
             state
                 .event_items
-                .push(event_item(&core, address, b"later"));
+                .push(event_item(&core, item, b"later"));
         }
 
         let mut visited = Vec::new();
-        for item in callback_order {
+        for &item in &callback_order {
             visited.push(item);
             if state
                 .event_waiter(item)
@@ -704,11 +896,11 @@ mod tests {
                 let removed = state
                     .take_event_waiter(item)
                     .expect("the callback item is still registered");
-                assert_eq!(removed.item, command_item(2));
+                assert_eq!(removed.item, callback_order[1]);
             }
         }
 
-        assert_eq!(visited, [command_item(1), command_item(2), command_item(3)]);
+        assert_eq!(visited, callback_order);
         let first_remaining = state
             .event_items
             .iter()
@@ -716,13 +908,13 @@ mod tests {
         let remaining: Vec<QueueItemId> = first_remaining
             .map(|event_item| event_item.item)
             .collect();
-        assert_eq!(remaining, [command_item(1), command_item(3)]);
+        assert_eq!(remaining, [callback_order[0], callback_order[2]]);
     }
 
     #[test]
     fn removing_an_unknown_event_from_an_empty_collection_is_a_noop() {
         let mut state = WaitForState::default();
-        let unknown = command_item(1);
+        let unknown = completed_item();
 
         assert!(
             state
@@ -734,8 +926,7 @@ mod tests {
     #[test]
     fn signal_wakes_fifo_waiters_and_reuses_the_channel_buffer() {
         let mut state = WaitForState::default();
-        let first = command_item(1);
-        let second = command_item(2);
+        let [first, second] = completed_items();
         assert_eq!(state.wait(b"channel", first), CmdFlow::Wait);
         assert_eq!(state.wait(b"channel", second), CmdFlow::Wait);
         let capacity = state
@@ -765,7 +956,7 @@ mod tests {
     #[test]
     fn signal_before_wait_is_consumed_once_unless_the_channel_is_locked() {
         let mut state = WaitForState::default();
-        let item = command_item(1);
+        let item = completed_item();
         assert!(
             state
                 .signal(b"channel")
@@ -799,9 +990,7 @@ mod tests {
     #[test]
     fn unlock_hands_the_lock_to_fifo_lockers_and_reports_an_unlocked_channel() {
         let mut state = WaitForState::default();
-        let first = command_item(1);
-        let second = command_item(2);
-        let third = command_item(3);
+        let [first, second, third] = completed_items();
         assert!(
             state
                 .unlock(b"channel")
@@ -845,9 +1034,8 @@ mod tests {
     #[test]
     fn waiter_snapshot_keeps_waiters_before_lockers_and_wake_removes_only_one() {
         let mut state = WaitForState::default();
-        let waiter = command_item(1);
-        let locker = command_item(2);
-        state.lock(b"channel", command_item(3));
+        let [waiter, locker, owner] = completed_items();
+        state.lock(b"channel", owner);
         state.lock(b"channel", locker);
         state.wait(b"channel", waiter);
         assert_eq!(

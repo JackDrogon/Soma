@@ -4,9 +4,9 @@ pub use crate::command::cmd::CommandTargetSpec;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 
 use crate::command::cmd::CmdEntryFlags;
-use crate::config::key_bindings::{KeyTableRef, key_bindings_remove_table};
+use crate::config::key_bindings::KeyTableRef;
 pub use crate::config::key_string::Key;
-pub static cmd_unbind_key_entry: CommandEntry = CommandEntry {
+pub static CMD_UNBIND_KEY_ENTRY: CommandEntry = CommandEntry {
     name: c"unbind-key",
     alias: Some(c"unbind"),
     args: ArgumentParseSpec {
@@ -47,7 +47,9 @@ fn cmd_unbind_key_exec(command: &Command, ctx: &mut crate::command::cmd_queue::C
             }
             return Err(CmdError);
         }
-        key_bindings_remove_table(ctx.core(), table_name);
+        let core = ctx.core();
+        core.key_bindings()
+            .remove_table(core, table_name);
         return Ok(CmdFlow::Normal);
     }
     let Some(key_name) = key_name else {

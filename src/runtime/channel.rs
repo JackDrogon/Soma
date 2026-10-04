@@ -33,6 +33,7 @@
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::{SendError, TryRecvError, TrySendError};
 
+#[cfg(soma_internal_resource_probe)]
 pub(crate) use ledger::census;
 use ledger::{Reservation, Slot};
 
@@ -45,12 +46,14 @@ use ledger::{Reservation, Slot};
 pub(crate) trait Queued {
     /// Bytes this message owns that nothing else reports, and the storage
     /// behind them.
+    #[cfg(soma_internal_resource_probe)]
     fn queued_payload(&self) -> (usize, usize);
 }
 
 /// Output an owner has handed over as a bare buffer. Nothing else can reach it
 /// while it waits, so the channel answers for all of it.
 impl Queued for Vec<u8> {
+    #[cfg(soma_internal_resource_probe)]
     fn queued_payload(&self) -> (usize, usize) {
         (self.len(), self.capacity())
     }
@@ -154,7 +157,7 @@ impl<T: Queued> Sender<T> {
 
     fn carry(&self, message: T) -> Carried<T> {
         Carried {
-            slot: Slot::occupy(&self.ledger, &message),
+            _slot: Slot::occupy(&self.ledger, &message),
             message,
         }
     }
@@ -189,12 +192,6 @@ impl<T: Queued> Receiver<T> {
         self.inner
             .is_closed()
     }
-
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.inner
-            .len()
-    }
 }
 
 /// A slot reserved ahead of the message that will fill it, borrowed from the
@@ -215,7 +212,7 @@ impl<T: Queued> Permit<'_, T> {
         );
         self.inner
             .send(Carried {
-                slot,
+                _slot: slot,
                 message,
             });
     }
@@ -241,7 +238,7 @@ impl<T: Queued> OwnedPermit<T> {
         let _sender = self
             .inner
             .send(Carried {
-                slot,
+                _slot: slot,
                 message,
             });
     }
@@ -250,8 +247,7 @@ impl<T: Queued> OwnedPermit<T> {
 /// A message together with the channel slot it occupies.
 struct Carried<T> {
     message: T,
-    #[expect(dead_code, reason = "the slot is the point; it is never read")]
-    slot: Slot,
+    _slot: Slot,
 }
 
 impl<T> Carried<T> {
@@ -454,10 +450,6 @@ mod ledger {
 #[cfg(not(soma_internal_resource_probe))]
 mod ledger {
     use super::Queued;
-    use crate::runtime::census::ResourceCensus;
-
-    /// There is no registry, so there is nothing to report.
-    pub(crate) fn census(_census: &mut ResourceCensus) {}
 
     #[derive(Clone)]
     pub(super) struct Handle;
@@ -519,16 +511,16 @@ mod tests {
     use super::ledger::{ChannelAccounting, live_ledgers};
     use super::*;
     use crate::runtime::build_current_thread;
-    use crate::runtime::census::{collect_after_owners, emit_native_resource_proof};
+    use crate::runtime::census::collect_after_owners;
+    use crate::runtime::census::test_support::emit_native_resource_proof;
 
     const CAPACITY: usize = 4;
 
-    impl<T: Queued> Sender<T> {
-        /// The ledger's own numbers, for the tests that have to see a slot move.
-        fn accounting(&self) -> ChannelAccounting {
-            self.ledger
-                .accounting()
-        }
+    /// The ledger's own numbers, for assertions about a real slot moving.
+    fn accounting<T: Queued>(sender: &Sender<T>) -> ChannelAccounting {
+        sender
+            .ledger
+            .accounting()
     }
 
     /// Everything the role's owner channels hold together, which is what the
@@ -583,7 +575,7 @@ mod tests {
                 .expect("the channel refused a message it had room for");
         }
 
-        let held = sender.accounting();
+        let held = accounting(&sender);
         assert_eq!(
             held,
             ChannelAccounting {
@@ -605,14 +597,14 @@ mod tests {
                 .try_send(chunk(3, 16))
                 .expect("the channel refused a message it had room for");
         }
-        let full = sender.accounting();
+        let full = accounting(&sender);
 
         let Err(TrySendError::Full(refused)) = sender.try_send(chunk(9, 64)) else {
             panic!("a full channel accepted one more message");
         };
 
         assert_eq!(refused.len(), 9, "the refused message was not given back");
-        assert_eq!(sender.accounting(), full, "a refused send must leave the channel exactly as it found it");
+        assert_eq!(accounting(&sender), full, "a refused send must leave the channel exactly as it found it");
     }
 
     #[test]
@@ -633,7 +625,7 @@ mod tests {
                 .await
                 .expect("an open channel refused a reservation");
 
-            let reserved = sender.accounting();
+            let reserved = accounting(&sender);
             assert_eq!(reserved.reserved, 1);
             assert_eq!(reserved.queued, 0, "an empty slot is not a queued message");
             assert_eq!(reserved.bytes, 0);
@@ -651,7 +643,7 @@ mod tests {
                 "released",
                 released,
             );
-            assert_eq!(sender.accounting(), empty());
+            assert_eq!(accounting(&sender), empty());
         }));
     }
 
@@ -669,7 +661,7 @@ mod tests {
                 .send(chunk(5, 32));
 
             assert_eq!(
-                sender.accounting(),
+                accounting(&sender),
                 ChannelAccounting {
                     capacity: CAPACITY,
                     queued: 1,
@@ -685,7 +677,7 @@ mod tests {
                 .expect("the sent message vanished");
             assert_eq!(received.len(), 5);
             assert_eq!(
-                sender.accounting(),
+                accounting(&sender),
                 empty(),
                 "a dequeued message belongs to its new owner, not to the channel"
             );
@@ -714,7 +706,7 @@ mod tests {
                     .is_err(),
                 "the reserving task was expected to die holding its permit"
             );
-            assert_eq!(sender.accounting(), empty());
+            assert_eq!(accounting(&sender), empty());
         }));
     }
 
@@ -738,7 +730,7 @@ mod tests {
 
         drop(receiver);
         assert_eq!(
-            sender.accounting(),
+            accounting(&sender),
             empty(),
             "messages a closed channel threw away were still being reported"
         );
@@ -782,13 +774,10 @@ mod tests {
 
         let (sender, _receiver) = bounded::<TtyOutputChunk>(CAPACITY);
         sender
-            .try_send(TtyOutputChunk {
-                sequence,
-                bytes,
-            })
+            .try_send(TtyOutputChunk::new(sequence, bytes))
             .expect("the channel refused a chunk");
 
-        let held = sender.accounting();
+        let held = accounting(&sender);
         assert_eq!(progress.outstanding(), 24);
         assert_eq!(held.bytes, 0, "the owner already reports these bytes");
         assert_eq!(held.storage, 96);
@@ -859,7 +848,7 @@ mod tests {
         runtime.block_on(local.run_until(async {
             let (sender, _receiver) = bounded(CAPACITY);
             fill_waiting(&sender);
-            let full = sender.accounting();
+            let full = accounting(&sender);
 
             let (message, live) = waiting(9, 64);
             let sending = sender.clone();
@@ -872,14 +861,14 @@ mod tests {
                     "a waiting send dropped its payload to hide a queue overflow"
                 );
                 assert_eq!(
-                    sender.accounting(),
+                    accounting(&sender),
                     full,
                     "a pending send must not consume a queued or reserved slot before a permit"
                 );
             }
             assert!(!live.load(Ordering::SeqCst), "cancelling the wait must drop the caller's message");
             assert_eq!(
-                sender.accounting(),
+                accounting(&sender),
                 full,
                 "cancelling a pending send must restore the channel exactly as it was"
             );
@@ -917,7 +906,7 @@ mod tests {
                 .expect("the waiting send was refused after a slot freed");
             assert!(live.load(Ordering::SeqCst), "admitting the send dropped the payload instead of queuing it");
             assert_eq!(
-                sender.accounting(),
+                accounting(&sender),
                 ChannelAccounting {
                     capacity: CAPACITY,
                     queued: CAPACITY,
@@ -950,7 +939,7 @@ mod tests {
                 9,
                 "the refused message was not given back"
             );
-            assert_eq!(sender.accounting(), empty());
+            assert_eq!(accounting(&sender), empty());
         }));
     }
 }

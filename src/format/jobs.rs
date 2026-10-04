@@ -1,9 +1,5 @@
 use super::*;
-use crate::geometry::Size;
-use crate::process::job::{JobCommand, JobFlags};
-
-#[cfg(test)]
-use crate::app::core::CoreHandle;
+use crate::process::job::{JobCommand, JobFlags, JobSpec};
 
 pub struct FormatJob {
     client: Option<ClientKey>,
@@ -46,9 +42,7 @@ impl FormatJob {
         if let Some(client) = client {
             core.with_registry_mut(|registry| {
                 if let Some(client) = registry.client_mut(client) {
-                    client
-                        .flags
-                        .insert(crate::app::server_client::ClientFlags::REDRAW_STATUS);
+                    client.request_status_redraw();
                 }
             });
         }
@@ -66,36 +60,21 @@ impl FormatJob {
             state: FormatJobState::Idle,
         }
     }
-
-    #[cfg(test)]
-    pub(super) fn for_test(_core: CoreHandle, state: FormatJobState) -> Self {
-        let mut job = Self::new(
-            None,
-            OwnedFormatBytes::from_payload(b"printf old"),
-            OwnedFormatBytes::from_payload(b"printf old"),
-        );
-        job.state = state;
-        job
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn format_job_registry_fixture(core: CoreHandle) -> Box<FormatJob> {
-    Box::new(FormatJob::for_test(core, FormatJobState::Idle))
 }
 
 fn format_job_update(job: JobId, key: FormatJobKey, io: &mut crate::app::driver::IoContext<'_>) {
-    let Some(line) = io
-        .jobs
+    let lines = io
+        .jobs_mut()
         .take_lines(job)
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let Some(line) = lines
         .into_iter()
         .last()
     else {
         return;
     };
     let output = OwnedFormatBytes::from_payload(&line);
-    let now = crate::mux::session::SessionTime::now().tv_sec;
+    let now = jiff::Timestamp::now().as_second();
     let client = io
         .core()
         .with_registry_mut(|registry| {
@@ -124,7 +103,7 @@ fn format_job_update(job: JobId, key: FormatJobKey, io: &mut crate::app::driver:
 
 fn format_job_complete(job: JobId, key: FormatJobKey, io: &mut crate::app::driver::IoContext<'_>) {
     let output = OwnedFormatBytes::from_payload(
-        &io.jobs
+        &io.jobs_mut()
             .take_output(job)
             .unwrap_or_default(),
     );
@@ -166,8 +145,8 @@ fn format_job_cwd(core: &CoreState, client: Option<ClientKey>) -> BString {
                 .client(client)
                 .and_then(|client| {
                     client
-                        .cwd
-                        .clone()
+                        .cwd()
+                        .map(BString::from)
                 })
         });
         if let Some(cwd) = cwd {
@@ -181,27 +160,24 @@ fn format_job_cwd(core: &CoreState, client: Option<ClientKey>) -> BString {
             .and_then(|key| registry.session(key))
         {
             Some(session) => session
-                .cwd
-                .clone(),
+                .cwd()
+                .map(BString::from),
             None => client
-                .cwd
-                .clone(),
+                .cwd()
+                .map(BString::from),
         }
     });
     match cwd {
         Some(cwd) => cwd,
-        None => crate::app::tmux::find_home_for_core(core).unwrap_or_else(|| BString::from(b"/")),
+        None => core
+            .home()
+            .unwrap_or_else(|| BString::from(b"/")),
     }
 }
 
 fn enqueue_format_start(core: &CoreState, key: FormatJobKey) -> StartRequestId {
     let request = core.try_enqueue_format_start(key);
     request.unwrap_or_else(|_| crate::fatalx!("format start queue allocation failed"))
-}
-
-fn enqueue_job_request(core: &CoreState, request: JobRequest) {
-    core.try_enqueue_job_request(request)
-        .unwrap_or_else(|_| crate::fatalx!("job request queue allocation failed"));
 }
 
 pub(crate) fn format_job_dispatch(driver: &mut crate::app::driver::RoleDriver, remaining: &mut usize) {
@@ -234,21 +210,19 @@ fn format_job_start(request: FormatStartRequest, io: &mut crate::app::driver::Io
         .cleanup_token();
     let job = job_run(
         io,
-        JobCommand::Shell(expanded.payload()),
-        None,
-        None,
-        Some(&cwd),
-        JobCallbacks {
-            update: Some(Box::new(move |job, io| format_job_update(job, request.job, io))),
-            complete: Some(Box::new(move |job, io| format_job_complete(job, request.job, io))),
-            on_release: Some(Box::new(move || {
+        JobSpec {
+            cwd: Some(&cwd),
+            flags: JobFlags::NOWAIT,
+            ..JobSpec::new(JobCommand::Shell(expanded.payload()))
+        },
+        JobCallbacks::default()
+            .on_update(move |job, io| format_job_update(job, request.job, io))
+            .on_complete(move |job, io| format_job_complete(job, request.job, io))
+            .on_release(move || {
                 if let Some(core) = cleanup.upgrade() {
                     format_job_closed_for_key(&core, request.job);
                 }
-            })),
-        },
-        JobFlags::NOWAIT,
-        Size::default(),
+            }),
     );
     let accepted = io
         .core()
@@ -282,7 +256,8 @@ fn format_job_start(request: FormatStartRequest, io: &mut crate::app::driver::Io
             true
         });
     if !accepted && let Some(job) = job {
-        enqueue_job_request(io.core(), JobRequest::Close(job));
+        io.core()
+            .enqueue_job_request(JobRequest::Close(job));
     }
 }
 
@@ -325,7 +300,7 @@ pub(super) fn format_job_closed_for_key(core: &CoreState, key: FormatJobKey) {
                     .format_job_mut(key)
                     .expect("closing format job disappeared before restart");
                 assert!(matches!(format_job.state, FormatJobState::ClosingForRestart(_)));
-                format_job.last = crate::mux::session::SessionTime::now().tv_sec;
+                format_job.last = jiff::Timestamp::now().as_second();
                 format_job.updated = false;
                 format_job.state = FormatJobState::Queued(request);
             });
@@ -375,8 +350,8 @@ impl<'e, 'tree, 'core> JobExpander<'e, 'tree, 'core> {
         let command_key = command
             .payload()
             .to_vec();
-        next.flags |= FORMAT_EXPAND_NOJOBS | FORMAT_EXPAND_NOCYCLE;
-        next.flags &= !FORMAT_EXPAND_TIME;
+        next.flags |= ExpandFlags::NO_JOBS | ExpandFlags::NO_CYCLE;
+        next.flags &= !ExpandFlags::TIME;
         let expanded = Expander::with_state(tree, next).expand_bytes(command_bytes);
         let expanded = OwnedFormatBytes::from_payload(&expanded);
         let mut pending_expanded = Some(expanded);
@@ -413,7 +388,7 @@ impl<'e, 'tree, 'core> JobExpander<'e, 'tree, 'core> {
             Close(JobId),
         }
 
-        let now = crate::mux::session::SessionTime::now().tv_sec;
+        let now = jiff::Timestamp::now().as_second();
         let action = core.with_registry_mut(|registry| {
             let format_job = registry
                 .format_job_mut(key)
@@ -435,7 +410,11 @@ impl<'e, 'tree, 'core> JobExpander<'e, 'tree, 'core> {
             } else {
                 false
             };
-            let force = created || changed || tree.flags() & FORMAT_FORCE != 0;
+            let force = created
+                || changed
+                || tree
+                    .flags()
+                    .contains(FormatFlags::FORCE);
             let action = match format_job.state {
                 FormatJobState::Idle if force || format_job.last != now => RequestAction::Enqueue,
                 FormatJobState::Running(handle) if force => {
@@ -475,7 +454,10 @@ impl<'e, 'tree, 'core> JobExpander<'e, 'tree, 'core> {
                 format_job.last = now;
                 format_job.updated = false;
             }
-            if tree.flags() & FORMAT_STATUS != 0 {
+            if tree
+                .flags()
+                .contains(FormatFlags::STATUS)
+            {
                 format_job.status = true;
             }
             action
@@ -492,7 +474,7 @@ impl<'e, 'tree, 'core> JobExpander<'e, 'tree, 'core> {
                     format_job.state = FormatJobState::Queued(request);
                 });
             }
-            RequestAction::Close(job) => enqueue_job_request(core, JobRequest::Close(job)),
+            RequestAction::Close(job) => core.enqueue_job_request(JobRequest::Close(job)),
         }
 
         let output = core.with_registry(|registry| {
@@ -552,7 +534,7 @@ pub(super) fn retire_format_job(core: &CoreState, key: FormatJobKey) {
                 .expect("detached format job owner disappeared");
             drop(retired);
         }
-        RetireAction::Close(job) => enqueue_job_request(core, JobRequest::Close(job)),
+        RetireAction::Close(job) => core.enqueue_job_request(JobRequest::Close(job)),
     }
 }
 
@@ -568,7 +550,7 @@ pub(crate) fn format_shutdown_jobs(core: &CoreState) {
 }
 
 fn format_job_tidy(core: &CoreState, scope: FormatJobScope, force: bool) {
-    let now = crate::mux::session::SessionTime::now().tv_sec;
+    let now = jiff::Timestamp::now().as_second();
     let keys = core.with_registry(|registry| {
         registry
             .format_job_keys(scope)
@@ -597,24 +579,165 @@ pub fn format_lost_client(core: &CoreState, client: ClientKey) {
 }
 
 #[cfg(test)]
+pub(crate) mod registry_fixture {
+    use super::*;
+
+    /// An idle job built through the same constructor as the expansion cache.
+    pub(crate) fn format_job_registry_fixture() -> Box<FormatJob> {
+        Box::new(FormatJob::new(
+            None,
+            OwnedFormatBytes::from_payload(b"printf old"),
+            OwnedFormatBytes::from_payload(b"printf old"),
+        ))
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::driver::{RoleDriver, run_role};
     use crate::format::test_support::assert_child_started;
-    use nix::errno::Errno;
     use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
+    use std::io;
     use std::path::Path;
     use std::process::Command;
     use tokio::time::{sleep, timeout};
+
+    mod cache_identity {
+        use super::*;
+        use crate::mux::{PaneId, WindowId};
+
+        /// Given identical commands in tagged trees, when expanded, then only the same pane shares its cached job.
+        #[test]
+        fn pane_tags_share_only_the_same_panes_job() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let tags = [
+                FormatTag::Pane(PaneId::new(7)),
+                FormatTag::Pane(PaneId::new(7)),
+                FormatTag::Pane(PaneId::new(8)),
+            ];
+
+            for (tag, expected_jobs) in tags
+                .into_iter()
+                .zip([1, 1, 2])
+            {
+                // When
+                let mut tree = FormatTree::new(&core, None, None, tag, FormatFlags::empty());
+                let output = tree.expand(b"#(printf shared)");
+
+                // Then
+                assert!(output.is_empty(), "new job returned output {output:?}");
+                assert_eq!(
+                    core.with_registry(|registry| registry
+                        .format_job_keys_all()
+                        .count()),
+                    expected_jobs,
+                    "wrong cache sharing for {tag:?}"
+                );
+            }
+        }
+
+        /// Given a window and pane with the same numeric ID, when commands expand, then their jobs stay separate.
+        #[test]
+        fn window_and_pane_tags_never_alias() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let tags = [FormatTag::Window(WindowId::new(7)), FormatTag::Pane(PaneId::new(7)), FormatTag::None];
+
+            for (tag, expected_jobs) in tags
+                .into_iter()
+                .zip([1, 2, 3])
+            {
+                // When
+                let mut tree = FormatTree::new(&core, None, None, tag, FormatFlags::empty());
+                let output = tree.expand(b"#(printf shared)");
+
+                // Then
+                assert!(output.is_empty(), "new job returned output {output:?}");
+                assert_eq!(
+                    core.with_registry(|registry| registry
+                        .format_job_keys_all()
+                        .count()),
+                    expected_jobs,
+                    "wrong cache sharing for {tag:?}"
+                );
+            }
+        }
+    }
+
+    mod recursive_expansion {
+        use super::*;
+
+        /// Given a time-expanded status tree, when a job command expands, then time, nested jobs and cycles are disabled.
+        #[test]
+        fn commands_suppress_time_nested_jobs_and_cycle_frames() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let mut tree = FormatTree::new(&core, None, None, FormatTag::None, FormatFlags::STATUS);
+            let mut expander = Expander::new(&mut tree, ExpandFlags::TIME);
+            let command = b"printf %% #{A:frame} #(printf nested)";
+            // When
+            let output = JobExpander::new(&mut expander).output(command);
+            // Then
+            assert!(output.is_empty(), "new job unexpectedly had output {output:?}");
+            core.with_registry(|registry| {
+                let keys: Vec<_> = registry
+                    .format_job_keys_all()
+                    .collect();
+                assert_eq!(keys.len(), 1, "nested job was scheduled");
+                let job = registry
+                    .format_job(keys[0])
+                    .unwrap();
+                assert!(job.status, "status tree did not mark its job");
+                assert_eq!(
+                    job.expanded
+                        .payload(),
+                    b"printf %%  ",
+                    "command expansion changed"
+                );
+            });
+        }
+    }
+
+    mod client_status {
+        use super::*;
+        use crate::app::server_client::ClientFlags;
+        use crate::app::server_client::test_support::register_test_client_with_flags;
+
+        /// Given a client with unrelated state flags, when a format job marks its status,
+        /// then only status redraw is added and an absent owner is harmless.
+        #[test]
+        fn status_redraw_preserves_unrelated_client_flags() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let original = ClientFlags::CONTROL | ClientFlags::READ_ONLY;
+            let client = register_test_client_with_flags(&core, b"job-client", original);
+
+            // When
+            FormatJob::mark_client_status(&core, None);
+            FormatJob::mark_client_status(&core, Some(client));
+
+            // Then
+            let flags = core.with_registry(|registry| {
+                registry
+                    .client(client)
+                    .unwrap()
+                    .flags()
+            });
+            assert_eq!(flags, original | ClientFlags::REDRAW_STATUS, "{flags:?}");
+        }
+    }
 
     const ACTIVE_SHUTDOWN_CHILD_ENV: &str = "SOMA_WP8_FORMAT_SHUTDOWN_CHILD";
     const ACTIVE_SHUTDOWN_CHILD_TEST: &str =
         "format::jobs::tests::active_format_shutdown_fences_job_and_releases_owner_child";
 
     fn insert_job(core: &CoreState, state: FormatJobState) -> FormatJobKey {
-        let job = Box::new(FormatJob::for_test(core.handle(), state));
+        let mut job = registry_fixture::format_job_registry_fixture();
+        job.state = state;
         match core.with_registry_mut(|registry| {
-            registry.try_insert_format_job(FormatJobScope::Role, 7, b"printf old".to_vec(), job)
+            registry.try_insert_format_job(FormatJobScope::Role, FormatTag::None, b"printf old".to_vec(), job)
         }) {
             Ok(key) => key,
             Err(_) => panic!("format job fixture insertion failed"),
@@ -717,7 +840,7 @@ mod tests {
             owner.with_registry(|registry| {
                 assert!(
                     registry
-                        .format_job_key(FormatJobScope::Role, 7, b"printf old")
+                        .format_job_key(FormatJobScope::Role, FormatTag::None, b"printf old")
                         .is_none()
                 );
                 assert!(
@@ -747,7 +870,7 @@ mod tests {
             owner.with_registry(|registry| {
                 assert!(
                     registry
-                        .format_job_key(FormatJobScope::Role, 7, b"printf old")
+                        .format_job_key(FormatJobScope::Role, FormatTag::None, b"printf old")
                         .is_none()
                 );
                 assert!(
@@ -827,7 +950,7 @@ mod tests {
         if std::env::var_os(ACTIVE_SHUTDOWN_CHILD_ENV).is_none() {
             return;
         }
-        let owner = crate::app::core::test_core();
+        let owner = crate::app::core::test_support::test_core();
         *owner
             .global_environment()
             .borrow_mut() = crate::environment::Environment::default();
@@ -836,7 +959,7 @@ mod tests {
                 .as_slice()
                 .into(),
         );
-        owner.with_config_state(|state| state.set_finished(false));
+        assert!(!owner.with_config_state(crate::config::cfg::ConfigState::is_finished));
         run_role(|| async move {
             let mut driver = RoleDriver::start(owner).expect("failed to start format shutdown driver");
             let cleanup = driver
@@ -851,28 +974,20 @@ mod tests {
             );
             let job = job_run(
                 &mut driver.io_context(),
-                JobCommand::Shell(b"sleep 30"),
-                None,
-                None,
-                None,
-                JobCallbacks {
-                    update: Some(Box::new(move |job, io| format_job_update(job, key, io))),
-                    complete: Some(Box::new(move |job, io| format_job_complete(job, key, io))),
-                    on_release: Some(Box::new(move || {
+                JobSpec {
+                    flags: JobFlags::NOWAIT,
+                    ..JobSpec::new(JobCommand::Shell(b"sleep 30"))
+                },
+                JobCallbacks::default()
+                    .on_update(move |job, io| format_job_update(job, key, io))
+                    .on_complete(move |job, io| format_job_complete(job, key, io))
+                    .on_release(move || {
                         if let Some(core) = cleanup.upgrade() {
                             format_job_closed_for_key(&core, key);
                         }
-                    })),
-                },
-                JobFlags::NOWAIT,
-                Size::default(),
+                    }),
             )
             .expect("active format job did not start");
-            let pid = driver
-                .io_context()
-                .jobs
-                .process_id(job)
-                .expect("active format job has no process");
             driver
                 .io_context()
                 .core()
@@ -899,8 +1014,9 @@ mod tests {
                 });
             let reap_deadline = Instant::now() + Duration::from_secs(2);
             loop {
-                match waitpid(pid, Some(WaitPidFlag::WNOHANG)) {
-                    Ok(WaitStatus::Exited(..) | WaitStatus::Signaled(..)) | Err(Errno::ECHILD) => break,
+                match waitpid(None, Some(WaitPidFlag::WNOHANG)).map_err(io::Error::from) {
+                    Ok(WaitStatus::Exited(..) | WaitStatus::Signaled(..)) => break,
+                    Err(error) if error.raw_os_error() == Some(rustix::io::Errno::CHILD.raw_os_error()) => break,
                     Ok(WaitStatus::StillAlive) => {}
                     other => panic!("format child reap failed: {other:?}"),
                 }

@@ -11,15 +11,13 @@ use crate::config::key_string::{C0Control, Key, KeyModifiers};
 use crate::mux::model::PaneKey;
 use crate::terminal::grid::PackedUtf8Char;
 use crate::terminal::screen::{Screen, ScreenMode};
-use crate::terminal::tty_keys::{MOUSE_MASK_BUTTONS, MOUSE_PARAM_BTN_OFF, MOUSE_PARAM_POS_OFF, MouseEvent};
+use crate::terminal::tty_keys::{MOUSE_PARAM_BTN_OFF, MOUSE_PARAM_POS_OFF, MouseEvent, mouse_button};
 use crate::terminal::utf8::{Utf8Char, Utf8State, character_to_wide, until_nul};
 
 /// The largest parameter the legacy mouse encoding carries in one byte.
 const MOUSE_PARAM_MAX: u32 = 0xff;
 /// The largest parameter the UTF-8 (1005) mouse encoding carries.
 const MOUSE_PARAM_UTF8_MAX: u32 = 0x7ff;
-/// The button bit of a motion report.
-const MOUSE_MASK_DRAG: u32 = 32;
 
 /// The pane's key mode has no encoding for a key (C returned -1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -481,21 +479,15 @@ pub(crate) fn input_key_pane(
         let pane = registry
             .pane(pane_key)
             .expect("key input pane disappeared");
-        let mode = pane.with_screen(|screen| screen.mode);
-        let pane_id = pane.id;
-        (pane_id.get(), mode)
+        let mode = pane.with_screen(Screen::mode);
+        let pane_id = pane.id();
+        (pane_id, mode)
     });
     let utf8 = core.utf8();
-    crate::log_debug!(
-        "writing key 0x{:x} ({}) to %{}",
-        u64::from(key),
-        LogBytes(&key.name(utf8, true)),
-        pane_id,
-    );
+    crate::log_debug!("writing key 0x{:x} ({}) to {}", u64::from(key), LogBytes(&key.name(utf8, true)), pane_id,);
     if key.is_mouse() {
         if let Some(mouse) = mouse
-            && mouse.pane_id != -1
-            && mouse.pane_id as u32 == pane_id
+            && mouse.pane_id == Some(pane_id)
         {
             input_key_mouse(core, pane_key, mode, mouse);
         }
@@ -507,10 +499,10 @@ pub(crate) fn input_key_pane(
 /// The bytes `key` sends in the modes of `screen`; nothing for a key the
 /// modes have no encoding for.
 #[must_use]
-pub fn input_key_bytes(core: &CoreState, screen: &Screen, key: Key) -> Vec<u8> {
+pub(crate) fn input_key_bytes(core: &CoreState, screen: &Screen, key: Key) -> Vec<u8> {
     let mut bytes = Vec::new();
     // Byte output has no pane; the server has already initialized global options.
-    let _ = input_key_to(core, screen.mode, &mut InputKeyOutput::Bytes(&mut bytes), key);
+    let _ = input_key_to(core, screen.mode(), &mut InputKeyOutput::Bytes(&mut bytes), key);
     bytes
 }
 
@@ -680,8 +672,7 @@ fn input_key_extended(
         let Some(code_point) = character_to_wide(&key_character(core.utf8(), key)) else {
             return Err(UnencodableKey);
         };
-        // A negative wchar_t widens as C's conversion to key_code did.
-        code_point as u64
+        u64::from(code_point)
     } else {
         u64::from(key.base())
     };
@@ -712,7 +703,7 @@ fn input_key_vt10x(utf8: &Utf8State, output: &mut InputKeyOutput<'_>, key: Key) 
     }
     let only_key = u64::from(key.base());
     // Tab, CR and LF would otherwise become other control codes.
-    if [b'\r', b'\n', b'\t']
+    if (*b"\r\n\t")
         .map(u64::from)
         .contains(&only_key)
     {
@@ -763,23 +754,20 @@ fn input_key_mode1(utf8: &Utf8State, output: &mut InputKeyOutput<'_>, key: Key) 
 
 #[inline]
 fn is_mouse_drag(button: u32) -> bool {
-    button & MOUSE_MASK_DRAG != 0
+    button & mouse_button::DRAG != 0
 }
 
 #[inline]
 fn is_mouse_release(button: u32) -> bool {
-    button & MOUSE_MASK_BUTTONS == 3
+    button & mouse_button::BUTTON_MASK == 3
 }
 
 /// The sequence reporting `mouse` at pane position (`x`, `y`) in the mouse
 /// modes of `screen`; `None` when the application does not want the event or
 /// its encoding cannot carry it.
 #[must_use]
-pub fn input_key_get_mouse(screen: &Screen, mouse: &MouseEvent, x: u32, y: u32) -> Option<Vec<u8>> {
-    mouse_sequence(screen.mode, mouse, x, y)
-}
-
-fn mouse_sequence(mode: ScreenMode, mouse: &MouseEvent, x: u32, y: u32) -> Option<Vec<u8>> {
+/// Encodes an event in the mouse protocol requested by the application's screen modes.
+pub(crate) fn mouse_sequence(mode: ScreenMode, mouse: &MouseEvent, x: u32, y: u32) -> Option<Vec<u8>> {
     // Step 1: the events the application asked for. Motion needs button or
     // all mode; a release outside all mode is dropped. SGR tells a release
     // by its final byte, the other encodings only by the last button being
@@ -790,7 +778,9 @@ fn mouse_sequence(mode: ScreenMode, mouse: &MouseEvent, x: u32, y: u32) -> Optio
     if !mode.intersects(ScreenMode::ALL_MOUSE_MODES) {
         return None;
     }
-    let from_sgr = mouse.sgr_type != u32::from(b' ');
+    let from_sgr = mouse
+        .sgr_type
+        .is_some();
     let release = if from_sgr {
         is_mouse_drag(mouse.sgr_button) && is_mouse_release(mouse.sgr_button)
     } else {
@@ -803,13 +793,15 @@ fn mouse_sequence(mode: ScreenMode, mouse: &MouseEvent, x: u32, y: u32) -> Optio
     // Step 2: SGR (1006) only when the terminal sent SGR too, as a legacy
     // release does not say which button it was; then UTF-8 (1005) if asked
     // for, else the legacy encoding.
-    if from_sgr && mode.contains(ScreenMode::MOUSE_SGR) {
+    if let Some(sgr_type) = mouse.sgr_type
+        && mode.contains(ScreenMode::MOUSE_SGR)
+    {
         // A position left of or above a popup arrives as u32::MAX.
         let column = x.wrapping_add(1);
         let row = y.wrapping_add(1);
         let mut sequence = format!("\x1b[<{};{column};{row}", mouse.sgr_button).into_bytes();
         // C's `%c`: the event's type byte as it is.
-        sequence.push(mouse.sgr_type as u8);
+        sequence.push(sgr_type);
         return Some(sequence);
     }
     let mut sequence = b"\x1b[M".to_vec();
@@ -872,7 +864,7 @@ fn input_key_mouse(core: &CoreState, pane_key: PaneKey, mode: ScreenMode, mouse:
             return None;
         }
         Some((
-            pane.id
+            pane.id()
                 .get(),
             x,
             y,
@@ -892,6 +884,39 @@ fn input_key_mouse(core: &CoreState, pane_key: PaneKey, mode: ScreenMode, mouse:
 mod tests {
     use super::*;
 
+    mod mouse_modes {
+        use super::*;
+
+        /// Given a zero-initialized event, when forwarded as SGR, then its original zero terminator survives.
+        #[test]
+        fn default_event_keeps_the_zero_terminator() {
+            // Given
+            let mouse = MouseEvent::default();
+            // When
+            let sequence = mouse_sequence(ScreenMode::MOUSE_STANDARD | ScreenMode::MOUSE_SGR, &mouse, 0, 0);
+            // Then
+            assert_eq!(sequence, Some(b"\x1b[<0;1;1\0".to_vec()));
+        }
+
+        /// Given the same click, when mouse mode changes, then reporting switches off, to legacy, and to SGR.
+        #[test]
+        fn screen_modes_select_the_mouse_encoding() {
+            // Given
+            let mut screen = Screen::default();
+            let mouse = MouseEvent {
+                sgr_type: Some(b'M'),
+                ..MouseEvent::default()
+            };
+
+            // When / Then
+            assert_eq!(mouse_sequence(screen.mode(), &mouse, 2, 3), None);
+            screen.set_mode(ScreenMode::MOUSE_STANDARD);
+            assert_eq!(mouse_sequence(screen.mode(), &mouse, 2, 3), Some(b"\x1b[M\x20\x23\x24".to_vec()));
+            screen.insert_mode(ScreenMode::MOUSE_SGR);
+            assert_eq!(mouse_sequence(screen.mode(), &mouse, 2, 3), Some(b"\x1b[<0;3;4M".to_vec()));
+        }
+    }
+
     mod pane_output {
         use super::*;
         use crate::mux::window::Pane;
@@ -900,15 +925,10 @@ mod tests {
         #[test]
         fn mouse_keys_without_a_matching_event_are_ignored() {
             // Given
-            let core = crate::app::core::test_core();
-            let pane = core.with_registry_mut(|registry| {
-                registry
-                    .try_insert_pane(Box::new(Pane::empty()))
-                    .ok()
-                    .unwrap()
-            });
+            let core = crate::app::core::test_support::test_core();
+            let pane = core.with_registry_mut(|registry| registry.insert_pane(Box::new(Pane::empty())));
             let mouse = MouseEvent {
-                pane_id: -1,
+                pane_id: None,
                 ..MouseEvent::default()
             };
 
@@ -944,21 +964,21 @@ mod tests {
     #[test]
     fn hostile_mouse_values_wrap_like_c() {
         let mut screen = Screen::default();
-        screen.mode = ScreenMode::MOUSE_ALL | ScreenMode::MOUSE_SGR;
+        screen.set_mode(ScreenMode::MOUSE_ALL | ScreenMode::MOUSE_SGR);
         // A huge SGR button wraps past the legacy range check (its drag bit
         // needs a motion mode).
         let legacy = MouseEvent {
             button: u32::MAX - 31,
-            sgr_type: u32::from(b' '),
+            sgr_type: None,
             ..MouseEvent::default()
         };
-        assert_eq!(input_key_get_mouse(&screen, &legacy, u32::MAX, 300), Some(b"\x1b[M\x00\x20\xff".to_vec()));
+        assert_eq!(mouse_sequence(screen.mode(), &legacy, u32::MAX, 300), Some(b"\x1b[M\x00\x20\xff".to_vec()));
         let sgr = MouseEvent {
             sgr_button: u32::MAX,
-            sgr_type: u32::from(b'M'),
+            sgr_type: Some(b'M'),
             ..MouseEvent::default()
         };
-        assert_eq!(input_key_get_mouse(&screen, &sgr, u32::MAX, 4), Some(b"\x1b[<4294967295;0;5M".to_vec()));
+        assert_eq!(mouse_sequence(screen.mode(), &sgr, u32::MAX, 4), Some(b"\x1b[<4294967295;0;5M".to_vec()));
     }
 
     mod encoding_snapshot {
@@ -972,7 +992,8 @@ mod tests {
         use crate::app::server::tests::message::global_options_guard;
         use crate::config::options::OptionDef;
 
-        const EXPECTED_KEY_HASH: u64 = 15_406_548_727_891_774_682;
+        /// Under the UTF-8 `LC_CTYPE` tmux selects.
+        const EXPECTED_KEY_HASH: u64 = 732_314_923_613_899_546;
         const EXPECTED_MOUSE_HASH: u64 = 1_645_717_945_627_706_903;
 
         /// Set to a directory to keep the transcripts for inspection.
@@ -1087,7 +1108,7 @@ mod tests {
         #[test]
         fn key_transcript_matches_the_c_shaped_encoder() {
             let _guard = global_options_guard();
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let mut transcript = String::new();
             {
                 {
@@ -1171,20 +1192,20 @@ mod tests {
                     .filter(|(index, _)| set & 1 << index != 0)
                     .fold(ScreenMode::empty(), |mode, (_, bit)| mode | *bit);
                 let mut screen = Screen::default();
-                screen.mode = mode;
+                screen.set_mode(mode);
                 for button in buttons {
                     for last_button in [0, 3] {
-                        for sgr_type in [u32::from(b' '), u32::from(b'M'), u32::from(b'm'), 0] {
+                        for sgr_type in [b' ', b'M', b'm', 0] {
                             for sgr_button in sgr_buttons {
                                 for (x, y) in positions {
                                     let event = MouseEvent {
                                         button,
                                         last_button,
-                                        sgr_type,
+                                        sgr_type: (sgr_type != b' ').then_some(sgr_type),
                                         sgr_button,
                                         ..MouseEvent::default()
                                     };
-                                    let bytes = input_key_get_mouse(&screen, &event, x, y)
+                                    let bytes = mouse_sequence(screen.mode(), &event, x, y)
                                         .map_or_else(|| "-".into(), |bytes| hex(&bytes));
                                     let _ = writeln!(
                                         transcript,

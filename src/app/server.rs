@@ -4,58 +4,49 @@ use crate::app::server_acl::{ServerAcl, ServerAclMap};
 use crate::app::server_actions::ServerActions;
 use crate::app::server_children::ServerChildren;
 use crate::app::server_client::create_client_from_fd;
-use crate::app::server_client::{ClientTtyEvents, create_client, server_client_loop, server_client_lost};
-use crate::app::server_sessions::ServerSessions;
+use crate::app::server_client::{ClientTtyEvents, create_client, server_client_loop};
 use crate::app::server_socket::ServerSocket;
+use crate::command::cmd_find::FindFlags;
 pub use crate::command::cmd_find::FindState;
-use crate::command::cmd_find::{FindFlags, cmd_find_clear_state};
 use crate::command::cmd_queue::cmdq_next;
-use crate::mux::model::{ClientKey, PaneKey, SessionKey, WinLinkKey};
-use crate::mux::spawn::spawn_editor_finish;
-use crate::mux::window::{window_pane_destroy_ready, window_pane_wait_finish};
 use bstr::BString;
-use nix::errno::Errno;
+use nix::sys::signal::Signal;
+use rustix::process::{WaitOptions, wait};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixListener as StdUnixListener;
-use std::ptr::{self, NonNull};
 use tokio::net::UnixListener;
 use tokio::sync::watch;
 
-use crate::platform::bytes::{ByteWriter, c_string_bytes, try_build_bytes};
+use crate::platform::bytes::build_bytes;
 
 use crate::app::client::ServerLock;
 use crate::app::core::{CoreOwner, CoreState};
 use crate::app::driver::{RoleDriver, run_role};
-use crate::app::endpoint::endpoint_dispatch;
 use crate::app::file::file_dispatch;
-use crate::control::control_dispatch;
 use crate::events::Events;
-use crate::format::{format_job_dispatch, format_tidy_jobs};
+use crate::format::format_job_dispatch;
 use crate::ipc::transport::run_listener;
 use crate::process::job::{job_check_died, job_dispatch, job_request_dispatch, job_still_running};
 use crate::process::proc::Process;
-use crate::process::proc::{DaemonFork, proc_clear_signals, proc_fork_and_daemon, proc_loop, proc_shutdown};
+use crate::process::proc::{DaemonFork, proc_clear_signals, proc_fork_and_daemon};
+use crate::runtime::bootstrap::BootstrapSignals;
 use crate::runtime::flow::{ResourceEpoch, ResourceFlowProducer};
 use crate::runtime::identity::ResourceId;
 use crate::runtime::io::{
     IoTaskKind, ModelLink, QuiesceIntent, ResourceLifecycle, TaskMetadata, UnregisteredResource,
 };
 
-use crate::app::log::{LogBytes, log_get_level};
-use crate::app::tmux::{c_bytes, get_timer};
+use crate::app::log::log_get_level;
 use crate::config::key_bindings::key_bindings_init;
 use crate::config::options::{OptionOwner, number as option_number};
-pub use crate::platform::libc_bindings::{
-    SIGCHLD, SIGINT, SIGTERM, SIGTTIN, SIGTTOU, SIGUSR1, SIGUSR2, WAIT_ANY, WNOHANG, WUNTRACED, timeval,
-};
-use crate::platform::libc_bindings::{exit, gettimeofday, malloc_trim, strsignal, time, waitpid};
-use crate::platform::libc_str::strerror;
 use crate::platform::write_stderr;
 use crate::terminal::input_keys::input_key_build;
 use crate::terminal::tty::tty_create_log;
 use crate::terminal::utf8::utf8_update_width_cache;
+use jiff::Timestamp;
 
 /// One message the server kept for `show-messages`.
 ///
@@ -65,21 +56,7 @@ use crate::terminal::utf8::utf8_update_width_cache;
 pub(crate) struct MessageEntry {
     pub(crate) text: BString,
     pub(crate) number: u32,
-    pub(crate) time: timeval,
-}
-pub use crate::platform::libc_bindings::NULL;
-
-/// Iterates clients in accept order, rechecking activity after each caller's side effects.
-pub(crate) fn active_client_keys(core: &CoreState) -> impl Iterator<Item = ClientKey> + '_ {
-    let keys = core.with_registry(|registry| registry.client_keys());
-    keys.into_iter()
-        .filter(|key| {
-            core.with_registry(|registry| {
-                registry
-                    .active_client(*key)
-                    .is_some()
-            })
-        })
+    pub(crate) time: Timestamp,
 }
 
 struct ServerMessages {
@@ -89,7 +66,6 @@ struct ServerMessages {
 
 /// Mutable state owned by one server role root.
 pub(crate) struct ServerState {
-    process: RefCell<Option<Box<Process>>>,
     client_flags: Cell<crate::app::server_client::ClientFlags>,
     exit_requested: Cell<bool>,
     listener_rebuild_requested: Cell<bool>,
@@ -103,7 +79,6 @@ pub(crate) struct ServerState {
 impl ServerState {
     pub(crate) fn new() -> Self {
         Self {
-            process: RefCell::new(None),
             client_flags: Cell::new(crate::app::server_client::ClientFlags::empty()),
             exit_requested: Cell::new(false),
             listener_rebuild_requested: Cell::new(false),
@@ -124,32 +99,6 @@ impl ServerState {
             .get()
     }
 
-    pub(crate) fn process(&self) -> Option<NonNull<Process>> {
-        self.process
-            .borrow_mut()
-            .as_deref_mut()
-            .map(NonNull::from)
-    }
-
-    /// Whether a role-owned peer process is installed, without exposing its address.
-    pub(crate) fn has_process(&self) -> bool {
-        self.process
-            .borrow()
-            .is_some()
-    }
-
-    /// Borrows peer state for synchronous operations, never across role dispatch or an await.
-    pub(crate) fn with_process<R>(&self, use_process: impl FnOnce(&mut Process) -> R) -> R {
-        let mut owner = self
-            .process
-            .borrow_mut();
-        use_process(
-            owner
-                .as_deref_mut()
-                .expect("server process is not installed"),
-        )
-    }
-
     pub(crate) fn marked_pane(&self) -> FindState {
         self.marked_pane
             .get()
@@ -162,6 +111,11 @@ impl ServerState {
         update(&mut marked);
         self.marked_pane
             .set(marked);
+    }
+
+    /// Clears all marked target keys and restores the unresolved index.
+    pub(crate) fn clear_marked(&self) {
+        self.update_marked_pane(|marked| marked.clear(FindFlags::empty()));
     }
 
     pub(crate) fn with_acl_entries<R>(&self, use_entries: impl FnOnce(&mut ServerAclMap) -> R) -> R {
@@ -180,14 +134,6 @@ impl ServerState {
     }
 }
 
-pub(crate) fn marked_pane_state(core: &CoreState) -> FindState {
-    core.with_server_state(ServerState::marked_pane)
-}
-
-pub(crate) fn update_marked_pane_state(core: &CoreState, update: impl FnOnce(&mut FindState)) {
-    core.with_server_state(|state| state.update_marked_pane(update));
-}
-
 struct ServerListenerState {
     active: Option<(ResourceId, ResourceEpoch, watch::Sender<bool>)>,
     retired: Vec<ResourceId>,
@@ -204,18 +150,18 @@ impl ServerListenerState {
     /// Transfers the owned socket into the listener task's resource root.
     fn install(&mut self, listener: StdUnixListener, driver: &mut RoleDriver) {
         if let Err(error) = listener.set_nonblocking(true) {
-            crate::fatal!(io_errno(&error), "set listener nonblocking");
+            crate::fatal!(fatal_io_error(error), "set listener nonblocking");
         }
         let listener = match UnixListener::from_std(listener) {
             Ok(listener) => listener,
-            Err(error) => crate::fatal!(io_errno(&error), "register server listener"),
+            Err(error) => crate::fatal!(fatal_io_error(error), "register server listener"),
         };
         let (resource, source, lease, accepted, data) = {
             let mut io = driver.io_context();
             let resource = io
                 .resources_mut()
                 .try_register(UnregisteredResource::listener(listener), ModelLink::Role)
-                .unwrap_or_else(|_| crate::fatal!(Errno::last(), "register listener root"));
+                .unwrap_or_else(|_| crate::fatal!(io::Error::last_os_error(), "register listener root"));
             let source = io
                 .resources()
                 .source(resource)
@@ -223,7 +169,7 @@ impl ServerListenerState {
             let lease = io
                 .resources()
                 .try_lease_transport(resource)
-                .unwrap_or_else(|_| crate::fatal!(Errno::last(), "lease listener root"));
+                .unwrap_or_else(|_| crate::fatal!(io::Error::last_os_error(), "lease listener root"));
             (resource, source, lease, io.accepted_input(), io.data_entry())
         };
         let (cancel, cancel_receiver) = watch::channel(false);
@@ -232,7 +178,7 @@ impl ServerListenerState {
                 TaskMetadata::new(source, IoTaskKind::ListenerAccept),
                 run_listener(source, lease, accepted, cancel_receiver, ResourceFlowProducer::new(source, data)),
             )
-            .unwrap_or_else(|_| crate::fatal!(Errno::last(), "spawn listener task"));
+            .unwrap_or_else(|_| crate::fatal!(io::Error::last_os_error(), "spawn listener task"));
         if let Some((old_resource, _, old_cancel)) = self
             .active
             .replace((resource, source, cancel))
@@ -259,7 +205,7 @@ impl ServerListenerState {
                 Ok(ResourceLifecycle::Faulted(_))
             )
         {
-            crate::fatal!(Errno::last(), "server listener task failed");
+            crate::fatal!(io::Error::last_os_error(), "server listener task failed");
         }
         let rebuild_requested = core
             .server_state()
@@ -298,11 +244,8 @@ impl ServerListenerState {
                     .client_mut(client_key)
                     .expect("new client disappeared");
                 if !ServerAcl::new(core).join(client) {
-                    client.exit_message = Some(BString::from(b"access not allowed"));
-                    client.retval = 1;
-                    client
-                        .flags
-                        .insert(crate::app::server_client::ClientFlags::EXIT);
+                    client.set_exit_status(1);
+                    client.exit_with_message(BString::from(b"access not allowed"));
                 }
             });
             accepted_count += 1;
@@ -334,110 +277,64 @@ impl ServerListenerState {
         }
     }
 }
-pub fn server_clear_marked(core: &CoreState) {
-    update_marked_pane_state(core, |marked| cmd_find_clear_state(marked, FindFlags::empty()));
-}
-pub fn server_is_marked(
-    core: &CoreState,
-    session: Option<SessionKey>,
-    winlink: Option<WinLinkKey>,
-    pane: Option<PaneKey>,
-) -> i32 {
-    if session.is_none() || winlink.is_none() || pane.is_none() {
-        return 0;
-    }
-    let marked = marked_pane_state(core);
-    if marked.session_key() != session || marked.winlink_key() != winlink || marked.pane_key() != pane {
-        return 0;
-    }
-    server_check_marked(core)
-}
-pub fn server_check_marked(core: &CoreState) -> i32 {
-    let marked = marked_pane_state(core);
-    i32::from(marked.is_valid(core))
-}
-fn io_errno(error: &std::io::Error) -> Errno {
-    match error.raw_os_error() {
-        Some(raw) => Errno::from_raw(raw),
-        None => Errno::EINVAL,
+fn fatal_io_error(error: io::Error) -> io::Error {
+    // Server fatal messages historically map failures without an OS code to EINVAL.
+    if error
+        .raw_os_error()
+        .is_some()
+    {
+        error
+    } else {
+        io::Error::from(rustix::io::Errno::INVAL)
     }
 }
 
-pub(super) fn server_socket_error(socket_path: &[u8], error: Errno) -> BString {
-    let message = match try_build_bytes(|message| {
+pub(super) fn server_socket_error(socket_path: &[u8], error: &io::Error) -> BString {
+    let message = build_bytes(|message| {
         message.bytes(b"error creating ");
         message.bytes(socket_path);
         message.bytes(b" (");
-        message.bytes(&strerror(error as i32));
+        message.os_error(error);
         message.bytes(b")");
-    }) {
-        Ok(message) => message,
-        Err(_) => crate::fatal!(Errno::ENOMEM, "xvasprintf"),
-    };
+    });
     BString::from(message)
 }
 
-fn server_arm_tidy(core: &CoreState) {
-    use crate::runtime::deadline::{DeadlineKind, DeadlineOwner};
-    let order = core
-        .role_deadline_order(DeadlineKind::ServerTidy)
-        .unwrap_or_else(|_| crate::fatal!(Errno::last(), "deadline order exhausted"));
-    core.try_arm(
-        DeadlineOwner::Role,
-        DeadlineKind::ServerTidy,
-        order,
-        tokio::time::Instant::now() + std::time::Duration::from_secs(3600),
-    )
-    .unwrap_or_else(|_| crate::fatal!(Errno::last(), "out of memory"));
-}
-
-/// Tidies jobs before trimming the allocator and rearming the next maintenance deadline.
+/// Tidies jobs and rearms the next maintenance deadline. C also calls `malloc_trim(0)` here; Soma does not (DIFF.md).
 pub(crate) fn server_handle_tidy_due(core: &CoreState) {
-    let started = get_timer();
-    format_tidy_jobs(core);
-    // SAFETY: trimming libc's allocator has no pointer arguments or outstanding application borrow.
-    unsafe { malloc_trim(0) };
-    crate::log_debug!(
-        "server_tidy_event: took {} milliseconds",
-        // Wraps like C: a stepped-back clock subtracts modulo 2^64.
-        get_timer().wrapping_sub(started),
-    );
-    server_arm_tidy(core);
+    ServerActions::new(core).tidy();
 }
 impl ServerState {
     /// Starts the server before the client runtime exists, transferring the child-side startup resources.
     pub(crate) fn start(
-        mut core: CoreOwner,
+        core: CoreOwner,
         flags: crate::app::server_client::ClientFlags,
         lock: Option<ServerLock>,
+        signals: BootstrapSignals,
     ) -> (OwnedFd, CoreOwner) {
-        // SAFETY: this entry runs before either role runtime starts, with bootstrap's
-        // signal mask blocked. Each fork branch owns and closes only its inherited resources.
-        unsafe {
-            let mut fd = None;
-            if !flags.intersects(crate::app::server_client::ClientFlags::NO_FORK) {
-                core.unbind_for_fork();
-                let fork_result = proc_fork_and_daemon();
-                core.rebind_after_fork();
-                match fork_result {
-                    DaemonFork::Parent(descriptor) => return (descriptor, core),
-                    DaemonFork::Child(descriptor) => fd = Some(descriptor),
-                }
+        let mut fd = None;
+        if !flags.intersects(crate::app::server_client::ClientFlags::NO_FORK) {
+            // SAFETY: no role runtime exists and bootstrap blocks signals; each fork branch owns its resources.
+            let fork_result = unsafe { proc_fork_and_daemon() };
+            match fork_result {
+                DaemonFork::Parent(descriptor) => return (descriptor, core),
+                DaemonFork::Child(descriptor) => fd = Some(descriptor),
             }
-            proc_clear_signals(false);
-            if let Err(error) = run_role(|| server_role_main(core, fd, flags, lock)) {
-                crate::fatal!(io_errno(&error), "creating Tokio server runtime failed");
-            }
-            exit(0);
         }
+        proc_clear_signals(false);
+        if let Err(error) = run_role(|| server_role_main(core, fd, flags, lock, signals)) {
+            crate::fatal!(fatal_io_error(error), "creating Tokio server runtime failed");
+        }
+        std::process::exit(0);
     }
 }
 
-async unsafe fn server_role_main(
+async fn server_role_main(
     core: CoreOwner,
     fd: Option<OwnedFd>,
     flags: crate::app::server_client::ClientFlags,
     lock: Option<ServerLock>,
+    signals: BootstrapSignals,
 ) {
     let root = core.shared_state();
     let core_state = &*root;
@@ -445,29 +342,17 @@ async unsafe fn server_role_main(
     crate::runtime::trace::probes::runtime__start!(|| crate::runtime::trace::ROLE_SERVER);
     let mut driver = match RoleDriver::start(core) {
         Ok(driver) => driver,
-        Err(error) => crate::fatal!(io_errno(&error), "starting Tokio server backend failed"),
+        Err(error) => crate::fatal!(fatal_io_error(error), "starting Tokio server backend failed"),
     };
     core_state.with_server_state(|state| {
         state
             .client_flags
             .set(flags)
     });
-    let original_signal_mask =
-        crate::runtime::bootstrap::original_mask().expect("Tokio server created outside bootstrap signal guard");
-    let process_owner = Process::start(core_state, b"server", original_signal_mask, server_signal);
-    *core_state
-        .server_state()
-        .process
-        .borrow_mut() = Some(process_owner);
-    // SAFETY: the root owns stable process storage through shutdown; dispatch never holds a process borrow.
-    let process = core_state
-        .server_state()
-        .process()
-        .expect("installed server process");
-    let process = process.as_ptr();
-    server_signal(SIGCHLD, &mut driver.io_context());
-    if let Err(error) = crate::runtime::bootstrap::restore_signals() {
-        crate::fatal!(io_errno(&error), "restoring Tokio server signals failed");
+    *driver.process_mut() = Process::start(core_state, b"server", signals.original(), server_signal);
+    server_signal(Signal::SIGCHLD as i32, &mut driver.io_context());
+    if let Err(error) = signals.restore() {
+        crate::fatal!(fatal_io_error(error), "restoring Tokio server signals failed");
     }
     #[cfg(feature = "usdt-probes")]
     crate::runtime::trace::probes::runtime__ready!(|| crate::runtime::trace::ROLE_SERVER);
@@ -484,12 +369,7 @@ async unsafe fn server_role_main(
         .control_clients()
         .build_events();
     Events::new(core_state).build_hooks();
-    let mut started_at = timeval {
-        tv_sec: 0,
-        tv_usec: 0,
-    };
-    gettimeofday(&raw mut started_at, NULL);
-    core_state.set_start_time(started_at);
+    core_state.set_start_time(Timestamp::now());
 
     let mut listener = ServerListenerState::empty();
     let socket_error = match ServerSocket::new(core_state).create_listener(flags) {
@@ -520,54 +400,55 @@ async unsafe fn server_role_main(
                 let client = registry
                     .client_mut(key)
                     .expect("new client disappeared");
-                client.exit_message = Some(cause);
-                client.retval = 1;
-                client
-                    .flags
-                    .insert(crate::app::server_client::ClientFlags::EXIT);
+                client.set_exit_status(1);
+                client.exit_with_message(cause);
             });
         } else {
             write_stderr(&[&cause, b"\n"]);
-            exit(1);
+            std::process::exit(1);
         }
     }
 
-    server_arm_tidy(
+    ServerActions::new(
         driver
             .io_context()
             .core(),
-    );
+    )
+    .arm_tidy();
     ServerAcl::new(
         driver
             .io_context()
             .core(),
     )
     .init();
-    if let Err(error) = proc_loop(process, &mut driver, |driver| {
+    if let Err(error) = Process::run(&mut driver, |driver| {
         listener.drive(core_state, driver);
         server_loop(core_state, driver)
     })
     .await
     {
-        crate::fatal!(io_errno(&error), "Tokio server role loop failed");
+        crate::fatal!(fatal_io_error(error), "Tokio server role loop failed");
     }
     listener.cancel(&mut driver);
     if let Err(error) = driver
         .close_pending_owners()
         .await
     {
-        crate::fatal!(io_errno(&error), "closing server file and format owners failed");
+        crate::fatal!(fatal_io_error(error), "closing server file and format owners failed");
     }
     let deferred_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
     while driver.has_deferred_frees() {
-        server_dispatch_deferred_frees(&mut driver);
+        driver.dispatch_deferred_frees();
         if tokio::time::Instant::now() >= deferred_deadline {
-            crate::fatal!(Errno::last(), "server deferred frees did not close before shutdown deadline");
+            crate::fatal!(
+                io::Error::last_os_error(),
+                "server deferred frees did not close before shutdown deadline"
+            );
         }
         tokio::task::yield_now().await;
     }
-    if let Err(error) = proc_shutdown(process, &mut driver).await {
-        crate::fatal!(io_errno(&error), "flushing Tokio server role failed");
+    if let Err(error) = Process::shutdown(&mut driver).await {
+        crate::fatal!(fatal_io_error(error), "flushing Tokio server role failed");
     }
     core_state
         .prompt_history()
@@ -576,14 +457,8 @@ async unsafe fn server_role_main(
         .shutdown()
         .await
     {
-        crate::fatal!(io_errno(&error), "joining Tokio server tasks failed");
+        crate::fatal!(fatal_io_error(error), "joining Tokio server tasks failed");
     }
-    let process_owner = core_state
-        .server_state()
-        .process
-        .borrow_mut()
-        .take();
-    drop(process_owner);
     drop(driver);
     drop(root);
     crate::runtime::probe::record_shutdown_completed();
@@ -592,12 +467,12 @@ async unsafe fn server_role_main(
     #[cfg(feature = "usdt-probes")]
     crate::runtime::trace::probes::runtime__stopped!(|| ());
 }
-unsafe fn server_loop(core: &CoreState, driver: &mut RoleDriver) -> i32 {
+fn server_loop(core: &CoreState, driver: &mut RoleDriver) -> i32 {
     let mut format_remaining = driver.format_start_turn_cutoff();
     let mut file_remaining = driver.file_done_turn_cutoff();
     let mut job_remaining = driver.job_request_turn_cutoff();
-    server_dispatch_deferred_frees(driver);
-    let now = time(ptr::null_mut());
+    driver.dispatch_deferred_frees();
+    let now = Timestamp::now().as_second();
     driver
         .io_context()
         .core()
@@ -609,7 +484,7 @@ unsafe fn server_loop(core: &CoreState, driver: &mut RoleDriver) -> i32 {
     ClientTtyEvents::dispatch_turn(driver);
     job_request_dispatch(driver, &mut job_remaining);
     job_dispatch(driver);
-    endpoint_dispatch(driver);
+    driver.dispatch_endpoints();
     driver
         .io_context()
         .dispatch_pane_lifecycle();
@@ -630,10 +505,10 @@ unsafe fn server_loop(core: &CoreState, driver: &mut RoleDriver) -> i32 {
                         return false;
                     };
                     client
-                        .flags
+                        .flags()
                         .contains(crate::app::server_client::ClientFlags::IDENTIFIED)
                         && !client
-                            .flags
+                            .flags()
                             .contains(crate::app::server_client::ClientFlags::DEAD)
                 });
             if can_run {
@@ -649,11 +524,8 @@ unsafe fn server_loop(core: &CoreState, driver: &mut RoleDriver) -> i32 {
         .io_context()
         .dispatch_pane_lifecycle();
     crate::control::control_lifecycle_dispatch(&mut driver.io_context());
-    control_dispatch(
-        driver
-            .io_context()
-            .core(),
-    );
+    core.control_clients()
+        .dispatch();
     if driver.has_pending_file_done() || driver.has_pending_format_start() || driver.has_pending_job_request() {
         driver
             .io_context()
@@ -713,138 +585,45 @@ unsafe fn server_loop(core: &CoreState, driver: &mut RoleDriver) -> i32 {
     1
 }
 
-fn server_dispatch_deferred_frees(driver: &mut RoleDriver) {
-    driver.dispatch_deferred_free_turn(|io, deferred| match deferred {
-        crate::app::core::DeferredFree::Client(key) => {
-            if io
-                .core()
-                .with_registry(|registry| {
-                    registry
-                        .client(key)
-                        .is_some()
-                })
-            {
-                crate::app::server_client::server_client_free_deferred(io.core(), key);
-            }
-        }
-        crate::app::core::DeferredFree::Pane(key) => {
-            if io
-                .core()
-                .with_registry(|registry| {
-                    registry
-                        .pane(key)
-                        .is_some()
-                })
-            {
-                io.core()
-                    .panes()
-                    .reclaim_pane(key);
-            }
-        }
-        crate::app::core::DeferredFree::Session(key) => io
-            .core()
-            .sessions()
-            .reclaim(key),
-        crate::app::core::DeferredFree::WinLink(key) => {
-            let owner = io
-                .core()
-                .with_registry_mut(|registry| registry.remove_winlink(key));
-            drop(owner);
-        }
-    });
-}
-fn server_send_exit(core: &CoreState) {
-    core.wait_channels()
-        .flush();
-    let clients = core.with_registry(|registry| registry.client_keys());
-    for key in clients {
-        let active = core.with_registry(|registry| {
-            registry
-                .active_client(key)
-                .is_some()
-        });
-        if !active {
-            continue;
-        }
-        let suspended = core.with_registry_mut(|registry| {
-            let client = registry
-                .client_mut(key)
-                .expect("active client disappeared");
-            if client
-                .flags
-                .contains(crate::app::server_client::ClientFlags::SUSPENDED)
-            {
-                true
-            } else {
-                client
-                    .flags
-                    .insert(crate::app::server_client::ClientFlags::EXIT);
-                client.exit_type = crate::app::server_client::ClientExitType::Shutdown;
-                false
-            }
-        });
-        if suspended {
-            server_client_lost(core, key);
-        }
-        core.with_registry_mut(|registry| {
-            registry
-                .client_mut(key)
-                .expect("exiting client disappeared")
-                .set_session(None)
-        });
-    }
-    let sessions = core.with_registry(|registry| ServerSessions::new(registry).keys());
-    for key in sessions {
-        core.sessions()
-            .destroy(key, true, "server_send_exit");
-    }
-}
 fn server_signal(signal: i32, io: &mut crate::app::driver::IoContext<'_>) {
-    // SAFETY: the driver's delivered signal is valid; libc's static text is consumed before another query.
-    crate::log_debug!("server_signal: {}", LogBytes(unsafe { c_bytes!(strsignal(signal)) }));
+    let signal = Signal::try_from(signal).expect("driver delivers standard signals");
+    crate::log_debug!("server_signal: {}", signal.as_str());
     let core = io.core();
     match signal {
-        SIGINT | SIGTERM => {
+        Signal::SIGINT | Signal::SIGTERM => {
             core.with_server_state(|state| {
                 state
                     .exit_requested
                     .set(true)
             });
-            server_send_exit(core);
+            ServerActions::new(core).send_exit();
         }
-        SIGCHLD => {
+        Signal::SIGCHLD => {
             server_child_signal(io);
         }
-        SIGUSR1 => {
+        Signal::SIGUSR1 => {
             core.with_server_state(|state| {
                 state
                     .listener_rebuild_requested
                     .set(true)
             });
         }
-        SIGUSR2 => {
-            core.server_state()
-                .with_process(|process| process.toggle_log());
+        Signal::SIGUSR2 => {
+            io.process()
+                .toggle_log();
         }
         _ => {}
     };
 }
 fn server_child_signal(io: &mut crate::app::driver::IoContext<'_>) {
-    let mut status: i32 = 0;
     loop {
-        // SAFETY: waitpid writes only this initialized local; the role is the sole child reaper.
-        let pid = unsafe { waitpid(WAIT_ANY, &raw mut status, WNOHANG | WUNTRACED) };
-        match pid {
-            -1 => {
-                let error = Errno::last();
-                if error == Errno::ECHILD {
-                    return;
-                }
-                crate::fatal!(error, "waitpid failed");
-            }
-            0 => return,
-            _ => {}
-        }
+        let (pid, status) = match wait(WaitOptions::NOHANG | WaitOptions::UNTRACED) {
+            Ok(Some(child)) => child,
+            Ok(None) | Err(rustix::io::Errno::CHILD) => return,
+            Err(error) => crate::fatal!(error, "waitpid failed"),
+        };
+        let pid = pid.as_raw_pid();
+        let status = status.as_raw();
         if status & 0xff == 0x7f {
             server_child_stopped(pid, status, io);
         } else if status & 0x7f == 0
@@ -863,20 +642,19 @@ fn server_child_exited(pid: i32, status: i32, io: &mut crate::app::driver::IoCon
             let pane = registry
                 .pane_mut(key)
                 .expect("exited pane disappeared");
-            pane.status = status;
-            pane.flags
-                .insert(crate::mux::window::PaneFlags::STATUSREADY | crate::mux::window::PaneFlags::EXITED);
-            pane.id
+            pane.record_exit_status(status);
+            pane.id()
         });
         crate::log_debug!("%{} exited", id.get());
-        window_pane_wait_finish(core, key);
-        spawn_editor_finish(core, key);
+        core.panes()
+            .finish_wait(key);
+        core.panes()
+            .finish_editor(key);
         if core.with_registry(|registry| {
-            window_pane_destroy_ready(
-                registry
-                    .pane(key)
-                    .expect("exited pane disappeared"),
-            )
+            registry
+                .pane(key)
+                .expect("exited pane disappeared")
+                .is_destroy_ready()
         }) {
             ServerActions::new(core).destroy_pane(key, true);
         }
@@ -885,7 +663,7 @@ fn server_child_exited(pid: i32, status: i32, io: &mut crate::app::driver::IoCon
 }
 fn server_child_stopped(pid: i32, status: i32, io: &mut crate::app::driver::IoContext<'_>) {
     let stop_signal = (status & 0xff00) >> 8;
-    if stop_signal == SIGTTIN || stop_signal == SIGTTOU {
+    if matches!(Signal::try_from(stop_signal), Ok(Signal::SIGTTIN | Signal::SIGTTOU)) {
         return;
     }
     let panes = io
@@ -900,31 +678,10 @@ fn server_child_stopped(pid: i32, status: i32, io: &mut crate::app::driver::IoCo
     job_check_died(io, pid.as_raw(), status);
 }
 
-/// Records one message in the server log, then drops whatever `message-limit`
-/// no longer covers.
-///
-/// The message is assembled in full before it is stored, the way `xvasprintf`
-/// produced it, and it ends at its first NUL as the C string did. A refused
-/// allocation is fatal for the same reason it was in C:
-/// there is no partial message worth keeping, and an abandoned one never enters
-/// the log.
-pub(crate) fn server_add_message(core: &CoreState, build: impl FnOnce(&mut ByteWriter)) {
-    let mut text = match try_build_bytes(build) {
-        Ok(text) => text,
-        Err(_) => crate::fatal!(Errno::ENOMEM, "xvasprintf"),
-    };
-    text.truncate(c_string_bytes(&text).len());
-    let text = BString::from(text);
-    crate::log_debug!("message: {}", LogBytes(&text));
-
-    let now = crate::mux::session::SessionTime::now();
-    let time = timeval {
-        tv_sec: now.tv_sec,
-        tv_usec: now.tv_usec,
-    };
-    let limit = option_number(core, OptionOwner::Global, b"message-limit") as u32;
-    core.with_server_state(|state| {
-        let mut messages = state
+impl ServerState {
+    /// Commits a fully built message and applies the fixed C serial-limit trimming rule.
+    pub(crate) fn record_message(&self, text: BString, time: Timestamp, limit: u32) {
+        let mut messages = self
             .messages
             .borrow_mut();
         let number = messages.next;
@@ -933,15 +690,6 @@ pub(crate) fn server_add_message(core: &CoreState, build: impl FnOnce(&mut ByteW
             .next
             .wrapping_add(1);
 
-        if messages
-            .entries
-            .try_reserve(1)
-            .is_err()
-        {
-            // `xcalloc` allocated one entry here and reported the bytes it asked
-            // for; the native log reports the entry it could not add.
-            crate::fatal!(Errno::ENOMEM, "xcalloc: allocating {} bytes", size_of::<MessageEntry>());
-        }
         messages
             .entries
             .push_back(MessageEntry {
@@ -950,8 +698,8 @@ pub(crate) fn server_add_message(core: &CoreState, build: impl FnOnce(&mut ByteW
                 time,
             });
 
-        server_trim_messages(&mut messages, limit);
-    });
+        messages.trim(limit);
+    }
 }
 
 /// Drops the messages `message-limit` no longer covers.
@@ -966,41 +714,232 @@ pub(crate) fn server_add_message(core: &CoreState, build: impl FnOnce(&mut ByteW
 ///
 /// Numbers only grow along the log, so the first message still covered ends
 /// the sweep.
-fn server_trim_messages(messages: &mut ServerMessages, limit: u32) {
-    while let Some(oldest) = messages
-        .entries
-        .front()
-    {
-        if oldest
-            .number
-            // Wraps like C: message-limit added to a serial number empties the log at overflow.
-            .wrapping_add(limit)
-            >= messages.next
-        {
-            break;
-        }
-        messages
+impl ServerMessages {
+    fn trim(&mut self, limit: u32) {
+        while let Some(oldest) = self
             .entries
-            .pop_front();
+            .front()
+        {
+            // The C serial sum wraps, briefly emptying the log at overflow.
+            if oldest
+                .number
+                .wrapping_add(limit)
+                >= self.next
+            {
+                break;
+            }
+            self.entries
+                .pop_front();
+        }
     }
 }
 
-/// The kept messages, newest first, which is the order `show-messages` prints.
-pub(crate) fn server_messages_newest_first(core: &CoreState) -> Vec<MessageEntry> {
-    core.with_server_state(|state| {
-        state
-            .messages
+impl ServerState {
+    /// Returns the kept messages, newest first, which is the order show-messages prints.
+    pub(crate) fn messages_newest_first(&self) -> Vec<MessageEntry> {
+        self.messages
             .borrow()
             .entries
             .iter()
             .rev()
             .cloned()
             .collect()
-    })
+    }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
+    mod maintenance {
+        use super::super::*;
+        use crate::app::server_client::ClientView;
+        use crate::runtime::deadline::{DeadlineKind, DeadlineOwner};
+
+        /// Given an idle root, when its tidy deadline fires, then maintenance rearms only that root.
+        #[test]
+        fn tidy_rearms_the_root_local_deadline() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let core = crate::app::core::test_support::test_core();
+            let other = crate::app::core::test_support::test_core();
+
+            // When
+            server_handle_tidy_due(&core);
+
+            // Then
+            assert!(core.is_armed(DeadlineOwner::Role, DeadlineKind::ServerTidy));
+            assert!(!other.is_armed(DeadlineOwner::Role, DeadlineKind::ServerTidy));
+        }
+
+        /// Given an active unattached client, when shutdown starts, then it gets the shutdown exit kind.
+        #[test]
+        fn shutdown_requests_the_shutdown_exit_kind() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let key = crate::app::server_client::test_support::register_test_client(&core, b"shutdown");
+
+            // When
+            ServerActions::new(&core).send_exit();
+
+            // Then
+            ClientView::new(&core, key).read(|client| {
+                assert!(
+                    client
+                        .flags()
+                        .contains(crate::app::server_client::ClientFlags::EXIT)
+                );
+                assert_eq!(client.exit_type(), crate::app::server_client::ClientExitType::Shutdown);
+                assert_eq!(client.session_key(), None);
+            });
+        }
+    }
+
+    mod child_signals {
+        use super::super::*;
+        use nix::sys::signal::{Signal, kill};
+        use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
+        use nix::unistd::Pid;
+        use std::os::unix::process::CommandExt;
+        use std::process::Command;
+
+        /// Given a retained pane, when its child exits, then the raw status and exit flags reach the pane.
+        #[test]
+        fn retained_pane_records_the_child_exit_before_remain_on_exit() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let core = crate::app::core::test_support::test_core();
+            let (_, key, _) = crate::mux::layout::test_support::split_window(&core, 81, 24);
+            core.with_registry_mut(|registry| {
+                let pane = registry
+                    .pane_mut(key)
+                    .unwrap();
+                pane.set_pid(12345);
+                pane.options_mut()
+                    .set_number(b"remain-on-exit", 1);
+                pane.options_mut()
+                    .set_string(b"remain-on-exit-format", b"", false);
+            });
+            let mut driver = RoleDriver::start(core).unwrap();
+
+            // When
+            server_child_exited(12345, 23 << 8, &mut driver.io_context());
+
+            // Then
+            driver
+                .io_context()
+                .core()
+                .with_registry(|registry| {
+                    let pane = registry
+                        .pane(key)
+                        .expect("retained pane disappeared");
+                    assert_eq!(pane.exit_status(), 23 << 8, "raw wait status");
+                    assert!(
+                        pane.flags()
+                            .contains(
+                                crate::mux::window::PaneFlags::STATUSREADY
+                                    | crate::mux::window::PaneFlags::EXITED
+                            ),
+                        "exit flags {:?}",
+                        pane.flags()
+                    );
+                });
+        }
+
+        /// Given an unrelated child's stop and exit, when drained, then both events cross process-group boundaries.
+        #[test]
+        fn any_child_wait_consumes_stops_and_exits_without_blocking() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let mut driver = RoleDriver::start(crate::app::core::test_support::test_core()).unwrap();
+            let mut command = Command::new("/bin/sh");
+            command
+                .args(["-c", "kill -STOP $$; exit 23"])
+                .process_group(0);
+            let mut child = command
+                .spawn()
+                .unwrap();
+            let pid = Pid::from_raw(child.id() as i32);
+            let wait_pid = rustix::process::Pid::from_raw(pid.as_raw()).unwrap();
+            let options = rustix::process::WaitIdOptions::STOPPED | rustix::process::WaitIdOptions::NOWAIT;
+            rustix::process::waitid(rustix::process::WaitId::Pid(wait_pid), options).unwrap();
+            // When
+            server_child_signal(&mut driver.io_context());
+            // Then
+            assert_eq!(
+                waitpid(pid, Some(WaitPidFlag::WNOHANG | WaitPidFlag::WUNTRACED)),
+                Ok(WaitStatus::StillAlive),
+                "stop event was not drained"
+            );
+            // When
+            kill(pid, Signal::SIGCONT).unwrap();
+            let options = rustix::process::WaitIdOptions::EXITED | rustix::process::WaitIdOptions::NOWAIT;
+            rustix::process::waitid(rustix::process::WaitId::Pid(wait_pid), options).unwrap();
+            server_child_signal(&mut driver.io_context());
+            server_child_signal(&mut driver.io_context());
+            // Then
+            assert_eq!(
+                child
+                    .try_wait()
+                    .unwrap_err()
+                    .raw_os_error(),
+                Some(rustix::io::Errno::CHILD.raw_os_error()),
+                "exit event was not reaped"
+            );
+        }
+
+        /// Given delivered signals, when logged, then their names and the role transitions stay intact.
+        #[test]
+        fn signal_logs_name_the_signals() {
+            use crate::app::test_support::{child_log, new_run_root, run_child};
+            // Given
+            let root = new_run_root("server-signals");
+            // When
+            let output = run_child(
+                &root,
+                "SOMA_SERVER_SIGNAL_CHILD",
+                "app::server::tests::child_signals::signal_log_child",
+            );
+            // Then
+            assert!(
+                output
+                    .status
+                    .success(),
+                "signal child failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let log = child_log(&root, "tmux-signals-");
+            assert!(log.contains("server_signal: SIGUSR1"), "SIGUSR1 text: {log}");
+            assert!(log.contains("server_signal: SIGCHLD"), "SIGCHLD text: {log}");
+            std::fs::remove_dir_all(root).unwrap();
+        }
+
+        /// A child owns the process logger so no other test's destination or signal state changes.
+        #[test]
+        fn signal_log_child() {
+            if std::env::var_os("SOMA_SERVER_SIGNAL_CHILD").is_none() {
+                return;
+            }
+            crate::app::log::log_add_level();
+            crate::app::log::log_open(b"signals");
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let mut driver = RoleDriver::start(crate::app::core::test_support::test_core()).unwrap();
+            server_signal(Signal::SIGUSR1 as i32, &mut driver.io_context());
+            assert!(
+                driver
+                    .io_context()
+                    .core()
+                    .with_server_state(|state| state
+                        .listener_rebuild_requested
+                        .get())
+            );
+            server_signal(Signal::SIGCHLD as i32, &mut driver.io_context());
+            crate::app::log::log_close();
+        }
+    }
+
     mod client_snapshots {
         use super::super::*;
         use crate::app::server_client::Client;
@@ -1010,14 +949,8 @@ pub(crate) mod tests {
         #[test]
         fn detached_and_new_clients_do_not_change_the_current_snapshot() {
             // Given
-            let core = crate::app::core::test_core();
-            let insert = || {
-                core.with_registry_mut(|registry| {
-                    registry
-                        .try_insert_client(Box::new(Client::empty()))
-                        .unwrap_or_else(|_| panic!("client capacity"))
-                })
-            };
+            let core = crate::app::core::test_support::test_core();
+            let insert = || core.with_registry_mut(|registry| registry.insert_client(Box::new(Client::empty())));
             let first = insert();
             let detached = insert();
             let last = insert();
@@ -1046,14 +979,10 @@ pub(crate) mod tests {
         #[test]
         fn client_presence_is_root_local() {
             // Given
-            let first = crate::app::core::test_core();
+            let first = crate::app::core::test_support::test_core();
             let second = CoreState::new();
             // When
-            first.with_registry_mut(|registry| {
-                registry
-                    .try_insert_client(Box::new(Client::empty()))
-                    .unwrap_or_else(|_| panic!("client capacity"))
-            });
+            first.with_registry_mut(|registry| registry.insert_client(Box::new(Client::empty())));
             // Then
             assert!(first.with_registry(|registry| registry.has_active_clients()), "first root has a client");
             assert!(
@@ -1107,11 +1036,30 @@ pub(crate) mod tests {
     mod marked_pane {
         use super::super::*;
 
+        /// Given an empty mark, when queried and cleared, then it stays invalid and unresolved.
+        #[test]
+        fn empty_mark_stays_invalid_after_clear() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            // When
+            core.server_state()
+                .clear_marked();
+            // Then
+            assert!(!ServerActions::new(&core).has_valid_mark(), "empty mark became valid");
+            assert_eq!(
+                core.server_state()
+                    .marked_pane()
+                    .pane_key(),
+                None,
+                "clear retained a pane"
+            );
+        }
+
         /// Given no resolved objects, when setting the mark, then every target remains absent.
         #[test]
         fn unresolved_targets_clear_the_mark_without_selecting_a_window() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             // When
             crate::app::server_actions::ServerActions::new(&core).set_marked(None, None, None);
             // Then
@@ -1120,18 +1068,30 @@ pub(crate) mod tests {
             assert_eq!(marked.winlink_key(), None, "unresolved link");
             assert_eq!(marked.window_key(), None, "unresolved window");
             assert_eq!(marked.pane_key(), None, "unresolved pane");
-            assert_eq!(marked.index, -1, "cleared mark has no index");
+            assert_eq!(marked.index(), None, "cleared mark has no index");
         }
     }
 
     mod socket_errors {
         use super::super::*;
 
+        /// Given OS and non-OS failures, when fatal diagnostics select their error, then the old fallback remains.
+        #[test]
+        fn io_failures_keep_os_codes_and_invalid_argument_fallback() {
+            // Given
+            for (error, expected) in
+                [(std::io::Error::from_raw_os_error(13), 13), (std::io::Error::other("not an OS error"), 22)]
+            {
+                // When / Then
+                assert_eq!(fatal_io_error(error).raw_os_error(), Some(expected));
+            }
+        }
+
         /// Given an overlong socket path, when creating a listener, then its raw path survives the error.
         #[test]
         fn oversized_paths_are_rejected_without_a_listener() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let mut path = vec![b'x'; 108];
             path[0] = 0xff;
             core.set_socket_path(BString::from(path.clone()));
@@ -1142,7 +1102,7 @@ pub(crate) mod tests {
             let Err(message) = result else {
                 panic!("oversized socket path created a listener")
             };
-            let expected = server_socket_error(&path, Errno::ENAMETOOLONG);
+            let expected = server_socket_error(&path, &io::Error::from(rustix::io::Errno::NAMETOOLONG));
             assert_eq!(message, expected, "socket path length error");
         }
 
@@ -1152,10 +1112,9 @@ pub(crate) mod tests {
             // Given
             let path = b"socket-\xff";
             // When
-            let message = server_socket_error(path, Errno::ENAMETOOLONG);
+            let message = server_socket_error(path, &io::Error::from(rustix::io::Errno::NAMETOOLONG));
             // Then
-            assert!(message.starts_with(b"error creating socket-\xff ("), "message {message:?}");
-            assert!(message.ends_with(b")"), "message {message:?}");
+            assert_eq!(&message[..], b"error creating socket-\xff (File name too long)");
         }
 
         /// Given a symlink loop, when its socket error is formatted, then libc wording and raw bytes survive.
@@ -1164,7 +1123,7 @@ pub(crate) mod tests {
             // Given
             let path = b"socket-\xff";
             // When
-            let message = server_socket_error(path, Errno::ELOOP);
+            let message = server_socket_error(path, &io::Error::from(rustix::io::Errno::LOOP));
             // Then
             assert_eq!(&message[..], b"error creating socket-\xff (Too many levels of symbolic links)");
         }
@@ -1174,21 +1133,11 @@ pub(crate) mod tests {
         //! What the server message log stores, in what order it is read back, and what
         //! `message-limit` drops.
         //!
-        //! The log is process-wide state, exactly as `message_log`/`message_next` were,
-        //! so the in-process cases take [`LOG_LOCK`] and start from a known counter and
-        //! an empty log.
-        //!
-        //! Allocation failure ends the process, so those cases go through the shared
-        //! [`crate::platform::alloc_failure_harness`] instead of being observed here.
-
-        use std::collections::VecDeque;
+        //! The log belongs to the role root; each case builds a fresh root (empty log,
+        //! counter at 0) and takes [`LOG_LOCK`] for the process-global options it touches.
         use std::sync::{Mutex, MutexGuard, TryLockError};
 
-        use crate::app::log::{log_add_level, log_open};
         use crate::config::options::OptionDef;
-        use crate::platform::alloc_failure_harness::{
-            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root, run_child,
-        };
 
         use super::super::*;
 
@@ -1210,8 +1159,8 @@ pub(crate) mod tests {
             }
         }
 
-        /// Exclusive use of the message log: empty, counting from a chosen number, and
-        /// with `message-limit` set. A poisoned lock would only hide the failure that
+        /// A fresh message log (empty, counting from 0) with `message-limit` set, under
+        /// the options guard. A poisoned lock would only hide the failure that
         /// poisoned it, so the guard is taken either way.
         ///
         /// Every sink that records a server message needs this same exclusive setup, so
@@ -1227,9 +1176,10 @@ pub(crate) mod tests {
                 &self._core
             }
 
-            pub(crate) fn new(limit: i64, first_number: u32) -> Self {
+            /// A fresh role root, whose log is empty and numbers from 0, with `message-limit` set.
+            pub(crate) fn new(limit: i64) -> Self {
                 let guard = global_options_guard();
-                let core = crate::app::core::test_core();
+                let core = crate::app::core::test_support::test_core();
 
                 let definition = OptionDef::find(b"message-limit").expect("message-limit is a known option");
                 {
@@ -1238,16 +1188,6 @@ pub(crate) mod tests {
                         .borrow_mut();
                     options.set_default(&core, definition);
                 }
-
-                core.with_server_state(|state| {
-                    let mut messages = state
-                        .messages
-                        .borrow_mut();
-                    messages
-                        .entries
-                        .clear();
-                    messages.next = first_number;
-                });
 
                 let log = Self {
                     _guard: guard,
@@ -1266,29 +1206,15 @@ pub(crate) mod tests {
 
             /// The stored messages as the bytes and numbers a reader sees, oldest first.
             pub(crate) fn stored(&self) -> Vec<(Vec<u8>, u32)> {
-                self._core
-                    .with_server_state(|state| {
-                        state
-                            .messages
-                            .borrow()
-                            .entries
-                            .iter()
-                            .map(|message| {
-                                (
-                                    message
-                                        .text
-                                        .as_slice()
-                                        .to_vec(),
-                                    message.number,
-                                )
-                            })
-                            .collect()
-                    })
+                let mut stored = self.newest_first();
+                stored.reverse();
+                stored
             }
 
             /// The same messages in the order `show-messages` prints them.
             fn newest_first(&self) -> Vec<(Vec<u8>, u32)> {
-                server_messages_newest_first(&self._core)
+                ServerActions::new(&self._core)
+                    .messages_newest_first()
                     .into_iter()
                     .map(|message| {
                         (
@@ -1303,7 +1229,7 @@ pub(crate) mod tests {
             }
 
             fn add(&self, text: &[u8]) {
-                server_add_message(&self._core, |message| message.bytes(text));
+                ServerActions::new(&self._core).add_message(|message| message.bytes(text));
             }
         }
 
@@ -1311,9 +1237,35 @@ pub(crate) mod tests {
             (text.to_vec(), number)
         }
 
+        /// Starts this test's log counter at `first`. A server only reaches serials near `u32::MAX` after
+        /// billions of messages, so the serial and wrap tests set the counter on their own root.
+        fn count_from(log: &MessageLog, first: u32) {
+            log.core()
+                .with_server_state(|state| {
+                    state
+                        .messages
+                        .borrow_mut()
+                        .next = first
+                });
+        }
+
+        /// Given a message builder, when it re-enters the log, then both entries commit without a live borrow.
+        #[test]
+        fn builders_can_reenter_before_the_outer_message_commits() {
+            // Given
+            let log = MessageLog::new(3);
+            // When
+            ServerActions::new(log.core()).add_message(|message| {
+                log.add(b"inner-\xff");
+                message.bytes(b"outer");
+            });
+            // Then
+            assert_eq!(log.newest_first(), vec![owned(b"outer", 1), owned(b"inner-\xff", 0)]);
+        }
+
         #[test]
         fn messages_are_stored_oldest_first_and_read_back_newest_first() {
-            let log = MessageLog::new(1000, 0);
+            let log = MessageLog::new(1000);
 
             log.add(b"first");
             log.add(b"second");
@@ -1327,7 +1279,7 @@ pub(crate) mod tests {
         /// the limit keeps the log short.
         #[test]
         fn the_limit_keeps_the_newest_messages_and_their_own_numbers() {
-            let log = MessageLog::new(3, 0);
+            let log = MessageLog::new(3);
 
             for text in [b"a", b"b", b"c", b"d", b"e"] {
                 log.add(text);
@@ -1342,7 +1294,7 @@ pub(crate) mod tests {
         /// fixed C tmux behaviour rather than a rounding choice made here.
         #[test]
         fn a_zero_limit_keeps_nothing_including_the_new_message() {
-            let log = MessageLog::new(0, 0);
+            let log = MessageLog::new(0);
 
             log.add(b"dropped");
 
@@ -1355,7 +1307,7 @@ pub(crate) mod tests {
 
         #[test]
         fn a_limit_of_one_keeps_only_the_newest_message() {
-            let log = MessageLog::new(1, 0);
+            let log = MessageLog::new(1);
 
             log.add(b"older");
             log.add(b"newest");
@@ -1363,11 +1315,27 @@ pub(crate) mod tests {
             assert_eq!(log.stored(), vec![owned(b"newest", 1)]);
         }
 
+        /// Given retained binary messages, when the limit shrinks on the next add, then trimming
+        /// preserves the new message's serial and C-string byte boundary.
+        #[test]
+        fn shrinking_retains_the_new_binary_message_and_serial() {
+            // Given
+            let log = MessageLog::new(3);
+            count_from(&log, 9);
+            log.add(b"old-\xff");
+            log.add(b"old-\xfe");
+            log.set_limit(1);
+            // When
+            log.add(b"new-\x80\0ignored");
+            // Then
+            assert_eq!(log.stored(), vec![owned(b"new-\x80", 11)]);
+        }
+
         /// The limit is read on every add, so lowering it takes effect at the next
         /// message rather than at the next server start.
         #[test]
         fn a_changed_limit_applies_to_the_next_message() {
-            let log = MessageLog::new(3, 0);
+            let log = MessageLog::new(3);
             log.add(b"a");
             log.add(b"b");
             log.add(b"c");
@@ -1389,7 +1357,8 @@ pub(crate) mod tests {
         /// here rather than quietly corrected.
         #[test]
         fn the_limit_comparison_wraps_with_the_counter() {
-            let log = MessageLog::new(3, u32::MAX - 1);
+            let log = MessageLog::new(3);
+            count_from(&log, u32::MAX - 1);
 
             // (MAX - 1) + 3 wraps to 1, which is not >= MAX, so the new message goes.
             log.add(b"before wrap");
@@ -1411,7 +1380,7 @@ pub(crate) mod tests {
         /// which never required UTF-8.
         #[test]
         fn a_message_keeps_its_raw_bytes() {
-            let log = MessageLog::new(1000, 0);
+            let log = MessageLog::new(1000);
 
             log.add(b"broken \xff\xfe utf-8");
 
@@ -1422,7 +1391,7 @@ pub(crate) mod tests {
         /// rather than carrying bytes no reader could reach.
         #[test]
         fn a_message_ends_at_its_first_nul() {
-            let log = MessageLog::new(1000, 0);
+            let log = MessageLog::new(1000);
 
             log.add(b"visible\0hidden");
 
@@ -1433,7 +1402,7 @@ pub(crate) mod tests {
         /// it was recorded rather than a zeroed field.
         #[test]
         fn a_message_records_when_it_arrived() {
-            let log = MessageLog::new(1000, 0);
+            let log = MessageLog::new(1000);
             let before = crate::mux::session::SessionTime::now();
 
             log.add(b"timed");
@@ -1448,142 +1417,11 @@ pub(crate) mod tests {
                         .time
                 });
             assert!(
-                recorded.tv_sec >= before.tv_sec,
+                recorded.as_second() >= before.as_second(),
                 "message time {} predates the call at {}",
-                recorded.tv_sec,
-                before.tv_sec,
+                recorded.as_second(),
+                before.as_second(),
             );
-        }
-
-        /// Bytes the child's message carries. The length is odd and unusual so no
-        /// unrelated allocation in the child matches the message reservation.
-        const MESSAGE_SIZE: usize = 6151;
-
-        const CHILD_ENV: &str = "SOMA_SERVER_MESSAGE_ALLOC_FAILURE_CHILD";
-        const CHILD_TEST: &str = "app::server::tests::message::allocation_failure_child";
-        const LOG_PREFIX: &str = "tmux-server-message-allocation-";
-        const PROCEEDED: &str = "proceeded";
-
-        /// Bytes the interposer refuses to make the log reservation fail. An empty
-        /// `VecDeque` reserves a whole first block, so the size is measured rather than
-        /// assumed.
-        fn log_reserve_malloc_size() -> usize {
-            let mut probe = VecDeque::<MessageEntry>::new();
-            probe
-                .try_reserve(1)
-                .expect("probe reserve for the empty message log");
-            probe.capacity() * size_of::<MessageEntry>()
-        }
-
-        #[test]
-        fn message_allocation_failure_exits_like_fatal() {
-            // `xvasprintf` is what the fixed C tmux reported for this same failure.
-            prove_fatal("server-message", MESSAGE_SIZE, "fatal: Cannot allocate memory: xvasprintf");
-        }
-
-        #[test]
-        fn log_allocation_failure_exits_like_fatal() {
-            // `xcalloc` allocated the entry here, and reported the bytes it asked for.
-            prove_fatal(
-                "server-message-log",
-                log_reserve_malloc_size(),
-                &format!(
-                    "fatal: Cannot allocate memory: xcalloc: allocating {} bytes",
-                    size_of::<MessageEntry>()
-                ),
-            );
-        }
-
-        /// Negative control: the same child and the same payload with only the refused
-        /// reservation removed. The message is then stored, so the fatal exits above
-        /// are attributable to the injected failure rather than to the payload or the
-        /// harness.
-        #[test]
-        fn adding_a_message_succeeds_without_the_injected_failure() {
-            let run_root = new_run_root("server-message-control");
-
-            let output = run_child(&run_root, CHILD_ENV, CHILD_TEST, MESSAGE_SIZE, None);
-            let log = child_log(&run_root, LOG_PREFIX);
-
-            assert_eq!(
-                output
-                    .status
-                    .code(),
-                Some(0),
-                "control child did not finish normally: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
-                output.status,
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
-            );
-            assert!(
-                !log.contains("fatal:"),
-                "control child reported a fatal without an injected failure:\n{log}",
-            );
-            assert!(
-                run_root
-                    .join(PROCEEDED)
-                    .is_file(),
-                "control child never stored its message",
-            );
-
-            std::fs::remove_dir_all(&run_root).expect("failed to clean the message allocation directory");
-        }
-
-        fn prove_fatal(case: &str, fail_size: usize, expected_fatal: &str) {
-            let run_root = new_run_root(case);
-            let preload = compile_interposer(&run_root);
-
-            let output = run_child(&run_root, CHILD_ENV, CHILD_TEST, fail_size, Some(&preload));
-            let log = child_log(&run_root, LOG_PREFIX);
-
-            assert_eq!(
-                output
-                    .status
-                    .code(),
-                Some(1),
-                "{case} refused allocation did not exit like fatal: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
-                output.status,
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
-            );
-            let child_stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(
-                !child_stderr.contains("memory allocation of"),
-                "{case} aborted in the allocator instead of exiting like fatal:\n{child_stderr}",
-            );
-            assert_timestamped_fatal(&log, expected_fatal);
-            assert!(
-                !run_root
-                    .join(PROCEEDED)
-                    .exists(),
-                "{case} stored a message after a refused allocation",
-            );
-
-            std::fs::remove_dir_all(&run_root).expect("failed to clean the message allocation directory");
-        }
-
-        #[test]
-        fn allocation_failure_child() {
-            if std::env::var_os(CHILD_ENV).is_none() {
-                return;
-            }
-            // `fatal` reports to the log file rather than to a standard stream.
-            log_add_level();
-            log_open(b"server-message-allocation");
-
-            let log = MessageLog::new(1000, 0);
-
-            // The payload is built with spare capacity, before arming, so neither its
-            // own buffer nor its length can be confused with the reservations under
-            // test.
-            let mut text = Vec::with_capacity(2 * MESSAGE_SIZE);
-            text.resize(MESSAGE_SIZE, b'x');
-
-            arm_interposer();
-            log.add(&text);
-
-            assert_eq!(log.stored(), vec![owned(&text, 0)], "the message did not reach the log",);
-            std::fs::write(PROCEEDED, b"1").expect("failed to record message allocation progress");
         }
     }
 }

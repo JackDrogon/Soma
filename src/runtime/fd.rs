@@ -1,12 +1,12 @@
 use std::io;
 use std::os::fd::BorrowedFd;
 
-use nix::sys::stat::{SFlag, fstat, major, minor};
+use rustix::fs::{FileType, fstat, major, minor};
 
-const LINUX_MEMORY_DEVICE_MAJOR: u64 = 1;
-const LINUX_NULL_MINOR: u64 = 3;
-const LINUX_ZERO_MINOR: u64 = 5;
-const LINUX_FULL_MINOR: u64 = 7;
+const LINUX_MEMORY_DEVICE_MAJOR: u32 = 1;
+const LINUX_NULL_MINOR: u32 = 3;
+const LINUX_ZERO_MINOR: u32 = 5;
+const LINUX_FULL_MINOR: u32 = 7;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FdClass {
@@ -23,13 +23,13 @@ pub(crate) enum ImmediateKind {
 }
 
 pub(crate) fn classify(descriptor: BorrowedFd<'_>) -> io::Result<FdClass> {
-    let metadata = fstat(descriptor).map_err(io::Error::from)?;
-    let file_type = SFlag::from_bits_truncate(metadata.st_mode) & SFlag::S_IFMT;
+    let metadata = fstat(descriptor)?;
+    let file_type = FileType::from_raw_mode(metadata.st_mode);
 
-    if file_type == SFlag::S_IFREG {
+    if file_type == FileType::RegularFile {
         return Ok(FdClass::Immediate(ImmediateKind::RegularFile));
     }
-    if file_type != SFlag::S_IFCHR {
+    if file_type != FileType::CharacterDevice {
         return Ok(FdClass::Pollable);
     }
 
@@ -48,7 +48,6 @@ pub(crate) fn classify(descriptor: BorrowedFd<'_>) -> io::Result<FdClass> {
 }
 
 #[cfg(test)]
-#[allow(unsafe_code)]
 mod tests {
     use super::*;
     use std::fs::OpenOptions;
@@ -57,18 +56,16 @@ mod tests {
     use std::os::unix::net::UnixStream;
     use std::process::{Command, Stdio};
 
-    use nix::fcntl::{FcntlArg, fcntl};
-    use nix::pty::{ForkptyResult, forkpty};
-    use nix::sys::wait::{WaitStatus, waitpid};
+    use rustix::fs::fcntl_getfl;
 
     fn assert_class_preserves_status_flags(descriptor: BorrowedFd<'_>, expected: FdClass) {
-        let before = fcntl(descriptor, FcntlArg::F_GETFL).expect("F_GETFL before classify failed");
+        let before = fcntl_getfl(descriptor).expect("F_GETFL before classify failed");
 
         assert_eq!(classify(descriptor).expect("descriptor classification failed"), expected);
 
-        let after = fcntl(descriptor, FcntlArg::F_GETFL).expect("F_GETFL after classify failed");
+        let after = fcntl_getfl(descriptor).expect("F_GETFL after classify failed");
         assert_eq!(after, before, "classification changed descriptor status flags");
-        eprintln!("TRACE class={expected:?} fd={} flags={after:#x}", descriptor.as_raw_fd());
+        eprintln!("TRACE class={expected:?} fd={} flags={:#x}", descriptor.as_raw_fd(), after.bits());
     }
 
     fn regular_file_is_immediate_and_remains_owned_by_the_caller() -> io::Result<()> {
@@ -120,22 +117,17 @@ mod tests {
     }
 
     fn owned_pty_remains_pollable() -> io::Result<()> {
-        // SAFETY: forkpty has no safe API. The child only calls async-signal-safe
-        // _exit and never allocates, unwinds or drops inherited Rust values.
-        let (pid, master) = unsafe {
-            match forkpty(None, None).map_err(io::Error::from)? {
-                ForkptyResult::Child => nix::libc::_exit(0),
-                ForkptyResult::Parent {
-                    child,
-                    master,
-                } => (child, master),
-            }
-        };
-        assert_class_preserves_status_flags(master.as_fd(), FdClass::Pollable);
-        assert_class_preserves_status_flags(master.as_fd(), FdClass::Pollable);
-
-        let status = waitpid(pid, None).map_err(io::Error::from)?;
-        assert_eq!(status, WaitStatus::Exited(pid, 0), "raw PTY child did not exit cleanly");
+        let pty = crate::platform::pty::open_pty(None, None)?;
+        assert_class_preserves_status_flags(
+            pty.master
+                .as_fd(),
+            FdClass::Pollable,
+        );
+        assert_class_preserves_status_flags(
+            pty.master
+                .as_fd(),
+            FdClass::Pollable,
+        );
         Ok(())
     }
 

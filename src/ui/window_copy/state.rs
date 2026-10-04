@@ -1,57 +1,254 @@
 use super::*;
+use crate::terminal::input::InputParserHandle;
 
-#[derive(Default)]
 pub struct CopyModeState {
-    pub screen: Screen,
-    pub(super) backing: CopyBacking,
-    pub backing_written: i32,
-    pub ictx: Option<Box<InputParser>>,
-    pub sync_added: u32,
-    pub sync_collected: u32,
-    pub sync_generation: u32,
-    pub viewmode: i32,
+    screen: Option<Box<Screen>>,
+    backing: CopyBacking,
+    backing_written: i32,
+    ictx: Option<InputParserHandle>,
+    sync_added: u32,
+    sync_collected: u32,
+    sync_generation: u32,
+    viewmode: bool,
     cursor: CopyCursor,
     selection: CopySelection,
-    pub modekeys: i32,
-    pub scroll_exit: bool,
-    pub hide_position: i32,
-    pub(super) line_numbers: CopyLineNumberOverride,
-    pub recentre_state: CopyRecentreState,
-    pub recentre_line: u32,
+    modekeys: ModeKeys,
+    scroll_exit: bool,
+    hide_position: bool,
+    line_numbers: CopyLineNumberOverride,
+    recentre_state: CopyRecentreState,
+    recentre_line: u32,
     jump: CopyJumpState,
-    pub(super) searchtype: CopySearchOrJump,
-    pub searchdirection: i32,
-    pub searchregex: i32,
-    pub(super) searchstr: Option<BString>,
-    pub(super) searchmark: Option<Box<[u8]>>,
-    pub searchcount: i32,
-    pub searchmore: i32,
-    pub searchall: i32,
-    pub searchx: i32,
-    pub searchy: i32,
-    pub searcho: i32,
-    pub searchgen: u8,
-    pub timeout: i32,
-    pub drag_deadline_order: Option<DeadlineDispatchOrder>,
-    pub refresh_deadline_order: Option<DeadlineDispatchOrder>,
-    pub refresh_active: i32,
+    search: CopySearch,
+    drag_deadline_order: Option<DeadlineDispatchOrder>,
+    refresh_deadline_order: Option<DeadlineDispatchOrder>,
+    refresh_active: bool,
+}
+
+impl Default for CopyModeState {
+    fn default() -> Self {
+        Self {
+            screen: Some(Box::default()),
+            backing: CopyBacking::default(),
+            backing_written: 0,
+            ictx: None,
+            sync_added: 0,
+            sync_collected: 0,
+            sync_generation: 0,
+            viewmode: false,
+            cursor: CopyCursor::default(),
+            selection: CopySelection::default(),
+            modekeys: ModeKeys::Emacs,
+            scroll_exit: false,
+            hide_position: false,
+            line_numbers: CopyLineNumberOverride::default(),
+            recentre_state: CopyRecentreState::default(),
+            recentre_line: 0,
+            jump: CopyJumpState::default(),
+            search: CopySearch::default(),
+            drag_deadline_order: None,
+            refresh_deadline_order: None,
+            refresh_active: false,
+        }
+    }
+}
+
+impl ModeStateScreen for CopyModeState {
+    fn read_screen<R>(&self, read: impl FnOnce(&Screen) -> R) -> R {
+        read(self.screen())
+    }
+
+    fn with_screen_slot<R>(&mut self, access: impl FnOnce(&mut Option<Box<Screen>>) -> R) -> R {
+        access(&mut self.screen)
+    }
 }
 
 impl CopyModeState {
+    /// The first visible backing row and total history used by copy-mode scrollbars.
+    pub(crate) fn current_offset(&self) -> (u32, u32) {
+        let history_size = self
+            .backing
+            .grid()
+            .history_size();
+        (history_size - self.history_offset(), history_size)
+    }
+
     /// Installs the display and deadline orders with the common copy/view-mode search defaults.
-    pub(super) fn new(screen: Screen, modekeys: i32, orders: [DeadlineDispatchOrder; 2]) -> Self {
-        Self {
-            screen,
+    pub(super) fn new(
+        screen: Screen,
+        modekeys: ModeKeys,
+        orders: [DeadlineDispatchOrder; 2],
+        viewmode: bool,
+    ) -> Self {
+        let mut state = Self {
             modekeys,
             drag_deadline_order: Some(orders[0]),
             refresh_deadline_order: Some(orders[1]),
-            searchx: -1,
-            searchy: -1,
-            searcho: -1,
-            searchall: 1,
+            search: CopySearch::new(),
+            viewmode,
             line_numbers: CopyLineNumberOverride::Configured,
             ..Self::default()
+        };
+        // Reuse Default's screen allocation rather than allocating a second box in the struct update.
+        *state.screen_mut() = screen;
+        state
+    }
+
+    pub(super) fn screen(&self) -> &Screen {
+        self.screen
+            .as_deref()
+            .expect("mode screen is with its writer")
+    }
+    pub(super) fn screen_mut(&mut self) -> &mut Screen {
+        self.screen
+            .as_deref_mut()
+            .expect("mode screen is with its writer")
+    }
+    pub(super) fn backing(&self) -> &CopyBacking {
+        &self.backing
+    }
+    pub(super) fn backing_mut(&mut self) -> &mut CopyBacking {
+        &mut self.backing
+    }
+    pub(super) fn replace_backing(&mut self, backing: CopyBacking) {
+        self.backing = backing;
+    }
+    pub(super) fn search(&self) -> &CopySearch {
+        &self.search
+    }
+    pub(super) fn search_mut(&mut self) -> &mut CopySearch {
+        &mut self.search
+    }
+    pub(super) fn render_parts(&mut self) -> (&mut Screen, &CopyBacking, &CopySearch) {
+        (
+            self.screen
+                .as_deref_mut()
+                .expect("mode screen is with its writer"),
+            &self.backing,
+            &self.search,
+        )
+    }
+    pub(super) fn search_parts(&mut self) -> (&CopyBacking, &mut CopySearch) {
+        (&self.backing, &mut self.search)
+    }
+    pub(super) fn is_view_mode(&self) -> bool {
+        self.viewmode
+    }
+    pub(super) fn refresh_pending(&self) -> bool {
+        self.refresh_active
+    }
+    pub(super) fn start_refresh(&mut self) {
+        self.refresh_active = true;
+    }
+    pub(super) fn finish_refresh(&mut self) {
+        self.refresh_active = false;
+    }
+    pub(super) fn line_numbers(&self) -> CopyLineNumberOverride {
+        self.line_numbers
+    }
+    pub(super) fn set_line_numbers(&mut self, mode: CopyLineNumberOverride) {
+        self.line_numbers = mode;
+    }
+    pub(super) fn hides_position(&self) -> bool {
+        self.hide_position
+    }
+    pub(super) fn set_hide_position(&mut self, hide: bool) {
+        self.hide_position = hide;
+    }
+    pub(super) fn install_input_parser(&mut self, parser: Option<InputParserHandle>) {
+        self.ictx = parser;
+    }
+    pub(super) fn scroll_exit(&self) -> bool {
+        self.scroll_exit
+    }
+    pub(super) fn set_scroll_exit(&mut self, exit: bool) {
+        self.scroll_exit = exit;
+    }
+    pub(super) fn set_recentre(&mut self, state: CopyRecentreState, line: u32) {
+        self.recentre_state = state;
+        self.recentre_line = line;
+    }
+    pub(super) fn drag_deadline_order(&self) -> Option<DeadlineDispatchOrder> {
+        self.drag_deadline_order
+    }
+    pub(super) fn refresh_deadline_order(&self) -> Option<DeadlineDispatchOrder> {
+        self.refresh_deadline_order
+    }
+
+    pub(super) fn clear_resources(&mut self) {
+        self.search
+            .clear_search_marks();
+        self.jump
+            .clear_target();
+        drop(
+            self.ictx
+                .take(),
+        );
+        self.search
+            .replace_text(None);
+        self.backing
+            .free();
+        self.screen_mut()
+            .free();
+    }
+
+    /// Appends paneless view output, then adjusts the view for any trimmed history.
+    pub(super) fn append_view_line(
+        &mut self,
+        core: &CoreState,
+        id: ModeId,
+        message: &[u8],
+        parse: bool,
+    ) -> (u32, u32, u32) {
+        let backing: &mut Screen = &mut self.backing;
+        let old_history_size = backing
+            .grid()
+            .history_size();
+        let old_cursor_y = backing.cursor_y();
+        {
+            let mut writer = ScreenWriter::start(core, &mut *backing);
+            if self.backing_written != 0 {
+                writer.carriage_return();
+                writer.linefeed(false, Colour::Default);
+            } else {
+                self.backing_written = 1;
+            }
+            writer.finish();
         }
+        // This paneless parser has no palette or client owner. Its initializer only clears TTY callbacks,
+        // so these backing writes cannot re-enter the borrowed mode state.
+        if parse {
+            let owner = self
+                .ictx
+                .as_ref()
+                .expect("view mode has no input parser")
+                .owner();
+            core.with_input_parser(owner, |parser| {
+                input_parse_screen(
+                    core,
+                    parser,
+                    &mut *backing,
+                    Some(mode::window_copy_init_ctx_cb),
+                    crate::terminal::screen_write::WriterTarget::Mode(id.pane, id.instance),
+                    message,
+                );
+            })
+            .expect("view parser is registered");
+        } else {
+            let mut writer = ScreenWriter::start(core, &mut *backing);
+            writer.nputs_bytes(0, &GRID_DEFAULT_CELL, message);
+            writer.finish();
+        }
+        // Parsed output may trim history past its old size while the view is open.
+        let history_size = backing
+            .grid()
+            .history_size();
+        let cursor_y = backing.cursor_y();
+        let offset = self
+            .history_offset()
+            .wrapping_add(history_size.wrapping_sub(old_history_size));
+        self.scroll_to_offset(offset);
+        (old_cursor_y, history_size, cursor_y)
     }
 
     /// Copies the source grid, preserving the cursor mapping through trimming and reflow.
@@ -64,11 +261,11 @@ impl CopyModeState {
     ) -> (CopyBacking, (u32, u32)) {
         let source_grid = source.grid();
         let hint = self
-            .screen
+            .screen()
             .grid();
-        let mut rows = source_grid.history_size + source_grid.height;
+        let mut rows = source_grid.history_size() + source_grid.height();
         if trim {
-            while rows > source_grid.history_size {
+            while rows > source_grid.history_size() {
                 let Some(line) = source_grid.peek_line(rows - 1) else {
                     break;
                 };
@@ -79,26 +276,27 @@ impl CopyModeState {
             }
         }
         let mut destination = CopyBacking::default();
-        destination.init(core, source_grid.width, rows, source_grid.history_limit);
-        let height = rows - source_grid.history_size;
+        destination.init(core, source_grid.width(), rows, source_grid.history_limit());
+        let height = rows - source_grid.history_size();
         {
             let grid = destination.grid_mut();
-            grid.flags
-                .insert(GridFlags::HISTORY);
+            grid.insert_grid_flags(GridFlags::HISTORY);
             grid.duplicate_lines(0, source_grid, 0, rows);
-            grid.height = height;
-            grid.history_size = source_grid.history_size;
-            grid.history_scrolled = source_grid.history_scrolled;
+            grid.set_height(height);
+            grid.set_history_size(source_grid.history_size());
+            grid.set_history_scrolled(source_grid.history_scrolled());
         }
-        if height > 0 && source.cursor_y >= height {
-            destination.cursor_x = 0;
-            destination.cursor_y = height - 1;
+        if height > 0 && source.cursor_y() >= height {
+            destination.set_cursor(Point {
+                x: 0,
+                y: height - 1,
+            });
         } else {
-            destination.cursor_x = source.cursor_x;
-            destination.cursor_y = source.cursor_y;
+            destination.set_cursor(source.cursor());
         }
-        let mut cursor = (destination.cursor_x, source_grid.history_size + destination.cursor_y);
-        let wrapped = if track_cursor && hint.width != source_grid.width {
+        let position = destination.cursor();
+        let mut cursor = (position.x, source_grid.history_size() + position.y);
+        let wrapped = if track_cursor && hint.width() != source_grid.width() {
             Some(
                 destination
                     .grid()
@@ -107,7 +305,7 @@ impl CopyModeState {
         } else {
             None
         };
-        destination.resize_cursor(hint.width, hint.height, true, false, false);
+        destination.resize_cursor(hint.width(), hint.height(), true, false, false);
         if let Some((x, y)) = wrapped {
             cursor = destination
                 .grid()
@@ -156,7 +354,9 @@ impl CopyModeState {
     pub(super) fn synchronize_selection(&mut self, vi_mode: bool, no_reset: bool) -> Option<VisibleSelection> {
         self.selection
             .synchronize_selection(
-                &mut self.screen,
+                self.screen
+                    .as_deref_mut()
+                    .expect("mode screen is with its writer"),
                 &self.cursor,
                 self.backing
                     .grid(),
@@ -178,7 +378,7 @@ impl CopyModeState {
                 .selection
                 .mode()
                 .rectangle,
-            mode_keys: ModeKeys::from(self.modekeys),
+            mode_keys: self.modekeys,
             start_x: visible
                 .start
                 .0,
@@ -195,7 +395,14 @@ impl CopyModeState {
             cell,
         };
         self.selection
-            .apply_selection(&mut self.screen, &self.cursor, selection, may_redraw)
+            .apply_selection(
+                self.screen
+                    .as_deref_mut()
+                    .expect("mode screen is with its writer"),
+                &self.cursor,
+                selection,
+                may_redraw,
+            )
     }
 
     pub(super) fn start_mouse_selection(
@@ -231,7 +438,9 @@ impl CopyModeState {
     pub(super) fn clear_selection(&mut self, vi_mode: bool) -> Option<(u32, u32)> {
         self.selection
             .clear_selection(
-                &mut self.screen,
+                self.screen
+                    .as_deref_mut()
+                    .expect("mode screen is with its writer"),
                 &self.cursor,
                 self.backing
                     .grid(),
@@ -242,7 +451,9 @@ impl CopyModeState {
     pub(super) fn other_end(&mut self, vi_mode: bool) -> bool {
         self.selection
             .other_end(
-                &self.screen,
+                self.screen
+                    .as_deref()
+                    .expect("mode screen is with its writer"),
                 &mut self.cursor,
                 self.backing
                     .grid(),
@@ -264,7 +475,9 @@ impl CopyModeState {
     pub(super) fn select_line_unit(&mut self, vi_mode: bool) -> Option<LineSelectionUpdate> {
         self.selection
             .select_line_unit(
-                &self.screen,
+                self.screen
+                    .as_deref()
+                    .expect("mode screen is with its writer"),
                 &self.cursor,
                 self.backing
                     .grid(),
@@ -274,8 +487,8 @@ impl CopyModeState {
 
     pub(super) fn cursor_motion(&self, grid: &Grid, motion: CopyMotion<'_>, vi_mode: bool) -> CopyCursorMove {
         let rectangle = self
-            .screen
-            .sel
+            .screen()
+            .selection()
             .is_some()
             && self
                 .selection()
@@ -301,9 +514,9 @@ impl CopyModeState {
                 self.selection()
                     .mode()
                     .rectangle,
-                self.screen
+                self.screen()
                     .grid()
-                    .height,
+                    .height(),
             )
     }
 
@@ -344,8 +557,8 @@ impl CopyModeState {
             .backing
             .grid();
         let rectangle = self
-            .screen
-            .sel
+            .screen()
+            .selection()
             .is_some()
             && self
                 .selection()
@@ -370,9 +583,9 @@ impl CopyModeState {
         self.cursor
             .scroll_cursor(
                 upward,
-                self.screen
+                self.screen()
                     .grid()
-                    .height,
+                    .height(),
             )
     }
 
@@ -387,9 +600,9 @@ impl CopyModeState {
                 upward,
                 scroll_only,
                 rectangle,
-                self.screen
+                self.screen()
                     .grid()
-                    .height,
+                    .height(),
             )
     }
 
@@ -397,9 +610,9 @@ impl CopyModeState {
         self.cursor
             .vertical_redraw(
                 upward,
-                self.screen
+                self.screen()
                     .grid()
-                    .height,
+                    .height(),
             )
     }
 
@@ -423,7 +636,7 @@ impl CopyModeState {
                     .mode()
                     .rectangle
                 {
-                    grid.width
+                    grid.width()
                 } else {
                     grid.line_length(
                         self.cursor
@@ -441,13 +654,13 @@ impl CopyModeState {
         self.cursor
             .move_to_visible_line(
                 target,
-                self.screen
+                self.screen()
                     .grid()
-                    .height,
+                    .height(),
             );
     }
 
-    pub(super) fn move_to_history_edge(&mut self, top: bool, vi_mode: bool) -> (u32, Option<i32>) {
+    pub(super) fn move_to_history_edge(&mut self, top: bool, vi_mode: bool) -> (u32, Option<bool>) {
         let old_scroll = self
             .cursor
             .move_to_history_edge(
@@ -455,15 +668,13 @@ impl CopyModeState {
                     .grid(),
                 top,
                 vi_mode,
-                self.screen
+                self.screen()
                     .grid()
-                    .height,
+                    .height(),
             );
-        let search_regex = (self
-            .searchmark
-            .is_some()
-            && self.timeout == 0)
-            .then_some(self.searchregex);
+        let search_regex = self
+            .search
+            .rescan_regex();
         (old_scroll, search_regex)
     }
 
@@ -482,9 +693,9 @@ impl CopyModeState {
             self.recentre_line = backing_row;
         }
         let last_row = self
-            .screen
+            .screen()
             .grid()
-            .height
+            .height()
             - 1;
         let target_row = match self.recentre_state {
             CopyRecentreState::Middle => {
@@ -517,9 +728,9 @@ impl CopyModeState {
             .paragraph_position(
                 grid,
                 forward,
-                self.screen
+                self.screen()
                     .grid()
-                    .height,
+                    .height(),
             )
     }
 
@@ -590,9 +801,9 @@ impl CopyModeState {
     }
 
     pub(super) fn sync_snapshot(&mut self, source: &Grid) {
-        self.sync_added = source.scroll_added;
-        self.sync_collected = source.scroll_collected;
-        self.sync_generation = source.scroll_generation;
+        self.sync_added = source.scroll_added();
+        self.sync_collected = source.scroll_collected();
+        self.sync_generation = source.scroll_generation();
     }
 
     pub(super) fn sync_backing(&mut self, source: &Screen) -> bool {
@@ -600,30 +811,30 @@ impl CopyModeState {
         let source_grid = source.grid();
         let old_history_size = destination
             .grid()
-            .history_size;
-        let new_history_size = source_grid.history_size;
-        if source_grid.width
+            .history_size();
+        let new_history_size = source_grid.history_size();
+        if source_grid.width()
             != destination
                 .grid()
-                .width
-            || source_grid.height
+                .width()
+            || source_grid.height()
                 != destination
                     .grid()
-                    .height
-            || source_grid.scroll_generation != self.sync_generation
+                    .height()
+            || source_grid.scroll_generation() != self.sync_generation
         {
             return false;
         }
 
         // A long-lived pane can scroll through u32::MAX lines without resetting these counters.
         let added = source_grid
-            .scroll_added
+            .scroll_added()
             .wrapping_sub(self.sync_added);
         let collected = source_grid
-            .scroll_collected
+            .scroll_collected()
             .wrapping_sub(self.sync_collected);
-        if added > INT_MAX as u32
-            || collected > INT_MAX as u32
+        if added > i32::MAX as u32
+            || collected > i32::MAX as u32
             || collected > old_history_size
             || old_history_size + added - collected != new_history_size
         {
@@ -635,20 +846,21 @@ impl CopyModeState {
             let destination_grid = destination.grid_mut();
             if added == 0 && collected == 0 {
                 destination_grid.duplicate_lines(
-                    destination_grid.history_size,
+                    destination_grid.history_size(),
                     source_grid,
-                    source_grid.history_size,
-                    source_grid.height,
+                    source_grid.history_size(),
+                    source_grid.height(),
                 );
             } else {
                 if collected > 0 {
                     // The old history size is still installed here because trimming relies on it.
                     destination_grid.trim_history(collected);
                 }
-                if new_history_size + source_grid.height != old_history_size + source_grid.height - collected {
-                    destination_grid.set_line_count(new_history_size + source_grid.height);
+                if new_history_size + source_grid.height() != old_history_size + source_grid.height() - collected
+                {
+                    destination_grid.set_line_count(new_history_size + source_grid.height());
                 }
-                destination_grid.history_size = new_history_size;
+                destination_grid.set_history_size(new_history_size);
                 if added > 0 {
                     destination_grid.duplicate_lines(kept, source_grid, kept, added);
                 }
@@ -656,18 +868,19 @@ impl CopyModeState {
                     new_history_size,
                     source_grid,
                     new_history_size,
-                    source_grid.height,
+                    source_grid.height(),
                 );
             }
-            destination_grid.history_scrolled = source_grid.history_scrolled;
-            destination_grid.height
+            destination_grid.set_history_scrolled(source_grid.history_scrolled());
+            destination_grid.height()
         };
-        if destination_height > 0 && source.cursor_y >= destination_height {
-            destination.cursor_x = 0;
-            destination.cursor_y = destination_height - 1;
+        if destination_height > 0 && source.cursor_y() >= destination_height {
+            destination.set_cursor(Point {
+                x: 0,
+                y: destination_height - 1,
+            });
         } else {
-            destination.cursor_x = source.cursor_x;
-            destination.cursor_y = source.cursor_y;
+            destination.set_cursor(source.cursor());
         }
         true
     }
@@ -682,160 +895,9 @@ impl CopyModeState {
             )
     }
 
-    pub(super) fn visible_lines(&self, grid: &Grid) -> (u32, u32) {
-        let mut start = grid.history_size - self.history_offset();
-        while start > 0
-            && grid
-                .line(start - 1)
-                .flags
-                .contains(LineFlags::WRAPPED)
-        {
-            start -= 1;
-        }
-        (start, grid.history_size - self.history_offset() + grid.height)
-    }
-
-    pub(super) fn search_mark_index(&self, grid: &Grid, x: u32, y: u32) -> Option<u32> {
-        let first_row = grid.history_size - self.history_offset();
-        if y < first_row || grid.height == 0 || y - first_row >= grid.height {
-            return None;
-        }
-        Some((y - first_row) * grid.width + x)
-    }
-
-    pub(super) fn move_after_search_mark(&self, grid: &Grid, x: &mut u32, y: &mut u32, wrap: bool) {
-        let Some(start) = self.search_mark_index(grid, *x, *y) else {
-            return;
-        };
-        let marks = self
-            .searchmark
-            .as_deref()
-            .expect("search marks initialized");
-        if marks[start as usize] == 0 {
-            return;
-        }
-
-        while let Some(index) = self.search_mark_index(grid, *x, *y) {
-            if marks[index as usize] != marks[start as usize] {
-                break;
-            }
-            if !wrap && *x == grid.width - 1 && *y == grid.history_size + grid.height - 1 {
-                break;
-            }
-            window_copy_move_right(grid, x, y, i32::from(wrap));
-        }
-    }
-
-    pub(super) fn mark_search_match(&mut self, grid: &Grid, x: u32, y: u32, mut width: u32, regex: bool) -> u32 {
-        let Some(start) = self.search_mark_index(grid, x, y) else {
-            return width;
-        };
-        width = window_copy_clip_width(width, start, grid.width, grid.height);
-        let mut marked_width = width;
-        let mut index = start;
-        let marks = self
-            .searchmark
-            .as_deref_mut()
-            .expect("search marks initialized");
-        while index < start + marked_width {
-            if !regex {
-                let cell = grid.cell(x + (index - start), y);
-                if cell
-                    .flags
-                    .contains(CellFlags::TAB)
-                {
-                    marked_width += u32::from(
-                        cell.character
-                            .width()
-                            - 1,
-                    );
-                }
-                marked_width = window_copy_clip_width(marked_width, start, grid.width, grid.height);
-            }
-            if marks[index as usize] == 0 {
-                marks[index as usize] = self.searchgen;
-            }
-            index += 1;
-        }
-        if self.searchgen == UCHAR_MAX as u8 {
-            self.searchgen = 1;
-        } else {
-            self.searchgen += 1;
-        }
-        marked_width
-    }
-
-    fn search_match_bounds(&self, grid: &Grid, at: u32) -> (u32, u32) {
-        let last = grid.height * grid.width - 1;
-        let marks = self
-            .searchmark
-            .as_deref()
-            .expect("search marks initialized");
-        let mark = marks[at as usize];
-        let mut start = at;
-        let mut end = at;
-        while start != 0 && marks[start as usize] == mark {
-            start -= 1;
-        }
-        if marks[start as usize] != mark {
-            start += 1;
-        }
-        while end != last && marks[end as usize] == mark {
-            end += 1;
-        }
-        if marks[end as usize] != mark {
-            end -= 1;
-        }
-        (start, end)
-    }
-
     pub(super) fn search_match_at_cursor(&self, grid: &Grid) -> Option<BString> {
-        let marks = self
-            .searchmark
-            .as_deref()?;
-        let cursor_y = self.visible_row(
-            grid,
-            self.position()
-                .y,
-        );
-        let mut at = self.search_mark_index(
-            grid,
-            self.position()
-                .x,
-            cursor_y,
-        )?;
-        if marks[at as usize] == 0 {
-            if at == 0 {
-                return None;
-            }
-            at -= 1;
-            if marks[at as usize] == 0 {
-                return None;
-            }
-        }
-
-        let (start, end) = self.search_match_bounds(grid, at);
-        let mut bytes = Vec::new();
-        for index in start..=end {
-            let row = index / grid.width;
-            let column = index % grid.width;
-            let cell = grid.cell(column, grid.history_size - self.history_offset() + row);
-            if cell
-                .flags
-                .contains(CellFlags::TAB)
-            {
-                bytes.push(b'\t');
-            } else if !cell
-                .flags
-                .contains(CellFlags::PADDING)
-            {
-                bytes.extend_from_slice(
-                    cell.character
-                        .as_bytes(),
-                );
-            }
-        }
-        if bytes.is_empty() { None } else { Some(bytes.into()) }
+        self.search
+            .match_at_cursor(grid, self.position(), self.history_offset())
     }
 
     pub(super) fn line_number_mode(&self, core: &CoreState, owner: OptionOwner) -> CopyLineNumberMode {
@@ -872,7 +934,7 @@ impl CopyModeState {
         if !self.line_numbers_active(core, owner) {
             return 0;
         }
-        let mut lines = grid.history_size + grid.height + 1;
+        let mut lines = grid.history_size() + grid.height() + 1;
         let mut digits = 1;
         while lines >= 10 {
             lines /= 10;
@@ -987,7 +1049,7 @@ impl CopyModeState {
         let history_size = self
             .backing
             .grid()
-            .history_size;
+            .history_size();
         if mark.y < history_size {
             self.cursor_mut()
                 .position_mut()
@@ -1006,11 +1068,11 @@ impl CopyModeState {
     }
 
     pub(super) fn line_at(&self, grid: &Grid, y: u32) -> Option<CString> {
-        format_grid_line(grid, self.visible_row(grid, y))
+        grid.line_text(self.visible_row(grid, y))
     }
 
     pub(super) fn hyperlink_at(&self, grid: &Grid, pane_screen: &Screen, x: u32, y: u32) -> Option<CString> {
-        format_grid_hyperlink(grid, x, grid.history_size + y, pane_screen)
+        grid.hyperlink_uri(x, grid.history_size() + y, pane_screen.hyperlinks()?)
     }
 
     pub(super) fn mouse_selection_position(
@@ -1021,14 +1083,13 @@ impl CopyModeState {
         x: u32,
         y: u32,
     ) -> Option<(bool, bool)> {
-        self.screen
-            .sel
-            .as_ref()?;
+        self.screen()
+            .selection()?;
         let screen_grid = self
-            .screen
+            .screen()
             .grid();
-        let screen_width = screen_grid.width;
-        let screen_top = grid.history_size - self.history_offset();
+        let screen_width = screen_grid.width();
+        let screen_top = grid.history_size() - self.history_offset();
         let start_x = self.cursor_offset(
             grid,
             core,
@@ -1048,7 +1109,7 @@ impl CopyModeState {
                 .start()
                 .y
                 - screen_top
-                < screen_grid.height
+                < screen_grid.height()
             && x == start_x
             && y == self
                 .selection()
@@ -1077,7 +1138,7 @@ impl CopyModeState {
                 .end()
                 .y
                 - screen_top
-                < screen_grid.height
+                < screen_grid.height()
             && x == end_x
             && y == self
                 .selection()
@@ -1100,7 +1161,7 @@ impl CopyModeState {
                 .position()
                 .y)
             && !self
-                .screen
+                .screen()
                 .check_selection(x, y)
         {
             return None;
@@ -1172,7 +1233,7 @@ impl CopyModeState {
                 None
             };
             let Some(closing_index) = closing_index else {
-                if self.modekeys != MODEKEY_EMACS {
+                if self.modekeys != ModeKeys::Emacs {
                     return MatchingBracketMove::None;
                 }
                 if !tried_previous_cell && column > 0 {
@@ -1243,7 +1304,7 @@ impl CopyModeState {
                 .y,
         );
         let mut line_length = grid.line_length(row);
-        let last_row = grid.history_size + grid.height - 1;
+        let last_row = grid.history_size() + grid.height() - 1;
         if line_length == 0 {
             return MatchingBracketMove::None;
         }
@@ -1261,7 +1322,7 @@ impl CopyModeState {
                 cell.character
                     .first_byte()
             });
-            if self.modekeys == MODEKEY_VI && byte.is_some_and(|byte| CLOSING.contains(&byte)) {
+            if self.modekeys == ModeKeys::Vi && byte.is_some_and(|byte| CLOSING.contains(&byte)) {
                 return MatchingBracketMove::ViClosing(
                     self.position()
                         .x,
@@ -1278,7 +1339,7 @@ impl CopyModeState {
                     .position(|opening| *opening == byte)
             });
             let Some(opening_index) = opening_index else {
-                if self.modekeys == MODEKEY_EMACS {
+                if self.modekeys == ModeKeys::Emacs {
                     if !tried_next_cell && column <= line_length {
                         column += 1;
                         tried_next_cell = true;
@@ -1292,9 +1353,9 @@ impl CopyModeState {
                     }
                     let line = grid.line(row);
                     if !line
-                        .flags
+                        .flags()
                         .contains(LineFlags::WRAPPED)
-                        || line.stored_cell_count() > grid.width
+                        || line.stored_cell_count() > grid.width()
                     {
                         return MatchingBracketMove::None;
                     }
@@ -1357,54 +1418,38 @@ pub(super) enum MatchingBracketMove {
 
 #[cfg(test)]
 pub(crate) mod test_support {
-    use super::CopyModeState;
+    use super::{CopyModeState, Screen};
     use crate::config::options::OptionDef;
-    use std::rc::Rc;
 
     pub(crate) fn copy_state(width: u32, height: u32) -> (crate::app::core::CoreOwner, CopyModeState) {
-        let core = crate::app::core::test_core();
+        let core = crate::app::core::test_support::test_core();
         let definition = OptionDef::find(b"extended-keys").expect("extended-keys is a known option");
         core.global_options()
             .borrow_mut()
             .set_default(&core, definition);
         let mut state = CopyModeState::default();
         state
-            .screen
+            .screen_mut()
             .init(&core, width, height, 0);
         state
-            .backing
+            .backing_mut()
             .init(&core, width, height, 0);
         (core, state)
     }
 
     /// Copies an existing algorithm fixture into the mode-owned backing, preserving all grid metadata.
     pub(crate) fn install_backing(state: &mut CopyModeState, source: &crate::terminal::grid::Grid) {
-        let destination = state
-            .backing
-            .grid_mut();
-        let rows = source.history_size + source.height;
-        *destination = crate::terminal::grid::Grid::new(
-            Rc::clone(source.utf8()),
-            source.width,
-            source.height,
-            source.history_limit,
-        );
-        destination.set_line_count(rows);
-        destination.history_size = source.history_size;
-        destination.duplicate_lines(0, source, 0, rows);
-        destination.history_scrolled = source.history_scrolled;
-        destination.flags = source.flags;
-        destination.scroll_added = source.scroll_added;
-        destination.scroll_collected = source.scroll_collected;
-        destination.scroll_generation = source.scroll_generation;
+        *state
+            .backing_mut()
+            .grid_mut() = source.clone();
     }
 
     /// An otherwise empty algorithm state with an owned copy of a grid fixture.
     pub(crate) fn backed_state(
         source: &crate::terminal::grid::Grid,
     ) -> (crate::app::core::CoreOwner, CopyModeState) {
-        let (core, mut state) = copy_state(source.width, source.height);
-        state.screen = crate::terminal::screen::Screen::default();
+        let (core, mut state) = copy_state(source.width(), source.height());
+        *state.screen_mut() = Screen::default();
         install_backing(&mut state, source);
         (core, state)
     }
@@ -1414,21 +1459,330 @@ pub(crate) mod test_support {
 mod tests {
     use super::*;
 
+    mod algorithm_fixtures {
+        use super::*;
+
+        /// Given display dimensions, when the fixture is built, then both screens retain empty mode defaults.
+        #[test]
+        fn empty_fixture_initializes_display_and_backing_dimensions() {
+            for (width, height) in [(1, 1), (8, 4)] {
+                // Given / When
+                let (_core, state) = test_support::copy_state(width, height);
+
+                // Then
+                for grid in [
+                    state
+                        .screen()
+                        .grid(),
+                    state
+                        .backing()
+                        .grid(),
+                ] {
+                    assert_eq!((grid.width(), grid.height(), grid.history_size()), (width, height, 0));
+                    assert_eq!(grid.history_limit(), 0);
+                }
+                assert_eq!(state.position(), Point::default());
+                assert_eq!(state.history_offset(), 0);
+                assert_eq!(
+                    state
+                        .search()
+                        .origin(),
+                    Some((Point::default(), 0))
+                );
+                assert_eq!(state.line_numbers(), CopyLineNumberOverride::Off);
+            }
+        }
+
+        /// Given history, wrapped lines and wide text, when installed by either fixture, then grid metadata survives.
+        #[test]
+        fn backing_fixtures_preserve_history_flags_and_character_storage() {
+            // Given
+            let (core, mut state) = test_support::copy_state(8, 3);
+            let mut source = Grid::new(Rc::clone(core.utf8()), 8, 3, 20);
+            source.set_cells(0, 0, &Cell::default(), b"history");
+            source
+                .line_mut(0)
+                .insert_flags(LineFlags::WRAPPED);
+            source.scroll_history(&core, Colour::Default);
+            source.set_cell(
+                0,
+                2,
+                &Cell {
+                    character: Utf8Char::from_parts("😀".as_bytes(), 2),
+                    ..Cell::default()
+                },
+            );
+
+            // When
+            test_support::install_backing(&mut state, &source);
+            let (_backed_core, backed) = test_support::backed_state(&source);
+
+            // Then
+            for grid in [
+                state
+                    .backing()
+                    .grid(),
+                backed
+                    .backing()
+                    .grid(),
+            ] {
+                assert_eq!((grid.width(), grid.height(), grid.history_size()), (8, 3, 1));
+                assert_eq!((grid.history_limit(), grid.history_scrolled()), (20, 1));
+                assert_eq!(grid.grid_flags(), source.grid_flags());
+                assert_eq!(
+                    grid.line(0)
+                        .flags(),
+                    source
+                        .line(0)
+                        .flags()
+                );
+                assert_eq!(
+                    grid.cell(0, 0)
+                        .character
+                        .as_bytes(),
+                    b"h"
+                );
+                assert_eq!(
+                    grid.cell(0, 2)
+                        .character
+                        .as_bytes(),
+                    "😀".as_bytes()
+                );
+                assert!(Rc::ptr_eq(grid.utf8(), source.utf8()));
+            }
+            assert_eq!(
+                (
+                    state
+                        .screen()
+                        .grid()
+                        .width(),
+                    state
+                        .screen()
+                        .grid()
+                        .height()
+                ),
+                (8, 3)
+            );
+            assert!(
+                backed
+                    .screen()
+                    .write_list()
+                    .is_empty()
+            );
+            assert_eq!(
+                backed
+                    .screen()
+                    .cursor(),
+                Point::default()
+            );
+            assert_eq!(backed.position(), Point::default());
+            assert_eq!(backed.history_offset(), 0);
+        }
+    }
+
+    mod backing_projection {
+        use super::*;
+
+        /// Given history and a blank tail, when cloned with trimming, then history and the clamped cursor survive.
+        #[test]
+        fn trimmed_clone_preserves_history_and_clamps_the_cursor() {
+            // Given
+            let (core, state) = test_support::copy_state(8, 1);
+            let mut source = Screen::default();
+            source.init(&core, 8, 4, 20);
+            source
+                .grid_mut()
+                .set_cells(0, 0, &Cell::default(), b"history");
+            source
+                .grid_mut()
+                .scroll_history(&core, Colour::Default);
+            source
+                .grid_mut()
+                .set_cells(0, 1, &Cell::default(), b"visible");
+            source.set_cursor(Point {
+                x: 5,
+                y: 3,
+            });
+
+            // When
+            let (backing, cursor) = state.clone_backing(&core, &source, true, false);
+
+            // Then
+            let grid = backing.grid();
+            assert_eq!((grid.width(), grid.height(), grid.history_size()), (8, 1, 1));
+            assert_eq!((grid.history_limit(), grid.history_scrolled()), (20, 1));
+            assert!(
+                grid.grid_flags()
+                    .contains(GridFlags::HISTORY)
+            );
+            assert_eq!(
+                grid.cell(0, 0)
+                    .character
+                    .as_bytes(),
+                b"h"
+            );
+            assert_eq!(
+                grid.cell(0, 1)
+                    .character
+                    .as_bytes(),
+                b"v"
+            );
+            assert_eq!(
+                backing.cursor(),
+                Point {
+                    x: 0,
+                    y: 0
+                }
+            );
+            assert_eq!(cursor, (0, 1));
+            assert_eq!(
+                source.cursor(),
+                Point {
+                    x: 5,
+                    y: 3
+                }
+            );
+        }
+
+        /// Given an unchanged grid shape, when new history arrives, then incremental sync copies it and the cursor.
+        #[test]
+        fn incremental_sync_copies_new_history_and_cursor() {
+            // Given
+            let (core, mut state) = test_support::copy_state(8, 3);
+            let mut source = Screen::default();
+            source.init(&core, 8, 3, 20);
+            source
+                .grid_mut()
+                .set_cells(0, 0, &Cell::default(), b"first");
+            let (backing, _) = state.clone_backing(&core, &source, false, false);
+            state.replace_backing(backing);
+            state.sync_snapshot(source.grid());
+            source
+                .grid_mut()
+                .scroll_history(&core, Colour::Default);
+            source.set_cursor(Point {
+                x: 4,
+                y: 2,
+            });
+
+            // When
+            let synchronized = state.sync_backing(&source);
+
+            // Then
+            assert!(synchronized);
+            let grid = state
+                .backing()
+                .grid();
+            assert_eq!((grid.height(), grid.history_size(), grid.history_scrolled()), (3, 1, 1));
+            assert_eq!(
+                grid.cell(0, 0)
+                    .character
+                    .as_bytes(),
+                b"f"
+            );
+            assert_eq!(
+                state
+                    .backing()
+                    .cursor(),
+                source.cursor()
+            );
+        }
+
+        /// Given a resized source, when incremental sync is attempted, then the backing is left intact.
+        #[test]
+        fn changed_dimensions_reject_incremental_sync() {
+            // Given
+            let (core, mut state) = test_support::copy_state(8, 3);
+            let mut source = Screen::default();
+            source.init(&core, 9, 3, 20);
+
+            // When / Then
+            assert!(!state.sync_backing(&source));
+            assert_eq!(
+                state
+                    .backing()
+                    .grid()
+                    .width(),
+                8
+            );
+            assert_eq!(
+                state
+                    .backing()
+                    .cursor(),
+                Point::default()
+            );
+        }
+    }
+
     mod construction {
         use super::*;
+
+        /// Given independent display and backing screens, when configuring refresh and presentation,
+        /// then the backing and cursor survive those mode-only changes.
+        #[test]
+        fn presentation_changes_leave_backing_and_cursor_intact() {
+            // Given
+            let (_core, mut state) = test_support::copy_state(8, 4);
+            state
+                .cursor_mut()
+                .restore_view(
+                    Point {
+                        x: 2,
+                        y: 3,
+                    },
+                    0,
+                );
+            state
+                .backing
+                .set_cursor_x(6);
+
+            // When
+            state.start_refresh();
+            state.set_line_numbers(CopyLineNumberOverride::Forced);
+            state.set_hide_position(true);
+            state.set_scroll_exit(true);
+            state.set_recentre(CopyRecentreState::Middle, 2);
+            state.finish_refresh();
+
+            // Then
+            assert!(!state.refresh_pending());
+            assert_eq!(state.line_numbers, CopyLineNumberOverride::Forced);
+            assert!(state.hides_position());
+            assert!(state.scroll_exit);
+            assert_eq!((state.recentre_state, state.recentre_line), (CopyRecentreState::Middle, 2));
+            assert_eq!(
+                state
+                    .backing
+                    .cursor_x(),
+                6
+            );
+            assert_eq!(
+                state
+                    .screen()
+                    .cursor_x(),
+                0
+            );
+            assert_eq!(
+                state.position(),
+                Point {
+                    x: 2,
+                    y: 3
+                }
+            );
+        }
 
         /// The fields shared by an empty state and a newly installed copy/view mode.
         fn assert_empty_components(state: &CopyModeState) {
             assert_eq!(
                 state
                     .backing
-                    .cursor_x,
+                    .cursor_x(),
                 0
             );
             assert_eq!(
                 state
                     .backing
-                    .cursor_y,
+                    .cursor_y(),
                 0
             );
             assert_eq!(state.backing_written, 0);
@@ -1438,7 +1792,7 @@ mod tests {
                     .is_none()
             );
             assert_eq!([state.sync_added, state.sync_collected, state.sync_generation], [0; 3]);
-            assert_eq!(state.viewmode, 0);
+            assert!(!state.viewmode);
             assert_eq!(
                 state
                     .cursor()
@@ -1508,7 +1862,7 @@ mod tests {
                     .rectangle
             );
             assert!(!state.scroll_exit);
-            assert_eq!(state.hide_position, 0);
+            assert!(!state.hide_position);
             assert_eq!(
                 state
                     .selection()
@@ -1541,14 +1895,15 @@ mod tests {
                     .jump()
                     .mark_visible()
             );
-            assert_eq!(state.searchdirection, 0);
-            assert!(
-                state
-                    .searchmark
-                    .is_none()
-            );
-            assert_eq!([state.searchcount, state.searchmore, state.timeout, state.refresh_active], [0; 4]);
-            assert_eq!(state.searchgen, 0);
+            let search = state.search();
+            assert_eq!(search.last_search(), None);
+            assert_eq!(search.text(), None);
+            assert!(!search.regex());
+            assert_eq!(search.direction(), SearchDirection::Backward);
+            assert!(!search.has_marks());
+            assert_eq!(search.counts(), (Some(0), false));
+            assert!(!search.timed_out());
+            assert!(!state.refresh_active);
         }
 
         /// Given no mode resources, when defaulted, then every state field retains its empty value.
@@ -1559,57 +1914,50 @@ mod tests {
 
             // Then
             assert_empty_components(&state);
-            assert_eq!(state.modekeys, 0);
+            assert_eq!(state.modekeys, ModeKeys::Emacs);
             assert_eq!(state.line_numbers, CopyLineNumberOverride::Off);
-            assert_eq!(state.searchtype, CopySearchOrJump::Off);
-            assert_eq!(state.searchregex, 0);
-            assert!(
+            assert_eq!(
                 state
-                    .searchstr
-                    .is_none()
+                    .search
+                    .origin(),
+                Some((Point::default(), 0))
             );
-            assert_eq!([state.searchx, state.searchy, state.searcho, state.searchall], [0; 4]);
             assert_eq!(state.drag_deadline_order, None);
             assert_eq!(state.refresh_deadline_order, None);
             assert_eq!(
-                (
-                    state
-                        .screen
-                        .cursor_x,
-                    state
-                        .screen
-                        .cursor_y
-                ),
-                (0, 0)
+                state
+                    .screen()
+                    .cursor(),
+                Point::default()
             );
             assert!(
                 state
-                    .screen
-                    .title
+                    .screen()
+                    .title()
                     .is_empty()
             );
             assert!(
                 state
-                    .screen
-                    .sel
+                    .screen()
+                    .selection()
                     .is_none()
             );
             assert!(
                 state
-                    .screen
-                    .hyperlinks
+                    .screen()
+                    .hyperlinks()
                     .is_none()
             );
             assert!(
                 state
-                    .screen
-                    .write_list
+                    .screen()
+                    .write_list()
                     .is_empty()
             );
             assert!(
                 state
-                    .screen
-                    .mode
+                    .screen()
+                    .mode()
                     .is_empty()
             );
         }
@@ -1620,40 +1968,41 @@ mod tests {
         fn mode_initialization_keeps_display_orders_and_search_sentinels() {
             // Given
             let (core, fixture) = test_support::copy_state(8, 4);
-            let drag_order = core
-                .allocate_deadline_order()
-                .unwrap();
-            let refresh_order = core
-                .allocate_deadline_order()
-                .unwrap();
+            let drag_order = core.new_deadline_order();
+            let refresh_order = core.new_deadline_order();
 
             // When
-            let state = CopyModeState::new(fixture.screen, MODEKEY_VI, [drag_order, refresh_order]);
+            let state = CopyModeState::new(
+                *fixture
+                    .screen
+                    .unwrap(),
+                ModeKeys::Vi,
+                [drag_order, refresh_order],
+                false,
+            );
 
             // Then
             assert_empty_components(&state);
-            assert_eq!(state.modekeys, MODEKEY_VI);
+            assert_eq!(state.modekeys, ModeKeys::Vi);
             assert_eq!(state.line_numbers, CopyLineNumberOverride::Configured);
-            assert_eq!(state.searchtype, CopySearchOrJump::Off);
-            assert_eq!(state.searchregex, 0);
-            assert!(
+            assert_eq!(
                 state
-                    .searchstr
-                    .is_none()
+                    .search
+                    .origin(),
+                None
             );
-            assert_eq!([state.searchx, state.searchy, state.searcho, state.searchall], [-1, -1, -1, 1]);
             assert_eq!(state.drag_deadline_order, Some(drag_order));
             assert_eq!(state.refresh_deadline_order, Some(refresh_order));
             assert_eq!(
                 (
                     state
-                        .screen
+                        .screen()
                         .grid()
-                        .width,
+                        .width(),
                     state
-                        .screen
+                        .screen()
                         .grid()
-                        .height
+                        .height()
                 ),
                 (8, 4)
             );

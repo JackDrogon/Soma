@@ -1,81 +1,5 @@
 use super::*;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    mod account_names {
-        use super::*;
-
-        /// Given the real UID, when its name is read, then libc's raw database bytes are returned.
-        #[test]
-        fn user_name_matches_the_password_database() {
-            // Given
-            let uid = nix::unistd::getuid();
-            let output = std::process::Command::new("/usr/bin/timeout")
-                .args(["2", "/usr/bin/getent", "passwd"])
-                .arg(
-                    uid.as_raw()
-                        .to_string(),
-                )
-                .output()
-                .expect("password database oracle starts");
-            assert!(
-                output
-                    .status
-                    .success(),
-                "{output:?}"
-            );
-            let expected = output
-                .stdout
-                .split(|byte| *byte == b':')
-                .next()
-                .unwrap();
-            // When / Then
-            assert_eq!(user_name(uid), Some(BString::from(expected)));
-            assert_eq!(user_name(nix::unistd::Uid::from_raw(u32::MAX)), None);
-        }
-    }
-
-    #[test]
-    fn scratch_builders_preserve_raw_bytes_and_order() {
-        let raw = [b'a', 0xff, b'b', 0];
-        let mut buffer = vec![b'x', b','];
-        buffer.extend_from_slice(c_string_bytes(&raw));
-        buffer.push(b',');
-        append_decimal(&mut buffer, 42);
-        assert_eq!(buffer, [b'x', b',', b'a', 0xff, b'b', b',', b'4', b'2']);
-    }
-
-    #[test]
-    fn format_byte_boundary_adds_one_terminator_and_preserves_empty_semantics() {
-        let value = build_c_string_or_fatal(|value| value.bytes(&[b'a', 0xff, b'b']));
-        assert_eq!(value.to_bytes_with_nul(), &[b'a', 0xff, b'b', 0]);
-        let empty = build_c_string_or_fatal(|value| value.bytes(b""));
-        assert_eq!(empty.to_bytes_with_nul(), &[0]);
-        // The list callbacks report an empty join as no key at all.
-        assert!(nonempty_value(&[]).is_none());
-        assert_eq!(
-            nonempty_value(&[b'a', 0xff])
-                .as_ref()
-                .map(|value| value.as_slice()),
-            Some([b'a', 0xff].as_slice())
-        );
-    }
-
-    #[test]
-    fn a_bounded_field_stops_at_its_length_or_at_an_embedded_nul() {
-        // A grid cell's length, not its remaining storage, bounds the value.
-        let mut data = [0xffu8; 32];
-        data[..3].copy_from_slice(&[0xe2, 0x82, 0xac]);
-        assert_eq!(bounded_value(&data, 3).as_bytes(), &[0xe2, 0x82, 0xac]);
-        let mut truncated = [0xffu8; 32];
-        truncated[..3].copy_from_slice(b"a\0b");
-        assert_eq!(bounded_value(&truncated, 3).as_bytes(), b"a");
-        assert_eq!(bounded_value(&data, 0).as_bytes(), b"");
-    }
-}
-
 pub(super) fn append_decimal(buffer: &mut Vec<u8>, value: u32) {
     buffer.extend_from_slice(
         value
@@ -85,15 +9,8 @@ pub(super) fn append_decimal(buffer: &mut Vec<u8>, value: u32) {
 }
 
 /// One value a callback assembled itself, the old `format_printf`.
-///
-/// `xvasprintf` ended the process when it could not allocate. The byte builder
-/// keeps that: a callback has no partial value worth returning.
 pub(super) fn composed_value(build: impl FnOnce(&mut ByteWriter)) -> BString {
-    let bytes = match try_build_bytes(build) {
-        Ok(bytes) => bytes,
-        Err(_) => crate::fatal!(nix::errno::Errno::ENOMEM, "xvasprintf"),
-    };
-    owned_format_value(bytes)
+    owned_format_value(build_bytes(build))
 }
 
 /// One value a callback already knows in full, such as a flag's `0` or `1`.
@@ -146,14 +63,7 @@ pub(super) fn nonempty_value(buffer: &[u8]) -> Option<BString> {
     }
 }
 
-/// One list value a callback joins item by item, the old per-item `xrealloc`
-/// scratch buffer.
-///
-/// C regrew one C buffer at every item and asked for exactly the joined bytes
-/// plus the byte it kept for the terminator, so a refused growth reported that
-/// size. Both facts are kept: the bytes are owned here rather than handed to C,
-/// and a refused growth still ends the process under `xreallocarray`'s own
-/// diagnostic instead of aborting inside the allocator.
+/// One list value a callback joins item by item in a reusable scratch buffer.
 pub(super) struct JoinedValue {
     joined: Vec<u8>,
 }
@@ -165,29 +75,14 @@ impl JoinedValue {
         }
     }
 
-    /// Appends `pieces` as one item's step of the walk, first reserving the size
-    /// C asked for there: everything joined afterwards, plus the terminator's
-    /// byte. A callback that spends that byte on a trailing separator asks for
-    /// the same size C did, because the separator is one of its pieces.
+    /// Reserves once for all pieces of an item before appending them in order.
     pub(super) fn append(&mut self, pieces: &[&[u8]]) {
         let appended: usize = pieces
             .iter()
             .map(|piece| piece.len())
             .sum();
-        let requested = self
-            .joined
-            .len()
-            + appended
-            + 1;
-        if self
-            .joined
-            .try_reserve_exact(appended + 1)
-            .is_err()
-        {
-            // `errno` is the refused allocation's, as it was when `reallocarray`
-            // returned NULL under C.
-            crate::fatal!(nix::errno::Errno::ENOMEM, "xreallocarray: allocating {} bytes", requested);
-        }
+        self.joined
+            .reserve(appended);
         for piece in pieces {
             self.joined
                 .extend_from_slice(piece);
@@ -210,23 +105,116 @@ impl JoinedValue {
     }
 }
 
-pub(super) fn reallocated_value(mut bytes: Vec<u8>) -> CString {
-    let visible = c_string_bytes(&bytes).len();
-    bytes.truncate(visible);
-    let size = bytes.len() + 1;
-    // CString boxes the vector and may shrink spare capacity infallibly. Keep
-    // an already exact allocation, or make the final copy explicitly fallible.
-    if bytes.capacity() != size {
-        let mut exact = Vec::new();
-        if exact
-            .try_reserve_exact(size)
-            .is_err()
-        {
-            crate::fatal!(nix::errno::Errno::ENOMEM, "xreallocarray: allocating {} bytes", size);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod assembled_values {
+        use super::*;
+
+        /// Given several raw pieces, when composed, then only the first NUL ends the value.
+        #[test]
+        fn composition_preserves_raw_bytes_before_the_first_nul() {
+            // When
+            let value = composed_value(|message| {
+                message.bytes(b"head\xff");
+                write!(message, ":{}", i64::MIN);
+                message.bytes(b"\0hidden");
+            });
+            // Then
+            assert_eq!(value.as_slice(), b"head\xff:-9223372036854775808");
         }
-        exact.extend_from_slice(&bytes);
-        bytes = exact;
+
+        /// Given a growing list, when its trailing separator is removed, then all items stay in order.
+        #[test]
+        fn joined_items_survive_repeated_growth() {
+            // Given
+            let mut joined = JoinedValue::new();
+            let mut expected = Vec::new();
+            // When
+            for _ in 0..2049 {
+                joined.append(&[b"\xff", b","]);
+                expected.extend_from_slice(b"\xff,");
+            }
+            expected.pop();
+            // Then
+            assert_eq!(
+                joined
+                    .into_value_over_trailing_separator()
+                    .as_slice(),
+                expected
+            );
+        }
     }
-    bytes.push(0);
-    CString::from_vec_with_nul(bytes).expect("the value was cut at the first NUL")
+
+    mod account_names {
+        use super::*;
+
+        /// Given the real UID, when its name is read, then libc's raw database bytes are returned.
+        #[test]
+        fn user_name_matches_the_password_database() {
+            // Given
+            let uid = rustix::process::getuid();
+            let output = std::process::Command::new("/usr/bin/timeout")
+                .args(["2", "/usr/bin/getent", "passwd"])
+                .arg(
+                    uid.as_raw()
+                        .to_string(),
+                )
+                .output()
+                .expect("password database oracle starts");
+            assert!(
+                output
+                    .status
+                    .success(),
+                "{output:?}"
+            );
+            let expected = output
+                .stdout
+                .split(|byte| *byte == b':')
+                .next()
+                .unwrap();
+            // When / Then
+            assert_eq!(user_name(uid), Some(BString::from(expected)));
+            assert_eq!(user_name(rustix::process::Uid::from_raw_unchecked(u32::MAX)), None);
+        }
+    }
+
+    #[test]
+    fn scratch_builders_preserve_raw_bytes_and_order() {
+        let raw = [b'a', 0xff, b'b', 0];
+        let mut buffer = vec![b'x', b','];
+        buffer.extend_from_slice(c_string_bytes(&raw));
+        buffer.push(b',');
+        append_decimal(&mut buffer, 42);
+        assert_eq!(buffer, [b'x', b',', b'a', 0xff, b'b', b',', b'4', b'2']);
+    }
+
+    #[test]
+    fn format_byte_boundary_adds_one_terminator_and_preserves_empty_semantics() {
+        let value = build_c_string(|value| value.bytes(&[b'a', 0xff, b'b']));
+        assert_eq!(value.to_bytes_with_nul(), &[b'a', 0xff, b'b', 0]);
+        let empty = build_c_string(|value| value.bytes(b""));
+        assert_eq!(empty.to_bytes_with_nul(), &[0]);
+        // The list callbacks report an empty join as no key at all.
+        assert!(nonempty_value(&[]).is_none());
+        assert_eq!(
+            nonempty_value(&[b'a', 0xff])
+                .as_ref()
+                .map(|value| value.as_slice()),
+            Some([b'a', 0xff].as_slice())
+        );
+    }
+
+    #[test]
+    fn a_bounded_field_stops_at_its_length_or_at_an_embedded_nul() {
+        // A grid cell's length, not its remaining storage, bounds the value.
+        let mut data = [0xffu8; 32];
+        data[..3].copy_from_slice(&[0xe2, 0x82, 0xac]);
+        assert_eq!(bounded_value(&data, 3).as_bytes(), &[0xe2, 0x82, 0xac]);
+        let mut truncated = [0xffu8; 32];
+        truncated[..3].copy_from_slice(b"a\0b");
+        assert_eq!(bounded_value(&truncated, 3).as_bytes(), b"a");
+        assert_eq!(bounded_value(&data, 0).as_bytes(), b"");
+    }
 }

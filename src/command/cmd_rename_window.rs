@@ -3,14 +3,13 @@ use crate::app::tmux::check_name;
 use crate::format::format_single_from_target;
 
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
-use crate::mux::window::window_set_name;
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 use crate::command::cmd::CmdEntryFlags;
-pub static cmd_rename_window_entry: CommandEntry = CommandEntry {
+pub static CMD_RENAME_WINDOW_ENTRY: CommandEntry = CommandEntry {
     name: c"rename-window",
     alias: Some(c"renamew"),
     args: ArgumentParseSpec {
@@ -49,14 +48,16 @@ fn cmd_rename_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue
         });
         return Err(CmdError);
     }
-    window_set_name(ctx.core(), window_key, &name, false);
+    ctx.core()
+        .windows()
+        .set_name(window_key, &name, false);
     ctx.core()
         .with_registry_mut(|registry| {
             let window = registry
                 .window_mut(window_key)
                 .expect("renamed window is registered");
             window
-                .options
+                .options_mut()
                 .set_number(b"automatic-rename", 0);
         });
     ServerActions::new(ctx.core()).redraw_window_borders(window_key);

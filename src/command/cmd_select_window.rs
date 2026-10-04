@@ -1,6 +1,7 @@
 use crate::app::server_actions::ServerActions;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
-use crate::mux::resize::recalculate_sizes;
+use crate::mux::resize::WindowResizes;
+use crate::mux::session::WindowSelection;
 
 use std::ptr;
 
@@ -9,7 +10,7 @@ pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 use crate::command::cmd::{CMD_TARGET_SESSION_USAGE, CmdEntryFlags};
-pub static cmd_select_window_entry: CommandEntry = CommandEntry {
+pub static CMD_SELECT_WINDOW_ENTRY: CommandEntry = CommandEntry {
     name: c"select-window",
     alias: Some(c"selectw"),
     args: ArgumentParseSpec {
@@ -28,7 +29,7 @@ pub static cmd_select_window_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_select_window_exec,
 };
-pub static cmd_next_window_entry: CommandEntry = CommandEntry {
+pub static CMD_NEXT_WINDOW_ENTRY: CommandEntry = CommandEntry {
     name: c"next-window",
     alias: Some(c"next"),
     args: ArgumentParseSpec {
@@ -47,7 +48,7 @@ pub static cmd_next_window_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_select_window_exec,
 };
-pub static cmd_previous_window_entry: CommandEntry = CommandEntry {
+pub static CMD_PREVIOUS_WINDOW_ENTRY: CommandEntry = CommandEntry {
     name: c"previous-window",
     alias: Some(c"prev"),
     args: ArgumentParseSpec {
@@ -66,7 +67,7 @@ pub static cmd_previous_window_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_select_window_exec,
 };
-pub static cmd_last_window_entry: CommandEntry = CommandEntry {
+pub static CMD_LAST_WINDOW_ENTRY: CommandEntry = CommandEntry {
     name: c"last-window",
     alias: Some(c"last"),
     args: ArgumentParseSpec {
@@ -93,9 +94,9 @@ fn cmd_select_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue
         .session_key()
         .expect("resolved target has a session");
     let sessions = core.sessions();
-    let next = ptr::eq(command.entry(), &cmd_next_window_entry) || arguments.flag_count(b'n') != 0;
-    let previous = ptr::eq(command.entry(), &cmd_previous_window_entry) || arguments.flag_count(b'p') != 0;
-    let last = ptr::eq(command.entry(), &cmd_last_window_entry) || arguments.flag_count(b'l') != 0;
+    let next = ptr::eq(command.entry(), &CMD_NEXT_WINDOW_ENTRY) || arguments.flag_count(b'n') != 0;
+    let previous = ptr::eq(command.entry(), &CMD_PREVIOUS_WINDOW_ENTRY) || arguments.flag_count(b'p') != 0;
+    let last = ptr::eq(command.entry(), &CMD_LAST_WINDOW_ENTRY) || arguments.flag_count(b'l') != 0;
     let activity = arguments.flag_count(b'a') != 0;
     let mut update_current = true;
     let redraw = if next || previous || last {
@@ -106,7 +107,7 @@ fn cmd_select_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue
         } else {
             (sessions.last(session), b"no last window".as_slice())
         };
-        if result != 0 {
+        if result != WindowSelection::Changed {
             ctx.error_fmt(|message| message.bytes(error));
             return Err(CmdError);
         }
@@ -122,10 +123,10 @@ fn cmd_select_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue
             let selected_link = registry
                 .winlink(winlink)
                 .expect("selected winlink is registered");
-            (selected_session.current_key() == Some(winlink), selected_link.idx)
+            (selected_session.current_key() == Some(winlink), selected_link.index())
         });
         if arguments.flag_count(b'T') != 0 && is_current {
-            if sessions.last(session) != 0 {
+            if sessions.last(session) != WindowSelection::Changed {
                 ctx.error_fmt(|message| message.bytes(b"no last window"));
                 return Err(CmdError);
             }
@@ -135,7 +136,7 @@ fn cmd_select_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue
                 == Some(session);
             true
         } else {
-            sessions.select(session, index) == 0
+            sessions.select(session, index) == WindowSelection::Changed
         }
     };
     if redraw {
@@ -171,9 +172,9 @@ fn cmd_select_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue
             registry
                 .window_mut(window)
                 .expect("current window is registered")
-                .latest = Some(client);
+                .set_latest_client(Some(client));
         });
     }
-    recalculate_sizes(core);
+    WindowResizes::new(core).recalculate_all(false);
     Ok(CmdFlow::Normal)
 }

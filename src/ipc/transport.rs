@@ -16,7 +16,7 @@ use tokio::time::{Duration, sleep};
 
 use crate::app::endpoint::EndpointReadyQueue;
 use crate::runtime::channel::{self, Queued};
-use crate::runtime::flow::{IoTaskExit, ResourceEpoch, ResourceFlowProducer, TaskResiduals, TerminalCause};
+use crate::runtime::flow::{IoTaskExit, ResourceEpoch, ResourceFlowProducer, TerminalCause};
 use crate::runtime::io::{CoreStream, TransportTaskResource};
 use crate::runtime::witness::{Descriptor, Payload};
 
@@ -40,6 +40,7 @@ pub(crate) struct AcceptedInput {
 /// An accepted connection is a descriptor, and the descriptor carries its own
 /// witness from the moment the listener took it.
 impl Queued for AcceptedInput {
+    #[cfg(soma_internal_resource_probe)]
     fn queued_payload(&self) -> (usize, usize) {
         (0, 0)
     }
@@ -62,15 +63,15 @@ pub(crate) async fn run_listener(
     let listener = resource
         .listener()
         .expect("listener task lost listener lease");
-    let cause = loop {
+    loop {
         if *cancel.borrow() {
-            break TerminalCause::Cancelled;
+            break;
         }
         let accept = tokio::select! {
             biased;
             changed = cancel.changed() => {
                 let _ = changed;
-                break TerminalCause::Cancelled;
+                break;
             }
             accepted = listener.accept() => accepted,
         };
@@ -81,7 +82,7 @@ pub(crate) async fn run_listener(
                     biased;
                     changed = cancel.changed() => {
                         let _ = changed;
-                        break TerminalCause::Cancelled;
+                        break;
                     }
                     permit = accepted.clone().reserve_owned() => permit,
                 };
@@ -93,10 +94,7 @@ pub(crate) async fn run_listener(
                         });
                     }
                     Err(_) => {
-                        break TerminalCause::Failed(crate::runtime::flow::IoFailure::from_parts(
-                            io::ErrorKind::BrokenPipe,
-                            None,
-                        ));
+                        break;
                     }
                 }
             }
@@ -105,7 +103,7 @@ pub(crate) async fn run_listener(
                     biased;
                     changed = cancel.changed() => {
                         let _ = changed;
-                        break TerminalCause::Cancelled;
+                        break;
                     }
                     _ = sleep(Duration::from_secs(1)) => {}
                 }
@@ -119,13 +117,8 @@ pub(crate) async fn run_listener(
                 panic!("server listener accept failed: {error}");
             }
         }
-    };
-    IoTaskExit::new(
-        source,
-        producer.read_fence(cause),
-        producer.write_fence(TerminalCause::Drained),
-        TaskResiduals::default(),
-    )
+    }
+    IoTaskExit::new(source, producer.write_fence(TerminalCause::Drained))
 }
 
 /// What one read attempt on a peer socket found.
@@ -370,7 +363,7 @@ impl PeerLink {
                 .as_fd(),
             Shutdown::Write,
         )
-        .map_err(errno_to_io)
+        .map_err(|error| retryable_socket_error(error.into()))
     }
 }
 
@@ -418,7 +411,7 @@ fn recv(stream: &UnixStream, buffer: &mut [u8]) -> io::Result<Received> {
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
     let mut ancillary = RecvAncillaryBuffer::new(&mut space);
     let received = recvmsg(stream.as_fd(), &mut [IoSliceMut::new(buffer)], &mut ancillary, RecvFlags::empty())
-        .map_err(errno_to_io)?;
+        .map_err(|error| retryable_socket_error(error.into()))?;
     // The kernel created these descriptors for this role during the
     // `recvmsg` above, so this is where they are acquired. Wrapping each
     // one before it is bound to a frame is what makes the census count it
@@ -483,7 +476,8 @@ fn send(stream: &UnixStream, iov: &[IoSlice<'_>], descriptor: Option<BorrowedFd<
     {
         return Err(io::Error::other("SCM_RIGHTS control buffer rejected descriptor"));
     }
-    let written = sendmsg(stream.as_fd(), iov, &mut ancillary, SendFlags::empty()).map_err(errno_to_io)?;
+    let written = sendmsg(stream.as_fd(), iov, &mut ancillary, SendFlags::empty())
+        .map_err(|error| retryable_socket_error(error.into()))?;
     if written == 0 {
         return Err(io::Error::new(io::ErrorKind::WriteZero, "peer sendmsg made no progress"));
     }
@@ -535,12 +529,11 @@ fn retire_written(frames: &mut VecDeque<EncodedPeerFrame>, mut written: usize) -
     Ok(())
 }
 
-fn errno_to_io(error: rustix::io::Errno) -> io::Error {
-    let raw = error.raw_os_error();
-    if error == rustix::io::Errno::NOBUFS {
+fn retryable_socket_error(error: io::Error) -> io::Error {
+    if error.raw_os_error() == Some(rustix::io::Errno::NOBUFS.raw_os_error()) {
         io::Error::from(io::ErrorKind::WouldBlock)
     } else {
-        io::Error::from_raw_os_error(raw)
+        error
     }
 }
 
@@ -553,6 +546,7 @@ mod tests {
     use std::process::Command;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use tokio::sync::mpsc::error::TrySendError;
     use tokio::task::LocalSet;
     use tokio::time::timeout;
 
@@ -569,8 +563,43 @@ mod tests {
     const RESET_CHILD_ENV: &str = "SOMA_WP8_PEER_RESET_CHILD";
     const RESET_CHILD_TEST: &str = "ipc::transport::tests::real_socketpair_tail_precedes_reset_child";
 
+    mod socket_errors {
+        use super::*;
+
+        /// Given a socket boundary error, when converted, then only ENOBUFS loses its raw code to request a retry.
+        #[test]
+        fn buffer_exhaustion_retries_and_other_errors_keep_their_codes() {
+            // Given
+            let cases = [
+                (rustix::io::Errno::NOBUFS, io::ErrorKind::WouldBlock, None),
+                (
+                    rustix::io::Errno::AGAIN,
+                    io::ErrorKind::WouldBlock,
+                    Some(rustix::io::Errno::AGAIN.raw_os_error()),
+                ),
+                (
+                    rustix::io::Errno::INTR,
+                    io::ErrorKind::Interrupted,
+                    Some(rustix::io::Errno::INTR.raw_os_error()),
+                ),
+                (
+                    rustix::io::Errno::CONNRESET,
+                    io::ErrorKind::ConnectionReset,
+                    Some(rustix::io::Errno::CONNRESET.raw_os_error()),
+                ),
+            ];
+            for (boundary_error, kind, raw) in cases {
+                // When
+                let error = retryable_socket_error(boundary_error.into());
+                // Then
+                assert_eq!(error.kind(), kind, "{boundary_error}");
+                assert_eq!(error.raw_os_error(), raw, "{boundary_error}");
+            }
+        }
+    }
+
     fn frame(message_type: u32, payload: &[u8], descriptor: Option<Descriptor<OwnedFd>>) -> PeerMessage {
-        PeerMessage::try_copy(
+        PeerMessage::new(
             PeerMessageHeader {
                 message_type,
                 encoded_len: 0,
@@ -580,7 +609,6 @@ mod tests {
             payload,
             descriptor,
         )
-        .expect("test frame allocation failed")
     }
 
     fn wire(message_type: u32, payload: &[u8], has_fd: bool) -> Vec<u8> {
@@ -776,7 +804,9 @@ mod tests {
         let mut bytes = [0_u8; 1024];
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
         let mut control = RecvAncillaryBuffer::new(&mut space);
-        match recvmsg(peer.as_fd(), &mut [IoSliceMut::new(&mut bytes)], &mut control, RecvFlags::DONTWAIT) {
+        match recvmsg(peer.as_fd(), &mut [IoSliceMut::new(&mut bytes)], &mut control, RecvFlags::DONTWAIT)
+            .map_err(io::Error::from)
+        {
             Ok(result) => {
                 let mut descriptors = Vec::new();
                 for message in control.drain() {
@@ -786,7 +816,7 @@ mod tests {
                 }
                 Some((bytes[..result.bytes].to_vec(), descriptors))
             }
-            Err(error) if error == rustix::io::Errno::AGAIN => None,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => None,
             Err(error) => panic!("recvmsg failed: {error}"),
         }
     }
@@ -1546,6 +1576,7 @@ mod tests {
                 .try_lease_transport(resource)
                 .unwrap();
             let (accepted, mut accepted_receiver) = accepted_input_channel();
+            let handoff = accepted.clone();
             let (cancel, cancel_receiver) = watch::channel(false);
             let (data, _data_receiver) = data_entry();
             let task = tokio::task::spawn_local(run_listener(
@@ -1559,14 +1590,17 @@ mod tests {
             let first = StdUnixStream::connect(&path).unwrap();
             let second = StdUnixStream::connect(&path).unwrap();
             timeout(Duration::from_secs(2), async {
-                while accepted_receiver.len() != 1 {
+                while handoff
+                    .try_reserve()
+                    .is_ok()
+                {
                     tokio::task::yield_now().await;
                 }
             })
             .await
             .expect("listener did not fill its single handoff slot");
             tokio::task::yield_now().await;
-            assert_eq!(accepted_receiver.len(), 1);
+            assert!(matches!(handoff.try_reserve(), Err(TrySendError::Full(()))));
 
             let first_accepted = accepted_receiver
                 .recv()

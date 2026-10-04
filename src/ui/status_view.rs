@@ -1,20 +1,19 @@
 use super::status::*;
 use crate::app::core::CoreState;
-use crate::app::server_client::server_client_clear_overlay;
+use crate::app::server_client::{ClientFlags, ClientView};
 use crate::command::cmd::CmdFlow;
 use crate::command::cmd_queue::QueueItemBatch;
 use crate::config::options::{OptionOwner, number as option_number};
 use crate::format::FormatTree;
 use crate::format::draw::format_draw;
+use crate::format::{FormatFlags, FormatTag};
 use crate::mux::model::ClientKey;
 use crate::mux::model::SessionKey;
 use crate::runtime::deadline::{DeadlineKind, DeadlineOwner};
-use crate::terminal::style::style_apply;
 use crate::terminal::tty::TtyFlags;
-use crate::terminal::tty_keys::MouseEvent;
+use crate::terminal::tty_keys::{MouseEvent, mouse_button};
 use crate::ui::prompt::{
-    Prompt, PromptCallbacks, PromptInput, PromptInputCallback, PromptOptions, prompt_closed, prompt_create,
-    prompt_update_input,
+    Prompt, PromptCallbacks, PromptFlags, PromptInput, PromptInputCallback, PromptOptions, prompt_update_input,
 };
 use crate::ui::status_prompt_spec::StatusPromptSpec;
 use std::ffi::CStr;
@@ -36,6 +35,82 @@ impl<'a> StatusView<'a> {
         }
     }
 
+    /// Restarts the status interval, leaving unattached or disabled clients disarmed.
+    pub(crate) fn start_timer(&self, client: ClientKey) {
+        let session = self
+            .core
+            .with_registry(|registry| {
+                registry
+                    .client(client)
+                    .expect("status client disappeared")
+                    .session_key()
+            });
+        self.core
+            .disarm(DeadlineOwner::Client(client), DeadlineKind::ClientStatus);
+        if let Some(session) = session
+            && option_number(self.core, OptionOwner::Session(session), b"status") != 0
+        {
+            self.timer_due(client);
+        }
+    }
+
+    /// Restarts every client's timer after a status option change.
+    pub(crate) fn start_all_timers(&self) {
+        let clients = self
+            .core
+            .with_registry(|registry| registry.client_keys());
+        for client in clients {
+            self.start_timer(client);
+        }
+    }
+
+    /// Commits the session's configured status size and placement before resizing clients.
+    pub(crate) fn update_cache(&self, key: SessionKey) {
+        let owner = self
+            .core
+            .with_registry(|registry| {
+                registry
+                    .session(key)
+                    .expect("status session disappeared")
+                    .option_owner()
+            });
+        let options = self
+            .core
+            .options(owner);
+        let lines = options.number(b"status") as u32;
+        let position = if lines == 0 {
+            -1
+        } else if options.number(b"status-position") == 0 {
+            0
+        } else {
+            1
+        };
+        self.core
+            .with_registry_mut(|registry| {
+                registry
+                    .session_mut(key)
+                    .expect("status session disappeared")
+                    .set_status_geometry(lines, position);
+            });
+    }
+
+    /// Resolves the cached prompt column and configured terminal row without retaining a client borrow.
+    pub(crate) fn prompt_cursor(&self, key: ClientKey) -> crate::geometry::Point {
+        let x = self
+            .core
+            .with_registry(|registry| {
+                registry
+                    .client(key)
+                    .expect("prompt cursor client disappeared")
+                    .status_line()
+                    .prompt_column()
+            });
+        crate::geometry::Point {
+            x,
+            y: self.prompt_screen_line(key),
+        }
+    }
+
     /// Expands status formats while the live status remains available, then commits the detached drawing.
     pub(crate) fn redraw(&self, key: ClientKey) -> i32 {
         let core = self.core;
@@ -44,26 +119,21 @@ impl<'a> StatusView<'a> {
             let client = registry
                 .client(key)
                 .expect("status client");
-            if !ptr::eq(
-                client
-                    .status
-                    .active_screen(),
-                &client
-                    .status
-                    .screen,
-            ) {
+            if !client
+                .status_line()
+                .is_base_screen_active()
+            {
                 crate::fatalx!("not the active screen");
             }
+            let size = client
+                .tty()
+                .size();
             (
-                client
-                    .tty
-                    .width,
-                client
-                    .tty
-                    .height,
+                size.width,
+                size.height,
                 client.session_key(),
                 client
-                    .flags
+                    .flags()
                     .contains(crate::app::server_client::ClientFlags::STATUS_FORCE),
             )
         });
@@ -72,11 +142,12 @@ impl<'a> StatusView<'a> {
             return 1;
         }
         let owner = OptionOwner::Session(session.expect("status client session"));
-        let flags = FORMAT_STATUS | if force_format { FORMAT_FORCE } else { 0 };
-        let mut tree = FormatTree::new(core, Some(key), None, FORMAT_NONE, flags);
+        let mut flags = FormatFlags::STATUS;
+        flags.set(FormatFlags::FORCE, force_format);
+        let mut tree = FormatTree::new(core, Some(key), None, FormatTag::None, flags);
         tree.defaults(Some(key), None, None, None);
         let mut cell = Cell::default();
-        style_apply(&mut cell, core.options(owner), b"status-style", Some(&mut tree));
+        cell.apply_style(core.options(owner), b"status-style", Some(&mut tree));
         for (name, colour) in
             [(b"status-fg".as_slice(), &mut cell.foreground), (b"status-bg", &mut cell.background)]
         {
@@ -111,41 +182,26 @@ impl<'a> StatusView<'a> {
         // No format callback runs while the screen and its ranges are detached.
         let mut status = core.with_registry_mut(|registry| {
             std::mem::take(
-                &mut registry
+                registry
                     .client_mut(key)
                     .expect("status client")
-                    .status,
+                    .status_line_mut(),
             )
         });
-        let grid = status
-            .screen
-            .grid();
-        let resized = grid.width != width || grid.height != lines;
-        let force = cell != status.style || resized;
-        status.style = cell;
-        if resized {
-            status
-                .screen
-                .resize(width, lines, false);
-        }
+        let (force, resized) = status.prepare_redraw(width, lines, cell);
         let mut changed = resized;
-        let mut writer = ScreenWriter::start(core, &mut status.screen);
+        let (screen, entries) = status.drawing();
+        let mut writer = ScreenWriter::start(core, screen);
         if let Some(formats) = formats {
             for (row, expanded) in formats
                 .into_iter()
                 .enumerate()
             {
                 writer.cursor_move(Some(0), Some(row as u32), false);
-                let entry = &mut status.entries[row];
+                let entry = &mut entries[row];
                 let redraw = expanded
                     .as_ref()
-                    .is_some_and(|expanded| {
-                        force
-                            || entry
-                                .expanded
-                                .as_ref()
-                                != Some(expanded)
-                    });
+                    .is_some_and(|expanded| force || entry.expanded() != Some(expanded));
                 if expanded.is_none() || redraw {
                     for _ in 0..width {
                         writer.put_char(&cell, b' ');
@@ -155,7 +211,7 @@ impl<'a> StatusView<'a> {
                     changed = true;
                     writer.cursor_move(Some(0), Some(row as u32), false);
                     entry
-                        .ranges
+                        .ranges_mut()
                         .clear();
                     format_draw(
                         &mut writer,
@@ -164,10 +220,10 @@ impl<'a> StatusView<'a> {
                         expanded
                             .as_ref()
                             .expect("status format"),
-                        Some(&mut entry.ranges),
+                        Some(entry.ranges_mut()),
                         false,
                     );
-                    entry.expanded = expanded;
+                    entry.cache_expanded(expanded);
                 }
             }
         } else {
@@ -176,11 +232,12 @@ impl<'a> StatusView<'a> {
             }
         }
         writer.finish();
+        drop(writer);
         core.with_registry_mut(|registry| {
-            registry
+            *registry
                 .client_mut(key)
                 .expect("status client")
-                .status = status
+                .status_line_mut() = status
         });
         crate::log_debug!("status_redraw exit: force={}, changed={}", i32::from(force), i32::from(changed));
         i32::from(force || changed)
@@ -193,15 +250,10 @@ impl<'a> StatusView<'a> {
             let client = registry
                 .client(key)
                 .expect("message client");
-            (
-                client
-                    .tty
-                    .width,
-                client
-                    .tty
-                    .height,
-                client.session_key(),
-            )
+            let size = client
+                .tty()
+                .size();
+            (size.width, size.height, client.session_key())
         });
         if width == 0 || height == 0 {
             return 0;
@@ -216,16 +268,15 @@ impl<'a> StatusView<'a> {
         let area = self.message_area(key);
         let mut tree = FormatTree::new_with_defaults(core, None, Some(key), None, None, None);
         let mut cell = Cell::default();
-        style_apply(&mut cell, core.options(owner), b"message-style", Some(&mut tree));
+        cell.apply_style(core.options(owner), b"message-style", Some(&mut tree));
         core.with_registry(|registry| {
             let client = registry
                 .client(key)
                 .expect("message client");
             let message = client
-                .message_string
-                .as_ref()
+                .message_string()
                 .expect("status message redraw without a message");
-            if client.message_ignore_styles {
+            if client.message_ignore_styles() {
                 let escaped = status_message_escape(message);
                 tree.add(b"message", |formatted| formatted.bytes(&escaped));
             } else {
@@ -241,11 +292,11 @@ impl<'a> StatusView<'a> {
         let mut writer = ScreenWriter::start(core, &mut screen);
         core.with_registry(|registry| {
             writer.fast_copy(
-                &registry
+                registry
                     .client(key)
                     .expect("message client")
-                    .status
-                    .screen,
+                    .status_line()
+                    .base_screen(),
                 0,
                 0,
                 width,
@@ -255,11 +306,12 @@ impl<'a> StatusView<'a> {
         writer.cursor_move(Some(area.x), Some(row), false);
         format_draw(&mut writer, &cell, area.width, &expanded, None, false);
         writer.finish();
+        drop(writer);
         let changed = core.with_registry_mut(|registry| {
-            let status = &mut registry
+            let status = registry
                 .client_mut(key)
                 .expect("message client")
-                .status;
+                .status_line_mut();
             let changed = !screen
                 .grid()
                 .has_same_cells(
@@ -287,15 +339,14 @@ impl<'a> StatusView<'a> {
                     .client(client_key)
                     .expect("status deadline client disappeared");
                 match kind {
-                    DeadlineKind::ClientStatus => client.status_deadline_order,
-                    DeadlineKind::ClientMessage => client.message_deadline_order,
+                    DeadlineKind::ClientStatus => client.status_deadline_order(),
+                    DeadlineKind::ClientMessage => client.message_deadline_order(),
                     _ => panic!("unexpected status deadline kind: {kind:?}"),
                 }
                 .expect("client missing status deadline order")
             });
         self.core
-            .try_arm(self.deadline_owner(client_key), kind, order, Instant::now() + after)
-            .unwrap_or_else(|_| crate::fatalx!("status deadline registration failed"));
+            .arm(self.deadline_owner(client_key), kind, order, Instant::now() + after);
     }
 
     /// Marks status dirty and schedules the next interval in the original order.
@@ -308,29 +359,26 @@ impl<'a> StatusView<'a> {
                     .expect("status timer client disappeared");
                 let session = client.session_key()?;
                 if client
-                    .message_string
+                    .message_string()
                     .is_none()
                     && client
-                        .prompt
+                        .prompt()
                         .is_none()
                 {
-                    client
-                        .flags
-                        .insert(crate::app::server_client::ClientFlags::REDRAW_STATUS);
+                    client.request_redraw_of(crate::app::server_client::ClientFlags::REDRAW_STATUS);
                 }
-                Some((session, client.status_deadline_order, ptr::from_ref(client) as usize))
+                Some((session, client.status_deadline_order(), ptr::from_ref(client) as usize))
             });
         let Some((session, order, address)) = state else { return };
         let interval = option_number(self.core, OptionOwner::Session(session), b"status-interval");
         if interval != 0 {
             self.core
-                .try_arm(
+                .arm(
                     self.deadline_owner(client_key),
                     DeadlineKind::ClientStatus,
                     order.expect("client missing status deadline order"),
                     Instant::now() + Duration::from_secs(interval as u64),
-                )
-                .unwrap_or_else(|_| crate::fatalx!("status deadline registration failed"));
+                );
         }
         crate::log_debug!("client 0x{:x}, status interval {}", address, interval as i32);
     }
@@ -345,7 +393,8 @@ impl<'a> StatusView<'a> {
                     .expect("message area client disappeared");
                 (
                     client
-                        .tty
+                        .tty()
+                        .size()
                         .width,
                     client
                         .session_key()
@@ -368,7 +417,7 @@ impl<'a> StatusView<'a> {
                     .expect("prompt client disappeared");
                 let session = client.session_key();
                 let lines = if client
-                    .flags
+                    .flags()
                     .intersects(
                         crate::app::server_client::ClientFlags::STATUS_OFF
                             | crate::app::server_client::ClientFlags::CONTROL,
@@ -379,13 +428,14 @@ impl<'a> StatusView<'a> {
                         registry
                             .session(session)
                             .expect("prompt session disappeared")
-                            .statuslines
+                            .status_lines()
                     })
                 };
                 (
                     session,
                     client
-                        .tty
+                        .tty()
+                        .size()
                         .height,
                     lines,
                 )
@@ -402,34 +452,34 @@ impl<'a> StatusView<'a> {
             .2
     }
 
-    pub(crate) fn at_line(&self, key: ClientKey) -> i32 {
+    pub(crate) fn at_line(&self, key: ClientKey) -> Option<u32> {
         self.core
             .with_registry(|registry| {
                 let client = registry
                     .client(key)
                     .expect("status client");
                 if client
-                    .flags
-                    .intersects(
-                        crate::app::server_client::ClientFlags::STATUS_OFF
-                            | crate::app::server_client::ClientFlags::CONTROL,
-                    )
+                    .flags()
+                    .intersects(ClientFlags::STATUS_OFF | ClientFlags::CONTROL)
                 {
-                    return -1;
+                    return None;
                 }
                 let session = registry
                     .client_session(key)
                     .expect("status session");
-                if session.statusat == 1 {
+                let row = if session.status_at() == 1 {
                     status_bottom_line(
                         client
-                            .tty
+                            .tty()
+                            .size()
                             .height,
-                        session.statuslines,
+                        session.status_lines(),
                     )
                 } else {
-                    session.statusat
-                }
+                    session.status_at() as u32
+                };
+                // Small terminal replies can wrap the row; only the all-ones row means absent.
+                (row != u32::MAX).then_some(row)
             })
     }
 
@@ -490,10 +540,10 @@ impl<'a> StatusView<'a> {
             }
             return;
         }
-        server_client_clear_overlay(core, client_key);
+        ClientView::new(core, client_key).clear_overlay();
         core.with_registry_mut(|registry| {
             if let Some(client) = registry.client_mut(client_key) {
-                status_message_clear(client);
+                client.clear_status_message();
             }
         });
         self.clear_prompt(client_key);
@@ -512,15 +562,13 @@ impl<'a> StatusView<'a> {
             let client = registry
                 .client_mut(client_key)
                 .expect("prompt client disappeared");
+            let width = client
+                .tty()
+                .size()
+                .width;
             client
-                .status
-                .push_screen(
-                    core,
-                    client
-                        .tty
-                        .width,
-                    lines,
-                );
+                .status_line_mut()
+                .push_screen(core, width, lines);
             client.session_key()
         });
         let owner = match session {
@@ -558,24 +606,22 @@ impl<'a> StatusView<'a> {
             callbacks: Some(callbacks),
             ..PromptOptions::from_options(core, owner)
         };
-        let prompt = prompt_create(core, options);
+        let prompt = Prompt::new(core, options);
         core.with_registry_mut(|registry| {
             let client = registry
                 .client_mut(client_key)
                 .expect("client disappeared while installing its prompt");
-            client.prompt = Some(prompt);
-            if !flags & PROMPT_INCREMENTAL != 0 && !flags & PROMPT_NOFREEZE != 0 {
+            client.install_prompt(prompt);
+            if !flags.intersects(PromptFlags::INCREMENTAL | PromptFlags::NO_FREEZE) {
                 client
-                    .tty
-                    .flags |= TtyFlags::FREEZE;
+                    .tty_mut()
+                    .insert_flags(TtyFlags::FREEZE);
             }
-            client
-                .flags
-                .insert(crate::app::server_client::ClientFlags::REDRAW_STATUS);
+            client.request_redraw_of(crate::app::server_client::ClientFlags::REDRAW_STATUS);
         });
         self.prompt_input(client_key)
             .incremental_start();
-        if flags & PROMPT_SINGLE != 0 && flags & PROMPT_ACCEPT != 0 {
+        if flags.contains(PromptFlags::SINGLE | PromptFlags::ACCEPT) {
             let callback = QueueItemBatch::callback(b"status_prompt_accept", move |_, io| {
                 StatusView::new(io.core()).handle_prompt_key(client_key, Key::from_char('y'), None);
                 Ok(CmdFlow::Normal)
@@ -598,11 +644,7 @@ impl<'a> StatusView<'a> {
             .with_registry_mut(|registry| {
                 registry
                     .client_mut(client_key)
-                    .and_then(|client| {
-                        client
-                            .prompt
-                            .take()
-                    })
+                    .and_then(Client::take_prompt)
             });
         let Some(prompt) = prompt else { return };
         drop(prompt);
@@ -612,14 +654,11 @@ impl<'a> StatusView<'a> {
                     return;
                 };
                 client
-                    .tty
-                    .flags
-                    .remove(TtyFlags::NO_CURSOR | TtyFlags::FREEZE);
+                    .tty_mut()
+                    .remove_flags(TtyFlags::NO_CURSOR | TtyFlags::FREEZE);
+                client.request_redraw_of(crate::app::server_client::ClientFlags::ALL_REDRAW);
                 client
-                    .flags
-                    .insert(crate::app::server_client::ClientFlags::ALL_REDRAW);
-                client
-                    .status
+                    .status_line_mut()
                     .pop_screen();
             });
     }
@@ -648,9 +687,7 @@ impl<'a> StatusView<'a> {
                             .utf8(),
                         &input,
                     );
-                    client
-                        .flags
-                        .insert(crate::app::server_client::ClientFlags::REDRAW_STATUS);
+                    client.request_redraw_of(crate::app::server_client::ClientFlags::REDRAW_STATUS);
                 }
             });
     }
@@ -660,22 +697,19 @@ impl<'a> StatusView<'a> {
         let core = self.core;
         let state = core.with_registry(|registry| {
             let client = registry.client(client_key)?;
-            let (width, height) = (
-                client
-                    .tty
-                    .width,
-                client
-                    .tty
-                    .height,
-            );
+            let crate::geometry::Size {
+                width,
+                height,
+            } = client
+                .tty()
+                .size();
             if width == 0 || height == 0 {
                 return None;
             }
             Some((
                 width,
                 client
-                    .prompt
-                    .as_deref()?
+                    .prompt()?
                     .drawing(core.utf8()),
             ))
         });
@@ -695,9 +729,9 @@ impl<'a> StatusView<'a> {
                 .client(client_key)
                 .expect("prompt redraw client disappeared");
             writer.fast_copy(
-                &client
-                    .status
-                    .screen,
+                client
+                    .status_line()
+                    .base_screen(),
                 0,
                 0,
                 width,
@@ -712,11 +746,12 @@ impl<'a> StatusView<'a> {
         };
         prompt.draw(core, &mut writer, &mut drawing);
         writer.finish();
+        drop(writer);
         let changed = core.with_registry_mut(|registry| {
             let Some(client) = registry.client_mut(client_key) else {
                 return false;
             };
-            let status = &mut client.status;
+            let status = client.status_line_mut();
             let changed = !screen
                 .grid()
                 .has_same_cells(
@@ -725,7 +760,7 @@ impl<'a> StatusView<'a> {
                         .grid(),
                 );
             *status.active_screen_mut() = screen;
-            status.prompt_cx = drawing.cursor_x;
+            status.record_prompt_column(drawing.cursor_x);
             changed
         });
         i32::from(changed)
@@ -755,9 +790,8 @@ impl<'a> StatusView<'a> {
             let Some(mouse) = mouse else {
                 return PromptKeyResult::PROMPT_KEY_NOT_HANDLED;
             };
-            if mouse.button & MOUSE_MASK_BUTTONS as u32 != MOUSE_BUTTON_1 as u32
-                || mouse.button & MOUSE_MASK_DRAG as u32 != 0
-                || mouse.button & MOUSE_MASK_BUTTONS as u32 == 3
+            if mouse.button & mouse_button::BUTTON_MASK != mouse_button::LEFT
+                || mouse.button & mouse_button::DRAG != 0
                 || mouse.y != self.prompt_screen_line(client_key)
             {
                 return PromptKeyResult::PROMPT_KEY_NOT_HANDLED;
@@ -773,17 +807,15 @@ impl<'a> StatusView<'a> {
             let client = registry.client_mut(client_key)?;
             if redraw != 0
                 && client
-                    .prompt
+                    .prompt()
                     .is_some()
             {
-                client
-                    .flags
-                    .insert(crate::app::server_client::ClientFlags::REDRAW_STATUS);
+                client.request_redraw_of(crate::app::server_client::ClientFlags::REDRAW_STATUS);
             }
             Some(
                 client
                     .prompt()
-                    .is_some_and(|prompt| prompt.has_identity(&identity) && prompt_closed(prompt)),
+                    .is_some_and(|prompt| prompt.has_identity(&identity) && prompt.is_closed()),
             )
         });
         if current_prompt == Some(true) {
@@ -792,10 +824,7 @@ impl<'a> StatusView<'a> {
         result
     }
 
-    fn prompt_input(
-        &self,
-        client_key: ClientKey,
-    ) -> PromptInput<'_, impl FnMut(&mut dyn FnMut(&mut Prompt)) + '_> {
+    fn prompt_input(&self, client_key: ClientKey) -> PromptInput<'_, impl PromptEditor + '_> {
         PromptInput::new(self.core, move |edit: &mut dyn FnMut(&mut Prompt)| {
             self.core
                 .with_registry_mut(|registry| {
@@ -809,13 +838,51 @@ impl<'a> StatusView<'a> {
     }
 }
 
+trait PromptEditor: FnMut(&mut dyn FnMut(&mut Prompt)) {}
+impl<F: FnMut(&mut dyn FnMut(&mut Prompt))> PromptEditor for F {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    mod mouse_geometry {
+        use super::*;
+        use crate::app::server_client::{ClientFlags, test_support};
+
+        /// Given a client and session, when status geometry changes, then hidden, top and wrapped bottom differ.
+        #[test]
+        fn status_rows_preserve_hidden_top_and_undersized_terminal_geometry() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let session = test_support::session(&core, b"mouse-status");
+            let client = test_support::register_test_client_with_session(&core, b"mouse-status", session);
+            let status = StatusView::new(&core);
+            for (lines, at, expected) in
+                [(1, -1, None), (2, 0, Some(0)), (2, 1, Some(22)), (25, 1, None), (27, 1, Some(u32::MAX - 2))]
+            {
+                core.with_registry_mut(|registry| {
+                    registry
+                        .session_mut(session)
+                        .unwrap()
+                        .set_status_geometry(lines, at)
+                });
+                // When / Then
+                assert_eq!(status.at_line(client), expected, "lines={lines}, at={at}");
+            }
+            core.with_registry_mut(|registry| {
+                registry
+                    .client_mut(client)
+                    .unwrap()
+                    .set_status_off(true)
+            });
+            assert_eq!(status.at_line(client), None, "disabled status has no line");
+            let control = test_support::register_test_client_with_flags(&core, b"control", ClientFlags::CONTROL);
+            assert_eq!(status.at_line(control), None, "control clients have no status line");
+        }
+    }
+
     mod prompt_callbacks {
         use super::*;
-        use crate::app::server_client::Client;
         use crate::config::options::OptionDef;
         use std::cell::Cell;
         use std::rc::Rc;
@@ -843,19 +910,95 @@ mod tests {
             core.global_options()
                 .borrow_mut()
                 .set_default(core, OptionDef::find(b"extended-keys").unwrap());
-            let mut client = Box::new(Client::empty());
-            client.fd = -1;
+            core.global_options()
+                .borrow_mut()
+                .set_default(core, OptionDef::find(b"prompt-history-limit").unwrap());
+            let key = crate::app::server_client::test_support::register_test_client(core, b"prompt-test");
             core.with_registry_mut(|registry| {
-                let key = registry
-                    .try_insert_client(client)
-                    .ok()
-                    .expect("test client registry");
                 registry
                     .client_mut(key)
                     .unwrap()
-                    .model_key = Some(key);
-                key
-            })
+                    .forget_fd();
+            });
+            key
+        }
+
+        /// Given a prompt with teardown, when cleared, then teardown sees no prompt before its screen is popped.
+        #[test]
+        fn teardown_runs_without_a_registry_borrow_before_releasing_the_screen() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let client = prompt_client(&core);
+            let cleanup = core.cleanup_token();
+            let called = Rc::new(Cell::new(false));
+            let observed = Rc::clone(&called);
+            core.status_line()
+                .set_prompt(
+                    client,
+                    StatusPromptSpec {
+                        target: None,
+                        message: Some(c"Input: "),
+                        input: None,
+                        flags: PromptFlags::empty(),
+                        kind: crate::ui::prompt::PromptKind::PROMPT_TYPE_COMMAND,
+                    },
+                    Box::new(|_, _, _, _| PromptResult::PROMPT_CLOSE),
+                    Some(Box::new(move || {
+                        let core = cleanup
+                            .upgrade()
+                            .unwrap();
+                        core.with_registry_mut(|registry| {
+                            let client = registry
+                                .client_mut(client)
+                                .unwrap();
+                            assert!(
+                                client
+                                    .prompt()
+                                    .is_none(),
+                                "prompt must be removed before teardown"
+                            );
+                            assert!(
+                                !client
+                                    .status_line()
+                                    .is_base_screen_active(),
+                                "screen remains pushed during teardown"
+                            );
+                        });
+                        observed.set(true);
+                    })),
+                );
+
+            // When
+            core.status_line()
+                .clear_prompt(client);
+            core.status_line()
+                .clear_prompt(client);
+
+            // Then
+            assert!(called.get(), "prompt teardown was skipped");
+            core.with_registry(|registry| {
+                let client = registry
+                    .client(client)
+                    .unwrap();
+                assert!(
+                    client
+                        .prompt()
+                        .is_none(),
+                    "cleared prompt must stay absent"
+                );
+                assert!(
+                    client
+                        .status_line()
+                        .is_base_screen_active(),
+                    "clearing twice must pop only once"
+                );
+                assert!(
+                    !client
+                        .tty()
+                        .flags()
+                        .intersects(TtyFlags::FREEZE | TtyFlags::NO_CURSOR)
+                );
+            });
         }
 
         /// Given a registered client, when its prompt calls back, then input bytes and cancellation stay distinct.
@@ -863,7 +1006,7 @@ mod tests {
         fn callbacks_preserve_raw_empty_and_cancelled_input_without_a_registry_borrow() {
             for input in [Some(b"\xffx".as_slice()), Some(b""), None] {
                 // Given
-                let core = crate::app::core::test_core();
+                let core = crate::app::core::test_support::test_core();
                 let client = prompt_client(&core);
                 let expected = input.map(Vec::from);
                 let called = Rc::new(Cell::new(false));
@@ -875,7 +1018,7 @@ mod tests {
                             target: None,
                             message: Some(c"Input: "),
                             input: None,
-                            flags: 0,
+                            flags: PromptFlags::empty(),
                             kind: crate::ui::prompt::PromptKind::PROMPT_TYPE_COMMAND,
                         },
                         Box::new(move |core, owner, text, key| {
@@ -886,31 +1029,24 @@ mod tests {
                                     .is_some()
                             }));
                             assert_eq!(text, expected.as_deref(), "prompt input changed");
-                            assert_eq!(key.0, PromptKeyResult::PROMPT_KEY_CLOSE.0);
+                            assert!(key == PromptKeyResult::PROMPT_KEY_CLOSE);
                             observed.set(true);
                             PromptResult::PROMPT_CLOSE
                         }),
                         None,
                     );
-                let mut callback = core.with_registry_mut(|registry| {
-                    let client = registry
-                        .client_mut(client)
-                        .unwrap();
-                    let prompt = client
-                        .prompt_mut()
-                        .unwrap();
-                    prompt
-                        .callbacks
-                        .input
-                        .take()
-                        .unwrap()
-                });
+                let initial = std::ffi::CString::new(input.unwrap_or_default()).unwrap();
+                core.status_line()
+                    .update_prompt(client, Some(c"Input: "), Some(&initial));
 
                 // When
-                let result = callback(&core, input, PromptKeyResult::PROMPT_KEY_CLOSE);
+                let key = Key::from_char(if input.is_some() { '\r' } else { '\u{1b}' });
+                let result = core
+                    .status_line()
+                    .handle_prompt_key(client, key, None);
 
                 // Then
-                assert_eq!(result.0, PromptResult::PROMPT_CLOSE.0);
+                assert!(result == PromptKeyResult::PROMPT_KEY_CLOSE);
                 assert!(called.get(), "registered client callback was skipped");
             }
         }
@@ -919,7 +1055,7 @@ mod tests {
         #[test]
         fn a_removed_client_closes_without_calling_the_input_callback() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let client = prompt_client(&core);
             core.status_line()
                 .set_prompt(
@@ -928,28 +1064,23 @@ mod tests {
                         target: None,
                         message: Some(c"Input: "),
                         input: None,
-                        flags: 0,
+                        flags: PromptFlags::empty(),
                         kind: crate::ui::prompt::PromptKind::PROMPT_TYPE_COMMAND,
                     },
                     Box::new(|_, _, _, _| panic!("removed client reached user callback")),
                     None,
                 );
-            let (mut callback, removed) = core.with_registry_mut(|registry| {
+            let (mut prompt, removed) = core.with_registry_mut(|registry| {
                 let owner = registry
                     .client_mut(client)
                     .unwrap();
                 let prompt = owner
-                    .prompt_mut()
-                    .unwrap();
-                let callback = prompt
-                    .callbacks
-                    .input
-                    .take()
+                    .take_prompt()
                     .unwrap();
                 assert!(registry.detach_client(client));
                 assert_eq!(registry.unpin_client(client), Ok(0));
                 (
-                    callback,
+                    prompt,
                     registry
                         .remove_client(client)
                         .expect("unpinned client"),
@@ -958,10 +1089,84 @@ mod tests {
             drop(removed);
 
             // When
-            let result = callback(&core, Some(b"ignored"), PromptKeyResult::PROMPT_KEY_CLOSE);
+            let result = PromptInput::new(&core, |edit: &mut dyn FnMut(&mut Prompt)| edit(&mut prompt))
+                .handle_key(Key::from_char('\r'), &mut 0);
 
             // Then
-            assert_eq!(result.0, PromptResult::PROMPT_CLOSE.0);
+            assert!(result == PromptKeyResult::PROMPT_KEY_CLOSE);
+        }
+
+        /// Given an oddly sized tty with unrelated flags, when a prompt opens and closes,
+        /// then geometry and flags survive.
+        #[test]
+        fn prompt_screen_uses_tty_width_without_clearing_unrelated_flags() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let client = prompt_client(&core);
+            core.with_registry_mut(|registry| {
+                let owner = registry
+                    .client_mut(client)
+                    .unwrap();
+                let tty = owner.tty_mut();
+                tty.set_size(
+                    crate::geometry::Size {
+                        width: 37,
+                        height: 9,
+                    },
+                    tty.cell_pixels(),
+                );
+                tty.insert_flags(TtyFlags::BLOCK);
+            });
+
+            // When
+            core.status_line()
+                .set_prompt(
+                    client,
+                    StatusPromptSpec {
+                        target: None,
+                        message: Some(c"Input: "),
+                        input: None,
+                        flags: PromptFlags::empty(),
+                        kind: crate::ui::prompt::PromptKind::PROMPT_TYPE_COMMAND,
+                    },
+                    Box::new(|_, _, _, _| PromptResult::PROMPT_CLOSE),
+                    None,
+                );
+
+            // Then
+            core.with_registry(|registry| {
+                let client = registry
+                    .client(client)
+                    .unwrap();
+                let screen = client
+                    .status_line()
+                    .active_screen();
+                assert_eq!(
+                    screen
+                        .grid()
+                        .width(),
+                    37
+                );
+                assert!(
+                    client
+                        .tty()
+                        .flags()
+                        .contains(TtyFlags::BLOCK | TtyFlags::FREEZE)
+                );
+            });
+            core.status_line()
+                .clear_prompt(client);
+            core.with_registry(|registry| {
+                let client = registry
+                    .client(client)
+                    .unwrap();
+                assert_eq!(
+                    client
+                        .tty()
+                        .flags(),
+                    TtyFlags::BLOCK
+                );
+            });
         }
     }
 }

@@ -86,11 +86,6 @@ impl TextAssembler {
     pub(super) fn last(&self) -> Utf8Char {
         self.last
     }
-
-    #[cfg(test)]
-    pub(super) fn is_pending(&self) -> bool {
-        self.started
-    }
 }
 
 /// What a UTF-8 sequence cut short by a non-continuation byte prints: U+FFFD.

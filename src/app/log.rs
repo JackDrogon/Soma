@@ -1,24 +1,18 @@
-use core::cell::RefCell;
+use core::cell::Cell;
 use core::fmt;
-use std::collections::TryReserveError;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
-use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use nix::errno::Errno;
-use nix::fcntl::{FcntlArg, FdFlag, fcntl};
-use rustix::time::{ClockId, clock_gettime};
+use jiff::Timestamp;
+use rustix::io::{FdFlags, fcntl_setfd};
 
-use crate::platform::bytes::try_build_bytes;
-use crate::platform::compat::vis::strvisx_into;
-pub use crate::platform::libc_bindings::timeval;
-pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
-use crate::platform::libc_str::strerror;
+use crate::platform::bytes::build_bytes;
+use crate::platform::compat::vis::{VisFlags, strvisx_into};
 
 struct LoggerState {
     file: Option<File>,
@@ -51,7 +45,17 @@ pub fn log_open(name: &[u8]) {
     log_close();
     // Failing to open the debug log stays silent: diagnostics must never
     // become the reason a session cannot start.
-    if let Ok(file) = log_file_open(&log_file_path(name)) {
+    let file = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o666)
+        .open(log_file_path(name))
+        .and_then(|file| {
+            // Match fopen("a"): a forked child must not see O_CLOEXEC added by OpenOptions.
+            fcntl_setfd(&file, FdFlags::empty())?;
+            Ok(file)
+        });
+    if let Ok(file) = file {
         let old_file = lock_logger()
             .file
             .replace(file);
@@ -61,32 +65,15 @@ pub fn log_open(name: &[u8]) {
 
 /// `tmux-<name>-<pid>.log`, built over the caller's raw bytes because a
 /// diagnostic name arrives as a C string and is not required to be UTF-8.
-///
-/// A refused allocation is the old `xasprintf` failure. `log_open` has already
-/// closed the logfile, so `fatal` exits 1 and its own line may be absent.
 fn log_file_path(name: &[u8]) -> PathBuf {
-    let path = try_build_bytes(|message| {
+    let path = build_bytes(|message| {
         message.bytes(b"tmux-");
         message.bytes(name);
         write!(message, "-{}.log", std::process::id());
-    })
-    .unwrap_or_else(|_| crate::fatal!(Errno::ENOMEM, "xvasprintf"));
+    });
     PathBuf::from(OsString::from_vec(path))
 }
 
-/// Reproduces `fopen(path, "a")`: append to an existing file, else create it
-/// with mode 0666 before umask. `OpenOptions` always adds `O_CLOEXEC`, which
-/// `fopen` does not, so clear the flag again to keep the descriptor a forked
-/// child observes identical to the C base.
-fn log_file_open(path: &Path) -> std::io::Result<File> {
-    let file = OpenOptions::new()
-        .append(true)
-        .create(true)
-        .mode(0o666)
-        .open(path)?;
-    fcntl(file.as_fd(), FcntlArg::F_SETFD(FdFlag::empty()))?;
-    Ok(file)
-}
 pub fn log_toggle(name: &[u8]) {
     if log_get_level() == 0 {
         lock_logger().level = 1;
@@ -108,7 +95,9 @@ pub fn log_close() {
     drop(file);
 }
 /// Flags the log has always escaped messages with.
-const LOG_VIS_FLAGS: i32 = VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL;
+const LOG_VIS_FLAGS: VisFlags = VisFlags::from_bits_retain(
+    VisFlags::OCTAL.bits() | VisFlags::CSTYLE.bits() | VisFlags::TAB.bits() | VisFlags::NL.bits(),
+);
 
 /// Whether a logfile is open. Log macros test this before formatting anything.
 #[inline]
@@ -143,83 +132,122 @@ impl<'a> LogBytes<'a> {
     }
 }
 
-thread_local! {
-    /// Message being formatted by [`log_write`] on this thread, if any. Both
-    /// the formatter output and [`LogBytes`] append here, which keeps their
-    /// order while letting raw bytes bypass `fmt`'s UTF-8-only channel.
-    static LOG_MESSAGE: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
-}
-
 impl fmt::Display for LogBytes<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let captured = LOG_MESSAGE.with_borrow_mut(|message| match message {
-            Some(message) => {
-                message.extend_from_slice(self.0);
-                true
-            }
-            None => false,
-        });
-        if captured {
-            Ok(())
-        } else {
-            fmt::Display::fmt(bstr::BStr::new(self.0), f)
-        }
+        fmt::Display::fmt(bstr::BStr::new(self.0), f)
     }
 }
 
-/// Collects formatter output into the thread's current log message.
-struct LogMessageSink;
+/// One explicit sink shared by the formatter and its raw-byte arguments.
+#[derive(Default)]
+pub(crate) struct LogMessage(Cell<Vec<u8>>);
 
-impl fmt::Write for LogMessageSink {
+impl LogMessage {
+    fn bytes(&self, bytes: &[u8]) {
+        // No callback runs while the buffer is out of the cell. Formatting arguments
+        // share this sink because fmt::Formatter itself only accepts UTF-8.
+        let mut message = self
+            .0
+            .take();
+        message.extend_from_slice(bytes);
+        self.0
+            .set(message);
+    }
+
+    /// Appends literals and arguments in the formatter's output order.
+    pub(crate) fn format(&self, args: fmt::Arguments<'_>) {
+        let _ = fmt::write(&mut &*self, args);
+    }
+
+    /// Finishes the message before the logger takes its file lock.
+    pub(crate) fn into_bytes(self) -> Vec<u8> {
+        self.0
+            .into_inner()
+    }
+}
+
+impl fmt::Write for &LogMessage {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        LOG_MESSAGE.with_borrow_mut(|message| {
-            if let Some(message) = message {
-                message.extend_from_slice(text.as_bytes());
-            }
-        });
+        self.bytes(text.as_bytes());
         Ok(())
     }
 }
 
-/// Formats one message through [`LogBytes`]-aware capture and writes it.
-///
-/// Called by the log macros after [`log_enabled`]; kept out of line so the
-/// disabled path stays small.
-#[cold]
-#[inline(never)]
-pub(crate) fn log_write(prefix: &[u8], args: fmt::Arguments<'_>) {
-    let reentered = LOG_MESSAGE.with_borrow_mut(|message| {
-        if message.is_some() {
-            return true;
-        }
-        *message = Some(Vec::new());
-        false
-    });
-    if reentered {
-        // A Display impl logged while a message was being formatted; C could
-        // not do this, and interleaving would corrupt the outer message.
-        return;
+/// Autoref dispatch binds only raw-byte arguments; ordinary arguments retain
+/// all of their native formatting traits and format specifications.
+pub(crate) struct LogValue<T>(pub(crate) T);
+
+pub(crate) trait BindLogArgument<'message> {
+    type Argument;
+    fn bind(self, message: &'message LogMessage) -> Self::Argument;
+}
+
+impl<'value, 'message, T> BindLogArgument<'message> for &&LogValue<&'value T> {
+    type Argument = LogFormatArgument<'value, T>;
+
+    fn bind(self, _: &'message LogMessage) -> Self::Argument {
+        LogFormatArgument(self.0)
     }
-    let _ = fmt::write(&mut LogMessageSink, args);
-    let message = LOG_MESSAGE
-        .with_borrow_mut(Option::take)
-        .unwrap_or_default();
-    log_write_bytes(prefix, &message);
+}
+
+/// Delegates formatting to the original value, including pointer formatting
+/// (formatting a reference instead would print the reference's address).
+pub(crate) struct LogFormatArgument<'value, T>(&'value T);
+
+macro_rules! delegate_log_format {
+    ($($trait:ident),+ $(,)?) => {
+        $(impl<T: fmt::$trait> fmt::$trait for LogFormatArgument<'_, T> {
+            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt::$trait::fmt(self.0, formatter)
+            }
+        })+
+    };
+}
+delegate_log_format!(Display, Debug, Binary, Octal, LowerHex, UpperHex, LowerExp, UpperExp, Pointer);
+
+pub(crate) struct LogByteArgument<'bytes, 'message> {
+    bytes: &'bytes [u8],
+    message: &'message LogMessage,
+}
+
+impl<'bytes, 'message> BindLogArgument<'message> for &LogValue<&LogBytes<'bytes>> {
+    type Argument = LogByteArgument<'bytes, 'message>;
+
+    fn bind(self, message: &'message LogMessage) -> Self::Argument {
+        LogByteArgument {
+            bytes: self
+                .0
+                .0,
+            message,
+        }
+    }
+}
+
+impl<'message> BindLogArgument<'message> for &LogValue<&usize> {
+    type Argument = usize;
+
+    fn bind(self, _: &'message LogMessage) -> usize {
+        // Dynamic format widths and precisions require a value, not a reference.
+        *self.0
+    }
+}
+
+impl fmt::Display for LogByteArgument<'_, '_> {
+    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.message
+            .bytes(self.bytes);
+        Ok(())
+    }
 }
 
 /// Escapes `message` and appends one timestamped record to the logfile.
-fn log_write_bytes(prefix: &[u8], message: &[u8]) {
+#[cold]
+pub(crate) fn log_write(prefix: &[u8], message: &[u8]) {
     if !log_enabled() {
         return;
     }
-    let now = clock_gettime(ClockId::Realtime);
-    let tv = timeval {
-        tv_sec: now.tv_sec,
-        tv_usec: now.tv_nsec / 1000,
-    };
-    let Ok(record) = log_record(&tv, prefix, message) else {
-        return;
-    };
+    let now = Timestamp::now();
+    let record = log_record(now, prefix, message);
     // The record is one complete buffer, so a prefix is not split from its
     // body on purpose. write_all may still issue more than one syscall and is
     // not atomic; a short or failed write stays best effort, as fprintf was.
@@ -231,16 +259,13 @@ fn log_write_bytes(prefix: &[u8], message: &[u8]) {
     }
 }
 
-/// `"%lld.%06d %s%s\n"` with the message vis-escaped. A refused allocation
-/// abandons the whole record; nothing partial is returned for the sink to write.
-fn log_record(tv: &timeval, prefix: &[u8], message: &[u8]) -> Result<Vec<u8>, TryReserveError> {
-    // Escaping is bounded by 4 bytes per input byte; reserve it up front so a
-    // refused allocation abandons the record instead of aborting.
-    let mut escaped = Vec::new();
-    escaped.try_reserve(message.len() * 4)?;
+/// `"%lld.%06d %s%s\n"` with the message vis-escaped.
+fn log_record(time: Timestamp, prefix: &[u8], message: &[u8]) -> Vec<u8> {
+    // Escaping is bounded by four bytes per input byte.
+    let mut escaped = Vec::with_capacity(message.len() * 4);
     strvisx_into(&mut escaped, message, LOG_VIS_FLAGS);
-    try_build_bytes(|record| {
-        write!(record, "{}.{:06} ", tv.tv_sec, tv.tv_usec);
+    build_bytes(|record| {
+        write!(record, "{}.{:06} ", time.as_second(), time.subsec_microsecond());
         record.bytes(prefix);
         record.bytes(&escaped);
         record.bytes(b"\n");
@@ -255,18 +280,48 @@ fn log_record(tv: &timeval, prefix: &[u8], message: &[u8]) -> Result<Vec<u8>, Tr
 macro_rules! log_debug {
     ($($arg:tt)*) => {
         if $crate::app::log::log_enabled() {
-            $crate::app::log::log_write(b"", ::core::format_args!($($arg)*));
+            $crate::app::log::log_write(b"", &$crate::log_message!($($arg)*));
         }
+    };
+}
+
+/// Builds a byte-preserving message for the three log macros. Raw-byte values
+/// must be explicit arguments rather than implicit format-string captures.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! log_message {
+    ($format:expr $(,)?) => {{
+        let message = $crate::app::log::LogMessage::default();
+        message.format(::core::format_args!($format));
+        message.into_bytes()
+    }};
+    ($format:expr, $($arguments:tt)+) => {{
+        use $crate::app::log::BindLogArgument as _;
+        let message = $crate::app::log::LogMessage::default();
+        $crate::log_message!(@arguments message, $format, [] $($arguments)+);
+        message.into_bytes()
+    }};
+    (@arguments $message:ident, $format:expr, [$($bound:tt)*]) => {
+        $message.format(::core::format_args!($format, $($bound)*));
+    };
+    (@arguments $message:ident, $format:expr, [$($bound:tt)*] $name:ident = $value:expr $(, $($rest:tt)*)?) => {
+        $crate::log_message!(@arguments $message, $format,
+            [$($bound)* $name = (&$crate::app::log::LogValue(&$value)).bind(&$message),] $($($rest)*)?);
+    };
+    (@arguments $message:ident, $format:expr, [$($bound:tt)*] $argument:expr $(, $($rest:tt)*)?) => {
+        $crate::log_message!(@arguments $message, $format,
+            [$($bound)* (&$crate::app::log::LogValue(&$argument)).bind(&$message),] $($($rest)*)?);
     };
 }
 const FATALX_PREFIX: &[u8] = b"fatal: ";
 
-/// `"fatal: %s: "` with the glibc text for `error`.
-fn fatal_prefix(error: Errno) -> Vec<u8> {
-    let mut prefix = FATALX_PREFIX.to_vec();
-    prefix.extend_from_slice(&strerror(error as i32));
-    prefix.extend_from_slice(b": ");
-    prefix
+/// `"fatal: %s: "` with the C library's text for `error`.
+fn fatal_prefix(error: impl Into<std::io::Error>) -> Vec<u8> {
+    build_bytes(|prefix| {
+        prefix.bytes(FATALX_PREFIX);
+        prefix.os_error(&error.into());
+        prefix.bytes(b": ");
+    })
 }
 
 /// Ends the process like C `exit(1)`, running `atexit` handlers.
@@ -278,29 +333,29 @@ fn exit_fatal() -> ! {
 /// Logs `"fatal: <error text>: <message>"` and exits 1; see [`fatal!`].
 #[cold]
 #[inline(never)]
-pub(crate) fn fatal_write(error: Errno, args: fmt::Arguments<'_>) -> ! {
+pub(crate) fn fatal_write(error: impl Into<std::io::Error>, message: &[u8]) -> ! {
     let prefix = fatal_prefix(error);
-    log_write(&prefix, args);
+    log_write(&prefix, message);
     exit_fatal()
 }
 
 /// Logs `"fatal: <message>"` and exits 1; see [`fatalx!`].
 #[cold]
 #[inline(never)]
-pub(crate) fn fatalx_write(args: fmt::Arguments<'_>) -> ! {
-    log_write(FATALX_PREFIX, args);
+pub(crate) fn fatalx_write(message: &[u8]) -> ! {
+    log_write(FATALX_PREFIX, message);
     exit_fatal()
 }
 
-/// Logs a fatal error with the text of `error` (a `nix::errno::Errno`) and
-/// exits 1: `crate::fatal!(error, "fmt", args...)`. The error is passed
-/// explicitly rather than read from `errno` here; a caller that failed in libc
-/// takes `Errno::last()` right at that call. See [`log_debug!`] for why the
-/// macro lives at the crate root.
+/// Logs a fatal error with the text of `error` (anything that converts into an
+/// `io::Error`) and exits 1: `crate::fatal!(error, "fmt", args...)`. The error
+/// is passed explicitly rather than read from `errno` here; a caller that failed
+/// in a raw libc call takes `io::Error::last_os_error()` right at that call. See
+/// [`log_debug!`] for why the macro lives at the crate root.
 #[macro_export]
 macro_rules! fatal {
     ($error:expr, $($arg:tt)*) => {
-        $crate::app::log::fatal_write($error, ::core::format_args!($($arg)*))
+        $crate::app::log::fatal_write($error, &$crate::log_message!($($arg)*))
     };
 }
 
@@ -308,7 +363,7 @@ macro_rules! fatal {
 #[macro_export]
 macro_rules! fatalx {
     ($($arg:tt)*) => {
-        $crate::app::log::fatalx_write(::core::format_args!($($arg)*))
+        $crate::app::log::fatalx_write(&$crate::log_message!($($arg)*))
     };
 }
 
@@ -319,22 +374,41 @@ mod tests {
 
     use crate::app::log::{LOGGER, LogBytes, log_enabled, log_get_level};
 
+    mod record_bytes {
+        use super::super::*;
+
+        /// Given raw control bytes, when a record is assembled, then the prefix, timestamp and escapes stay exact.
+        #[test]
+        fn records_keep_prefix_timestamp_and_escaped_bytes() {
+            // Given
+            let time = Timestamp::from_microsecond(1_234_567).unwrap();
+
+            // When
+            let record = log_record(time, b"prefix: ", b"a\0\n\xff");
+
+            // Then
+            assert_eq!(record, b"1.234567 prefix: a\\0\\n\\377\n");
+        }
+    }
+
     mod error_messages {
         use super::super::*;
+        use std::io;
 
         /// Given libc errors, when a fatal prefix is built, then its wording and separators remain exact.
         #[test]
         fn fatal_prefix_keeps_libc_wording() {
             // Given
-            let cases: &[(Errno, &[u8])] = &[
-                (Errno::ELOOP, b"fatal: Too many levels of symbolic links: "),
-                (Errno::ENOENT, b"fatal: No such file or directory: "),
+            let cases: [(io::Error, &[u8]); 3] = [
+                (io::Error::from(rustix::io::Errno::LOOP), b"fatal: Too many levels of symbolic links: "),
+                (io::Error::from(rustix::io::Errno::NOENT), b"fatal: No such file or directory: "),
+                (io::Error::other("boundary failure"), b"fatal: boundary failure: "),
             ];
-            for &(error, expected) in cases {
+            for (error, expected) in cases {
                 // When
                 let prefix = fatal_prefix(error);
                 // Then
-                assert_eq!(prefix, expected, "error {error:?}");
+                assert_eq!(prefix, expected);
             }
         }
     }
@@ -364,324 +438,6 @@ mod tests {
         let _ = log_enabled();
     }
 
-    /// Allocation failure of the logfile path and record builders.
-    ///
-    /// The path is the old `xasprintf`: the logfile is already closed, and the
-    /// failure has to `fatal` with exit 1. A refused record build returns without
-    /// writing any of that message, and the next message still lands. Each case
-    /// refuses exactly one reservation of the size the builder asks for under the
-    /// shared allocation interposer.
-    mod allocation {
-        use std::ffi::CString;
-        use std::path::Path;
-        use std::process::Output;
-
-        use crate::app::log::*;
-        use crate::platform::alloc_failure_harness::{
-            arm_interposer, child_log, compile_interposer, new_run_root, run_child,
-        };
-
-        /// Name bytes between `tmux-` and `-<pid>.log`. The builder grows the
-        /// `tmux-` prefix to exactly `5 + PATH_NAME_LEN` once that exceeds 16; the
-        /// name stays inside `NAME_MAX` with a 7-digit pid.
-        const PATH_NAME_LEN: usize = 230;
-        const PATH_GROWTH: usize = 5 + PATH_NAME_LEN;
-
-        /// Message body. Escaping reserves `4 * len`. The record growth is the
-        /// 18-byte `"%lld.%06d "` prefix (10-digit seconds) plus the body, which is
-        /// a different size.
-        const MESSAGE_LEN: usize = 181;
-        const RECORD_PREFIX_LEN: usize = 18;
-        const RECORD_GROWTH: usize = RECORD_PREFIX_LEN + MESSAGE_LEN;
-
-        const _: () = assert!(PATH_GROWTH > 16);
-        const _: () = assert!(PATH_GROWTH != 5 && PATH_GROWTH != 8);
-        const _: () = assert!(MESSAGE_LEN <= 200);
-        const _: () = assert!(RECORD_GROWTH != 4 * MESSAGE_LEN);
-
-        const PATH_ENV: &str = "SOMA_LOG_ALLOC_PATH_CHILD";
-        const RECORD_ENV: &str = "SOMA_LOG_ALLOC_RECORD_CHILD";
-        const PATH_CHILD: &str = "app::log::tests::allocation::path_allocation_child";
-        const RECORD_CHILD: &str = "app::log::tests::allocation::record_allocation_child";
-        const PROCEEDED: &str = "proceeded";
-        const RECORD_LOG_PREFIX: &str = "tmux-record-alloc-";
-        const NEXT_MESSAGE: &str = "next-record-ok";
-
-        #[test]
-        fn path_growth_failure_exits_one_not_abort() {
-            let run_root = fresh_root("log-path");
-            let preload = compile_interposer(&run_root);
-
-            let output = run_child(&run_root, PATH_ENV, PATH_CHILD, PATH_GROWTH, Some(&preload));
-
-            assert_eq!(
-                output
-                    .status
-                    .code(),
-                Some(1),
-                "path growth did not exit 1{}",
-                diagnostics(&output, &run_root),
-            );
-            assert!(
-                !stderr_text(&output).contains("memory allocation of"),
-                "path growth aborted in the allocator instead of exiting 1{}",
-                diagnostics(&output, &run_root),
-            );
-            assert!(
-                !run_root
-                    .join(PROCEEDED)
-                    .exists(),
-                "path growth returned from log_open after a refused allocation{}",
-                diagnostics(&output, &run_root),
-            );
-            assert!(
-                long_log(&run_root).is_none(),
-                "a refused path still created a logfile{}",
-                diagnostics(&output, &run_root),
-            );
-            let seed = seed_log(&run_root);
-            assert!(
-                !seed.contains("fatal:") && !seed.contains("xvasprintf"),
-                "fatal wrote a diagnostic after the logfile was already closed:\n{seed}",
-            );
-
-            std::fs::remove_dir_all(&run_root).expect("failed to clean path allocation directory");
-        }
-
-        #[test]
-        fn record_growth_failure_drops_the_message_and_the_next_is_written() {
-            let run_root = fresh_root("log-record");
-            let preload = compile_interposer(&run_root);
-
-            let output = run_child(&run_root, RECORD_ENV, RECORD_CHILD, RECORD_GROWTH, Some(&preload));
-            let log = child_log(&run_root, RECORD_LOG_PREFIX);
-
-            assert_eq!(
-                output
-                    .status
-                    .code(),
-                Some(0),
-                "record growth did not return normally{}",
-                diagnostics(&output, &run_root),
-            );
-            assert!(
-                !stderr_text(&output).contains("memory allocation of"),
-                "record growth aborted instead of dropping the message{}",
-                diagnostics(&output, &run_root),
-            );
-            assert!(
-                run_root
-                    .join(PROCEEDED)
-                    .is_file(),
-                "record growth did not reach the following message{}",
-                diagnostics(&output, &run_root),
-            );
-            let lines = record_lines(&log);
-            assert_eq!(lines.len(), 1, "a refused record left a partial or extra line:\n{log}",);
-            assert_complete_record(lines[0], NEXT_MESSAGE);
-            assert!(!log.contains(&"x".repeat(MESSAGE_LEN)), "a refused record still wrote the message:\n{log}",);
-
-            std::fs::remove_dir_all(&run_root).expect("failed to clean record allocation directory");
-        }
-
-        /// Same children and payloads with nothing refused, so the failures
-        /// above are the injection.
-        #[test]
-        fn path_and_record_proceed_without_injection() {
-            let path_root = fresh_root("log-path-proceeds");
-            let path = run_child(&path_root, PATH_ENV, PATH_CHILD, PATH_GROWTH, None);
-            assert_eq!(
-                path.status
-                    .code(),
-                Some(0),
-                "path control did not finish normally{}",
-                diagnostics(&path, &path_root),
-            );
-            assert!(
-                path_root
-                    .join(PROCEEDED)
-                    .is_file(),
-                "path control never returned from log_open{}",
-                diagnostics(&path, &path_root),
-            );
-            let created = long_log(&path_root).unwrap_or_else(|| {
-                panic!("path control did not create the logfile{}", diagnostics(&path, &path_root),)
-            });
-            let created_log = std::fs::read_to_string(&created).expect("failed to read path control log");
-            assert!(
-                created_log.contains("path-opened"),
-                "path control opened a file but did not write:\n{created_log}",
-            );
-            std::fs::remove_dir_all(&path_root).expect("failed to clean path control directory");
-
-            let record_root = fresh_root("log-record-proceeds");
-            let record = run_child(&record_root, RECORD_ENV, RECORD_CHILD, RECORD_GROWTH, None);
-            let log = child_log(&record_root, RECORD_LOG_PREFIX);
-            assert_eq!(
-                record
-                    .status
-                    .code(),
-                Some(0),
-                "record control did not finish normally{}",
-                diagnostics(&record, &record_root),
-            );
-            let lines = record_lines(&log);
-            assert_eq!(lines.len(), 2, "record control did not write both lines:\n{log}");
-            assert_ten_digit_seconds(lines[0]);
-            assert!(
-                lines[0].ends_with(&"x".repeat(MESSAGE_LEN)),
-                "record control changed the message body:\n{log}",
-            );
-            assert_complete_record(lines[1], NEXT_MESSAGE);
-            std::fs::remove_dir_all(&record_root).expect("failed to clean record control directory");
-        }
-
-        #[test]
-        fn path_allocation_child() {
-            if std::env::var_os(PATH_ENV).is_none() {
-                return;
-            }
-            let name = CString::new(vec![b'n'; PATH_NAME_LEN]).unwrap();
-            log_add_level();
-            log_open(b"path-seed");
-            crate::log_debug!("seed-open");
-            arm_interposer();
-            log_open(name.as_bytes());
-            crate::log_debug!("path-opened");
-            std::fs::write(PROCEEDED, b"1").expect("failed to record path allocation progress");
-        }
-
-        #[test]
-        fn record_allocation_child() {
-            if std::env::var_os(RECORD_ENV).is_none() {
-                return;
-            }
-            let payload = vec![b'x'; MESSAGE_LEN];
-            log_add_level();
-            log_open(b"record-alloc");
-            arm_interposer();
-            crate::log_debug!("{}", LogBytes(&payload));
-            crate::log_debug!("next-record-ok");
-            std::fs::write(PROCEEDED, b"1").expect("failed to record record allocation progress");
-        }
-
-        fn fresh_root(case: &str) -> std::path::PathBuf {
-            let run_root = new_run_root(case);
-            // A reused pid would otherwise keep the previous run's logfile.
-            std::fs::remove_dir_all(&run_root).ok();
-            std::fs::create_dir_all(&run_root).expect("failed to create allocation-failure directory");
-            run_root
-        }
-
-        fn stderr_text(output: &Output) -> String {
-            String::from_utf8_lossy(&output.stderr).into_owned()
-        }
-
-        fn diagnostics(output: &Output, run_root: &Path) -> String {
-            format!(
-                ": {}\nstdout:\n{}\nstderr:\n{}\nfiles:\n{}",
-                output.status,
-                String::from_utf8_lossy(&output.stdout),
-                stderr_text(output),
-                dir_listing(run_root),
-            )
-        }
-
-        fn dir_listing(run_root: &Path) -> String {
-            let mut names: Vec<String> = std::fs::read_dir(run_root)
-                .expect("failed to inspect allocation-failure directory")
-                .map(|entry| {
-                    entry
-                        .expect("failed to inspect an allocation artifact")
-                        .file_name()
-                        .to_string_lossy()
-                        .into_owned()
-                })
-                .collect();
-            names.sort();
-            names.join("\n")
-        }
-
-        fn seed_log(run_root: &Path) -> String {
-            std::fs::read_dir(run_root)
-                .expect("failed to inspect path allocation directory")
-                .map(|entry| {
-                    entry
-                        .expect("failed to inspect a path artifact")
-                        .path()
-                })
-                .find(|path| {
-                    path.file_name()
-                        .and_then(|name| name.to_str())
-                        .is_some_and(|name| name.starts_with("tmux-path-seed-"))
-                })
-                .map(|path| std::fs::read_to_string(path).expect("failed to read the seed logfile"))
-                .unwrap_or_default()
-        }
-
-        fn long_log(run_root: &Path) -> Option<std::path::PathBuf> {
-            let prefix = format!("tmux-{}", "n".repeat(PATH_NAME_LEN));
-            std::fs::read_dir(run_root)
-                .expect("failed to inspect path allocation directory")
-                .map(|entry| {
-                    entry
-                        .expect("failed to inspect a path artifact")
-                        .path()
-                })
-                .find(|path| {
-                    path.file_name()
-                        .and_then(|name| name.to_str())
-                        .is_some_and(|name| name.starts_with(&prefix))
-                })
-        }
-
-        fn record_lines(log: &str) -> Vec<&str> {
-            log.lines()
-                .filter(|line| !line.is_empty())
-                .collect()
-        }
-
-        fn assert_complete_record(line: &str, message: &str) {
-            let (timestamp, text) = line
-                .split_once(' ')
-                .unwrap_or_else(|| panic!("record has no timestamp: {line:?}"));
-            assert_timestamp_shape(timestamp);
-            assert_eq!(text, message, "unexpected record text");
-        }
-
-        fn assert_ten_digit_seconds(line: &str) {
-            let timestamp = line
-                .split_once(' ')
-                .unwrap_or_else(|| panic!("record has no timestamp: {line:?}"))
-                .0;
-            let seconds = timestamp
-                .split_once('.')
-                .unwrap_or_else(|| panic!("timestamp has no fractional part: {timestamp:?}"))
-                .0;
-            assert_eq!(seconds.len(), 10, "record growth size assumes a 10-digit second, got {timestamp}",);
-        }
-
-        fn assert_timestamp_shape(timestamp: &str) {
-            let (seconds, microseconds) = timestamp
-                .split_once('.')
-                .unwrap_or_else(|| panic!("timestamp is not seconds.microseconds: {timestamp:?}"));
-            assert!(
-                !seconds.is_empty()
-                    && seconds
-                        .bytes()
-                        .all(|byte| byte.is_ascii_digit()),
-                "timestamp has no seconds: {timestamp:?}",
-            );
-            assert!(
-                microseconds.len() == 6
-                    && microseconds
-                        .bytes()
-                        .all(|byte| byte.is_ascii_digit()),
-                "timestamp has no six-digit microseconds: {timestamp:?}",
-            );
-        }
-    }
-
     /// Ownership of the logfile (who opens it, how it is written, when its
     /// descriptor goes away) and the output of the native macro entries.
     mod ownership {
@@ -691,11 +447,10 @@ mod tests {
         use std::path::{Path, PathBuf};
         use std::process::{Command, Output};
 
-        use nix::errno::Errno;
-        use nix::fcntl::{FcntlArg, FdFlag, fcntl};
+        use rustix::io::{FdFlags, fcntl_getfd};
+        use std::io;
 
         use crate::app::log::*;
-        use crate::platform::libc_bindings::ENOENT;
 
         const CHILD_ENV: &str = "SOMA_LOG_OWNERSHIP_CHILD";
         const CHILD_TEST: &str = "app::log::tests::ownership::scenario_child";
@@ -790,10 +545,7 @@ mod tests {
                 run.diagnostics(),
             );
 
-            let mut expected = b"fatal: ".to_vec();
-            expected.extend_from_slice(errno_text(ENOENT).as_bytes());
-            expected.extend_from_slice(b": boom");
-            assert_eq!(run.log_messages(), vec![expected]);
+            assert_eq!(run.log_messages(), vec![b"fatal: No such file or directory: boom".to_vec()]);
         }
 
         #[test]
@@ -802,6 +554,17 @@ mod tests {
             run.assert_success();
             // Raw bytes reach vis unchanged.
             assert_eq!(run.log_messages(), vec![b"raw \\377 tail 42\\tx".to_vec()]);
+        }
+
+        /// Given repeated byte arguments and UTF-8 text, when formatted out of argument order,
+        /// then every byte and the formatter's numeric padding reach the escape step in output order.
+        #[test]
+        fn reordered_arguments_keep_binary_bytes_and_formatting() {
+            // Given / When
+            let run = Scenario::run("macro-reordered");
+            run.assert_success();
+            // Then
+            assert_eq!(run.log_messages(), vec![b"\\347\\225\\214 0007 \\377\\0|\\376\\t|\\377\\0".to_vec()]);
         }
 
         #[test]
@@ -821,10 +584,7 @@ mod tests {
                 "{}",
                 fatal.diagnostics()
             );
-            let mut expected = b"fatal: ".to_vec();
-            expected.extend_from_slice(errno_text(ENOENT).as_bytes());
-            expected.extend_from_slice(b": boom 7");
-            assert_eq!(fatal.log_messages(), vec![expected]);
+            assert_eq!(fatal.log_messages(), vec![b"fatal: No such file or directory: boom 7".to_vec()]);
 
             let fatalx = Scenario::run("macro-fatalx");
             assert_eq!(
@@ -858,6 +618,7 @@ mod tests {
                 b"raw-bytes" => child_raw_bytes(),
                 b"fatal" => child_fatal(),
                 b"macro-raw-bytes" => child_macro_raw_bytes(),
+                b"macro-reordered" => child_macro_reordered(),
                 b"macro-disabled" => child_macro_disabled(),
                 b"macro-fatal" => child_macro_fatal(),
                 b"macro-fatalx" => child_macro_fatalx(),
@@ -916,11 +677,9 @@ mod tests {
                 .file
                 .as_ref()
                 .expect("the logfile should be open");
-            let flags = FdFlag::from_bits_retain(
-                fcntl(file.as_fd(), FcntlArg::F_GETFD).expect("failed to read the logfile fd flags"),
-            );
+            let flags = fcntl_getfd(file).expect("failed to read the logfile fd flags");
             assert!(
-                !flags.contains(FdFlag::FD_CLOEXEC),
+                !flags.contains(FdFlags::CLOEXEC),
                 "fopen(\"a\") leaves FD_CLOEXEC clear, so the native owner must too",
             );
         }
@@ -950,13 +709,19 @@ mod tests {
         fn child_fatal() {
             log_add_level();
             log_open(b"fatal");
-            crate::fatal!(Errno::ENOENT, "boom");
+            crate::fatal!(io::Error::from(rustix::io::Errno::NOENT), "boom");
         }
 
         fn child_macro_raw_bytes() {
             log_add_level();
             log_open(b"macro");
             crate::log_debug!("raw {} tail {}\t{}", LogBytes::new(b"\xff"), 42, LogBytes::new(b"x"));
+        }
+
+        fn child_macro_reordered() {
+            log_add_level();
+            log_open(b"reordered");
+            crate::log_debug!("界 {2:04} {1}|{0}|{1}", LogBytes(b"\xfe\t"), LogBytes(b"\xff\0"), 7);
         }
 
         fn child_macro_disabled() {
@@ -976,7 +741,7 @@ mod tests {
         fn child_macro_fatal() {
             log_add_level();
             log_open(b"macro-fatal");
-            crate::fatal!(Errno::ENOENT, "boom {}", 7);
+            crate::fatal!(io::Error::from(rustix::io::Errno::NOENT), "boom {}", 7);
         }
 
         fn child_macro_fatalx() {
@@ -1176,12 +941,6 @@ mod tests {
                         .all(|byte| byte.is_ascii_digit()),
                 "timestamp {rendered} is not zero-padded to six digits",
             );
-        }
-
-        fn errno_text(errno: i32) -> String {
-            Errno::from_raw(errno)
-                .desc()
-                .to_owned()
         }
     }
 }

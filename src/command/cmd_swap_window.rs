@@ -1,14 +1,13 @@
-use crate::app::server::{marked_pane_state, update_marked_pane_state};
 use crate::app::server_actions::ServerActions;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
-use crate::mux::resize::recalculate_sizes;
+use crate::mux::resize::WindowResizes;
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 use crate::command::cmd::CmdEntryFlags;
-pub static cmd_swap_window_entry: CommandEntry = CommandEntry {
+pub static CMD_SWAP_WINDOW_ENTRY: CommandEntry = CommandEntry {
     name: c"swap-window",
     alias: Some(c"swapw"),
     args: ArgumentParseSpec {
@@ -73,20 +72,30 @@ fn cmd_swap_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
                         .expect("source link key"),
                 );
         });
-    if marked_pane_state(ctx.core()).winlink_key() == Some(source_link) {
+    let marked = ctx
+        .core()
+        .server_state()
+        .marked_pane();
+    if marked.winlink_key() == Some(source_link) {
         ctx.core()
             .with_registry(|registry| {
-                update_marked_pane_state(ctx.core(), |marked| marked.set_winlink(registry.winlink(target_link)));
+                ctx.core()
+                    .server_state()
+                    .update_marked_pane(|marked| marked.set_winlink(registry.winlink(target_link)));
             });
     }
     if arguments.flag_count(b'd') != 0 {
-        ctx.core()
-            .sessions()
-            .select(target_key, target.index);
-        if source_key != target_key {
+        if let Some(index) = target.index() {
             ctx.core()
                 .sessions()
-                .select(source_key, source.index);
+                .select(target_key, index);
+        }
+        if source_key != target_key
+            && let Some(index) = source.index()
+        {
+            ctx.core()
+                .sessions()
+                .select(source_key, index);
         }
     }
     ctx.core()
@@ -99,6 +108,6 @@ fn cmd_swap_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
             .synchronize_from(target_key);
         ServerActions::new(ctx.core()).redraw_session_group(target_key);
     }
-    recalculate_sizes(ctx.core());
+    WindowResizes::new(ctx.core()).recalculate_all(false);
     Ok(CmdFlow::Normal)
 }

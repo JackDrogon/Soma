@@ -1,5 +1,5 @@
 use super::*;
-use crate::command::cmd::cmd_mouse_pane;
+use crate::command::target_finder::TargetFinder;
 
 /// Selection flags copied into command and render decisions without retaining a state borrow.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -95,15 +95,15 @@ impl CopySelection {
                 x = 0;
             }
             y = 0;
-        } else if y >= screen_top + screen_grid.height {
+        } else if y >= screen_top + screen_grid.height() {
             relative_position = CopyRelativePosition::Below;
             if !self
                 .mode
                 .rectangle
             {
-                x = screen_grid.width - 1;
+                x = screen_grid.width() - 1;
             }
-            y = screen_grid.height - 1;
+            y = screen_grid.height() - 1;
         } else {
             relative_position = CopyRelativePosition::OnScreen;
             y -= screen_top;
@@ -250,7 +250,7 @@ impl CopySelection {
         no_reset: bool,
     ) -> Option<VisibleSelection> {
         self.synchronize_cursor(cursor, grid, vi_mode, no_reset);
-        let screen_top = grid.history_size - cursor.history_offset();
+        let screen_top = grid.history_size() - cursor.history_offset();
         let (start_position, start_x, start_y) = self.project(
             screen,
             screen_top,
@@ -268,7 +268,7 @@ impl CopySelection {
                 .y,
         );
         if start_position == end_position && start_position != CopyRelativePosition::OnScreen {
-            if let Some(selection) = &mut screen.sel {
+            if let Some(selection) = screen.selection_mut() {
                 selection.hidden = true;
             }
             return None;
@@ -288,7 +288,7 @@ impl CopySelection {
     ) -> Option<(u32, u32)> {
         let start_y = selection.start_y;
         let end_y = selection.end_y;
-        screen.sel = Some(selection);
+        screen.set_selection(Some(selection));
         if !self
             .mode
             .rectangle
@@ -368,7 +368,7 @@ impl CopySelection {
         let separators = self.separators()?;
         let (column, row) = cursor.previous_word_position(grid, separators.as_bstr(), false, true);
         // A word beginning on a prior wrapped row lies above the visible screen.
-        Some((column, row.wrapping_sub(grid.history_size - cursor.history_offset())))
+        Some((column, row.wrapping_sub(grid.history_size() - cursor.history_offset())))
     }
 
     pub(super) fn drag_edge(mouse_y: u32, height: u32) -> Option<bool> {
@@ -410,7 +410,7 @@ impl CopySelection {
         grid: &Grid,
         vi_mode: bool,
     ) -> Option<(u32, u32)> {
-        screen.sel = None;
+        screen.set_selection(None);
         self.mode
             .dragging = CopyCursorDrag::None;
         self.mode
@@ -450,7 +450,7 @@ impl CopySelection {
         vi_mode: bool,
     ) -> bool {
         if screen
-            .sel
+            .selection()
             .is_none()
             && self
                 .mode
@@ -500,16 +500,16 @@ impl CopySelection {
             .x = x;
         let height = screen
             .grid()
-            .height;
-        let top = grid.history_size - cursor.history_offset();
+            .height();
+        let top = grid.history_size() - cursor.history_offset();
         if y < top {
-            cursor.scroll_to_offset(grid.history_size - y);
+            cursor.scroll_to_offset(grid.history_size() - y);
             cursor
                 .position_mut()
                 .y = 0;
         } else if y > top + height {
             // A retained endpoint after history trimming can lie beyond the new grid end.
-            cursor.scroll_to_offset((grid.history_size + height - 1).wrapping_sub(y));
+            cursor.scroll_to_offset((grid.history_size() + height - 1).wrapping_sub(y));
             cursor
                 .position_mut()
                 .y = height - 1;
@@ -580,9 +580,7 @@ impl CopySelection {
     ) -> Option<LineSelectionUpdate> {
         self.mode
             .unit = CopySelectionUnit::Line;
-        screen
-            .sel
-            .as_ref()?;
+        screen.selection()?;
         let fixed = if self
             .mode
             .dragging
@@ -724,9 +722,9 @@ pub(super) fn window_copy_handle_drag_deadline(context: &mut ModeCtx<'_>) {
         CopySelection::drag_edge(
             data.position()
                 .y,
-            data.screen
+            data.screen()
                 .grid()
-                .height,
+                .height(),
         )
     };
     if let Some(upward) = direction {
@@ -846,8 +844,8 @@ pub(super) fn window_copy_cmd_selection_mode(
     if selection_mode.is_some_and(|value| value.eq_ignore_ascii_case(b"line"))
         || selection_mode.is_some_and(|value| value.eq_ignore_ascii_case(b"l"))
     {
-        let vi_mode_value: i64 = MODEKEY_VI.into();
-        let vi_mode = option_number(context.core(), context.window_owner(), b"mode-keys") == vi_mode_value;
+        let vi_mode =
+            ModeKeys::from(option_number(context.core(), context.window_owner(), b"mode-keys")) == ModeKeys::Vi;
         let update = {
             let mut data = command_state
                 .state
@@ -936,7 +934,7 @@ pub(super) fn window_copy_cmd_select_line(
             .x = data
             .position()
             .x;
-        let backing = &*data.backing;
+        let backing = data.backing();
         let absolute_row = data.visible_row(
             backing.grid(),
             data.position()
@@ -951,7 +949,7 @@ pub(super) fn window_copy_cmd_select_line(
         let mut data = command_state
             .state
             .borrow_mut();
-        let backing = &*data.backing;
+        let backing = data.backing();
         let absolute_row = data.visible_row(
             backing.grid(),
             data.position()
@@ -978,7 +976,7 @@ pub(super) fn window_copy_cmd_select_line(
         let mut data = command_state
             .state
             .borrow_mut();
-        let backing = &*data.backing;
+        let backing = data.backing();
         let absolute_row = data.visible_row(
             backing.grid(),
             data.position()
@@ -1029,7 +1027,7 @@ pub(super) fn window_copy_cmd_select_word(
             .x = data
             .position()
             .x;
-        let backing = &*data.backing;
+        let backing = data.backing();
         let absolute_row = data.visible_row(
             backing.grid(),
             data.position()
@@ -1047,7 +1045,7 @@ pub(super) fn window_copy_cmd_select_word(
         let mut data = command_state
             .state
             .borrow_mut();
-        let backing = &*data.backing;
+        let backing = data.backing();
         let row = data.visible_row(
             backing.grid(),
             data.position()
@@ -1072,15 +1070,15 @@ pub(super) fn window_copy_cmd_select_word(
         let data = command_state
             .state
             .borrow();
-        let backing = &*data.backing;
+        let backing = data.backing();
         let grid = backing.grid();
         let mut next_column = column + 1;
         let mut next_row = row;
         if grid
             .line(next_row)
-            .flags
+            .flags()
             .contains(LineFlags::WRAPPED)
-            && next_column > grid.width - 1
+            && next_column > grid.width() - 1
         {
             next_column = 0;
             next_row += 1;
@@ -1108,7 +1106,7 @@ pub(super) fn window_copy_cmd_select_word(
         let mut data = command_state
             .state
             .borrow_mut();
-        let backing = &*data.backing;
+        let backing = data.backing();
         let absolute_row = data.visible_row(
             backing.grid(),
             data.position()
@@ -1180,8 +1178,8 @@ pub(super) fn window_copy_update_selection_ctx(
     let state = context.state::<CopyModeState>();
     let has_selection = {
         let data = state.borrow();
-        data.screen
-            .sel
+        data.screen()
+            .selection()
             .is_some()
             || data
                 .selection()
@@ -1238,7 +1236,7 @@ pub(super) fn window_copy_set_selection_ctx(
     let owner = context.window_owner();
     let core = context.core();
     let state = context.state::<CopyModeState>();
-    let vi_mode = option_number(core, owner, b"mode-keys") == i64::from(MODEKEY_VI);
+    let vi_mode = ModeKeys::from(option_number(core, owner, b"mode-keys")) == ModeKeys::Vi;
     let visible = {
         let mut data = state.borrow_mut();
         data.synchronize_selection(vi_mode, no_reset)
@@ -1249,7 +1247,7 @@ pub(super) fn window_copy_set_selection_ctx(
 
     let mut cell = Cell::default();
     let mut format = FormatTree::new_with_defaults(core, None, None, None, None, Some(context.pane_key()));
-    style_apply(&mut cell, core.options(owner), b"copy-mode-selection-style", Some(&mut format));
+    cell.apply_style(core.options(owner), b"copy-mode-selection-style", Some(&mut format));
     cell.flags
         .insert(CellFlags::NO_PALETTE);
     if !window_copy_mode_is_current(context) {
@@ -1258,12 +1256,12 @@ pub(super) fn window_copy_set_selection_ctx(
 
     let clip_x = {
         let data = state.borrow();
-        let backing = &*data.backing;
+        let backing = data.backing();
         let grid = backing.grid();
         let screen_width = data
-            .screen
+            .screen()
             .grid()
-            .width;
+            .width();
         let mut clip_x = data.line_number_width(grid, core, owner);
         if clip_x >= screen_width {
             clip_x = screen_width - 1;
@@ -1303,8 +1301,8 @@ pub(super) fn window_copy_set_selection_ctx(
     true
 }
 pub(super) fn window_copy_clear_selection_ctx(context: &mut ModeCtx<'_>) {
-    let vi_mode_value: i64 = MODEKEY_VI.into();
-    let vi_mode = option_number(context.core(), context.window_owner(), b"mode-keys") == vi_mode_value;
+    let vi_mode =
+        ModeKeys::from(option_number(context.core(), context.window_owner(), b"mode-keys")) == ModeKeys::Vi;
     let state = context.state::<CopyModeState>();
     let cursor = {
         let mut data = state.borrow_mut();
@@ -1314,43 +1312,23 @@ pub(super) fn window_copy_clear_selection_ctx(context: &mut ModeCtx<'_>) {
         window_copy_update_cursor_ctx(context, cursor_x, cursor_y);
     }
 }
-pub(super) fn window_copy_move_mouse(core: &CoreState, mouse: &mut MouseEvent) {
-    let Some((pane, _, _)) = cmd_mouse_pane(core, mouse) else {
-        return;
-    };
-    let target = core.with_registry(|registry| {
-        let pane = registry.pane(pane)?;
-        Some((window_copy_mode_id(pane)?, pane.mouse_position(mouse, false)?))
-    });
-    let Some((mode_id, (mut column, row))) = target else {
-        return;
-    };
-    window_copy_dispatch(core, mode_id, |context| {
-        let state = context.state::<CopyModeState>();
-        let data = state.borrow();
-        let backing = &*data.backing;
-        column = data.cursor_unoffset(
-            backing.grid(),
-            context.core(),
-            context.window_owner(),
-            column,
-            data.screen
-                .grid()
-                .width,
-        );
-        drop(data);
-        window_copy_update_cursor_ctx(context, column, row);
-    });
+pub(super) fn mouse_target_mode(pane: &Pane) -> Option<ModeId> {
+    let descriptor = pane.current_mode_descriptor()?;
+    if !ptr::eq(descriptor, &WINDOW_COPY_MODE) && !ptr::eq(descriptor, &WINDOW_VIEW_MODE) {
+        return None;
+    }
+    pane.current_mode_id()
 }
 
 pub fn window_copy_start_drag(core: &CoreState, client: Option<ClientKey>, mouse: &mut MouseEvent) {
     let Some(client) = client else { return };
-    let Some((pane, _, _)) = cmd_mouse_pane(core, mouse) else {
+    let target = core.with_registry(|registry| TargetFinder::new(registry).mouse_pane_target(mouse));
+    let Some((pane, _, _)) = target else {
         return;
     };
     let target = core.with_registry(|registry| {
         let pane = registry.pane(pane)?;
-        Some((pane.model_key(), window_copy_mode_id(pane)?, pane.mouse_position(mouse, true)?))
+        Some((pane.model_key(), mouse_target_mode(pane)?, pane.mouse_position(mouse, true)?))
     });
     let Some((pane, mode_id, (column, row))) = target else {
         return;
@@ -1360,11 +1338,11 @@ pub fn window_copy_start_drag(core: &CoreState, client: Option<ClientKey>, mouse
             .client_mut(client)
             .expect("drag client is registered");
         client
-            .tty
-            .mouse_drag_update = Some(window_copy_drag_update);
+            .tty_mut()
+            .set_drag_update(Some(window_copy_drag_update));
         client
-            .tty
-            .mouse_drag_release = Some(window_copy_drag_release);
+            .tty_mut()
+            .set_drag_release(Some(window_copy_drag_release));
     });
     core.modes()
         .with_mode(mode_id, |context| {
@@ -1376,7 +1354,7 @@ pub fn window_copy_start_drag(core: &CoreState, client: Option<ClientKey>, mouse
 fn window_copy_drag_update_for_pane(core: &CoreState, pane: PaneKey, mouse: &MouseEvent) {
     let target = core.with_registry(|registry| {
         let pane = registry.pane(pane)?;
-        Some((window_copy_mode_id(pane)?, pane.mouse_position(mouse, false)))
+        Some((mouse_target_mode(pane)?, pane.mouse_position(mouse, false)))
     });
     let Some((mode, position)) = target else { return };
     core.disarm(mode.deadline_owner(), DeadlineKind::CopyDrag);
@@ -1386,17 +1364,19 @@ fn window_copy_drag_update_for_pane(core: &CoreState, pane: PaneKey, mouse: &Mou
 }
 
 pub(super) fn window_copy_drag_update(core: &CoreState, _client: ClientKey, mouse: &MouseEvent) {
-    let Some((pane, _, _)) = cmd_mouse_pane(core, mouse) else {
+    let target = core.with_registry(|registry| TargetFinder::new(registry).mouse_pane_target(mouse));
+    let Some((pane, _, _)) = target else {
         return;
     };
     window_copy_drag_update_for_pane(core, pane, mouse);
 }
 
 pub(super) fn window_copy_drag_release(core: &CoreState, _client: ClientKey, mouse: &MouseEvent) {
-    let Some((pane, _, _)) = cmd_mouse_pane(core, mouse) else {
+    let target = core.with_registry(|registry| TargetFinder::new(registry).mouse_pane_target(mouse));
+    let Some((pane, _, _)) = target else {
         return;
     };
-    let mode = core.with_registry(|registry| window_copy_mode_id(registry.pane(pane)?));
+    let mode = core.with_registry(|registry| mouse_target_mode(registry.pane(pane)?));
     let Some(mode) = mode else { return };
     window_copy_dispatch(core, mode, |context| {
         let state = context.state::<CopyModeState>();
@@ -1421,6 +1401,58 @@ pub(super) fn window_copy_drag_release(core: &CoreState, _client: ClientKey, mou
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::grid::test_support::standalone_grid;
+
+    mod mouse_mode_target {
+        use super::*;
+        use crate::terminal::input::test_support::PaneFixture;
+
+        /// Given a pane, when copy and view modes are entered and reset, then mouse targeting follows only live modes.
+        #[test]
+        fn copy_and_view_targets_disappear_on_reset() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(0);
+            let core = fixture.core();
+            let pane = fixture.pane();
+            for descriptor in [&WINDOW_COPY_MODE, &WINDOW_VIEW_MODE] {
+                assert_eq!(
+                    core.with_registry(|registry| mouse_target_mode(
+                        registry
+                            .pane(pane)
+                            .unwrap()
+                    )),
+                    None
+                );
+                // When
+                let mut arguments = Args::default();
+                assert!(
+                    core.modes()
+                        .set_pane(pane, Some(pane), descriptor, None, None, Some(&mut arguments))
+                );
+                // Then
+                let target = core.with_registry(|registry| {
+                    mouse_target_mode(
+                        registry
+                            .pane(pane)
+                            .unwrap(),
+                    )
+                });
+                assert!(target.is_some(), "copy/view mode has no mouse target");
+                core.modes()
+                    .reset_pane(pane);
+                assert_eq!(
+                    core.with_registry(|registry| mouse_target_mode(
+                        registry
+                            .pane(pane)
+                            .unwrap()
+                    )),
+                    None
+                );
+            }
+        }
+    }
 
     mod endpoint_boundaries {
         use super::*;
@@ -1431,9 +1463,9 @@ mod tests {
         fn history_endpoints_follow_drag_and_rectangle_projection() {
             // Given
             let (_core, mut state) = state::test_support::copy_state(8, 3);
-            let mut grid = Grid::standalone(8, 7, 0);
-            grid.history_size = 4;
-            grid.height = 3;
+            let mut grid = standalone_grid(8, 7, 0);
+            grid.set_history_size(4);
+            grid.set_height(3);
             state::test_support::install_backing(&mut state, &grid);
             state.scroll_to_offset(2);
             *state
@@ -1518,9 +1550,9 @@ mod tests {
     #[test]
     fn selection_projection_hides_offscreen_endpoints_and_clips_crossing_rows() {
         let (_core, mut state) = state::test_support::copy_state(8, 4);
-        let mut grid = Grid::standalone(8, 10, 0);
-        grid.history_size = 6;
-        grid.height = 4;
+        let mut grid = standalone_grid(8, 10, 0);
+        grid.set_history_size(6);
+        grid.set_height(4);
         state::test_support::install_backing(&mut state, &grid);
         state.scroll_to_offset(2);
         state
@@ -1547,9 +1579,8 @@ mod tests {
         assert_eq!(state.synchronize_selection(false, false), None);
         assert!(
             state
-                .screen
-                .sel
-                .as_ref()
+                .screen()
+                .selection()
                 .unwrap()
                 .hidden
         );
@@ -1615,18 +1646,16 @@ mod tests {
         assert_eq!(state.apply_selection(visible, Cell::default(), 2, true), Some((0, 4)));
         assert_eq!(
             state
-                .screen
-                .sel
-                .as_ref()
+                .screen()
+                .selection()
                 .unwrap()
                 .clip_x,
             2
         );
         assert!(
             !state
-                .screen
-                .sel
-                .as_ref()
+                .screen()
+                .selection()
                 .unwrap()
                 .hidden
         );
@@ -1649,7 +1678,7 @@ mod tests {
     #[test]
     fn mouse_drag_selects_nearest_endpoint_or_starts_a_new_selection() {
         let (core, mut state) = state::test_support::copy_state(8, 4);
-        let grid = Grid::standalone(8, 4, 0);
+        let grid = standalone_grid(8, 4, 0);
         state
             .selection_mut()
             .restore_endpoints(
@@ -1758,12 +1787,12 @@ mod tests {
             .position_mut()
             .y = 2;
         assert_eq!(state.drag_scroll_direction((2, 3), 2, 4), None);
-        assert_eq!(state.word_drag_cursor(&Grid::standalone(8, 4, 0)), None);
+        assert_eq!(state.word_drag_cursor(&standalone_grid(8, 4, 0)), None);
     }
 
     #[test]
     fn line_selection_expands_reversed_endpoints_across_wrapped_rows() {
-        let mut grid = Grid::standalone(4, 2, 0);
+        let mut grid = standalone_grid(4, 2, 0);
         for row in 0..2 {
             for column in 0..4 {
                 grid.set_cell(
@@ -1777,8 +1806,7 @@ mod tests {
             }
         }
         grid.line_mut(0)
-            .flags
-            .insert(LineFlags::WRAPPED);
+            .insert_flags(LineFlags::WRAPPED);
         let (_core, mut state) = state::test_support::backed_state(&grid);
         state
             .cursor_mut()
@@ -1813,18 +1841,18 @@ mod tests {
             CopySelectionUnit::Line
         );
         state
-            .screen
-            .sel = Some(Selection {
-            hidden: false,
-            rectangle: true,
-            mode_keys: ModeKeys::Vi,
-            start_x: 2,
-            start_y: 1,
-            end_x: 1,
-            end_y: 0,
-            clip_x: 0,
-            cell: Cell::default(),
-        });
+            .screen_mut()
+            .set_selection(Some(Selection {
+                hidden: false,
+                rectangle: true,
+                mode_keys: ModeKeys::Vi,
+                start_x: 2,
+                start_y: 1,
+                end_x: 1,
+                end_y: 0,
+                clip_x: 0,
+                cell: Cell::default(),
+            }));
         assert_eq!(
             state.select_line_unit(true),
             Some(LineSelectionUpdate {
@@ -1886,9 +1914,9 @@ mod tests {
     #[test]
     fn switching_selection_end_preserves_direction_and_history() {
         let (_core, mut state) = state::test_support::copy_state(8, 4);
-        let mut grid = Grid::standalone(8, 6, 0);
-        grid.history_size = 2;
-        grid.height = 4;
+        let mut grid = standalone_grid(8, 6, 0);
+        grid.set_history_size(2);
+        grid.set_height(4);
         state::test_support::install_backing(&mut state, &grid);
         state
             .selection_mut()
@@ -1969,7 +1997,7 @@ mod tests {
 
     #[test]
     fn rectangle_mode_returns_correction_without_moving_cursor() {
-        let mut grid = Grid::standalone(8, 2, 0);
+        let mut grid = standalone_grid(8, 2, 0);
         grid.set_cell(
             0,
             1,
@@ -2010,7 +2038,7 @@ mod tests {
 
     #[test]
     fn clear_selection_resets_units_and_returns_cursor_correction() {
-        let backing = Grid::standalone(4, 2, 0);
+        let backing = standalone_grid(4, 2, 0);
         let (_core, mut state) = state::test_support::backed_state(&backing);
         *state
             .cursor_mut()
@@ -2031,23 +2059,23 @@ mod tests {
             .mode_mut()
             .unit = CopySelectionUnit::Word;
         state
-            .screen
-            .sel = Some(Selection {
-            hidden: false,
-            rectangle: false,
-            mode_keys: ModeKeys::from(MODEKEY_VI),
-            start_x: 0,
-            start_y: 0,
-            end_x: 3,
-            end_y: 1,
-            clip_x: 0,
-            cell: Cell::default(),
-        });
+            .screen_mut()
+            .set_selection(Some(Selection {
+                hidden: false,
+                rectangle: false,
+                mode_keys: ModeKeys::Vi,
+                start_x: 0,
+                start_y: 0,
+                end_x: 3,
+                end_y: 1,
+                clip_x: 0,
+                cell: Cell::default(),
+            }));
         assert_eq!(state.clear_selection(true), Some((0, 1)));
         assert!(
             state
-                .screen
-                .sel
+                .screen()
+                .selection()
                 .is_none()
         );
         assert_eq!(

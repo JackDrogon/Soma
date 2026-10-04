@@ -1,29 +1,28 @@
 use crate::app::core::CoreState;
+use crate::command::cmd_find::FindFlags;
 pub use crate::command::cmd_find::FindState;
-use crate::command::cmd_find::{FindFlags, cmd_find_clear_state, cmd_find_copy_state, cmd_find_empty_state};
 use crate::command::cmd_parse::ParseError;
 use crate::command::cmd_queue::{QueueItemId, QueueState, QueueStateFlags, cmdq_get_command};
 use crate::events::hook_actions::{HookAction, HookActions};
 use crate::events::payload::{Notification, NotificationData};
-use crate::events::{EventContext, EventSinkKey, Events, events_out_of_memory, events_own};
-use crate::platform::bytes::build_c_string_or_fatal;
+use crate::events::{EventContext, EventSinkKey, Events, events_own};
+use crate::platform::bytes::build_c_string;
 use bstr::BString;
 use std::cell::{Cell as ValueCell, RefCell};
 use std::mem;
 use std::rc::{Rc, Weak};
 
 pub use crate::format::FormatTree;
+use crate::format::{FormatContext, FormatFlags, FormatTag};
 
-use crate::config::options::{OptionDef, OptionEntry, OptionFlags, OptionOwner, OptionScope, OptionStore};
+use crate::config::options::{OptionDef, OptionFlags, OptionOwner, OptionScope, OptionStore};
 
 pub use crate::events::monitor::{MonitorChange, MonitorTargetKind};
-use crate::events::monitor::{
-    monitor_add, monitor_create_session, monitor_destroy, monitor_get_fire_count, monitor_get_fire_time,
-};
+use crate::events::monitor::{MonitorNotifyFlags, MonitorRef, MonitorSet};
 use crate::mux::model::{ClientKey, MonitorKey, SessionKey};
 
 use crate::app::log::{LogBytes, log_get_level};
-use crate::command::cmd::CmdList;
+use crate::command::cmd::{CmdList, CmdListPrint};
 
 struct HookData<'a> {
     core: &'a CoreState,
@@ -37,6 +36,15 @@ struct HookData<'a> {
 enum HookOptionTarget {
     Global(OptionScope),
     Local(OptionScope),
+}
+
+/// Subscription metadata shared by the hook option and its monitor set.
+pub(crate) struct HookMonitorSpec<'a> {
+    pub(crate) name: &'a [u8],
+    pub(crate) kind: MonitorTargetKind,
+    pub(crate) id: i32,
+    pub(crate) format: &'a [u8],
+    pub(crate) flags: MonitorNotifyFlags,
 }
 
 /// State shared by an owned hook monitor, its callback, and its event sink.
@@ -57,6 +65,32 @@ pub(crate) struct HookMonitor {
 }
 
 impl HookMonitor {
+    /// Borrows the configured target and format without exposing shared monitor state.
+    pub(crate) fn target(&self) -> (MonitorTargetKind, i32, &[u8]) {
+        (
+            self.state
+                .r#type,
+            self.state
+                .id,
+            &self
+                .state
+                .format,
+        )
+    }
+
+    /// The live registered set, if this monitor has not been released.
+    pub(crate) fn key(&self) -> Option<MonitorKey> {
+        self.state
+            .monitor
+            .get()
+    }
+
+    /// Borrows this hook's live subscription set without retaining a registry borrow.
+    pub(crate) fn subscription<'a>(&self, core: &'a CoreState) -> Option<MonitorRef<'a>> {
+        self.key()
+            .map(|key| MonitorRef::new(core, key))
+    }
+
     /// Serializes the monitored hook target and its raw format using the public option spelling.
     pub(crate) fn to_bytes(&self, name: &[u8]) -> Option<BString> {
         let monitor = &self.state;
@@ -68,7 +102,7 @@ impl HookMonitor {
             | MonitorTargetKind::MONITOR_ALL_WINDOWS => {}
             _ => return None,
         }
-        let value = build_c_string_or_fatal(|out| {
+        let value = build_c_string(|out| {
             out.bytes(name);
             match monitor.r#type {
                 MonitorTargetKind::MONITOR_SESSION => out.bytes(b"::"),
@@ -96,9 +130,6 @@ impl HookMonitorCleanups {
             .states
             .borrow_mut();
         states.retain(|state| state.strong_count() != 0);
-        states
-            .try_reserve(1)
-            .unwrap_or_else(|_| events_out_of_memory(size_of::<Weak<HookMonitorState>>()));
         states.push(Rc::downgrade(state));
     }
 
@@ -128,7 +159,7 @@ impl HookMonitorState {
             Events::new(core).remove_sink(sink);
         }
         if let Some(key) = monitor {
-            monitor_destroy(core, key);
+            MonitorRef::new(core, key).remove();
         }
     }
 }
@@ -147,46 +178,50 @@ impl Drop for HookMonitor {
     }
 }
 
-pub const FORMAT_NOJOBS: i32 = 0x4;
-pub const FORMAT_NONE: i32 = 0;
-fn hooks_insert_one(
-    item: Option<QueueItemId>,
-    data: &HookData,
-    command_list: Rc<CmdList>,
-    state: &Rc<QueueState>,
-) -> QueueItemId {
-    if log_get_level() != 0 {
-        let printed = command_list.print(0);
-        crate::log_debug!("hooks_insert_one: hook {} is: {}", LogBytes::new(data.name), LogBytes::new(&printed),);
-    }
-    let new_item = cmdq_get_command(command_list, Some(Rc::clone(state)));
-    if let Some(item) = item {
-        return data
-            .core
+impl HookData<'_> {
+    fn insert_one(
+        &self,
+        item: Option<QueueItemId>,
+        command_list: Rc<CmdList>,
+        state: &Rc<QueueState>,
+    ) -> QueueItemId {
+        if log_get_level() != 0 {
+            let printed = command_list.print(CmdListPrint::empty());
+            crate::log_debug!(
+                "hooks_insert_one: hook {} is: {}",
+                LogBytes::new(self.name),
+                LogBytes::new(&printed),
+            );
+        }
+        let new_item = cmdq_get_command(command_list, Some(Rc::clone(state)));
+        if let Some(item) = item {
+            return self
+                .core
+                .command_queues()
+                .insert_after(item, new_item);
+        }
+        self.core
             .command_queues()
-            .insert_after(item, new_item);
+            .append(None, new_item)
     }
-    data.core
-        .command_queues()
-        .append(None, new_item)
-}
 
-fn hooks_parse(
-    data: &HookData,
-    target: &FindState,
-    formats: &FormatTree,
-    value: &[u8],
-) -> Result<Rc<CmdList>, ParseError> {
-    if !data.expand {
-        return CmdList::parse(data.core, value, None);
+    fn parse_command(
+        &self,
+        target: &FindState,
+        formats: &FormatTree,
+        value: &[u8],
+    ) -> Result<Rc<CmdList>, ParseError> {
+        if !self.expand {
+            return CmdList::parse(self.core, value, None);
+        }
+        let core = self.core;
+        // The expansion client is a target, not the job-cache owner, when no queue item is supplied.
+        let mut tree = FormatTree::new(core, None, None, FormatTag::None, FormatFlags::empty());
+        tree.defaults_by_key(self.client, target.session_key(), target.winlink_key(), target.pane_key());
+        tree.merge(formats);
+        let expanded = tree.expand(value);
+        CmdList::parse(core, &expanded, None)
     }
-    let core = data.core;
-    // The expansion client is a target, not the job-cache owner, when no queue item is supplied.
-    let mut tree = FormatTree::new_for_keys(core, crate::format::FormatContext::Jobs, None, None, 0, 0);
-    tree.defaults_by_key(data.client, target.session_key(), target.winlink_key(), target.pane_key());
-    tree.merge(formats);
-    let expanded = tree.expand(value);
-    CmdList::parse(core, &expanded, None)
 }
 
 /// Hook option selection over one role root; collected actions outlive every store borrow.
@@ -218,7 +253,7 @@ impl<'a> Hooks<'a> {
         selected: Option<HookOptionTarget>,
     ) -> Option<Vec<HookAction>> {
         if let Some(selected) = selected {
-            return hooks_with_monitor_options(self.core, target, selected, |options| {
+            return self.with_monitor_options(target, selected, |options| {
                 Some(HookActions::from_store(options, data.name)?.collect(self.core, data.name, data.expand))
             });
         }
@@ -260,110 +295,120 @@ impl<'a> Hooks<'a> {
     }
 }
 
-fn hooks_insert(
-    mut item: Option<QueueItemId>,
-    data: &HookData,
-    formats: &mut FormatTree,
-    selected: Option<HookOptionTarget>,
-) {
-    let mut target = FindState::default();
-    crate::log_debug!("hooks_insert: inserting hook {}", LogBytes::new(data.name));
-    cmd_find_clear_state(&mut target, FindFlags::empty());
-    if cmd_find_empty_state(&data.target) != 0
-        || !data
+impl HookData<'_> {
+    fn insert(
+        &self,
+        mut item: Option<QueueItemId>,
+        formats: &mut FormatTree,
+        selected: Option<HookOptionTarget>,
+    ) {
+        let mut target = FindState::default();
+        crate::log_debug!("hooks_insert: inserting hook {}", LogBytes::new(self.name));
+        target.clear(FindFlags::empty());
+        if self
             .target
-            .is_valid(data.core)
-    {
-        target.fill_from_nothing(data.core, FindFlags::empty());
-    } else {
-        cmd_find_copy_state(&mut target, &data.target);
-    }
-    let Some(actions) = Hooks::new(data.core).collect_selected_hook_actions(data, &target, selected) else {
-        crate::log_debug!("hooks_insert: hook {} not found", LogBytes::new(data.name));
-        return;
-    };
-    let event = item.map(|item| {
-        data.core
-            .command_queues()
-            .item(item)
-            .key_event()
-    });
-    let state = Rc::new(QueueState::new(data.core, Some(&target), event.as_ref(), QueueStateFlags::NO_HOOKS));
-    state.add_formats(formats);
-    for action in actions {
-        match action {
-            Ok(command) => item = Some(hooks_insert_one(item, data, command, &state)),
-            Err(value) => match hooks_parse(data, &target, formats, &value) {
-                Ok(command) => item = Some(hooks_insert_one(item, data, command, &state)),
-                Err(error) => {
-                    let error = error.message();
-                    let error = error.to_bytes();
-                    if data
-                        .name
-                        .first()
-                        == Some(&b'@')
-                    {
-                        crate::log_debug!(
-                            "hooks_insert: can't parse hook {}: {}",
-                            LogBytes::new(data.name),
-                            LogBytes::new(error),
-                        );
-                    } else {
-                        match item {
-                            Some(item) => data
-                                .core
-                                .command_queues()
-                                .item(item)
-                                .error_fmt(|message| message.bytes(error)),
-                            None => data
-                                .core
-                                .command_queues()
-                                .report_queue_error(|message| message.bytes(error)),
+            .is_empty()
+            || !self
+                .target
+                .is_valid(self.core)
+        {
+            target.fill_from_nothing(self.core, FindFlags::empty());
+        } else {
+            target.copy_from(&self.target);
+        }
+        let Some(actions) = Hooks::new(self.core).collect_selected_hook_actions(self, &target, selected) else {
+            crate::log_debug!("hooks_insert: hook {} not found", LogBytes::new(self.name));
+            return;
+        };
+        let event = item.map(|item| {
+            self.core
+                .command_queues()
+                .item(item)
+                .key_event()
+        });
+        let state =
+            Rc::new(QueueState::new(self.core, Some(&target), event.as_ref(), QueueStateFlags::NO_HOOKS));
+        state.add_formats(formats);
+        for action in actions {
+            match action {
+                Ok(command) => item = Some(self.insert_one(item, command, &state)),
+                Err(value) => match self.parse_command(&target, formats, &value) {
+                    Ok(command) => item = Some(self.insert_one(item, command, &state)),
+                    Err(error) => {
+                        let error = error.message();
+                        let error = error.to_bytes();
+                        if self
+                            .name
+                            .first()
+                            == Some(&b'@')
+                        {
+                            crate::log_debug!(
+                                "hooks_insert: can't parse hook {}: {}",
+                                LogBytes::new(self.name),
+                                LogBytes::new(error),
+                            );
+                        } else {
+                            match item {
+                                Some(item) => self
+                                    .core
+                                    .command_queues()
+                                    .item(item)
+                                    .error_fmt(|message| message.bytes(error)),
+                                None => self
+                                    .core
+                                    .command_queues()
+                                    .report_queue_error(|message| message.bytes(error)),
+                            }
                         }
                     }
-                }
-            },
+                },
+            }
         }
     }
 }
-fn hooks_insert_event(
-    core: &CoreState,
-    item: Option<QueueItemId>,
-    notification: &Notification,
-    selected: Option<HookOptionTarget>,
-    expand: bool,
-) {
-    if item.is_some_and(|item| {
-        core.command_queues()
-            .item(item)
-            .flags()
-            .contains(QueueStateFlags::NO_HOOKS)
-    }) {
-        return;
+
+impl Hooks<'_> {
+    fn insert_event(
+        &self,
+        item: Option<QueueItemId>,
+        notification: &Notification,
+        selected: Option<HookOptionTarget>,
+        expand: bool,
+    ) {
+        let core = self.core;
+        if item.is_some_and(|item| {
+            core.command_queues()
+                .item(item)
+                .flags()
+                .contains(QueueStateFlags::NO_HOOKS)
+        }) {
+            return;
+        }
+        let payload = notification.data();
+        let client_key = payload.client_key(b"client");
+        let context = if item.is_some() {
+            FormatContext::Jobs
+        } else {
+            FormatContext::NoJobs
+        };
+        let mut formats =
+            FormatTree::new_for_keys(core, context, client_key, item, FormatTag::None, FormatFlags::NO_JOBS);
+        payload.add_formats(&mut formats, b"hook_");
+        let name = notification.name();
+        formats.add(b"hook", |message| message.bytes(name));
+        formats.log_debug(b"hooks_insert_event");
+        let mut target = FindState::default();
+        target.clear(FindFlags::empty());
+        payload.get_target(core, &mut target);
+        let data = HookData {
+            core,
+            name,
+            target,
+            client: client_key,
+            expand,
+        };
+        data.insert(item, &mut formats, selected);
     }
-    let payload = notification.data();
-    let client_key = payload.client_key(b"client");
-    let context = if item.is_some() {
-        crate::format::FormatContext::Jobs
-    } else {
-        crate::format::FormatContext::NoJobs
-    };
-    let mut formats = FormatTree::new_for_keys(core, context, client_key, item, FORMAT_NONE, FORMAT_NOJOBS);
-    payload.add_formats(&mut formats, b"hook_");
-    let name = notification.name();
-    formats.add(b"hook", |message| message.bytes(name));
-    formats.log_debug(b"hooks_insert_event");
-    let mut target = FindState::default();
-    cmd_find_clear_state(&mut target, FindFlags::empty());
-    payload.get_target(core, &mut target);
-    let data = HookData {
-        core,
-        name,
-        target,
-        client: client_key,
-        expand,
-    };
-    hooks_insert(item, &data, &mut formats, selected);
 }
 pub(super) fn hooks_event_cb(context: &EventContext<'_>) {
     let notification = &**context;
@@ -376,7 +421,7 @@ pub(super) fn hooks_event_cb(context: &EventContext<'_>) {
     }
     let core = context.core();
     if let Some(item) = payload.queue_item() {
-        hooks_insert_event(core, Some(item), notification, None, false);
+        Hooks::new(core).insert_event(Some(item), notification, None, false);
         return;
     }
     let item = core
@@ -389,7 +434,7 @@ pub(super) fn hooks_event_cb(context: &EventContext<'_>) {
             .flags()
             .contains(QueueStateFlags::NO_HOOKS)
     }) {
-        hooks_insert_event(core, None, notification, None, false);
+        Hooks::new(core).insert_event(None, notification, None, false);
     }
 }
 pub fn hooks_valid_event_name(name: &[u8]) -> bool {
@@ -403,62 +448,67 @@ pub fn hooks_valid_event_name(name: &[u8]) -> bool {
             .contains(OptionFlags::HOOK)
     })
 }
-pub(crate) fn hooks_run(core: &CoreState, item_id: QueueItemId, name: &[u8]) {
-    let item = core
-        .command_queues()
-        .item(item_id);
-    let target = item.target();
-    let mut hook_target = FindState::default();
-    cmd_find_copy_state(&mut hook_target, &target);
-    let client = item.client_key();
-    let data = HookData {
-        core,
-        name: crate::platform::bytes::c_string_bytes(name),
-        target: hook_target,
-        client,
-        expand: false,
-    };
-    let mut formats =
-        FormatTree::new_for_keys(core, crate::format::FormatContext::NoJobs, None, None, 0, FORMAT_NOJOBS);
-    let tree = &mut *formats;
-    tree.add(b"hook", |message| message.bytes(data.name));
-    tree.log_debug(b"hooks_run");
-    hooks_insert(Some(item_id), &data, tree, None);
-}
-fn hooks_with_monitor_options<R>(
-    core: &CoreState,
-    target: &FindState,
-    selected: HookOptionTarget,
-    use_options: impl FnOnce(&mut OptionStore) -> R,
-) -> R {
-    match selected {
-        HookOptionTarget::Global(scope) => {
-            let cell = match scope {
-                OptionScope::SERVER => core.global_options(),
-                OptionScope::SESSION => core.global_session_options(),
-                _ => core.global_window_options(),
-            };
-            let mut options = cell.borrow_mut();
-            use_options(options.as_mut())
-        }
-        HookOptionTarget::Local(scope) => core.with_registry_mut(|registry| {
-            let options = match scope {
-                OptionScope::SESSION => target
-                    .session_key()
-                    .and_then(|key| registry.session_mut(key))
-                    .map(|session| &mut session.options),
-                OptionScope::PANE => target
-                    .pane_key()
-                    .and_then(|key| registry.pane_mut(key))
-                    .map(|pane| &mut pane.options),
-                _ => target
-                    .window_key()
-                    .and_then(|key| registry.window_mut(key))
-                    .map(|window| &mut window.options),
+impl Hooks<'_> {
+    /// Inserts a named hook after the supplied queue item without recursively running hooks.
+    pub(crate) fn run(&self, item_id: QueueItemId, name: &[u8]) {
+        let core = self.core;
+        let item = core
+            .command_queues()
+            .item(item_id);
+        let target = item.target();
+        let mut hook_target = FindState::default();
+        hook_target.copy_from(&target);
+        let client = item.client_key();
+        let data = HookData {
+            core,
+            name: crate::platform::bytes::c_string_bytes(name),
+            target: hook_target,
+            client,
+            expand: false,
+        };
+        let mut formats = FormatTree::new_no_jobs(core, None, None, FormatTag::None, FormatFlags::NO_JOBS);
+        let tree = &mut *formats;
+        tree.add(b"hook", |message| message.bytes(data.name));
+        tree.log_debug(b"hooks_run");
+        data.insert(Some(item_id), tree, None);
+    }
+
+    fn with_monitor_options<R>(
+        &self,
+        target: &FindState,
+        selected: HookOptionTarget,
+        use_options: impl FnOnce(&mut OptionStore) -> R,
+    ) -> R {
+        let core = self.core;
+        match selected {
+            HookOptionTarget::Global(scope) => {
+                let cell = match scope {
+                    OptionScope::SERVER => core.global_options(),
+                    OptionScope::SESSION => core.global_session_options(),
+                    _ => core.global_window_options(),
+                };
+                let mut options = cell.borrow_mut();
+                use_options(options.as_mut())
             }
-            .expect("hook monitor target is no longer live");
-            use_options(options)
-        }),
+            HookOptionTarget::Local(scope) => core.with_registry_mut(|registry| {
+                let options = match scope {
+                    OptionScope::SESSION => target
+                        .session_key()
+                        .and_then(|key| registry.session_mut(key))
+                        .map(|session| session.options_mut()),
+                    OptionScope::PANE => target
+                        .pane_key()
+                        .and_then(|key| registry.pane_mut(key))
+                        .map(|pane| pane.options_mut()),
+                    _ => target
+                        .window_key()
+                        .and_then(|key| registry.window_mut(key))
+                        .map(|window| window.options_mut()),
+                }
+                .expect("hook monitor target is no longer live");
+                use_options(options)
+            }),
+        }
     }
 }
 fn hooks_monitor_hook_cb(context: &EventContext<'_>, monitor: &Rc<HookMonitorState>) {
@@ -469,8 +519,7 @@ fn hooks_monitor_hook_cb(context: &EventContext<'_>, monitor: &Rc<HookMonitorSta
         .hook_monitor()
         .is_some_and(|source| Rc::ptr_eq(source, monitor))
     {
-        hooks_insert_event(
-            core,
+        Hooks::new(core).insert_event(
             core.command_queues()
                 .running(None),
             notification,
@@ -486,7 +535,7 @@ fn hooks_monitor_cb(core: &CoreState, change: &MonitorChange, monitor: &Rc<HookM
                 .winlink_key()
                 .and_then(|key| {
                     let winlink = registry.winlink(key)?;
-                    Some((winlink.session_key()?, winlink.window_key()?, winlink.idx))
+                    Some((winlink.session_key()?, winlink.window_key()?, winlink.index()))
                 });
             let pane_window = change
                 .pane_key()
@@ -533,7 +582,7 @@ fn hooks_monitor_cb(core: &CoreState, change: &MonitorChange, monitor: &Rc<HookM
         let payload = &mut *event;
         payload.reserve_items(8);
         payload.set_hook_monitor(monitor);
-        cmd_find_clear_state(&mut target, FindFlags::empty());
+        target.clear(FindFlags::empty());
         let same_window = link_target.is_some_and(|(_, window, _)| pane_window == Some(window));
         if let (Some(winlink), Some(pane)) = (winlink, pane)
             && same_window
@@ -546,7 +595,7 @@ fn hooks_monitor_cb(core: &CoreState, change: &MonitorChange, monitor: &Rc<HookM
         } else if let Some(session) = session {
             target.fill_from_session(core, session, FindFlags::empty());
         } else {
-            cmd_find_copy_state(&mut target, &monitor.target);
+            target.copy_from(&monitor.target);
         }
         payload.set_target_keys(core, &target);
         // A change reports an absent value as the empty string, not as a missing item.
@@ -579,153 +628,174 @@ fn hooks_monitor_cb(core: &CoreState, change: &MonitorChange, monitor: &Rc<HookM
     };
     Events::new(core).fire(Notification::custom(change.name(), event));
 }
-fn hooks_monitor_add_selected(
-    core: &CoreState,
-    name: &[u8],
-    r#type: MonitorTargetKind,
-    id: i32,
-    format: &[u8],
-    flags: i32,
-    target: &FindState,
-    session: Option<SessionKey>,
-    option_target: HookOptionTarget,
-) {
-    let mut state = FindState::default();
-    cmd_find_copy_state(&mut state, target);
-    let previous_monitor = hooks_with_monitor_options(core, target, option_target, |options| {
-        if options
-            .get_only(name)
-            .is_none()
-        {
-            options.set_string(name, b"", false);
-        }
-        options
-            .get_only_mut(name)
-            .expect("the hook option exists")
-            .take_monitor()
-    });
-    drop(previous_monitor);
-    let monitor = Rc::try_new(HookMonitorState {
-        cleanup: core.cleanup_token(),
-        options: option_target,
-        monitor: ValueCell::new(None),
-        sink: ValueCell::new(None),
-        target: state,
-        r#type,
-        id,
-        format: events_own(format),
-    })
-    .unwrap_or_else(|_| events_out_of_memory(size_of::<HookMonitorState>()));
-    core.hook_monitor_cleanups()
-        .register(&monitor);
-
-    let callback: Weak<HookMonitorState> = Rc::downgrade(&monitor);
-    let key = monitor_create_session(core, session, move |core, change| {
-        if let Some(monitor) = callback.upgrade() {
-            hooks_monitor_cb(core, change, &monitor);
-        }
-    });
-    ValueCell::set(&monitor.monitor, Some(key));
-
-    let callback = Rc::downgrade(&monitor);
-    let sink = Events::new(core).add_sink(name, move |notification| {
-        if let Some(monitor) = callback.upgrade() {
-            hooks_monitor_hook_cb(notification, &monitor);
-        }
-    });
-    ValueCell::set(&monitor.sink, Some(sink));
-    hooks_with_monitor_options(core, target, option_target, |options| {
-        if options
-            .get_only(name)
-            .is_none()
-        {
-            options.set_string(name, b"", false);
-        }
-        options
-            .get_only_mut(name)
-            .expect("the hook option exists")
-            .set_monitor(HookMonitor {
-                state: monitor,
-            });
-    });
-    monitor_add(core, key, name, r#type, id, format, flags);
-}
-
-pub(crate) fn hooks_monitor_add(
-    core: &CoreState,
-    name: &[u8],
-    r#type: MonitorTargetKind,
-    id: i32,
-    format: &[u8],
-    flags: i32,
-    target: &FindState,
-    session: Option<SessionKey>,
-    scope: OptionScope,
-    global: bool,
-) {
-    hooks_monitor_add_selected(
-        core,
-        name,
-        r#type,
-        id,
-        format,
-        flags,
-        target,
-        session,
-        if global {
+impl Hooks<'_> {
+    /// Replaces a hook's monitor in the selected local or global option store.
+    pub(crate) fn add_monitor(
+        &self,
+        spec: HookMonitorSpec<'_>,
+        target: &FindState,
+        session: Option<SessionKey>,
+        scope: OptionScope,
+        global: bool,
+    ) {
+        let option_target = if global {
             HookOptionTarget::Global(scope)
         } else {
             HookOptionTarget::Local(scope)
-        },
-    );
-}
-/// Borrows a monitor's type, target id, and raw format bytes from its option.
-pub(crate) fn hooks_monitor_get(option: &OptionEntry) -> Option<(MonitorTargetKind, i32, &[u8])> {
-    let monitor = &option
-        .monitor()?
-        .state;
-    Some((monitor.r#type, monitor.id, &monitor.format))
-}
+        };
+        let HookMonitorSpec {
+            name,
+            kind,
+            id,
+            format,
+            flags,
+        } = spec;
+        let core = self.core;
+        let mut state = FindState::default();
+        state.copy_from(target);
+        let previous_monitor = self.with_monitor_options(target, option_target, |options| {
+            if options
+                .get_only(name)
+                .is_none()
+            {
+                options.set_string(name, b"", false);
+            }
+            options
+                .get_only_mut(name)
+                .expect("the hook option exists")
+                .take_monitor()
+        });
+        drop(previous_monitor);
+        let monitor = Rc::new(HookMonitorState {
+            cleanup: core.cleanup_token(),
+            options: option_target,
+            monitor: ValueCell::new(None),
+            sink: ValueCell::new(None),
+            target: state,
+            r#type: kind,
+            id,
+            format: events_own(format),
+        });
+        core.hook_monitor_cleanups()
+            .register(&monitor);
 
-fn hooks_monitor_state(option: &OptionEntry) -> Option<(MonitorKey, &[u8])> {
-    let monitor = &option
-        .monitor()?
-        .state;
-    let key = ValueCell::get(&monitor.monitor)?;
-    Some((key, option.name()))
-}
+        let callback: Weak<HookMonitorState> = Rc::downgrade(&monitor);
+        let key = MonitorSet::for_session(core, session, move |core, change| {
+            if let Some(monitor) = callback.upgrade() {
+                hooks_monitor_cb(core, change, &monitor);
+            }
+        });
+        ValueCell::set(&monitor.monitor, Some(key));
 
-pub(crate) fn hooks_monitor_get_fire_count(core: &CoreState, option: &OptionEntry) -> u32 {
-    let Some((key, name)) = hooks_monitor_state(option) else {
-        return 0;
-    };
-    monitor_get_fire_count(core, key, name)
-}
-pub(crate) fn hooks_monitor_get_fire_time(core: &CoreState, option: &OptionEntry) -> i64 {
-    let Some((key, name)) = hooks_monitor_state(option) else {
-        return 0;
-    };
-    monitor_get_fire_time(core, key, name)
+        let callback = Rc::downgrade(&monitor);
+        let sink = Events::new(core).add_sink(name, move |notification| {
+            if let Some(monitor) = callback.upgrade() {
+                hooks_monitor_hook_cb(notification, &monitor);
+            }
+        });
+        ValueCell::set(&monitor.sink, Some(sink));
+        self.with_monitor_options(target, option_target, |options| {
+            if options
+                .get_only(name)
+                .is_none()
+            {
+                options.set_string(name, b"", false);
+            }
+            options
+                .get_only_mut(name)
+                .expect("the hook option exists")
+                .set_monitor(HookMonitor {
+                    state: monitor,
+                });
+        });
+        MonitorRef::new(core, key).subscribe(name, kind, id, format, flags);
+    }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    mod explicit_run {
+        use super::*;
+        use crate::command::cmd::CmdFlow;
+        use crate::command::cmd_queue::QueueItemBatch;
+
+        /// Given a named hook, when explicitly run with a NUL suffix, then only that hook records one fire.
+        #[test]
+        fn named_run_records_a_fire_without_creating_monitor_statistics() {
+            crate::app::driver::run_role(|| async {
+                // Given
+                let mut driver =
+                    crate::app::driver::RoleDriver::start(crate::app::core::test_support::test_core()).unwrap();
+                let mut io = driver.io_context();
+                let core = io.core();
+                crate::config::options::test_support::install_non_command_defaults(core);
+                core.global_session_options()
+                    .borrow_mut()
+                    .set_string(b"@run", b"display-message pinned", false);
+                let item = core
+                    .command_queues()
+                    .append(None, QueueItemBatch::callback(b"origin", |_, _| Ok(CmdFlow::Normal)));
+
+                // When
+                Hooks::new(core).run(item, b"@run\0ignored");
+
+                // Then
+                core.options(OptionOwner::GlobalSession)
+                    .with_entry(b"@run", |option| {
+                        let option = option.expect("named hook still exists");
+                        let monitor = option
+                            .monitor()
+                            .and_then(|monitor| monitor.subscription(core));
+                        assert_eq!(option.fire_count(), 1, "explicit hook did not fire once");
+                        assert_eq!(
+                            monitor.map_or(0, |monitor| monitor.fire_count(option.name())),
+                            0,
+                            "ordinary hook gained monitor count"
+                        );
+                        assert_eq!(
+                            monitor.map_or(0, |monitor| monitor.fire_time(option.name())),
+                            0,
+                            "ordinary hook gained monitor time"
+                        );
+                    });
+                // Queue ownership requires draining the origin and inserted commands before root cleanup.
+                crate::command::cmd_queue::cmdq_next(None, &mut io);
+            })
+            .expect("role runtime starts");
+        }
+    }
+
     mod argument_formats {
         use super::*;
+
+        /// Given a no-job hook format, when expanded, then shell jobs stay empty and raw values survive.
+        #[test]
+        fn no_job_formats_do_not_expand_shell_jobs() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let mut formats = FormatTree::new_no_jobs(&core, None, None, FormatTag::None, FormatFlags::NO_JOBS);
+            formats.add(b"hook_value", |out| out.bytes(b"raw-\xff"));
+
+            // When
+            let expanded = formats.expand(b"#(printf unexpected)|#{hook_value}");
+
+            // Then
+            assert_eq!(expanded, b"|raw-\xff");
+        }
 
         /// Given public and internal payload items, when a hook argument expands,
         /// then the public prefix preserves raw bytes and empty values only.
         #[test]
         fn hook_arguments_keep_raw_bytes_and_hide_internal_values() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let mut payload = NotificationData::new();
             payload.set(b"value", b"raw-\xff");
             payload.set(b"last", b"");
             payload.set_int(b"window_index", 7);
             payload.set(b"_private", b"hidden");
-            let mut formats = FormatTree::new_no_jobs(&core, None, None, 0, FORMAT_NOJOBS);
+            let mut formats = FormatTree::new_no_jobs(&core, None, None, FormatTag::None, FormatFlags::NO_JOBS);
             payload.add_formats(&mut formats, b"hook_");
             formats.add(b"hook", |out| out.bytes(b"@argument-test"));
 
@@ -743,16 +813,18 @@ mod tests {
 
         /// A global hook monitor with a live subscription and event sink.
         fn add_monitor(core: &CoreState) -> Rc<HookMonitorState> {
-            hooks_monitor_add_selected(
-                core,
-                b"@cleanup",
-                MonitorTargetKind::MONITOR_SESSION,
-                -1,
-                b"value",
-                0,
+            Hooks::new(core).add_monitor(
+                HookMonitorSpec {
+                    name: b"@cleanup",
+                    kind: MonitorTargetKind::MONITOR_SESSION,
+                    id: -1,
+                    format: b"value",
+                    flags: MonitorNotifyFlags::empty(),
+                },
                 &FindState::default(),
                 None,
-                HookOptionTarget::Global(OptionScope::SESSION),
+                OptionScope::SESSION,
+                true,
             );
             let options = core
                 .global_session_options()
@@ -773,7 +845,7 @@ mod tests {
             // Given
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
-            let core = CoreState::shared();
+            let core = crate::app::core::test_support::shared_core();
             let state = add_monitor(&core);
             let monitor = core
                 .global_session_options()
@@ -809,7 +881,8 @@ mod tests {
         fn shutdown_drains_monitors_before_releasing_the_root() {
             crate::app::driver::run_role(|| async {
                 // Given
-                let mut driver = crate::app::driver::RoleDriver::start(crate::app::core::test_core()).unwrap();
+                let mut driver =
+                    crate::app::driver::RoleDriver::start(crate::app::core::test_support::test_core()).unwrap();
                 let state = add_monitor(
                     driver
                         .io_context()
@@ -860,7 +933,7 @@ mod tests {
 
     #[test]
     fn notification_owns_and_releases_its_hook_monitor_marker() {
-        let core = crate::app::core::test_core();
+        let core = crate::app::core::test_support::test_core();
         let monitor = Rc::new(HookMonitorState {
             cleanup: core.cleanup_token(),
             options: HookOptionTarget::Global(OptionScope::SESSION),
@@ -908,7 +981,6 @@ mod tests {
         use crate::command::cmd::CmdFlow;
         use crate::command::cmd_queue::{QueueItemBatch, cmdq_next};
         use crate::mux::PaneId;
-        use crate::mux::window::{Pane, window_pane_remove_ref};
 
         use super::super::*;
 
@@ -917,31 +989,34 @@ mod tests {
         #[test]
         fn pane_killing_hook_keeps_dispatch_and_followup_order() {
             run_role(|| async {
-                let mut driver =
-                    RoleDriver::start(crate::app::core::test_core()).expect("failed to start hook test driver");
-                let model = driver
-                    .io_context()
-                    .core()
-                    .handle();
-                let mut pane_owner = Box::new(Pane::empty());
-                pane_owner.id = PaneId::new(81);
-                pane_owner.model = Some(model);
-                let pane_key = driver
-                    .io_context()
-                    .core()
-                    .with_registry_mut(|registry| {
-                        let key = registry
-                            .try_insert_pane(pane_owner)
-                            .unwrap_or_else(|_| panic!("pane fixture registration failed"));
-                        registry
-                            .pane_mut(key)
-                            .expect("registered pane disappeared")
-                            .key = Some(key);
+                let mut driver = RoleDriver::start(crate::app::core::test_support::test_core())
+                    .expect("failed to start hook test driver");
+                let pane_key = {
+                    let io = driver.io_context();
+                    let core = io.core();
+                    crate::config::options::test_support::install_non_command_defaults(core);
+                    let window = core
+                        .windows()
+                        .create_window(1, 1, 0, 0);
+                    core.with_registry_mut(|registry| {
+                        for _ in 0..81 {
+                            registry.allocate_pane_id();
+                        }
+                    });
+                    let key = core
+                        .panes()
+                        .add(window, None, 0, Default::default());
+                    core.with_registry_mut(|registry| {
                         // Insertion already holds the pane's own reference.
                         assert_eq!(registry.pin_pane(key), Ok(2));
-                        assert_eq!(registry.index_pane(key), None);
+                        assert_eq!(
+                            registry.index_pane(key),
+                            Some(key),
+                            "production construction already indexed the pane"
+                        );
                         key
-                    });
+                    })
+                };
                 let log = Rc::new(RefCell::new(Vec::new()));
                 let before = Events::new(
                     driver
@@ -980,7 +1055,9 @@ mod tests {
                                     .push("hook-kill");
                                 io.core()
                                     .with_registry_mut(|registry| registry.detach_pane_index(pane_key));
-                                window_pane_remove_ref(io.core(), pane_key, b"pane-killing hook test");
+                                io.core()
+                                    .panes()
+                                    .release_pane(pane_key, b"pane-killing hook test");
                                 Ok(CmdFlow::Normal)
                             }
                         });
@@ -1092,9 +1169,10 @@ mod tests {
         //! is taken when the set goes, and a stale one would otherwise name whatever
         //! the registry hands out next.
 
-        use std::ffi::{CStr, CString};
+        use std::ffi::CStr;
 
         use crate::app::core::CoreState;
+        use crate::config::options::OptionEntry;
         use crate::runtime::deadline::{DeadlineKind, DeadlineOwner};
 
         use super::super::*;
@@ -1122,22 +1200,70 @@ mod tests {
 
         fn add_hook_monitor_with_format(core: &CoreState, format: &CStr) {
             let mut target = FindState::default();
-            cmd_find_clear_state(&mut target, FindFlags::empty());
-            hooks_monitor_add_selected(
-                core,
-                HOOK_NAME.to_bytes(),
-                MonitorTargetKind::MONITOR_SESSION,
-                -1,
-                format.to_bytes(),
-                0,
+            target.clear(FindFlags::empty());
+            Hooks::new(core).add_monitor(
+                HookMonitorSpec {
+                    name: HOOK_NAME.to_bytes(),
+                    kind: MonitorTargetKind::MONITOR_SESSION,
+                    id: -1,
+                    format: format.to_bytes(),
+                    flags: MonitorNotifyFlags::empty(),
+                },
                 &target,
                 None,
-                HookOptionTarget::Global(OptionScope::SERVER),
+                OptionScope::SERVER,
+                true,
             );
         }
 
         fn add_hook_monitor(core: &CoreState) {
             add_hook_monitor_with_format(core, c"#{session_name}");
+        }
+
+        /// Given a global hook request, when registered, then its target kind, sentinel and raw format survive.
+        #[test]
+        fn global_request_preserves_monitor_metadata_bytes() {
+            // Given
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .expect("hook monitor runtime");
+            let _entered = runtime.enter();
+            let core = crate::app::core::test_support::test_core();
+            let target = FindState::default();
+
+            // When
+            Hooks::new(&core).add_monitor(
+                HookMonitorSpec {
+                    name: HOOK_NAME.to_bytes(),
+                    kind: MonitorTargetKind::MONITOR_SESSION,
+                    id: -1,
+                    format: b"#{session_name}-\xff",
+                    flags: MonitorNotifyFlags::empty(),
+                },
+                &target,
+                None,
+                OptionScope::SERVER,
+                true,
+            );
+
+            // Then
+            with_hook_option(&core, |option| {
+                let (kind, id, format) = option
+                    .monitor()
+                    .expect("registered hook monitor")
+                    .target();
+                assert!(kind == MonitorTargetKind::MONITOR_SESSION, "monitor target kind changed");
+                assert_eq!(id, -1);
+                assert_eq!(format, b"#{session_name}-\xff");
+                let monitor = option
+                    .monitor()
+                    .unwrap();
+                let serialized = monitor
+                    .to_bytes(HOOK_NAME.to_bytes())
+                    .unwrap();
+                assert_eq!(serialized, b"@monitor-test::#{session_name}-\xff");
+            });
         }
 
         fn remove_hook_monitor(core: &CoreState) {
@@ -1169,7 +1295,7 @@ mod tests {
                 .build()
                 .expect("hook monitor runtime");
             let _entered = runtime.enter();
-            let core = CoreState::shared();
+            let core = crate::app::core::test_support::shared_core();
 
             add_hook_monitor(&core);
             let first = hook_monitor(&core).expect("the hook monitors through a set");
@@ -1213,7 +1339,7 @@ mod tests {
                 .build()
                 .expect("hook monitor format runtime");
             let _entered = runtime.enter();
-            let core = CoreState::shared();
+            let core = crate::app::core::test_support::shared_core();
 
             // An embedded NUL cannot reach here: the format arrives as a C string.
             const FIRST: &CStr = c"#{session_name}";
@@ -1245,10 +1371,12 @@ mod tests {
             drop_hook_options(&core);
         }
 
-        /// The format `hooks_monitor_get` hands back, copied while the hook owns it.
+        /// The format the monitor hands back, copied while the hook owns it.
         fn read_format(core: &CoreState) -> Option<BString> {
             with_hook_option(core, |option| {
-                let (r#type, id, format) = hooks_monitor_get(option)?;
+                let (r#type, id, format) = option
+                    .monitor()?
+                    .target();
                 assert!(
                     r#type == MonitorTargetKind::MONITOR_SESSION,
                     "the hook reports the type it was added with",
@@ -1265,238 +1393,6 @@ mod tests {
                     .monitor()?
                     .to_bytes(option.name())
             })
-        }
-
-        mod hooks_monitor_allocation {
-            //! Exit behaviour of a hook monitor's own allocations when one is refused.
-            //!
-            //! A hook monitor used to be `xcalloc`ed with an `xstrdup`ed format, each of
-            //! which ended the process under its own diagnostic rather than leaving a
-            //! half-built subscription behind. Owning both natively keeps that policy, so
-            //! there are still exactly two allocations to keep it for.
-            //!
-            //! That is a process-level fact, so each case re-runs this test binary as a
-            //! child under the shared allocation interposer, which refuses exactly the one
-            //! reservation under test.
-
-            use std::mem::size_of;
-            use std::path::Path;
-            use std::process::Output;
-
-            use crate::app::log::{log_add_level, log_open};
-            use crate::platform::alloc_failure_harness::{
-                arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root, run_child,
-            };
-
-            use super::*;
-
-            /// Length of the format a refused copy is asked to take. It is odd and unusual
-            /// so no unrelated allocation in the child matches it, and far from the size of
-            /// the hook monitor itself.
-            const FORMAT_SIZE: usize = 4093;
-
-            const CHILD_ENV: &str = "SOMA_EVENTS_HOOKS_MONITOR_ALLOC_FAILURE_CHILD";
-            const LOG_PREFIX: &str = "tmux-events-hooks-monitor-allocation-";
-            const PROCEEDED: &str = "proceeded";
-
-            #[repr(C)]
-            struct RcAllocation<T> {
-                _strong: usize,
-                _weak: usize,
-                _value: T,
-            }
-
-            #[derive(Clone, Copy)]
-            enum Site {
-                /// The hook monitor's own copy of the format, the old `xstrdup`.
-                Format,
-                /// The hook monitor itself, the old `xcalloc(1, sizeof *hm)`.
-                Parent,
-            }
-
-            const SITES: [Site; 2] = [Site::Format, Site::Parent];
-
-            impl Site {
-                fn case(self) -> &'static str {
-                    match self {
-                        Self::Format => "format",
-                        Self::Parent => "parent",
-                    }
-                }
-
-                fn child_test(self) -> &'static str {
-                    match self {
-                        Self::Format => concat!(
-                            "events::hooks::tests::hooks_monitor::hooks_monitor_allocation::",
-                            "format_child"
-                        ),
-                        Self::Parent => concat!(
-                            "events::hooks::tests::hooks_monitor::hooks_monitor_allocation::",
-                            "parent_child"
-                        ),
-                    }
-                }
-
-                /// Byte count the interposer refuses. Both sites reserve exactly what they
-                /// need, so this is also the size the diagnostic accounts for.
-                fn fail_size(self) -> usize {
-                    match self {
-                        Self::Format => FORMAT_SIZE,
-                        Self::Parent => size_of::<RcAllocation<HookMonitorState>>(),
-                    }
-                }
-
-                /// Text the refused reservation is fatal under, kept from the allocator C
-                /// used at that step.
-                fn expected_fatal(self) -> String {
-                    match self {
-                        Self::Format => "fatal: Cannot allocate memory: xstrdup".to_owned(),
-                        Self::Parent => format!(
-                            "fatal: Cannot allocate memory: xcalloc: allocating {} bytes",
-                            size_of::<HookMonitorState>()
-                        ),
-                    }
-                }
-            }
-
-            #[test]
-            fn hook_monitor_format_allocation_failure_exits_like_fatal() {
-                prove_fatal(Site::Format);
-            }
-
-            #[test]
-            fn hook_monitor_allocation_failure_exits_like_fatal() {
-                prove_fatal(Site::Parent);
-            }
-
-            /// Negative control: the same children adding the same hook monitor with only
-            /// the interposer removed. Each path then finishes and records it, so the fatal
-            /// exits above are attributable to the injected failure rather than to the hook
-            /// monitor or the child harness.
-            #[test]
-            fn hook_monitor_allocation_paths_proceed_without_the_injected_failure() {
-                for site in SITES {
-                    let run_root = new_run_root(&format!("events-hooks-monitor-control-{}", site.case()));
-
-                    let output = spawn(&run_root, site, None);
-                    let log = child_log(&run_root, LOG_PREFIX);
-
-                    assert_eq!(
-                        output
-                            .status
-                            .code(),
-                        Some(0),
-                        "{} control child did not finish normally: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
-                        site.case(),
-                        output.status,
-                        String::from_utf8_lossy(&output.stdout),
-                        String::from_utf8_lossy(&output.stderr),
-                    );
-                    assert!(
-                        !log.contains("fatal:"),
-                        "{} control child reported a fatal without an injected failure:\n{log}",
-                        site.case(),
-                    );
-                    assert!(
-                        run_root
-                            .join(PROCEEDED)
-                            .is_file(),
-                        "{} control child never reached the end of the production path",
-                        site.case(),
-                    );
-
-                    std::fs::remove_dir_all(&run_root)
-                        .expect("failed to clean the hook monitor control directory");
-                }
-            }
-
-            fn prove_fatal(site: Site) {
-                let run_root = new_run_root(&format!("events-hooks-monitor-{}", site.case()));
-                let preload = compile_interposer(&run_root);
-
-                let output = spawn(&run_root, site, Some(&preload));
-                let log = child_log(&run_root, LOG_PREFIX);
-
-                assert_eq!(
-                    output
-                        .status
-                        .code(),
-                    Some(1),
-                    "{} refused allocation did not exit like fatal: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
-                    site.case(),
-                    output.status,
-                    String::from_utf8_lossy(&output.stdout),
-                    String::from_utf8_lossy(&output.stderr),
-                );
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                assert!(
-                    !stderr.contains("memory allocation of"),
-                    "{} aborted in the allocator instead of exiting like fatal:\n{stderr}",
-                    site.case(),
-                );
-                assert_timestamped_fatal(&log, &site.expected_fatal());
-                assert!(
-                    !run_root
-                        .join(PROCEEDED)
-                        .exists(),
-                    "{} recorded progress after a refused allocation",
-                    site.case(),
-                );
-
-                std::fs::remove_dir_all(&run_root).expect("failed to clean the hook monitor failure directory");
-            }
-
-            fn spawn(run_root: &Path, site: Site, preload: Option<&Path>) -> Output {
-                run_child(run_root, CHILD_ENV, site.child_test(), site.fail_size(), preload)
-            }
-
-            /// Adds one hook monitor in the child with the interposer already armed.
-            ///
-            /// The option entry and every other allocation the first add needs are made
-            /// before arming, and the long format is built with spare capacity, so the only
-            /// reservations the armed add still makes are the format copy and the hook
-            /// monitor itself.
-            fn run_armed_add() {
-                if std::env::var_os(CHILD_ENV).is_none() {
-                    return;
-                }
-                let _options = crate::app::server::tests::message::global_options_guard();
-                let _events = crate::events::tests::registry_turn();
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_time()
-                    .build()
-                    .expect("hook monitor allocation runtime");
-                let _entered = runtime.enter();
-                let core = CoreState::shared();
-
-                let mut format = Vec::with_capacity(2 * FORMAT_SIZE);
-                format.resize(FORMAT_SIZE, b'f');
-                let format = CString::new(format).expect("the long format has no NUL");
-
-                log_add_level();
-                log_open(b"events-hooks-monitor-allocation");
-                add_hook_monitor_with_format(&core, format.as_c_str());
-                remove_hook_monitor(&core);
-
-                arm_interposer();
-                add_hook_monitor_with_format(&core, format.as_c_str());
-
-                std::fs::write(PROCEEDED, b"1").expect("failed to record hook monitor progress");
-                remove_hook_monitor(&core);
-                drop_hook_options(&core);
-            }
-
-            /// The two children run the same path; which reservation is refused is the
-            /// size the parent armed the interposer with.
-            #[test]
-            fn format_child() {
-                run_armed_add();
-            }
-
-            #[test]
-            fn parent_child() {
-                run_armed_add();
-            }
         }
     }
 }

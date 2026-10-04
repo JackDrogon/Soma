@@ -13,11 +13,11 @@ const WINDOW_CUSTOMIZE_MENU_ITEMS: [(&[u8], Key); 11] = [
     (b"", Key::NONE),
     (b"Cancel", Key::from_char('q')),
 ];
-pub static window_customize_mode: WindowModeDescriptor = {
+pub static WINDOW_CUSTOMIZE_MODE: WindowModeDescriptor = {
     let mut descriptor = WindowModeDescriptor::native(
         c"options-mode",
         Some(WINDOW_CUSTOMIZE_DEFAULT_FORMAT),
-        0,
+        crate::ui::window_panes::WindowPanesFlags::empty(),
         window_customize_init,
         window_customize_mode_teardown,
     );
@@ -27,9 +27,6 @@ pub static window_customize_mode: WindowModeDescriptor = {
     descriptor
 };
 
-pub(super) fn window_customize_height(_height: u32) -> u32 {
-    return 12 as u32;
-}
 pub(super) const WINDOW_CUSTOMIZE_HELP_LINES: [&[u8]; 12] = [
     b"#[fg=themelightgrey]   Enter, s #[#{E:tree-mode-border-style},acs]x#[default] Set %1 value",
     b"#[fg=themelightgrey]          S #[#{E:tree-mode-border-style},acs]x#[default] Set global %1 value",
@@ -58,13 +55,13 @@ pub(super) fn window_customize_init(context: &mut ModeCtx<'_>, init: ModeInitArg
         weak: Weak::new(),
         editor: None,
         presentation: CustomizePresentation::new(arguments.get(b'F')),
-        prompt_flags: 0,
+        prompt_flags: PromptFlags::empty(),
         menu_items: WINDOW_CUSTOMIZE_MENU_ITEMS,
         fs: *target,
         change: CustomizeChange::Unset,
     };
     if arguments.flag_count(b'y') != 0 {
-        state.prompt_flags = PROMPT_ACCEPT;
+        state.prompt_flags = PromptFlags::ACCEPT;
     }
     let state = context.install_state(state, false);
     state

@@ -13,7 +13,7 @@ pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 use crate::command::cmd::CmdEntryFlags;
-pub static cmd_rename_session_entry: CommandEntry = CommandEntry {
+pub static CMD_RENAME_SESSION_ENTRY: CommandEntry = CommandEntry {
     name: c"rename-session",
     alias: Some(c"rename"),
     args: ArgumentParseSpec {
@@ -54,14 +54,14 @@ fn cmd_rename_session_exec(command: &Command, ctx: &mut crate::command::cmd_queu
         });
         return Err(CmdError);
     }
-    let new_name = clean_name(&expanded, false).expect("validated session name must be cleanable");
+    let new_name = clean_name(core.utf8(), &expanded, false).expect("validated session name must be cleanable");
     let new_name = c_string_bytes(&new_name);
     let old_name = core.with_registry(|registry| {
         registry
             .session(session_key)
             .expect("renamed session is registered")
-            .name
-            .clone()
+            .name()
+            .to_owned()
     });
     if new_name == old_name.as_slice() {
         return Ok(CmdFlow::Normal);
@@ -90,7 +90,7 @@ fn cmd_rename_session_exec(command: &Command, ctx: &mut crate::command::cmd_queu
             registry
                 .session_mut(session_key)
                 .expect("renamed session is registered")
-                .name = BString::from(new_name);
+                .rename(BString::from(new_name));
             registry.index_session(session_key);
         });
     ServerActions::new(ctx.core()).status_session(session_key);

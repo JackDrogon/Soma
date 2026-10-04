@@ -1,6 +1,5 @@
 use super::*;
-use crate::geometry::Size;
-use crate::process::job::{JobCommand, JobFlags};
+use crate::process::job::{JobCommand, JobFlags, JobSpec};
 
 pub(super) struct CopyJobStart {
     command: BString,
@@ -78,20 +77,19 @@ fn window_copy_job_start(
 ) -> CmdResult {
     let job = job_run(
         io,
-        JobCommand::Shell(&start.command),
-        None,
-        start
-            .session
-            .as_ref()
-            .map(|session| session.key),
-        None,
+        JobSpec {
+            session: start
+                .session
+                .as_ref()
+                .map(|session| session.key),
+            flags: JobFlags::NOWAIT,
+            ..JobSpec::new(JobCommand::Shell(&start.command))
+        },
         JobCallbacks::default(),
-        JobFlags::NOWAIT,
-        Size::default(),
     );
     if let Some(job) = job {
         let _ = io
-            .jobs
+            .jobs_mut()
             .write(job, &start.bytes);
     }
     Ok(CmdFlow::Normal)

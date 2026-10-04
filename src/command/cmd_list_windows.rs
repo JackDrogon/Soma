@@ -1,5 +1,5 @@
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
-use crate::format::{FormatContext, FormatTree, format_true};
+use crate::format::{FormatContext, FormatFlags, FormatTag, FormatTree, format_true};
 use crate::ui::sort::{
     SortCriteria, SortOrder, sort_get_winlinks, sort_get_winlinks_session, sort_order_from_string,
 };
@@ -11,7 +11,7 @@ pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 use crate::command::cmd::CmdEntryFlags;
 pub const LIST_WINDOWS_WITH_SESSION_TEMPLATE: &[u8] = b"#{session_name}:#{window_index}: #{window_name}#{window_raw_flags} (#{window_panes} panes) [#{window_width}x#{window_height}] ";
 pub const LIST_WINDOWS_TEMPLATE: &[u8] = b"#{window_index}: #{window_name}#{window_raw_flags} (#{window_panes} panes) [#{window_width}x#{window_height}] [layout #{window_layout}] #{window_id}#{?window_active, (active),}";
-pub static cmd_list_windows_entry: CommandEntry = CommandEntry {
+pub static CMD_LIST_WINDOWS_ENTRY: CommandEntry = CommandEntry {
     name: c"list-windows",
     alias: Some(c"lsw"),
     args: ArgumentParseSpec {
@@ -43,12 +43,7 @@ fn cmd_list_windows_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
     };
     let requested_template = arguments.get(b'F');
     let filter = arguments.get(b'f');
-    if criteria
-        .order
-        .0
-        == SortOrder::SORT_END.0
-        && arguments.flag_count(b'O') != 0
-    {
+    if criteria.order == SortOrder::SORT_END && arguments.flag_count(b'O') != 0 {
         ctx.error_fmt(|message| message.bytes(b"invalid sort order"));
         return Err(CmdError);
     }
@@ -85,8 +80,14 @@ fn cmd_list_windows_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
                 .winlink(key)
                 .and_then(|link| link.session_key())
         });
-        let mut tree =
-            FormatTree::new_for_keys(core, FormatContext::Jobs, ctx.client_key(), ctx.item_id(), 0, 0);
+        let mut tree = FormatTree::new_for_keys(
+            core,
+            FormatContext::Jobs,
+            ctx.client_key(),
+            ctx.item_id(),
+            FormatTag::None,
+            FormatFlags::empty(),
+        );
         tree.add(b"line", |value| write!(value, "{link_count}"));
         tree.defaults_by_key(ctx.client_key(), session, Some(key), None);
         let visible = if let Some(filter) = filter {

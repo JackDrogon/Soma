@@ -1,7 +1,7 @@
 use crate::app::server_client::Client;
 use crate::mux::model::{ClientKey, ModelRegistry, PaneKey, SessionKey, WinLinkKey, WindowKey};
 use crate::mux::session::Session;
-use crate::mux::{PaneId, SessionId, WindowId};
+use crate::mux::{PaneId, WindowId};
 use crate::platform::compat::strtonum::strtonum;
 use crate::platform::fnmatch;
 use crate::terminal::tty_keys::MouseEvent;
@@ -24,31 +24,25 @@ impl<'a> TargetFinder<'a> {
 
     /// The mouse's session and link; a missing link still identifies its live session.
     pub(super) fn mouse_window(&self, mouse: &MouseEvent) -> (Option<SessionKey>, Option<WinLinkKey>) {
-        if !mouse.valid || mouse.session_id == -1 {
-            return (None, None);
-        }
-        let Some(session_key) = self
-            .registry
-            .session_key_by_id(SessionId::new(mouse.session_id as u32))
-        else {
+        let (true, Some(session_id)) = (mouse.valid, mouse.session_id) else {
             return (None, None);
         };
-        let session = self
-            .registry
+        let registry = self.registry;
+        let Some(session_key) = registry.session_key_by_id(session_id) else {
+            return (None, None);
+        };
+        let session = registry
             .session(session_key)
             .expect("mouse session is live");
-        let winlink = if mouse.window_id == -1 {
-            session.current_key()
-        } else {
-            let Some(window) = self
-                .registry
-                .window_key_by_id(WindowId::new(mouse.window_id as u32))
-            else {
+        let winlink = if let Some(window_id) = mouse.window_id {
+            let Some(window) = registry.window_key_by_id(window_id) else {
                 return (None, None);
             };
-            self.registry
+            registry
                 .winlinks()
-                .winlink_by_window(&session.windows, window)
+                .winlink_by_window(session.windows(), window)
+        } else {
+            session.current_key()
         };
         (Some(session_key), winlink)
     }
@@ -70,15 +64,15 @@ impl<'a> TargetFinder<'a> {
             .registry
             .window(window_key)
             .expect("mouse window is live");
-        let pane = if mouse.pane_id == -1 {
-            window.active_key()
-        } else {
+        let pane = if let Some(pane_id) = mouse.pane_id {
             self.registry
-                .pane_key_by_id(PaneId::new(mouse.pane_id as u32))
+                .pane_key_by_id(pane_id)
+        } else {
+            window.active_key()
         };
         let Some(pane) = pane else { return (session, None) };
         if !window
-            .panes
+            .panes()
             .contains(&pane)
             || window
                 .modal_key()
@@ -89,6 +83,19 @@ impl<'a> TargetFinder<'a> {
         (session, Some((winlink_key, pane)))
     }
 
+    /// The live winlink and session named by a complete mouse window target.
+    pub(crate) fn mouse_window_target(&self, mouse: &MouseEvent) -> Option<(WinLinkKey, SessionKey)> {
+        let (session, winlink) = self.mouse_window(mouse);
+        Some((winlink?, session?))
+    }
+
+    /// A complete mouse target, respecting window membership and modal panes.
+    pub(crate) fn mouse_pane_target(&self, mouse: &MouseEvent) -> Option<(PaneKey, SessionKey, WinLinkKey)> {
+        let (session, target) = self.mouse_pane(mouse);
+        let (winlink, pane) = target?;
+        Some((pane, session?, winlink))
+    }
+
     /// Sessions in the registry's name order, which also determines unresolved ties.
     pub(super) fn session_keys(&self) -> impl Iterator<Item = SessionKey> + 'a {
         let registry = self.registry;
@@ -96,7 +103,7 @@ impl<'a> TargetFinder<'a> {
             let session = registry
                 .session(key)
                 .expect("indexed session is live");
-            registry.next_session_key(&session.name)
+            registry.next_session_key(session.name())
         })
     }
 
@@ -129,7 +136,7 @@ impl<'a> TargetFinder<'a> {
                     .pane(key)
                     .expect("indexed pane is live");
                 self.registry
-                    .next_pane_key(pane.id)
+                    .next_pane_key(pane.id())
             },
         );
         for key in panes {
@@ -144,17 +151,12 @@ impl<'a> TargetFinder<'a> {
                         .descriptor()
                         .is_some()
                 });
-            if has_fd
-                && pane
-                    .tty
-                    .as_slice()
-                    == client.tty_name()
-            {
+            if has_fd && pane.tty() == client.tty_name() {
                 return Some(key);
             }
         }
         let value = client
-            .environ
+            .environ()
             .find(b"TMUX_PANE")?
             .value()?;
         self.pane_id(&value)
@@ -178,7 +180,7 @@ impl<'a> TargetFinder<'a> {
             let Some(attached_to) = client.session_key() else {
                 continue;
             };
-            if session.attached != 0 && Some(attached_to) != session.key {
+            if session.attached() != 0 && Some(attached_to) != session.key() {
                 continue;
             }
             let newer = match best {
@@ -187,21 +189,7 @@ impl<'a> TargetFinder<'a> {
                         .registry
                         .client(best)
                         .expect("best client is live");
-                    (
-                        client
-                            .activity_time
-                            .tv_sec,
-                        client
-                            .activity_time
-                            .tv_usec,
-                    ) > (
-                        other
-                            .activity_time
-                            .tv_sec,
-                        other
-                            .activity_time
-                            .tv_usec,
-                    )
+                    client.activity_time() > other.activity_time()
                 }
                 None => true,
             };
@@ -267,25 +255,13 @@ impl<'a> TargetFinder<'a> {
     fn is_better_session(session: &Session, than: Option<&Session>, flags: FindFlags) -> bool {
         let Some(than) = than else { return true };
         if flags.contains(FindFlags::PREFER_UNATTACHED) {
-            let than_attached = than.attached != 0;
-            let attached = session.attached != 0;
+            let than_attached = than.attached() != 0;
+            let attached = session.attached() != 0;
             if than_attached != attached {
                 return !attached;
             }
         }
-        (
-            session
-                .activity_time
-                .tv_sec,
-            session
-                .activity_time
-                .tv_usec,
-        ) > (
-            than.activity_time
-                .tv_sec,
-            than.activity_time
-                .tv_usec,
-        )
+        session.activity_time() > than.activity_time()
     }
 
     /// Selects the current winlink when it shows the window, otherwise the first matching link.
@@ -348,10 +324,10 @@ impl<'a> TargetFinder<'a> {
                     .session(key)
                     .expect("indexed session is live");
                 let matches = if pattern {
-                    fnmatch::matches(name, &session.name, false)
+                    fnmatch::matches(name, session.name(), false)
                 } else {
                     session
-                        .name
+                        .name()
                         .starts_with(name)
                 };
                 if matches {
@@ -435,7 +411,7 @@ mod tests {
         #[test]
         fn malformed_ids_do_not_resolve() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             core.with_registry(|registry| {
                 let finder = TargetFinder::new(registry);
 

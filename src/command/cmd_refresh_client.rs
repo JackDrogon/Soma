@@ -15,19 +15,15 @@ use crate::geometry::Size;
 use crate::mux::PaneId;
 use crate::mux::WindowId;
 use crate::mux::model::ClientKey;
-use crate::mux::resize::WindowResizes;
+use crate::mux::resize::{WINDOW_MAXIMUM, WINDOW_MINIMUM, WindowResizes};
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::CommandTargetSpec;
 
-pub use crate::platform::libc_bindings::INT_MAX;
-pub const PANE_MINIMUM: i32 = 1 as i32;
-pub const WINDOW_MINIMUM: i32 = PANE_MINIMUM;
-pub const WINDOW_MAXIMUM: i32 = 10000 as i32;
 use crate::command::cmd::CmdEntryFlags;
 
-pub static cmd_refresh_client_entry: CommandEntry = CommandEntry {
+pub static CMD_REFRESH_CLIENT_ENTRY: CommandEntry = CommandEntry {
     name: c"refresh-client",
     alias: Some(c"refresh"),
     args: ArgumentParseSpec {
@@ -123,7 +119,7 @@ fn scan_control_number(value: &[u8]) -> Option<(u32, &[u8])> {
     Some((number as u32, &digits[length..]))
 }
 
-fn cmd_refresh_client_control_client_size(arguments: &Args, ctx: &CmdCtx<'_, '_>) -> CmdResult {
+fn apply_control_size(arguments: &Args, ctx: &CmdCtx<'_, '_>) -> CmdResult {
     let value = arguments
         .get(b'C')
         .expect("the -C flag requires a value");
@@ -136,8 +132,8 @@ fn cmd_refresh_client_control_client_size(arguments: &Args, ctx: &CmdCtx<'_, '_>
         ControlSizeUpdate::Client(size) => Some(size),
     };
     if let Some(size) = size
-        && (!(WINDOW_MINIMUM as u32..=WINDOW_MAXIMUM as u32).contains(&size.width)
-            || !(WINDOW_MINIMUM as u32..=WINDOW_MAXIMUM as u32).contains(&size.height))
+        && (!(WINDOW_MINIMUM..=WINDOW_MAXIMUM).contains(&size.width)
+            || !(WINDOW_MINIMUM..=WINDOW_MAXIMUM).contains(&size.height))
     {
         ctx.error_fmt(|message| message.bytes(b"size too small or too big"));
         return Err(CmdError);
@@ -170,9 +166,7 @@ fn cmd_refresh_client_control_client_size(arguments: &Args, ctx: &CmdCtx<'_, '_>
                         },
                     );
                 }
-                client
-                    .flags
-                    .insert(crate::app::server_client::ClientFlags::WINDOW_SIZE_CHANGED);
+                client.note_window_size_changed();
             }
             ControlSizeUpdate::Window(window, None) => {
                 crate::log_debug!(
@@ -186,11 +180,9 @@ fn cmd_refresh_client_control_client_size(arguments: &Args, ctx: &CmdCtx<'_, '_>
             }
             ControlSizeUpdate::Client(size) => {
                 client
-                    .tty
+                    .tty_mut()
                     .set_size(size, Size::default());
-                client
-                    .flags
-                    .insert(crate::app::server_client::ClientFlags::SIZE_CHANGED);
+                client.note_size_changed();
             }
         }
     });
@@ -200,12 +192,9 @@ fn parse_control_pane_update(value: &[u8]) -> Option<(PaneId, &[u8])> {
     if !value.starts_with(b"%") {
         return None;
     }
-    let Some(split_index) = value
+    let split_index = value
         .iter()
-        .position(|byte| *byte == b':')
-    else {
-        return None;
-    };
+        .position(|byte| *byte == b':')?;
     let (pane_name, report) = value.split_at(split_index);
     let (pane_id, _) = scan_control_number(&c_string_bytes(pane_name)[1..])?;
     Some((PaneId::new(pane_id), &report[1..]))
@@ -237,7 +226,8 @@ fn cmd_refresh_client_report_control_pane(core: &CoreState, client: ClientKey, v
     let Some((pane, mut foreground, mut background)) = core.with_registry(|registry| {
         let pane = registry.pane_key_by_id(pane_id)?;
         let pane_state = registry.pane(pane)?;
-        Some((pane, pane_state.control_fg, pane_state.control_bg))
+        let (background, foreground) = pane_state.control_colours();
+        Some((pane, foreground, background))
     }) else {
         return;
     };
@@ -248,16 +238,13 @@ fn cmd_refresh_client_report_control_pane(core: &CoreState, client: ClientKey, v
             .to_vec()
     });
     let parsed = client.update(|client| {
-        tty_keys_colours(
-            &mut client
-                .tty
-                .flags,
-            report,
-            &mut foreground,
-            &mut background,
-            Some(&client_name),
-        )
-        .is_ok()
+        let tty = client.tty_mut();
+        let original = tty.flags();
+        let mut flags = original;
+        let parsed = tty_keys_colours(&mut flags, report, &mut foreground, &mut background, Some(&client_name));
+        tty.remove_flags(original & !flags);
+        tty.insert_flags(flags & !original);
+        parsed.is_ok()
     });
     if !parsed {
         return;
@@ -266,12 +253,14 @@ fn cmd_refresh_client_report_control_pane(core: &CoreState, client: ClientKey, v
         let Some(pane) = registry.pane_mut(pane) else {
             return;
         };
-        if background != pane.control_bg {
-            pane.flags
-                .insert(crate::mux::window::PaneFlags::THEMECHANGED);
+        if background
+            != pane
+                .control_colours()
+                .0
+        {
+            pane.insert_flags(crate::mux::window::PaneFlags::THEMECHANGED);
         }
-        pane.control_fg = foreground;
-        pane.control_bg = background;
+        pane.set_control_colours(background, foreground);
     });
 }
 fn cmd_refresh_client_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
@@ -289,7 +278,7 @@ fn cmd_refresh_client_exec(command: &Command, ctx: &mut crate::command::cmd_queu
             let adjustment = arguments
                 .string(0)
                 .expect("the argument count was checked");
-            match parse_number(adjustment, 1, INT_MAX as i64) {
+            match parse_number(adjustment, 1, i64::from(i32::MAX)) {
                 Ok(adjustment) => adjustment as u32,
                 Err(cause) => {
                     ctx.error_fmt(|message| {
@@ -303,42 +292,60 @@ fn cmd_refresh_client_exec(command: &Command, ctx: &mut crate::command::cmd_queu
         if has(b'c') {
             client.update(|client| client.set_pan_window_key(None));
         } else {
-            let (window, width, height) = core.with_registry(|registry| {
+            let (window, size) = core.with_registry(|registry| {
                 let window = registry
                     .client_current_window(target_client)
                     .expect("pan client has a current window");
                 let key = window
-                    .key
+                    .key()
                     .expect("pan window is registered");
-                (key, window.sx, window.sy)
+                (key, window.size())
             });
             client.update(|client| {
+                let mut pan = client.pan();
+                let viewport = client
+                    .tty()
+                    .viewport()
+                    .area;
                 if client.pan_window_key() != Some(window) {
                     client.set_pan_window_key(Some(window));
-                    client.pan_ox = client
-                        .tty
-                        .offset_x;
-                    client.pan_oy = client
-                        .tty
-                        .offset_y;
+                    pan = viewport.origin;
                 }
-                let tty = &client.tty;
-                let pan_x = &mut client.pan_ox;
-                let pan_y = &mut client.pan_oy;
                 // C's unsigned room wraps if the client fits one axis but exceeds the other.
                 if has(b'L') {
-                    *pan_x = pan_x.saturating_sub(adjust);
+                    pan.x = pan
+                        .x
+                        .saturating_sub(adjust);
                 } else if has(b'R') {
-                    *pan_x += adjust;
-                    let room = width.wrapping_sub(tty.offset_width);
-                    *pan_x = (*pan_x).min(room);
+                    pan.x += adjust;
+                    let room = size
+                        .width
+                        .wrapping_sub(
+                            viewport
+                                .size
+                                .width,
+                        );
+                    pan.x = pan
+                        .x
+                        .min(room);
                 } else if has(b'U') {
-                    *pan_y = pan_y.saturating_sub(adjust);
+                    pan.y = pan
+                        .y
+                        .saturating_sub(adjust);
                 } else if has(b'D') {
-                    *pan_y += adjust;
-                    let room = height.wrapping_sub(tty.offset_height);
-                    *pan_y = (*pan_y).min(room);
+                    pan.y += adjust;
+                    let room = size
+                        .height
+                        .wrapping_sub(
+                            viewport
+                                .size
+                                .height,
+                        );
+                    pan.y = pan
+                        .y
+                        .min(room);
                 }
+                client.set_pan(pan);
             });
         }
         TtyViewport::update_client(core, target_client);
@@ -360,9 +367,7 @@ fn cmd_refresh_client_exec(command: &Command, ctx: &mut crate::command::cmd_queu
     }
     if !has(b'A') && !has(b'B') && !has(b'C') {
         client.update(|client| {
-            client
-                .flags
-                .insert(crate::app::server_client::ClientFlags::STATUS_FORCE);
+            client.request_redraw_of(crate::app::server_client::ClientFlags::STATUS_FORCE);
             if has(b'S') {
                 client.request_status_redraw();
             } else {
@@ -373,14 +378,14 @@ fn cmd_refresh_client_exec(command: &Command, ctx: &mut crate::command::cmd_queu
     }
     if !client.read(|client| {
         client
-            .flags
+            .flags()
             .contains(crate::app::server_client::ClientFlags::CONTROL)
     }) {
         ctx.error_fmt(|message| message.bytes(b"not a control client"));
         return Err(CmdError);
     }
     if !has(b'A') && !has(b'B') {
-        let result = cmd_refresh_client_control_client_size(arguments, ctx);
+        let result = apply_control_size(arguments, ctx);
         if result.is_ok() {
             WindowResizes::new(core).recalculate_all(true);
         }
@@ -474,6 +479,103 @@ mod tests {
 
     mod control_panes {
         use super::*;
+        use crate::terminal::colour::Colour;
+
+        /// Given pending foreground and background queries, when one colour is reported, then only its wait bit clears.
+        #[test]
+        fn colour_reports_preserve_unrelated_tty_flags() {
+            use crate::terminal::tty::TtyFlags;
+
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let (_, pane, _) = crate::mux::layout::test_support::split_window(&core, 81, 24);
+            let client = crate::app::server_client::test_support::register_test_client(&core, b"colours");
+            let flags = TtyFlags::WAIT_FOREGROUND | TtyFlags::WAIT_BACKGROUND | TtyFlags::FREEZE;
+            let id = core.with_registry_mut(|registry| {
+                let _ = registry.index_pane(pane);
+                registry
+                    .client_mut(client)
+                    .unwrap()
+                    .tty_mut()
+                    .insert_flags(flags);
+                registry
+                    .pane(pane)
+                    .unwrap()
+                    .id()
+                    .get()
+            });
+
+            // When
+            let report = format!("%{id}:\x1b]10;rgb:ff/00/00\x07");
+            cmd_refresh_client_report_control_pane(&core, client, report.as_bytes());
+
+            // Then
+            core.with_registry(|registry| {
+                assert_eq!(
+                    registry
+                        .client(client)
+                        .unwrap()
+                        .tty()
+                        .flags(),
+                    flags & !TtyFlags::WAIT_FOREGROUND
+                );
+                assert_eq!(
+                    registry
+                        .pane(pane)
+                        .unwrap()
+                        .control_colours(),
+                    (None, Some(Colour::Rgb(255, 0, 0)))
+                );
+            });
+        }
+
+        /// Given a malformed colour reply, when refreshing its pane, then both colours and pending flags remain intact.
+        #[test]
+        fn malformed_colour_reports_leave_state_unchanged() {
+            use crate::terminal::tty::TtyFlags;
+
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let (_, pane, _) = crate::mux::layout::test_support::split_window(&core, 81, 24);
+            let client = crate::app::server_client::test_support::register_test_client(&core, b"colours");
+            let flags = TtyFlags::WAIT_FOREGROUND | TtyFlags::WAIT_BACKGROUND;
+            let id = core.with_registry_mut(|registry| {
+                let _ = registry.index_pane(pane);
+                registry
+                    .client_mut(client)
+                    .unwrap()
+                    .tty_mut()
+                    .insert_flags(flags);
+                registry
+                    .pane(pane)
+                    .unwrap()
+                    .id()
+                    .get()
+            });
+
+            // When
+            let report = format!("%{id}:\x1b]10;rgb:ff/00/00");
+            cmd_refresh_client_report_control_pane(&core, client, report.as_bytes());
+
+            // Then
+            core.with_registry(|registry| {
+                assert_eq!(
+                    registry
+                        .client(client)
+                        .unwrap()
+                        .tty()
+                        .flags(),
+                    flags
+                );
+                assert_eq!(
+                    registry
+                        .pane(pane)
+                        .unwrap()
+                        .control_colours(),
+                    (None, None)
+                );
+            });
+        }
 
         /// Given pane IDs with suffixes or C unsigned syntax, when split, then only the first colon separates the report.
         #[test]

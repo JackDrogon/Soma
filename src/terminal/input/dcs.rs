@@ -20,17 +20,17 @@ impl<'a> DcsDispatch<'a> {
             .string_buffer
             .as_bytes();
         if request.len() < 3 || request[1] != b' ' || request[2] != b'q' {
-            ReplyDispatch::new(self.parser).reply(true, |reply| reply.bytes(b"\x1BP0$r\x1B\\"));
+            ReplyDispatch::new(writer.core(), self.parser).reply(true, |reply| reply.bytes(b"\x1BP0$r\x1B\\"));
             return;
         }
 
         // The DECSCUSR number: the screen's style if an application set one,
         // otherwise the `cursor-style` option.
-        let screen = &mut *writer.screen;
+        let screen = writer.screen();
         let blinking = screen
-            .mode
+            .mode()
             .contains(ScreenMode::CURSOR_BLINKING);
-        let style = match screen.cursor_style {
+        let style = match screen.cursor_style() {
             CursorStyle::Block => {
                 if blinking {
                     1
@@ -56,20 +56,21 @@ impl<'a> DcsDispatch<'a> {
                 // C keeps the option number in an int (low 32 bits).
                 let option = self
                     .parser
-                    .option_number(b"cursor-style") as i32;
+                    .option_number(writer.core(), b"cursor-style") as i32;
                 if (0..=6).contains(&option) { option } else { 0 }
             }
         };
         let mode = screen
-            .mode
+            .mode()
             .bits();
         // C's `%#x` prints zero without the prefix.
         let mode_prefix = if mode == 0 { "" } else { "0x" };
         crate::log_debug!(
             "input_handle_decrqss: DECRQSS cursor -> Ps={style} (cstyle={} mode={mode_prefix}{mode:x})",
-            screen.cursor_style as i32,
+            screen.cursor_style() as i32,
         );
-        ReplyDispatch::new(self.parser).reply(true, |reply| write!(reply, "\x1BP1$r q{style} q\x1B\\"));
+        ReplyDispatch::new(writer.core(), self.parser)
+            .reply(true, |reply| write!(reply, "\x1BP1$r q{style} q\x1B\\"));
     }
 
     /// The end of a DCS string: DECRQSS, or passthrough to the outer terminal
@@ -105,7 +106,7 @@ impl<'a> DcsDispatch<'a> {
         }
         let allow_passthrough = self
             .parser
-            .option_number(b"allow-passthrough");
+            .option_number(writer.core(), b"allow-passthrough");
         if allow_passthrough == 0 {
             return;
         }

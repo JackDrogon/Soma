@@ -33,12 +33,7 @@ impl<'a> MessageUnits<'a> {
             let (&leader, continuation) = self
                 .rest
                 .split_first()?;
-            if leader <= 0x7f
-                || character
-                    .open(leader)
-                    .0
-                    != Utf8DecodeStatus::UTF8_MORE.0
-            {
+            if leader <= 0x7f || character.open(leader) != Utf8DecodeStatus::UTF8_MORE {
                 self.rest = continuation;
                 return Some(MessageUnit::Byte(leader));
             }
@@ -54,21 +49,21 @@ impl<'a> MessageUnits<'a> {
             for &byte in continuation {
                 used += 1;
                 state = character.append(utf8, byte);
-                if state.0 != Utf8DecodeStatus::UTF8_MORE.0 {
+                if state != Utf8DecodeStatus::UTF8_MORE {
                     break;
                 }
             }
             self.rest = &continuation[used..];
-            if state.0 == Utf8DecodeStatus::UTF8_DONE.0 {
+            if state == Utf8DecodeStatus::UTF8_DONE {
                 return Some(MessageUnit::Character);
             }
         }
     }
 }
 
-/// Assembles a message, failing the way `xvasprintf` did when memory runs out.
+/// Assembles the complete message before the writer measures or renders it.
 pub(super) fn build_message(build: impl FnOnce(&mut ByteWriter)) -> Vec<u8> {
-    try_build_bytes(build).unwrap_or_else(|_| crate::fatal!(Errno::ENOMEM, "xvasprintf"))
+    build_bytes(build)
 }
 
 /// Whether a lone byte is one the writers put on screen as a single column.
@@ -105,7 +100,6 @@ pub(super) fn crosses_column_bound(maxlen: isize, size: usize, wanted: usize) ->
 mod tests {
     //! Message bytes are checked against real grid cells, including truncation,
     //! width, combining characters and the caller's cell attributes.
-    //! Allocation failure is covered by the shared process-level interposer tests.
 
     use super::*;
     use crate::terminal::colour::AnsiColour;
@@ -115,6 +109,24 @@ mod tests {
 
     const WIDE: &[u8] = "世".as_bytes();
     const COMBINING_ACUTE: &[u8] = "\u{301}".as_bytes();
+
+    mod message_growth {
+        use super::*;
+
+        /// Given a large byte message, when measured, then the first NUL still ends its visible width.
+        #[test]
+        fn a_growing_message_keeps_its_visible_prefix() {
+            // Given
+            let prefix = vec![b'a'; 8192];
+            // When
+            let width = screen_write_strlen(&Utf8State::default(), |out| {
+                out.bytes(&prefix);
+                out.bytes(b"\0hidden\xff");
+            });
+            // Then
+            assert_eq!(width, prefix.len(), "message growth crossed the first NUL");
+        }
+    }
 
     #[test]
     fn strlen_counts_columns_rather_than_bytes() {
@@ -161,7 +173,7 @@ mod tests {
 
     #[test]
     fn nputs_writes_the_message_through_the_cell_it_was_given() {
-        let mut base = grid_default_cell;
+        let mut base = GRID_DEFAULT_CELL;
         base.foreground = Colour::Basic(AnsiColour::Green);
         base.attributes = CellAttributes::REVERSE;
         let rows = render(10, 2, |writer| writer.nputs(-1, &base, |out| out.bytes(b"hi")));

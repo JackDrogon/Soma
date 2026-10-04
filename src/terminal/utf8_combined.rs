@@ -1,12 +1,10 @@
 //! Which characters join the one before them into a single cell: zero width joiners,
 //! variation selectors, emoji modifiers, regional indicator pairs and Hangul Jamo.
 
-use crate::platform::libc_bindings::wchar_t;
 use crate::terminal::utf8::{Utf8Char, character_to_wide};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct HangulJamoState(pub u32);
+pub struct HangulJamoState(u32);
 impl HangulJamoState {
     pub const HANGULJAMO_STATE_NOT_HANGULJAMO: Self = Self(0);
     pub const HANGULJAMO_STATE_CHOSEONG: Self = Self(1);
@@ -14,38 +12,9 @@ impl HangulJamoState {
     pub const HANGULJAMO_STATE_NOT_COMPOSABLE: Self = Self(3);
 }
 
-/// U+200D ZERO WIDTH JOINER.
-const ZERO_WIDTH_JOINER: &[u8] = "\u{200d}".as_bytes();
-/// U+FE0F VARIATION SELECTOR-16, emoji presentation.
-const EMOJI_VARIATION_SELECTOR: &[u8] = "\u{fe0f}".as_bytes();
-/// U+3164 HANGUL FILLER.
-const HANGUL_FILLER: &[u8] = "\u{3164}".as_bytes();
-
-/// Whether `character` ends with a zero width joiner.
-pub fn utf8_has_zwj(character: &Utf8Char) -> bool {
-    character
-        .as_bytes()
-        .ends_with(ZERO_WIDTH_JOINER)
-}
-
-/// Whether `character` is exactly a zero width joiner.
-pub fn utf8_is_zwj(character: &Utf8Char) -> bool {
-    character.as_bytes() == ZERO_WIDTH_JOINER
-}
-
-/// Whether `character` is the emoji variation selector.
-pub fn utf8_is_vs(character: &Utf8Char) -> bool {
-    character.as_bytes() == EMOJI_VARIATION_SELECTOR
-}
-
-/// Whether `character` is the Hangul filler.
-pub fn utf8_is_hangul_filler(character: &Utf8Char) -> bool {
-    character.as_bytes() == HANGUL_FILLER
-}
-
 /// U+1F1E6 to U+1F1FF, the letters flags are spelled with.
 #[inline]
-fn is_regional_indicator(codepoint: wchar_t) -> bool {
+fn is_regional_indicator(codepoint: u32) -> bool {
     (0x1f1e6..=0x1f1ff).contains(&codepoint)
 }
 
@@ -59,7 +28,7 @@ fn regional_indicator_count(bytes: &[u8]) -> usize {
 
 /// Whether `add` joins `with`: a second regional indicator completing a flag, or an
 /// emoji that takes a skin tone next to a skin tone modifier.
-fn should_combine(with: &Utf8Char, add: &Utf8Char) -> bool {
+pub fn should_combine(with: &Utf8Char, add: &Utf8Char) -> bool {
     let Some(with_codepoint) = character_to_wide(with) else {
         return false;
     };
@@ -99,11 +68,6 @@ fn should_combine(with: &Utf8Char, add: &Utf8Char) -> bool {
             | 0x1f9d1..=0x1f9df
     );
     takes_skin_tone && (0x1f3fb..=0x1f3ff).contains(&with_codepoint)
-}
-
-/// Whether `with` and `add` form a regional-indicator pair or an emoji skin-tone sequence.
-pub fn utf8_should_combine(with: &Utf8Char, add: &Utf8Char) -> bool {
-    should_combine(with, add)
 }
 
 /// The Hangul Jamo blocks (U+1100-U+11FF, U+A960-U+A97F, U+D7B0-U+D7FF) split by the
@@ -212,27 +176,53 @@ pub fn hanguljamo_check_state(previous: &Utf8Char, character: &Utf8Char) -> Hang
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terminal::utf8::tests::utf8_ctype;
+
+    mod codepoint_boundaries {
+        use super::*;
+
+        /// Given extended UTF-8 at the wchar boundary, when combined, then it is not an emoji rule.
+        #[test]
+        fn extended_codepoints_do_not_alias_regional_indicators() {
+            // Given
+            let indicator = character("\u{1f1e6}");
+            for bytes in [
+                b"\xf4\x8f\xbf\xbf".as_slice(),
+                b"\xf4\x90\x80\x80",
+                b"\xfd\xbf\xbf\xbf\xbf\xbf",
+                b"\xfe\x80\x80\x80\x80\x80",
+            ] {
+                let extended = Utf8Char::from_parts(bytes, 1);
+                // When / Then
+                assert!(!should_combine(&indicator, &extended), "{bytes:?}");
+                assert!(!should_combine(&extended, &indicator), "{bytes:?}");
+            }
+            assert!(should_combine(&indicator, &character("\u{1f1ff}")));
+        }
+    }
 
     fn character(text: &str) -> Utf8Char {
         Utf8Char::from_parts(text.as_bytes(), 1)
     }
 
-    #[test]
-    fn joiner_selector_and_filler_match_whole_characters() {
-        let joined = character("\u{1f468}\u{200d}");
-        assert!(utf8_has_zwj(&joined));
-        assert!(!utf8_is_zwj(&joined));
-        assert!(utf8_is_zwj(&character("\u{200d}")));
-        assert!(!utf8_has_zwj(&character("a")));
-        assert!(utf8_is_vs(&character("\u{fe0f}")));
-        assert!(!utf8_is_vs(&character("\u{fe0e}")));
-        assert!(utf8_is_hangul_filler(&character("\u{3164}")));
+    mod jamo_states {
+        use super::*;
+
+        /// Given Jamo and non-Jamo input, when the public check runs, then only syllable continuations compose.
+        #[test]
+        fn public_check_distinguishes_all_four_states() {
+            for (previous, next, expected) in [
+                ("", "\u{1100}", HangulJamoState::HANGULJAMO_STATE_CHOSEONG),
+                ("\u{1100}", "\u{1161}", HangulJamoState::HANGULJAMO_STATE_COMPOSABLE),
+                ("a", "\u{1161}", HangulJamoState::HANGULJAMO_STATE_NOT_COMPOSABLE),
+                ("\u{1100}", "a", HangulJamoState::HANGULJAMO_STATE_NOT_HANGULJAMO),
+            ] {
+                assert!(hanguljamo_check_state(&character(previous), &character(next)) == expected);
+            }
+        }
     }
 
     #[test]
     fn flags_pair_once_and_skin_tones_follow_the_emoji_that_take_them() {
-        let _ctype = utf8_ctype();
         let letter_a = character("\u{1f1e6}");
         let letter_b = character("\u{1f1e7}");
         assert!(should_combine(&letter_a, &letter_b));

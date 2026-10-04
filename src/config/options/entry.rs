@@ -1,11 +1,11 @@
 use super::error::OptionError;
-use super::value::{ArrayKey, OptionArrayItem, OptionValue, text_or_fatal};
+use super::value::{ArrayKey, OptionArrayItem, OptionValue, owned_text};
 use crate::app::core::CoreState;
 use crate::app::log::LogBytes;
 use crate::command::cmd::CmdList;
 use crate::config::options::{OptionDef, OptionKind};
 use crate::events::hooks::HookMonitor;
-use crate::platform::bytes::{c_string_bytes, try_build_bytes};
+use crate::platform::bytes::{build_bytes, c_string_bytes};
 use crate::terminal::colour::Colour;
 use crate::terminal::style::Style;
 use crate::terminal::utf8::Utf8State;
@@ -15,21 +15,125 @@ use std::rc::Rc;
 
 /// One option set in a tree. Consumers hold it by pointer, so the store boxes it.
 pub struct OptionEntry {
-    pub(super) name: BString,
+    name: BString,
     /// The schema entry; `None` for a user (`@`) option.
-    pub(super) definition: Option<&'static OptionDef>,
-    pub(super) value: OptionValue,
-    /// Whether `style` holds the parsed value, which it can only when the value
-    /// has no format to expand.
-    pub(super) cached: bool,
-    pub(super) style: Style,
+    definition: Option<&'static OptionDef>,
+    value: OptionValue,
+    /// The parsed value, only while its source text has no format to expand.
+    cached_style: Option<Style>,
     /// Declared after `value` so the value is released first, as C did.
-    pub(super) monitor: Option<HookMonitor>,
-    pub(super) fire_count: u32,
-    pub(super) fire_time: i64,
+    monitor: Option<HookMonitor>,
+    fire_count: u32,
+    fire_time: i64,
 }
 
 impl OptionEntry {
+    /// Creates an empty entry whose representation follows its schema, or a user string without one.
+    pub(super) fn new(name: BString, definition: Option<&'static OptionDef>) -> Self {
+        Self {
+            name,
+            definition,
+            value: OptionValue::empty(definition),
+            cached_style: None,
+            monitor: None,
+            fire_count: 0,
+            fire_time: 0,
+        }
+    }
+
+    /// Prepares an append with this entry's separator before the store changes the value.
+    pub(super) fn appended_string(&self, value: &[u8]) -> BString {
+        let separator = self
+            .definition()
+            .and_then(|definition| definition.separator)
+            .unwrap_or("");
+        owned_text(build_bytes(|message| {
+            message.bytes(
+                self.value
+                    .string(),
+            );
+            message.bytes(separator.as_bytes());
+            message.bytes(value);
+        }))
+    }
+
+    /// Replaces a string and invalidates its parsed style, preserving the caller's diagnostic name.
+    pub(super) fn set_string(&mut self, name: &[u8], value: BString) -> &mut Self {
+        require_kind(name, self.is_string(), "string");
+        self.value = OptionValue::String(value);
+        self.cached_style = None;
+        self
+    }
+
+    /// Stores a number only in a numeric schema entry.
+    pub(super) fn set_number(&mut self, name: &[u8], value: i64) -> &mut Self {
+        require_kind(name, self.is_number(), "number");
+        self.value = OptionValue::Number(value);
+        self
+    }
+
+    /// Stores an already parsed command only in a command schema entry.
+    pub(super) fn set_command(&mut self, name: &[u8], value: Rc<CmdList>) -> &mut Self {
+        require_kind(name, self.is_command(), "command");
+        self.value = OptionValue::Command(Some(value));
+        self
+    }
+
+    /// Assigns defaults after command parsing has completed, ignoring invalid array defaults as C did.
+    pub(super) fn set_default(&mut self, core: &CoreState, command: Option<Rc<CmdList>>) -> &mut Self {
+        let definition = self
+            .definition()
+            .expect("defaulted entry has a schema");
+        if !definition.is_array() {
+            return self.set_scalar_default(command);
+        }
+        let defaults = definition.default_array;
+        if defaults.is_empty() {
+            let text = definition
+                .default_text()
+                .as_bytes();
+            let _ = self.array_assign(core, text);
+        } else {
+            for (index, item) in (0u32..).zip(defaults) {
+                let _ = self.set_item_text(core, ArrayKey::Index(index), item.as_bytes(), false);
+            }
+        }
+        self
+    }
+
+    /// Scalar setters use `None` to avoid parsing the command default they immediately replace.
+    pub(super) fn set_scalar_default(&mut self, command: Option<Rc<CmdList>>) -> &mut Self {
+        let definition = self
+            .definition()
+            .expect("defaulted entry has a schema");
+        self.value = OptionValue::scalar_default(definition, command);
+        self
+    }
+
+    /// Copies string array items in C key order; non-array entries have no items.
+    pub(super) fn string_array_snapshot(&self) -> Vec<(ArrayKey, BString)> {
+        if !self.is_array() {
+            return Vec::new();
+        }
+        let items = self
+            .value
+            .array();
+        items
+            .iter()
+            .map(|(key, item)| (key.clone(), item.string()))
+            .collect()
+    }
+
+    /// Reads the parsed style only while the stored text is unchanged.
+    pub(super) fn cached_style(&self) -> Option<Style> {
+        self.cached_style
+    }
+
+    /// Commits a parsed style whose source text contains no format expansion.
+    pub(super) fn cache_style(&mut self, style: Style) {
+        self.cached_style = Some(style);
+    }
+
     /// Borrows the option name bytes held by this entry.
     pub fn name(&self) -> &BStr {
         BStr::new(&self.name)
@@ -72,26 +176,20 @@ impl OptionEntry {
     }
 
     pub(super) fn required_string(&self, name: &[u8]) -> &BStr {
-        if !self.is_string() {
-            crate::fatalx!("option {} is not a string", LogBytes(name));
-        }
+        require_kind(name, self.is_string(), "string");
         self.value
             .string()
     }
 
     /// Returns the stored number, preserving the fatal contract for a wrong kind.
     pub(crate) fn required_number(&self, name: &[u8]) -> i64 {
-        if !self.is_number() {
-            crate::fatalx!("option {} is not a number", LogBytes(name));
-        }
+        require_kind(name, self.is_number(), "number");
         self.value
             .number()
     }
 
     pub(super) fn required_command(&self, name: &[u8]) -> Option<Rc<CmdList>> {
-        if !self.is_command() {
-            crate::fatalx!("option {} is not a command", LogBytes(name));
-        }
+        require_kind(name, self.is_command(), "command");
         self.value
             .command()
             .cloned()
@@ -206,17 +304,14 @@ impl OptionEntry {
                     .item_mut(&key)
                     .filter(|_| append)
                 {
-                    text_or_fatal(
-                        try_build_bytes(|message| {
-                            message.bytes(
-                                existing
-                                    .value
-                                    .string(),
-                            );
-                            message.bytes(value);
-                        }),
-                        "xvasprintf",
-                    )
+                    owned_text(build_bytes(|message| {
+                        message.bytes(
+                            existing
+                                .value
+                                .string(),
+                        );
+                        message.bytes(value);
+                    }))
                 } else {
                     BString::from(value)
                 };
@@ -306,25 +401,22 @@ impl OptionEntry {
                 .to_bytes(utf8, definition, numeric);
         }
         let Some(key) = key else {
-            return text_or_fatal(
-                try_build_bytes(|message| {
-                    for (index, item) in self
-                        .value
-                        .array()
-                        .values()
-                        .enumerate()
-                    {
-                        if index != 0 {
-                            message.bytes(b" ");
-                        }
-                        let text = item
-                            .value
-                            .to_bytes(utf8, definition, numeric);
-                        message.bytes(&text);
+            return owned_text(build_bytes(|message| {
+                for (index, item) in self
+                    .value
+                    .array()
+                    .values()
+                    .enumerate()
+                {
+                    if index != 0 {
+                        message.bytes(b" ");
                     }
-                }),
-                "xvasprintf",
-            );
+                    let text = item
+                        .value
+                        .to_bytes(utf8, definition, numeric);
+                    message.bytes(&text);
+                }
+            }));
         };
         let Ok(array_key) = ArrayKey::try_from(c_string_bytes(key)) else {
             return BString::default();
@@ -380,6 +472,13 @@ impl OptionEntry {
     }
 }
 
+// Readers and setters share the same wrong-kind diagnostic.
+fn require_kind(name: &[u8], matches_kind: bool, kind: &str) {
+    if !matches_kind {
+        crate::fatalx!("option {} is not a {}", LogBytes(name), kind);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     mod option_array_lookup {
@@ -388,6 +487,7 @@ mod tests {
         use std::io::Write as _;
 
         use crate::app::server::tests::message::{global_options_guard, try_global_options_guard};
+        use crate::config::options::store::test_support::empty_option;
         use crate::config::options::{OptionDef, OptionFlags, OptionScope, OptionStore};
 
         use super::super::*;
@@ -395,7 +495,10 @@ mod tests {
         const MAX_INDEX: u32 = u32::MAX;
 
         fn leaked_definition(definition: OptionDef) -> &'static OptionDef {
-            Box::leak(Box::new(definition))
+            Box::leak(Box::new(OptionDef {
+                default_string: Some(""),
+                ..definition
+            }))
         }
 
         fn with_string_array(body: impl FnOnce(&mut OptionEntry)) {
@@ -406,7 +509,7 @@ mod tests {
                 flags: OptionFlags::ARRAY,
                 ..OptionDef::UNSPECIFIED
             });
-            body(options.insert_empty(definition));
+            body(empty_option(&mut options, definition));
         }
 
         #[test]
@@ -530,9 +633,7 @@ mod tests {
                 name: "not-array",
                 ..OptionDef::UNSPECIFIED
             });
-            let item = options
-                .insert_empty(definition)
-                .array_item_at(0);
+            let item = empty_option(&mut options, definition).array_item_at(0);
             assert!(item.is_none(), "a non-array entry must not be read as an array");
         }
 
@@ -569,14 +670,14 @@ mod tests {
         #[test]
         fn array_updates_keep_the_inherited_schema_scope() {
             let _guard = global_options_guard();
-            let _core = crate::app::core::test_core();
+            let _core = crate::app::core::test_support::test_core();
             let mut options = OptionStore::new(Some(OptionScope::WINDOW));
             let definition = leaked_definition(OptionDef {
                 name: "test-array",
                 flags: OptionFlags::ARRAY,
                 ..OptionDef::UNSPECIFIED
             });
-            let entry = options.insert_empty(definition);
+            let entry = empty_option(&mut options, definition);
             set_at(entry, b"0", b"child");
 
             assert_eq!(string_at(entry.array_item_at(0)), b"child");
@@ -601,7 +702,7 @@ mod tests {
                 flags: OptionFlags::ARRAY,
                 ..OptionDef::UNSPECIFIED
             });
-            let entry = options.insert_empty(definition);
+            let entry = empty_option(&mut options, definition);
 
             let missing = entry.array_item(b"");
             assert!(missing.is_none(), "a bad key must stay missing");
@@ -624,7 +725,7 @@ mod tests {
                 flags: OptionFlags::ARRAY,
                 ..OptionDef::UNSPECIFIED
             });
-            let entry = options.insert_empty(definition);
+            let entry = empty_option(&mut options, definition);
             set_at(entry, b"0", b"0");
             let zero = entry.array_item_at(0);
             assert!(zero.is_some());

@@ -1,6 +1,4 @@
-use std::alloc::AllocError;
 use std::future::Future;
-use std::num::NonZeroU32;
 use std::num::NonZeroU64;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -136,11 +134,11 @@ impl DeadlineRevision {
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 #[repr(transparent)]
-pub(crate) struct DeadlineDispatchOrder(NonZeroU32);
+pub(crate) struct DeadlineDispatchOrder(NonZeroU64);
 
 impl DeadlineDispatchOrder {
-    pub(crate) const fn new(rank: u32) -> Option<Self> {
-        match NonZeroU32::new(rank) {
+    pub(crate) const fn new(rank: u64) -> Option<Self> {
+        match NonZeroU64::new(rank) {
             Some(rank) => Some(Self(rank)),
             None => None,
         }
@@ -154,13 +152,6 @@ pub(crate) struct DueDeadline {
     pub(crate) revision: DeadlineRevision,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum DeadlineRegistrationError {
-    InvalidOwner,
-    OutOfMemory,
-    RevisionExhausted,
-}
-
 #[derive(Clone, Copy, Debug)]
 struct DeadlineRecord {
     deadline: Instant,
@@ -172,39 +163,26 @@ struct DeadlineRecord {
     dispatch_order: DeadlineDispatchOrder,
 }
 
+#[derive(Default)]
 pub(crate) struct Deadlines {
     records: Vec<DeadlineRecord>,
     sleep: Option<Pin<Box<Sleep>>>,
     last_revision: u64,
-    #[cfg(test)]
-    fail_allocation: std::cell::Cell<Option<AllocationStage>>,
-}
-
-impl Default for Deadlines {
-    fn default() -> Self {
-        Self {
-            records: Vec::new(),
-            sleep: None,
-            last_revision: 0,
-            #[cfg(test)]
-            fail_allocation: std::cell::Cell::new(None),
-        }
-    }
 }
 
 impl Deadlines {
-    pub(crate) fn try_register(
+    /// Arms or resets the `kind` deadline of `owner`. Every caller names a fixed kind for its own owner type, so
+    /// a mismatch is a programming error; revisions are a u64 sequence that cannot run out.
+    pub(crate) fn register(
         &mut self,
         owner: DeadlineOwner,
         kind: DeadlineKind,
         dispatch_order: DeadlineDispatchOrder,
         deadline: Instant,
-    ) -> Result<DeadlineRevision, DeadlineRegistrationError> {
-        if !kind.belongs_to(owner) {
-            return Err(DeadlineRegistrationError::InvalidOwner);
-        }
+    ) -> DeadlineRevision {
+        assert!(kind.belongs_to(owner), "{kind:?} is not a deadline of {owner:?}");
 
-        let revision = self.next_revision()?;
+        let revision = DeadlineRevision(self.last_revision + 1);
         if let Some(record) = self
             .records
             .iter_mut()
@@ -215,21 +193,14 @@ impl Deadlines {
             record.dispatch_order = dispatch_order;
             self.last_revision = revision.get();
             self.reset_sleep_to_earliest();
-            return Ok(revision);
+            return revision;
         }
 
-        self.reserve_record()?;
-        let sleep = if self
+        if self
             .sleep
             .is_none()
         {
-            Some(self.allocate_sleep(deadline)?)
-        } else {
-            None
-        };
-
-        if let Some(sleep) = sleep {
-            self.sleep = Some(sleep);
+            self.sleep = Some(Box::pin(sleep_until(deadline)));
         }
         self.records
             .push(DeadlineRecord {
@@ -241,7 +212,7 @@ impl Deadlines {
             });
         self.last_revision = revision.get();
         self.reset_sleep_to_earliest();
-        Ok(revision)
+        revision
     }
 
     pub(crate) fn cancel(&mut self, owner: DeadlineOwner, kind: DeadlineKind) -> bool {
@@ -324,27 +295,6 @@ impl Deadlines {
             .any(|record| record.owner == owner && record.kind == kind)
     }
 
-    fn next_revision(&self) -> Result<DeadlineRevision, DeadlineRegistrationError> {
-        self.last_revision
-            .checked_add(1)
-            .map(DeadlineRevision)
-            .ok_or(DeadlineRegistrationError::RevisionExhausted)
-    }
-
-    fn reserve_record(&mut self) -> Result<(), DeadlineRegistrationError> {
-        self.check_allocation(AllocationStage::Record)?;
-        self.records
-            .try_reserve(1)
-            .map_err(|_| DeadlineRegistrationError::OutOfMemory)
-    }
-
-    fn allocate_sleep(&self, deadline: Instant) -> Result<Pin<Box<Sleep>>, DeadlineRegistrationError> {
-        self.check_allocation(AllocationStage::Sleep)?;
-        Box::try_new(sleep_until(deadline))
-            .map(Pin::from)
-            .map_err(|AllocError| DeadlineRegistrationError::OutOfMemory)
-    }
-
     fn reset_sleep_to_earliest(&mut self) {
         let Some(index) = self.earliest_index() else {
             return;
@@ -373,88 +323,6 @@ impl Deadlines {
             .min_by_key(|(_, record)| (record.deadline, record.dispatch_order))
             .map(|(index, _)| index)
     }
-
-    #[cfg(not(test))]
-    fn check_allocation(&self, _stage: AllocationStage) -> Result<(), DeadlineRegistrationError> {
-        Ok(())
-    }
-
-    #[cfg(test)]
-    fn check_allocation(&self, stage: AllocationStage) -> Result<(), DeadlineRegistrationError> {
-        if self
-            .fail_allocation
-            .get()
-            == Some(stage)
-        {
-            self.fail_allocation
-                .set(None);
-            Err(DeadlineRegistrationError::OutOfMemory)
-        } else {
-            Ok(())
-        }
-    }
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum AllocationStage {
-    Record,
-    Sleep,
-}
-
-#[cfg(not(test))]
-#[derive(Clone, Copy)]
-enum AllocationStage {
-    Record,
-    Sleep,
-}
-
-#[cfg(test)]
-impl Deadlines {
-    pub(crate) fn dispatch_due(
-        &mut self,
-        now: Instant,
-        budget: usize,
-        mut dispatch: impl FnMut(&mut Self, DueDeadline),
-    ) -> usize {
-        let revision_cutoff = self.revision_cutoff();
-        let mut dispatched = 0;
-        while dispatched < budget {
-            let Some(due) = self.pop_due(now, revision_cutoff) else {
-                break;
-            };
-            dispatch(self, due);
-            dispatched += 1;
-        }
-        dispatched
-    }
-
-    fn fail_next_allocation_for_test(&self, stage: AllocationStage) {
-        self.fail_allocation
-            .set(Some(stage));
-    }
-
-    fn sleep_address_for_test(&self) -> Option<*const Sleep> {
-        self.sleep
-            .as_deref()
-            .map(std::ptr::from_ref)
-    }
-
-    fn record_for_test(&self, owner: DeadlineOwner, kind: DeadlineKind) -> Option<&DeadlineRecord> {
-        self.records
-            .iter()
-            .find(|record| record.owner == owner && record.kind == kind)
-    }
-}
-
-#[cfg(test)]
-mod test_support {
-    impl super::Deadlines {
-        pub(crate) fn len(&self) -> usize {
-            self.records
-                .len()
-        }
-    }
 }
 
 #[cfg(test)]
@@ -465,8 +333,7 @@ mod tests {
             .map(|index| deadlines.records[index].deadline)
     }
 
-    use std::sync::Arc;
-    use std::task::{Context, Poll, Wake, Waker};
+    use std::task::{Context, Poll, Waker};
     use std::time::Duration;
 
     use tokio::runtime::{Builder, Runtime};
@@ -476,12 +343,6 @@ mod tests {
     use crate::runtime::slots::GenerationalKey;
 
     use super::*;
-
-    struct NoopWake;
-
-    impl Wake for NoopWake {
-        fn wake(self: Arc<Self>) {}
-    }
 
     fn paused_runtime() -> Runtime {
         Builder::new_current_thread()
@@ -495,14 +356,28 @@ mod tests {
         ClientKey::from_parts(slot, 1).expect("test client identity is nonzero")
     }
 
-    fn order(rank: u32) -> DeadlineDispatchOrder {
+    fn order(rank: u64) -> DeadlineDispatchOrder {
         DeadlineDispatchOrder::new(rank).expect("test dispatch rank is nonzero")
     }
 
     fn poll_ready(deadlines: &mut Deadlines) -> Poll<()> {
-        let waker = Waker::from(Arc::new(NoopWake));
-        let mut context = Context::from_waker(&waker);
+        let mut context = Context::from_waker(Waker::noop());
         deadlines.poll_ready(&mut context)
+    }
+
+    /// A kind armed for an owner of another type is a programming error, not a recoverable registration result.
+    #[test]
+    #[should_panic(expected = "is not a deadline of")]
+    fn a_kind_of_another_owner_type_panics() {
+        let runtime = paused_runtime();
+        let _entered = runtime.enter();
+        let mut deadlines = Deadlines::default();
+        deadlines.register(
+            DeadlineOwner::Client(client(1)),
+            DeadlineKind::SessionLock,
+            order(1),
+            Instant::now(),
+        );
     }
 
     fn dispatch_due_turn(
@@ -524,48 +399,21 @@ mod tests {
     }
 
     #[test]
-    fn registration_failures_leave_no_record_or_identity_history() {
+    fn the_first_registration_takes_revision_one_and_its_dispatch_order() {
         let runtime = paused_runtime();
         let _entered = runtime.enter();
         let now = Instant::now();
         let owner = DeadlineOwner::Client(client(1));
         let mut deadlines = Deadlines::default();
-
-        assert_eq!(
-            deadlines.try_register(owner, DeadlineKind::SessionLock, order(1), now),
-            Err(DeadlineRegistrationError::InvalidOwner)
-        );
-        deadlines.fail_next_allocation_for_test(AllocationStage::Record);
-        assert_eq!(
-            deadlines.try_register(owner, DeadlineKind::ClientOverlay, order(1), now),
-            Err(DeadlineRegistrationError::OutOfMemory)
-        );
-        assert!(
-            deadlines
-                .records
-                .is_empty()
-        );
         assert_eq!(next_deadline(&deadlines), None);
 
-        deadlines.fail_next_allocation_for_test(AllocationStage::Sleep);
-        assert_eq!(
-            deadlines.try_register(owner, DeadlineKind::ClientOverlay, order(1), now),
-            Err(DeadlineRegistrationError::OutOfMemory)
-        );
-        assert!(
-            deadlines
-                .records
-                .is_empty()
-        );
-        assert_eq!(deadlines.sleep_address_for_test(), None);
-
-        let revision = deadlines
-            .try_register(owner, DeadlineKind::ClientOverlay, order(1), now)
-            .expect("registration after injected failures failed");
+        let revision = deadlines.register(owner, DeadlineKind::ClientOverlay, order(1), now);
         assert_eq!(revision.get(), 1);
         assert_eq!(
             deadlines
-                .record_for_test(owner, DeadlineKind::ClientOverlay)
+                .records
+                .iter()
+                .find(|record| record.owner == owner && record.kind == DeadlineKind::ClientOverlay)
                 .expect("successful registration left no record")
                 .dispatch_order,
             order(1)
@@ -579,34 +427,37 @@ mod tests {
         let now = Instant::now();
         let owner = DeadlineOwner::Client(client(1));
         let mut deadlines = Deadlines::default();
-        let first = deadlines
-            .try_register(owner, DeadlineKind::ClientStatus, order(7), now + Duration::from_secs(20))
-            .expect("initial registration failed");
+        let first =
+            deadlines.register(owner, DeadlineKind::ClientStatus, order(7), now + Duration::from_secs(20));
         let first_record = *deadlines
-            .record_for_test(owner, DeadlineKind::ClientStatus)
+            .records
+            .iter()
+            .find(|record| record.owner == owner && record.kind == DeadlineKind::ClientStatus)
             .expect("initial record disappeared");
         let sleep = deadlines
-            .sleep_address_for_test()
+            .sleep
+            .as_deref()
+            .map(std::ptr::from_ref)
             .expect("initial registration created no sleep");
 
-        deadlines.fail_next_allocation_for_test(AllocationStage::Record);
-        let reset = deadlines
-            .try_register(owner, DeadlineKind::ClientStatus, order(7), now + Duration::from_secs(5))
-            .expect("existing reset consulted the allocation seam");
+        let reset =
+            deadlines.register(owner, DeadlineKind::ClientStatus, order(7), now + Duration::from_secs(5));
         let reset_record = deadlines
-            .record_for_test(owner, DeadlineKind::ClientStatus)
+            .records
+            .iter()
+            .find(|record| record.owner == owner && record.kind == DeadlineKind::ClientStatus)
             .expect("reset removed the record");
         assert_eq!(reset.get(), first.get() + 1);
         assert_eq!(reset_record.dispatch_order, first_record.dispatch_order);
-        assert_eq!(deadlines.sleep_address_for_test(), Some(sleep));
+        assert_eq!(
+            deadlines
+                .sleep
+                .as_deref()
+                .map(std::ptr::from_ref),
+            Some(sleep)
+        );
         assert_eq!(next_deadline(&deadlines), Some(now + Duration::from_secs(5)));
 
-        let other = DeadlineOwner::Client(client(2));
-        assert_eq!(
-            deadlines.try_register(other, DeadlineKind::ClientStatus, order(8), now),
-            Err(DeadlineRegistrationError::OutOfMemory),
-            "reset consumed the pending allocation failure"
-        );
         assert_eq!(
             deadlines
                 .records
@@ -628,12 +479,9 @@ mod tests {
             (owner, DeadlineKind::ClientStatus, order(2), 2),
             (survivor, DeadlineKind::ClientMessage, order(3), 3),
         ] {
-            deadlines
-                .try_register(target, kind, dispatch_order, now + Duration::from_secs(delay))
-                .expect("test deadline registration failed");
+            deadlines.register(target, kind, dispatch_order, now + Duration::from_secs(delay));
         }
 
-        deadlines.fail_next_allocation_for_test(AllocationStage::Record);
         assert!(deadlines.cancel(owner, DeadlineKind::ClientOverlay));
         assert_eq!(deadlines.remove_owner(owner), 1);
         assert_eq!(
@@ -644,17 +492,12 @@ mod tests {
         );
         assert!(
             deadlines
-                .record_for_test(survivor, DeadlineKind::ClientMessage)
+                .records
+                .iter()
+                .find(|record| record.owner == survivor && record.kind == DeadlineKind::ClientMessage)
                 .is_some()
         );
         assert_eq!(next_deadline(&deadlines), Some(now + Duration::from_secs(3)));
-
-        assert_eq!(
-            deadlines
-                .try_register(DeadlineOwner::Client(client(3)), DeadlineKind::ClientMessage, order(1), now,),
-            Err(DeadlineRegistrationError::OutOfMemory),
-            "cancel or owner removal consumed the pending allocation failure"
-        );
     }
 
     #[test]
@@ -669,21 +512,25 @@ mod tests {
         let mut deadlines = Deadlines::default();
         {
             let _entered = runtime.enter();
-            deadlines
-                .try_register(later, DeadlineKind::ClientMessage, order(2), start + Duration::from_secs(20))
-                .unwrap();
-            deadlines
-                .try_register(earlier, DeadlineKind::ClientMessage, order(1), start + Duration::from_secs(5))
-                .unwrap();
+            deadlines.register(later, DeadlineKind::ClientMessage, order(2), start + Duration::from_secs(20));
+            deadlines.register(earlier, DeadlineKind::ClientMessage, order(1), start + Duration::from_secs(5));
         }
         let sleep = deadlines
-            .sleep_address_for_test()
+            .sleep
+            .as_deref()
+            .map(std::ptr::from_ref)
             .unwrap();
         assert_eq!(next_deadline(&deadlines), Some(start + Duration::from_secs(5)));
         assert_eq!(poll_ready(&mut deadlines), Poll::Pending);
 
         assert!(deadlines.cancel(earlier, DeadlineKind::ClientMessage));
-        assert_eq!(deadlines.sleep_address_for_test(), Some(sleep));
+        assert_eq!(
+            deadlines
+                .sleep
+                .as_deref()
+                .map(std::ptr::from_ref),
+            Some(sleep)
+        );
         assert_eq!(next_deadline(&deadlines), Some(start + Duration::from_secs(20)));
         runtime.block_on(advance(Duration::from_secs(5)));
         assert_eq!(poll_ready(&mut deadlines), Poll::Pending);
@@ -697,11 +544,11 @@ mod tests {
         let _entered = runtime.enter();
         let owner = DeadlineOwner::Role;
         let mut deadlines = Deadlines::default();
-        deadlines
-            .try_register(owner, DeadlineKind::Redraw, order(1), Instant::now())
-            .unwrap();
+        deadlines.register(owner, DeadlineKind::Redraw, order(1), Instant::now());
         let sleep = deadlines
-            .sleep_address_for_test()
+            .sleep
+            .as_deref()
+            .map(std::ptr::from_ref)
             .unwrap();
 
         assert!(deadlines.cancel(owner, DeadlineKind::Redraw));
@@ -711,7 +558,13 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(next_deadline(&deadlines), None);
-        assert_eq!(deadlines.sleep_address_for_test(), Some(sleep));
+        assert_eq!(
+            deadlines
+                .sleep
+                .as_deref()
+                .map(std::ptr::from_ref),
+            Some(sleep)
+        );
         assert_eq!(poll_ready(&mut deadlines), Poll::Pending);
     }
 
@@ -727,14 +580,12 @@ mod tests {
         for (owner, dispatch_order, delay) in
             [(later_first, order(2), 20), (earlier, order(3), 10), (later_second, order(1), 20)]
         {
-            deadlines
-                .try_register(
-                    owner,
-                    DeadlineKind::ClientMessage,
-                    dispatch_order,
-                    now + Duration::from_secs(delay),
-                )
-                .unwrap();
+            deadlines.register(
+                owner,
+                DeadlineKind::ClientMessage,
+                dispatch_order,
+                now + Duration::from_secs(delay),
+            );
         }
 
         let mut first_turn = Vec::new();
@@ -780,17 +631,11 @@ mod tests {
         let first = DeadlineOwner::Client(client(1));
         let second = DeadlineOwner::Client(client(2));
         let mut deadlines = Deadlines::default();
-        deadlines
-            .try_register(first, DeadlineKind::ClientMessage, order(1), now)
-            .unwrap();
-        deadlines
-            .try_register(second, DeadlineKind::ClientMessage, order(2), now)
-            .unwrap();
+        deadlines.register(first, DeadlineKind::ClientMessage, order(1), now);
+        deadlines.register(second, DeadlineKind::ClientMessage, order(2), now);
 
         assert!(deadlines.cancel(first, DeadlineKind::ClientMessage));
-        deadlines
-            .try_register(first, DeadlineKind::ClientMessage, order(1), now)
-            .unwrap();
+        deadlines.register(first, DeadlineKind::ClientMessage, order(1), now);
 
         let mut dispatched = Vec::new();
         assert_eq!(dispatch_due_turn(&mut deadlines, now, 2, |_, due| dispatched.push(due.owner)), 2);
@@ -807,9 +652,7 @@ mod tests {
         let survivor = DeadlineOwner::Client(client(3));
         let mut deadlines = Deadlines::default();
         for (owner, dispatch_order) in [(first, order(1)), (cancelled, order(2)), (survivor, order(3))] {
-            deadlines
-                .try_register(owner, DeadlineKind::ClientMessage, dispatch_order, now)
-                .unwrap();
+            deadlines.register(owner, DeadlineKind::ClientMessage, dispatch_order, now);
         }
 
         let mut dispatched = Vec::new();
@@ -838,20 +681,14 @@ mod tests {
         let first = DeadlineOwner::Client(client(1));
         let second = DeadlineOwner::Client(client(2));
         let mut deadlines = Deadlines::default();
-        deadlines
-            .try_register(first, DeadlineKind::ClientMessage, order(1), now)
-            .unwrap();
-        deadlines
-            .try_register(second, DeadlineKind::ClientMessage, order(2), now)
-            .unwrap();
+        deadlines.register(first, DeadlineKind::ClientMessage, order(1), now);
+        deadlines.register(second, DeadlineKind::ClientMessage, order(2), now);
 
         let mut first_turn = Vec::new();
         assert_eq!(
             dispatch_due_turn(&mut deadlines, now, 1, |deadlines, due| {
                 first_turn.push(due.owner);
-                deadlines
-                    .try_register(first, DeadlineKind::ClientMessage, order(1), now)
-                    .expect("callback rearm failed");
+                deadlines.register(first, DeadlineKind::ClientMessage, order(1), now);
             }),
             1
         );
@@ -868,21 +705,15 @@ mod tests {
         let _entered = runtime.enter();
         let now = Instant::now();
         let mut deadlines = Deadlines::default();
-        deadlines
-            .try_register(DeadlineOwner::Role, DeadlineKind::ServerTidy, order(1), now)
-            .unwrap();
-        deadlines
-            .try_register(DeadlineOwner::Role, DeadlineKind::Redraw, order(2), now)
-            .unwrap();
+        deadlines.register(DeadlineOwner::Role, DeadlineKind::ServerTidy, order(1), now);
+        deadlines.register(DeadlineOwner::Role, DeadlineKind::Redraw, order(2), now);
 
         let mut first_turn = Vec::new();
         assert_eq!(
             dispatch_due_turn(&mut deadlines, now, 8, |deadlines, due| {
                 first_turn.push(due.kind);
                 if due.kind == DeadlineKind::ServerTidy {
-                    deadlines
-                        .try_register(DeadlineOwner::Role, DeadlineKind::Redraw, order(2), now)
-                        .expect("in-dispatch rearm failed");
+                    deadlines.register(DeadlineOwner::Role, DeadlineKind::Redraw, order(2), now);
                 }
             }),
             1

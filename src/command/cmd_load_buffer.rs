@@ -1,6 +1,6 @@
 use crate::app::core::CoreState;
 use crate::app::file::{ClientFileEvent, ClientFiles, write_file_error};
-use crate::app::server_client::server_client_unref;
+use crate::app::server_client::ClientView;
 use crate::app::server_client::{ClientFlags, dispatch_client_tty_output};
 use crate::command::cmd::{CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::QueueItemId;
@@ -16,9 +16,9 @@ pub use crate::command::cmd::CommandTargetSpec;
 use crate::app::paste::paste_set_bytes;
 use crate::command::cmd::CmdEntryFlags;
 use bstr::{BStr, BString};
-use nix::errno::Errno;
+use std::io;
 
-pub static cmd_load_buffer_entry: CommandEntry = CommandEntry {
+pub static CMD_LOAD_BUFFER_ENTRY: CommandEntry = CommandEntry {
     name: c"load-buffer",
     alias: Some(c"loadb"),
     args: ArgumentParseSpec {
@@ -43,12 +43,12 @@ struct LoadBufferCompletion {
 }
 
 impl LoadBufferCompletion {
-    fn complete(&self, core: &CoreState, path: &BStr, result: Result<&[u8], Errno>) -> usize {
+    fn complete(&self, core: &CoreState, path: &BStr, result: io::Result<&[u8]>) -> usize {
         let item = self.item;
         if let Err(error) = result {
             CommandQueues::new(core)
                 .item(item)
-                .error_fmt(|message| write_file_error(message, error, path));
+                .error_fmt(|message| write_file_error(message, &error, path));
         } else if let Ok(buffer) = result
             && !buffer.is_empty()
         {
@@ -70,7 +70,7 @@ impl LoadBufferCompletion {
                         .session_key()
                         .is_some()
                         && !client
-                            .flags
+                            .flags()
                             .contains(ClientFlags::DEAD)
                 });
                 if attached {
@@ -78,7 +78,7 @@ impl LoadBufferCompletion {
                 }
             }
             if let Some(client) = self.client {
-                server_client_unref(core, client);
+                ClientView::new(core, client).release();
             }
         }
         CommandQueues::new(core).continue_item(item);
@@ -137,43 +137,61 @@ mod tests {
         /// Given a failed read with a raw-byte path, when completed, then the error is recorded and no buffer appears.
         #[test]
         fn failed_reads_keep_the_path_and_do_not_create_a_buffer() {
-            // Given
-            let core = crate::app::core::test_core();
-            core.with_config_state(|state| state.set_finished(true));
-            core.global_options()
-                .borrow_mut()
-                .set_default(&core, crate::config::options::OptionDef::find(b"message-limit").unwrap());
-            let item = CommandQueues::new(&core).append(
-                None,
-                crate::command::cmd_queue::QueueItemBatch::callback(b"load-buffer", |_, _| Ok(CmdFlow::Normal)),
-            );
-            let completion = LoadBufferCompletion {
-                client: None,
-                item,
-                name: Some(BString::from(b"failed")),
-            };
+            crate::app::driver::run_role(|| async {
+                // Given
+                let core = crate::app::core::test_support::test_core();
+                let root = core.shared_state();
+                let mut driver = crate::app::driver::RoleDriver::start(core).unwrap();
+                let core = root.as_ref();
+                crate::config::cfg::test_support::finish_loading(&mut driver.io_context());
+                core.global_options()
+                    .borrow_mut()
+                    .set_default(core, crate::config::options::OptionDef::find(b"message-limit").unwrap());
+                let item = CommandQueues::new(core).append(
+                    None,
+                    crate::command::cmd_queue::QueueItemBatch::callback(b"load-buffer", |_, _| {
+                        Ok(CmdFlow::Normal)
+                    }),
+                );
+                let completion = LoadBufferCompletion {
+                    client: None,
+                    item,
+                    name: Some(BString::from(b"failed")),
+                };
 
-            // When
-            assert_eq!(completion.complete(&core, BStr::new(b"file-\xfe"), Err(Errno::ENOENT)), 0);
+                // When
+                assert_eq!(
+                    completion.complete(
+                        core,
+                        BStr::new(b"file-\xfe"),
+                        Err(io::Error::from(rustix::io::Errno::NOENT))
+                    ),
+                    0
+                );
 
-            // Then
-            assert!(crate::app::paste::paste_get(&core, b"failed").is_none(), "failed read created a buffer");
-            let messages = crate::app::server::server_messages_newest_first(&core);
-            assert_eq!(
-                messages[0]
-                    .text
-                    .as_slice(),
-                b"message: No such file or directory: file-\xfe"
-            );
-            core.command_state()
-                .discard_global_queue();
+                // Then
+                assert!(crate::app::paste::paste_get(core, b"failed").is_none(), "failed read created a buffer");
+                let messages = crate::app::server_actions::ServerActions::new(core).messages_newest_first();
+                assert_eq!(
+                    messages[0]
+                        .text
+                        .as_slice(),
+                    b"message: No such file or directory: file-\xfe"
+                );
+                crate::command::cmd_queue::cmdq_next(None, &mut driver.io_context());
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
         }
 
         /// Given an empty or raw-byte file, when reading completes, then only nonempty data creates a buffer.
         #[test]
         fn empty_files_do_not_create_buffers_and_non_utf8_bytes_survive() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let item = CommandQueues::new(&core).append(
                 None,
                 crate::command::cmd_queue::QueueItemBatch::callback(b"load-buffer", |_, _| Ok(CmdFlow::Normal)),
@@ -200,8 +218,7 @@ mod tests {
                     );
                 }
             }
-            core.command_state()
-                .discard_global_queue();
+            crate::command::cmd_queue::test_support::drain_global_queue(core);
         }
     }
 }

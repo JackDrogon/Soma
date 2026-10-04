@@ -6,10 +6,9 @@ impl CoreState {
             let next = self.with_registry_mut(|registry| {
                 registry
                     .window_mut(key)?
-                    .pending_lifecycle
+                    .pending_lifecycle_mut()
                     .as_mut()?
-                    .queued
-                    .pop_front()
+                    .next_action()
             });
             match next {
                 Some(WindowQueuedAction::Respawn(request)) => {
@@ -18,11 +17,10 @@ impl CoreState {
                             .window_mut(key)
                             .expect("lifecycle window disappeared");
                         let pending = window
-                            .pending_lifecycle
+                            .pending_lifecycle_mut()
                             .as_mut()
                             .expect("window lifecycle disappeared while advancing");
-                        pending.respawn = Some(request);
-                        pending.close = None;
+                        pending.begin_respawn(request);
                     });
                     return;
                 }
@@ -85,15 +83,15 @@ impl IoContext<'_> {
                     Some(window) => registry
                         .window_storage(window)
                         .expect("pane parent disappeared")
-                        .pending_lifecycle
+                        .pending_lifecycle()
                         .is_none(),
                     None => true,
                 };
                 let should_open = !pane
-                    .flags
+                    .flags()
                     .contains(PaneFlags::DESTROYED)
                     && pane
-                        .pending_lifecycle
+                        .pending_lifecycle()
                         .is_none()
                     && window_ready;
                 if !should_open {
@@ -102,10 +100,10 @@ impl IoContext<'_> {
                 let pane = registry
                     .pane_mut(pane_key)
                     .expect("opening pane disappeared");
-                for endpoint in [&mut pane.endpoint, &mut pane.pipe_endpoint]
-                    .into_iter()
-                    .flatten()
-                {
+                if let Some(endpoint) = pane.endpoint_mut() {
+                    endpoint.open(self);
+                }
+                if let Some(endpoint) = pane.pipe_endpoint_mut() {
                     endpoint.open(self);
                 }
             });
@@ -178,7 +176,7 @@ impl IoContext<'_> {
                 let pane = registry.pane_mut(pane)?;
                 destroyed |= check_destroyed
                     && pane
-                        .flags
+                        .flags()
                         .contains(PaneFlags::DESTROYED);
                 if !destroyed {
                     pane.advance_lifecycle();

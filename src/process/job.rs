@@ -2,31 +2,32 @@
 
 use std::collections::HashMap;
 use std::ffi::CStr;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::io;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::net::UnixStream as StdUnixStream;
-use std::ptr;
 
 use bitflags::bitflags;
 use bstr::BString;
-use nix::errno::Errno;
-use nix::fcntl::{FcntlArg, OFlag, fcntl};
 use nix::sys::signal::{Signal, kill, killpg};
 use nix::unistd::{ForkResult, Pid};
+use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::net::{AddressFamily, SocketFlags, SocketType};
+use rustix::termios::Winsize;
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, watch};
 
 use crate::app::driver::IoContext;
-use crate::app::tmux::{checkshell, find_home_for_core, shell_argv0};
+use crate::app::tmux::{checkshell, shell_argv0};
 use crate::environment::Environment;
-use crate::platform::libc_bindings::ioctl;
+use crate::platform::osdep_linux::set_terminal_size;
+use crate::platform::pty::open_pty;
 use crate::process::exec::{ChildExec, PreparedExec};
 use crate::process::job_driver::{
     JobControl, JobDriverEvent, JobOutputSender, JobTerminalCause, JobTransport, job_output_channel,
 };
 use crate::process::{
-    ChildArgv, ChildCString, ChildEnvp, ExecSignalState, JobEnvironment, JobEnvironmentCandidates, JobSpawnData,
-    PreparedArgv, PreparedEnvironment, PreparedEnvironmentVariant, job_child_exec,
+    _exit, ChildCString, ExecSignalState, JobEnvironment, JobEnvironmentCandidates, JobSpawnData, PreparedArgv,
+    PreparedEnvironment, PreparedEnvironmentVariant, job_child_exec,
 };
 use crate::runtime::flow::ResourceFlowProducer;
 use crate::runtime::identity::{JobId, ResourceId};
@@ -42,10 +43,7 @@ use crate::config::cfg::ConfigState;
 use crate::config::options::{OptionOwner, string as option_string};
 use crate::geometry::Size;
 use crate::mux::model::SessionKey;
-use crate::platform::bytes::{build_c_string_or_fatal, c_string_bytes};
-use crate::platform::compat::fdforkpty::{INT_MAX, fdforkpty};
-
-use crate::platform::libc_bindings::winsize;
+use crate::platform::bytes::{build_c_string, c_string_bytes};
 pub struct Job {
     id: JobId,
     state: JobState,
@@ -67,10 +65,33 @@ pub struct Job {
 
 /// Holds the typed job context in callbacks until the job is finalized.
 #[derive(Default)]
-pub struct JobCallbacks {
-    pub update: Option<Box<dyn for<'a> FnMut(JobId, &mut IoContext<'a>)>>,
-    pub complete: Option<Box<dyn for<'a> FnOnce(JobId, &mut IoContext<'a>)>>,
-    pub on_release: Option<Box<dyn FnOnce()>>,
+pub(crate) struct JobCallbacks {
+    update: Option<JobUpdate>,
+    complete: Option<JobComplete>,
+    on_release: Option<Box<dyn FnOnce()>>,
+}
+
+type JobUpdate = Box<dyn for<'a> FnMut(JobId, &mut IoContext<'a>)>;
+type JobComplete = Box<dyn for<'a> FnOnce(JobId, &mut IoContext<'a>)>;
+
+impl JobCallbacks {
+    pub(crate) fn on_update(mut self, update: impl for<'a> FnMut(JobId, &mut IoContext<'a>) + 'static) -> Self {
+        self.update = Some(Box::new(update));
+        self
+    }
+
+    pub(crate) fn on_complete(
+        mut self,
+        complete: impl for<'a> FnOnce(JobId, &mut IoContext<'a>) + 'static,
+    ) -> Self {
+        self.complete = Some(Box::new(complete));
+        self
+    }
+
+    pub(crate) fn on_release(mut self, on_release: impl FnOnce() + 'static) -> Self {
+        self.on_release = Some(Box::new(on_release));
+        self
+    }
 }
 
 impl Drop for Job {
@@ -99,20 +120,6 @@ enum JobState {
 }
 enum JobRelease {
     Close,
-}
-
-#[cfg(test)]
-mod test_support {
-    use super::{JobId, JobRegistry, Pid};
-
-    impl JobRegistry {
-        /// Finds the real child of a job fixture for bounded reaping in tests.
-        pub(crate) fn process_id(&self, id: JobId) -> Option<Pid> {
-            self.jobs
-                .get(&id)
-                .and_then(|job| job.pid)
-        }
-    }
 }
 
 enum JobEndpointLease {
@@ -299,7 +306,6 @@ impl JobRegistry {
             .try_send(bytes)
     }
 }
-use crate::platform::libc_bindings::{SIGTTIN, SIGTTOU, TIOCSWINSZ};
 bitflags! {
     /// Launch and transport options shared by job callers.
     #[derive(Clone, Copy, Default)]
@@ -318,54 +324,59 @@ pub(crate) enum JobCommand<'a> {
     Argv(&'a [BString]),
 }
 
+/// What to run and where (tmux `job_run`'s inputs other than its callbacks); plain data.
+pub(crate) struct JobSpec<'a> {
+    pub(crate) command: JobCommand<'a>,
+    pub(crate) environment: Option<&'a Environment>,
+    pub(crate) session: Option<SessionKey>,
+    pub(crate) cwd: Option<&'a [u8]>,
+    pub(crate) flags: JobFlags,
+    pub(crate) size: Size,
+}
+
+impl<'a> JobSpec<'a> {
+    /// `command` with no extra environment, session or cwd, no flags and no PTY size.
+    pub(crate) fn new(command: JobCommand<'a>) -> Self {
+        Self {
+            command,
+            environment: None,
+            session: None,
+            cwd: None,
+            flags: JobFlags::empty(),
+            size: Size::default(),
+        }
+    }
+}
+
 fn prepare_job_environment_variant<'a>(
-    environment: Option<&'a PreparedEnvironment>,
+    environment: &'a PreparedEnvironment,
     pwd: Option<&CStr>,
     shell: &[u8],
     use_late_shell: bool,
-) -> Option<PreparedEnvironmentVariant<'a>> {
-    let environment = environment?;
+) -> PreparedEnvironmentVariant<'a> {
     let base = match pwd {
-        Some(pwd) => environment
-            .with_pwd(pwd)
-            .ok()?,
+        Some(pwd) => environment.with_pwd(pwd),
         None => PreparedEnvironmentVariant::Borrowed(environment),
     };
     if !use_late_shell {
-        return Some(base);
+        return base;
     }
     base.child_view()
         .with_variable(b"SHELL", shell)
-        .ok()
-}
-
-fn job_environment_view<'borrow, 'storage>(
-    environment: Option<&'borrow PreparedEnvironmentVariant<'storage>>,
-) -> ChildEnvp<'borrow> {
-    environment
-        .map(PreparedEnvironmentVariant::child_view)
-        .unwrap_or_else(ChildEnvp::failed)
-}
-
-fn job_exec_view<'a>(prepared: Option<&'a PreparedExec<'a>>) -> JobEnvironment<'a> {
-    prepared
-        .map(|prepared| JobEnvironment::new(ChildExec::borrowed(prepared)))
-        .unwrap_or_else(JobEnvironment::failed)
 }
 
 /// Prepares a job from borrowed bytes and session defaults before entering the fork/exec boundary.
-pub(crate) fn job_run(
-    io: &mut IoContext<'_>,
-    command: JobCommand<'_>,
-    environment: Option<&Environment>,
-    session: Option<SessionKey>,
-    cwd: Option<&[u8]>,
-    callbacks: JobCallbacks,
-    flags: JobFlags,
-    size: Size,
-) -> Option<JobId> {
+pub(crate) fn job_run(io: &mut IoContext<'_>, spec: JobSpec<'_>, callbacks: JobCallbacks) -> Option<JobId> {
+    let JobSpec {
+        command,
+        environment,
+        session,
+        cwd,
+        flags,
+        size,
+    } = spec;
     if io
-        .jobs
+        .jobs()
         .closing
     {
         return None;
@@ -389,7 +400,8 @@ pub(crate) fn job_run(
         Some(option_string(io.core(), owner, b"default-shell"))
     };
     let home = if cwd.is_some() {
-        find_home_for_core(io.core())
+        io.core()
+            .home()
     } else {
         None
     };
@@ -431,16 +443,16 @@ impl JobLaunch<'_> {
             _ => b"/bin/sh",
         };
 
-        let shell_c = build_c_string_or_fatal(|value| value.bytes(shell));
-        let argv0_c = build_c_string_or_fatal(|value| value.bytes(&shell_argv0(shell, false)));
+        let shell_c = build_c_string(|value| value.bytes(shell));
+        let argv0_c = build_c_string(|value| value.bytes(&shell_argv0(shell, false)));
         let command_c = match &command {
-            JobCommand::Shell(command) => Some(build_c_string_or_fatal(|value| value.bytes(command))),
+            JobCommand::Shell(command) => Some(build_c_string(|value| value.bytes(command))),
             JobCommand::Argv(_) => None,
         };
         let words_c: Vec<_> = match &command {
             JobCommand::Argv(words) => words
                 .iter()
-                .map(|word| build_c_string_or_fatal(|value| value.bytes(word)))
+                .map(|word| build_c_string(|value| value.bytes(word)))
                 .collect(),
             JobCommand::Shell(_) => Vec::new(),
         };
@@ -448,99 +460,120 @@ impl JobLaunch<'_> {
             .iter()
             .map(|word| word.as_c_str())
             .collect();
-        let cwd_c = cwd.map(|cwd| build_c_string_or_fatal(|value| value.bytes(cwd)));
+        let cwd_c = cwd.map(|cwd| build_c_string(|value| value.bytes(cwd)));
         let cwd = cwd_c.as_deref();
         let prepared_argv = match command_c.as_deref() {
-            None => PreparedArgv::from_words(&words).ok(),
-            Some(command) => PreparedArgv::from_words(&[argv0_c.as_c_str(), c"-c", command]).ok(),
+            None => PreparedArgv::from_words(&words),
+            Some(command) => PreparedArgv::from_words(&[argv0_c.as_c_str(), c"-c", command]),
         };
-        let argv_view = prepared_argv
-            .as_ref()
-            .map(PreparedArgv::child_view)
-            .unwrap_or_else(ChildArgv::failed);
+        let argv_view = prepared_argv.child_view();
 
-        let home_c = match home.as_ref() {
-            Some(home) => Some(build_c_string_or_fatal(|value| value.bytes(home))),
-            None => None,
-        };
+        let home_c = home
+            .as_ref()
+            .map(|home| build_c_string(|value| value.bytes(home)));
         let home_view = ChildCString::borrowed(home_c.as_deref());
         let cwd_view = ChildCString::borrowed(cwd);
 
-        let prepared_environment = PreparedEnvironment::prepare(&environment).ok();
+        let prepared_environment = PreparedEnvironment::prepare(&environment);
         let use_late_shell = command_c.is_some() && flags.contains(JobFlags::DEFAULTSHELL);
         let preserve_environment =
-            prepare_job_environment_variant(prepared_environment.as_ref(), None, shell, use_late_shell);
+            prepare_job_environment_variant(&prepared_environment, None, shell, use_late_shell);
         let requested_environment = if cwd.is_none() {
             None
         } else {
-            prepare_job_environment_variant(prepared_environment.as_ref(), cwd, shell, use_late_shell)
+            Some(prepare_job_environment_variant(&prepared_environment, cwd, shell, use_late_shell))
         };
         let home_environment = if cwd.is_none() || home_c.is_none() {
             None
         } else {
-            prepare_job_environment_variant(
-                prepared_environment.as_ref(),
+            Some(prepare_job_environment_variant(
+                &prepared_environment,
                 home_c.as_deref(),
                 shell,
                 use_late_shell,
-            )
+            ))
         };
         let root_environment = if cwd.is_none() {
             None
         } else {
-            prepare_job_environment_variant(prepared_environment.as_ref(), Some(c"/"), shell, use_late_shell)
+            Some(prepare_job_environment_variant(&prepared_environment, Some(c"/"), shell, use_late_shell))
         };
-        let preserve_view = job_environment_view(preserve_environment.as_ref());
-        let requested_view = job_environment_view(requested_environment.as_ref());
-        let home_environment_view = job_environment_view(home_environment.as_ref());
-        let root_view = job_environment_view(root_environment.as_ref());
+        let preserve_view = preserve_environment.child_view();
         let shell_fallback = c"/bin/sh";
         let exec_program = if command_c.is_none() {
-            argv_view.program
+            argv_view
+                .program
+                .unwrap_or(c"")
         } else {
-            Some(shell_c.as_c_str())
+            shell_c.as_c_str()
         };
-        let preserve_path =
-            exec_program.and_then(|program| PreparedExec::prepare_path_for(program, preserve_view).ok());
-        let requested_path =
-            exec_program.and_then(|program| PreparedExec::prepare_path_for(program, requested_view).ok());
-        let home_path =
-            exec_program.and_then(|program| PreparedExec::prepare_path_for(program, home_environment_view).ok());
-        let root_path = exec_program.and_then(|program| PreparedExec::prepare_path_for(program, root_view).ok());
-        let preserve_exec = preserve_path
+        let preserve_path = PreparedExec::prepare_path_for(exec_program, preserve_view);
+        let requested_path = requested_environment
             .as_ref()
-            .and_then(|path| PreparedExec::prepare(argv_view, preserve_view, path, shell_fallback).ok());
-        let requested_exec = requested_path
+            .map(|environment| PreparedExec::prepare_path_for(exec_program, environment.child_view()));
+        let home_path = home_environment
             .as_ref()
-            .and_then(|path| PreparedExec::prepare(argv_view, requested_view, path, shell_fallback).ok());
-        let home_exec = home_path
+            .map(|environment| PreparedExec::prepare_path_for(exec_program, environment.child_view()));
+        let root_path = root_environment
             .as_ref()
-            .and_then(|path| PreparedExec::prepare(argv_view, home_environment_view, path, shell_fallback).ok());
-        let root_exec = root_path
+            .map(|environment| PreparedExec::prepare_path_for(exec_program, environment.child_view()));
+        let preserve_exec = PreparedExec::prepare(argv_view, preserve_view, &preserve_path, shell_fallback);
+        let requested_exec = requested_environment
             .as_ref()
-            .and_then(|path| PreparedExec::prepare(argv_view, root_view, path, shell_fallback).ok());
+            .zip(requested_path.as_ref())
+            .map(|(environment, path)| {
+                PreparedExec::prepare(argv_view, environment.child_view(), path, shell_fallback)
+            });
+        let home_exec = home_environment
+            .as_ref()
+            .zip(home_path.as_ref())
+            .map(|(environment, path)| {
+                PreparedExec::prepare(argv_view, environment.child_view(), path, shell_fallback)
+            });
+        let root_exec = root_environment
+            .as_ref()
+            .zip(root_path.as_ref())
+            .map(|(environment, path)| {
+                PreparedExec::prepare(argv_view, environment.child_view(), path, shell_fallback)
+            });
+        // A missing cwd branch cannot be selected; reuse preserve rather than prepare unused tables.
         let environment_candidates = JobEnvironmentCandidates {
-            preserve: job_exec_view(preserve_exec.as_ref()),
-            requested: job_exec_view(requested_exec.as_ref()),
-            home: job_exec_view(home_exec.as_ref()),
-            root: job_exec_view(root_exec.as_ref()),
+            preserve: JobEnvironment::new(ChildExec::borrowed(&preserve_exec)),
+            requested: JobEnvironment::new(ChildExec::borrowed(
+                requested_exec
+                    .as_ref()
+                    .unwrap_or(&preserve_exec),
+            )),
+            home: JobEnvironment::new(ChildExec::borrowed(
+                home_exec
+                    .as_ref()
+                    .unwrap_or(&preserve_exec),
+            )),
+            root: JobEnvironment::new(ChildExec::borrowed(
+                root_exec
+                    .as_ref()
+                    .unwrap_or(&preserve_exec),
+            )),
         };
 
         let signal_state = ExecSignalState::block_all();
-        let mut tty = [0u8; 32];
         #[cfg(feature = "usdt-probes")]
         crate::runtime::trace::probes::spawn__start!(|| crate::runtime::trace::SPAWN_JOB);
         let sockets = if flags.contains(JobFlags::PTY) {
             None
         } else {
-            match rustix::net::socketpair(AddressFamily::UNIX, SocketType::STREAM, SocketFlags::empty(), None) {
+            match rustix::net::socketpair(AddressFamily::UNIX, SocketType::STREAM, SocketFlags::empty(), None)
+                .map_err(io::Error::from)
+            {
                 Ok(pair) => Some(pair),
                 Err(error) => {
                     #[cfg(feature = "usdt-probes")]
                     crate::runtime::trace::probes::spawn__parent!(|| (
                         crate::runtime::trace::SPAWN_JOB,
                         -1,
-                        error.raw_os_error(),
+                        error
+                            .raw_os_error()
+                            .expect("socketpair OS error"),
                     ));
                     let _ = error;
                     signal_state.restore_mask();
@@ -551,21 +584,21 @@ impl JobLaunch<'_> {
         // SAFETY: argv, envp, cwd and signal actions are frozen before fork. The
         // child branches immediately enter job_child_exec, which only performs
         // async-signal-safe calls and execs or _exits without allocation, locks or
-        // Drop. The parent alone takes ownership of the returned PTY master; the
-        // socket owners stay live through fork and each unused end closes once.
-        let spawned = unsafe {
+        // Drop. The parent alone keeps the PTY master (the child installs the slave
+        // as glibc's forkpty does); the socket owners stay live through fork and
+        // each unused end closes once.
+        let spawned: io::Result<_> = unsafe {
             if let Some((parent, child)) = sockets {
                 let spawn_data = JobSpawnData::prepare(
                     signal_state,
-                    [parent.as_raw_fd(), child.as_raw_fd()],
-                    false,
+                    Some([parent.as_fd(), child.as_fd()]),
                     flags.contains(JobFlags::SHOWSTDERR),
                     cwd_view,
                     home_view,
                     environment_candidates,
                 );
                 match nix::unistd::fork() {
-                    Err(error) => Err(error),
+                    Err(error) => Err(error.into()),
                     Ok(ForkResult::Child) => job_child_exec(&spawn_data),
                     Ok(ForkResult::Parent {
                         child: pid,
@@ -575,7 +608,7 @@ impl JobLaunch<'_> {
                     }
                 }
             } else {
-                let mut ws = winsize {
+                let ws = Winsize {
                     ws_col: size.width as u16,
                     ws_row: size.height as u16,
                     ws_xpixel: 0,
@@ -583,26 +616,30 @@ impl JobLaunch<'_> {
                 };
                 let spawn_data = JobSpawnData::prepare(
                     signal_state,
-                    [-1, -1],
-                    true,
+                    None,
                     flags.contains(JobFlags::SHOWSTDERR),
                     cwd_view,
                     home_view,
                     environment_candidates,
                 );
-                let mut master = -1;
-                let pid = fdforkpty(
-                    INT_MAX,
-                    &raw mut master,
-                    tty.as_mut_ptr()
-                        .cast(),
-                    ptr::null_mut(),
-                    &raw mut ws,
-                );
-                match pid {
-                    -1 => Err(Errno::last()),
-                    0 => job_child_exec(&spawn_data),
-                    pid => Ok((Pid::from_raw(pid), OwnedFd::from_raw_fd(master))),
+                match open_pty(None, Some(ws)) {
+                    Err(error) => Err(error.into()),
+                    Ok(pty) => match nix::unistd::fork() {
+                        Err(error) => Err(error.into()),
+                        Ok(ForkResult::Child) => {
+                            if pty
+                                .login()
+                                .is_err()
+                            {
+                                _exit(1);
+                            }
+                            job_child_exec(&spawn_data)
+                        }
+                        // The parent's slave closes here; the child holds its own.
+                        Ok(ForkResult::Parent {
+                            child,
+                        }) => Ok((child, pty.master)),
+                    },
                 }
             }
         };
@@ -611,7 +648,9 @@ impl JobLaunch<'_> {
             crate::runtime::trace::probes::spawn__parent!(|| (
                 crate::runtime::trace::SPAWN_JOB,
                 -1,
-                *error as i32,
+                error
+                    .raw_os_error()
+                    .expect("job fork OS error"),
             ));
         }
         let cwd_log = match cwd {
@@ -652,13 +691,15 @@ impl JobLaunch<'_> {
         let command_text = match command {
             JobCommand::Shell(command) => BString::from(c_string_bytes(command)),
             JobCommand::Argv(words) => cmd_stringify_words(
+                io.core()
+                    .utf8(),
                 words
                     .iter()
                     .map(|word| c_string_bytes(word)),
             ),
         };
         let Some(id) = io
-            .jobs
+            .jobs_mut()
             .next_id()
         else {
             let _ = kill(process_id, Signal::SIGTERM);
@@ -667,9 +708,8 @@ impl JobLaunch<'_> {
         let (resource, source, transport, task_kind) = if flags.contains(JobFlags::PTY) {
             // Upstream job_run: the PTY master must be nonblocking before
             // it is polled, same as the socketpair path below.
-            if let Ok(mode) = fcntl(&descriptor, FcntlArg::F_GETFL) {
-                let mode = OFlag::from_bits_retain(mode) | OFlag::O_NONBLOCK;
-                let _ = fcntl(&descriptor, FcntlArg::F_SETFL(mode));
+            if let Ok(mode) = fcntl_getfl(&descriptor) {
+                let _ = fcntl_setfl(&descriptor, mode | OFlags::NONBLOCK);
             }
             let resource = match io
                 .resources_mut()
@@ -784,7 +824,7 @@ impl JobLaunch<'_> {
         });
         let job_pointer = &*native_job as *const Job;
         crate::log_debug!("run job {job_pointer:p}: {}, pid {process_id}", LogBytes(&native_job.command));
-        io.jobs
+        io.jobs_mut()
             .insert(native_job);
         Some(id)
     }
@@ -792,19 +832,19 @@ impl JobLaunch<'_> {
 pub fn job_check_died(io: &mut IoContext<'_>, pid: i32, status: i32) {
     let pid = Pid::from_raw(pid);
     let Some(id) = io
-        .jobs
+        .jobs()
         .id_by_pid(pid)
     else {
         return;
     };
     let Some(job) = io
-        .jobs
+        .jobs_mut()
         .get_mut(id)
     else {
         return;
     };
     if status & 0xff == 0x7f {
-        if (status & 0xff00) >> 8 == SIGTTIN || (status & 0xff00) >> 8 == SIGTTOU {
+        if matches!(Signal::try_from((status & 0xff00) >> 8), Ok(Signal::SIGTTIN | Signal::SIGTTOU)) {
             return;
         }
         let _ = killpg(pid, Signal::SIGCONT);
@@ -825,20 +865,16 @@ pub fn job_check_died(io: &mut IoContext<'_>, pid: i32, status: i32) {
 }
 
 pub fn job_kill_all(io: &mut IoContext<'_>) {
-    io.jobs
-        .closing = true;
-    let ids = io
-        .jobs
-        .ids();
-    for id in ids {
-        io.jobs
-            .close(id);
+    let jobs = io.jobs_mut();
+    jobs.closing = true;
+    for id in jobs.ids() {
+        jobs.close(id);
     }
 }
 
 pub fn job_still_running(io: &IoContext<'_>) -> i32 {
     i32::from(
-        io.jobs
+        io.jobs()
             .iter()
             .any(|job| {
                 !job.flags
@@ -850,7 +886,7 @@ pub fn job_still_running(io: &IoContext<'_>) -> i32 {
 
 pub fn job_print_summary(io: &IoContext<'_>, item: QueueItemId, mut blank: i32) {
     for (number, job) in io
-        .jobs
+        .jobs()
         .iter()
         .enumerate()
     {
@@ -887,7 +923,7 @@ pub(crate) fn job_dispatch(driver: &mut crate::app::driver::RoleDriver) {
     driver.dispatch_job_turn(dispatch_job_event);
     let ids = driver
         .io_context()
-        .jobs
+        .jobs()
         .ids();
     for id in ids {
         drive_job(&mut driver.io_context(), id);
@@ -896,18 +932,13 @@ pub(crate) fn job_dispatch(driver: &mut crate::app::driver::RoleDriver) {
 
 pub(crate) fn job_request_dispatch(driver: &mut crate::app::driver::RoleDriver, remaining: &mut usize) {
     while let Some(request) = driver.pop_job_request(remaining) {
-        let io = driver.io_context();
+        let mut io = driver.io_context();
+        let jobs = io.jobs_mut();
         match request {
-            JobRequest::Close(id) => io
-                .jobs
-                .close(id),
-            JobRequest::Resize(id, width, height) => io
-                .jobs
-                .resize(id, width, height),
+            JobRequest::Close(id) => jobs.close(id),
+            JobRequest::Resize(id, width, height) => jobs.resize(id, width, height),
             JobRequest::Write(id, bytes) => {
-                let _ = io
-                    .jobs
-                    .write_owned(id, bytes);
+                let _ = jobs.write_owned(id, bytes);
             }
         }
     }
@@ -929,14 +960,14 @@ fn dispatch_job_event(io: &mut IoContext<'_>, event: JobDriverEvent) {
         } => *source,
     };
     let Some(id) = io
-        .jobs
+        .jobs()
         .id_by_source(source)
     else {
         return;
     };
     let update = {
         let job = io
-            .jobs
+            .jobs_mut()
             .get_mut(id)
             .expect("indexed job disappeared before event dispatch");
         if matches!(job.release, Some(JobRelease::Close)) {
@@ -949,7 +980,7 @@ fn dispatch_job_event(io: &mut IoContext<'_>, event: JobDriverEvent) {
             }
             return;
         }
-        let update = match event {
+        match event {
             JobDriverEvent::Output {
                 bytes,
                 ..
@@ -971,15 +1002,14 @@ fn dispatch_job_event(io: &mut IoContext<'_>, event: JobDriverEvent) {
                 job.state = JobState::Closed;
                 None
             }
-        };
-        update
+        }
     };
     // The callback is taken out while it runs because it borrows `io` and may free the
     // job; it goes back only if the job still exists.
     if let Some(mut update) = update {
         update(id, io);
         if let Some(job) = io
-            .jobs
+            .jobs_mut()
             .get_mut(id)
         {
             job.callbacks
@@ -990,7 +1020,7 @@ fn dispatch_job_event(io: &mut IoContext<'_>, event: JobDriverEvent) {
 
 fn drive_job(io: &mut IoContext<'_>, id: JobId) {
     let Some(job) = io
-        .jobs
+        .jobs_mut()
         .get_mut(id)
     else {
         return;
@@ -999,26 +1029,24 @@ fn drive_job(io: &mut IoContext<'_>, id: JobId) {
         .pending_resize
         .take();
     let resize_resource = job.resource;
-    if let Some((width, height)) = pending_resize {
-        let mut ws = winsize {
-            ws_row: height as u16,
-            ws_col: width as u16,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        };
-        if let Ok(fd) = io
+    if let Some((width, height)) = pending_resize
+        && let Ok(fd) = io
             .resources()
             .descriptor(resize_resource)
-            // SAFETY: `fd` remains borrowed from the resource table and `ws`
-            // is a live winsize value for this TIOCSWINSZ call.
-            && unsafe { ioctl(fd.as_raw_fd(), TIOCSWINSZ as ::core::ffi::c_ulong, &raw mut ws) } == -1
-        {
-            crate::fatal!(nix::errno::Errno::last(), "ioctl failed");
-        }
+        && let Err(error) = set_terminal_size(
+            fd,
+            Size {
+                width,
+                height,
+            },
+            Size::default(),
+        )
+    {
+        crate::fatal!(error, "ioctl failed");
     }
     let (source, resource, release, ready) = {
         let Some(job) = io
-            .jobs
+            .jobs_mut()
             .get_mut(id)
         else {
             return;
@@ -1062,7 +1090,7 @@ fn drive_job(io: &mut IoContext<'_>, id: JobId) {
         return;
     }
     let complete = match io
-        .jobs
+        .jobs_mut()
         .get_mut(id)
     {
         Some(job) => job
@@ -1074,7 +1102,7 @@ fn drive_job(io: &mut IoContext<'_>, id: JobId) {
     if let Some(complete) = complete {
         complete(id, io);
         if io
-            .jobs
+            .jobs_mut()
             .get_mut(id)
             .is_none()
         {
@@ -1095,7 +1123,7 @@ fn drive_job(io: &mut IoContext<'_>, id: JobId) {
 
 fn finalize_job(io: &mut IoContext<'_>, id: JobId) {
     drop(
-        io.jobs
+        io.jobs_mut()
             .remove(id),
     );
 }
@@ -1103,7 +1131,7 @@ fn finalize_job(io: &mut IoContext<'_>, id: JobId) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::core::test_core;
+    use crate::app::core::test_support::test_core;
     use crate::app::driver::{RoleDriver, run_role};
     use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
     use std::cell::RefCell;
@@ -1112,6 +1140,42 @@ mod tests {
 
     mod launch {
         use super::*;
+
+        /// Given a missing executable, when a job completes, then its exec diagnostic and status remain unchanged.
+        #[test]
+        fn missing_executable_reports_the_shell_diagnostic() {
+            // Given / When
+            let results = outputs([Inputs {
+                command: Some(b"exec /soma-no-such-executable"),
+                flags: JobFlags::SHOWSTDERR,
+                ..Inputs::default()
+            }]);
+            // Then
+            let (output, status, callbacks) = &results[0];
+            assert!(output.ends_with(b"exec: /soma-no-such-executable: not found\n"), "diagnostic: {output:?}");
+            assert_eq!(*status, 127 << 8);
+            assert_eq!(&callbacks[callbacks.len() - 2..], ["complete", "release"]);
+        }
+
+        /// Given a real shell child, when it completes, then output exposes its pid and completion keeps its status.
+        #[test]
+        fn child_identity_is_observable_in_output_with_its_exit_status() {
+            // Given / When
+            let results = outputs([Inputs {
+                command: Some(b"printf '%s' \"$$\"; exit 7"),
+                ..Inputs::default()
+            }]);
+
+            // Then
+            let (output, status, callbacks) = &results[0];
+            let pid: i32 = std::str::from_utf8(output)
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!(pid > 0, "child pid must be positive: {pid}");
+            assert_eq!(*status, 7 << 8);
+            assert_eq!(&callbacks[callbacks.len() - 2..], ["complete", "release"]);
+        }
 
         /// Parent-prepared inputs for a socket job, without a legacy pointer boundary.
         #[derive(Default)]
@@ -1123,6 +1187,8 @@ mod tests {
             shell: Option<BString>,
             environment: Environment,
             flags: JobFlags,
+            resize: Option<Size>,
+            close_on_complete: bool,
         }
 
         /// Runs the real transport and child, recording callbacks after all output is drained.
@@ -1144,6 +1210,7 @@ mod tests {
                     let updated = Rc::clone(&observed);
                     let completed = Rc::clone(&observed);
                     let released = Rc::clone(&observed);
+                    let close_on_complete = inputs.close_on_complete;
                     let job = JobLaunch {
                         command,
                         cwd: inputs.cwd,
@@ -1161,7 +1228,7 @@ mod tests {
                         JobCallbacks {
                             update: Some(Box::new(move |job, io| {
                                 let bytes = io
-                                    .jobs
+                                    .jobs_mut()
                                     .take_output(job)
                                     .expect("updating job exists");
                                 let mut observed = updated.borrow_mut();
@@ -1174,7 +1241,7 @@ mod tests {
                             })),
                             complete: Some(Box::new(move |job, io| {
                                 let bytes = io
-                                    .jobs
+                                    .jobs_mut()
                                     .take_output(job)
                                     .expect("completing job exists");
                                 let mut observed = completed.borrow_mut();
@@ -1182,12 +1249,24 @@ mod tests {
                                     .0
                                     .extend_from_slice(&bytes);
                                 observed.1 = io
-                                    .jobs
+                                    .jobs()
                                     .status(job)
                                     .expect("completion status");
                                 observed
                                     .2
                                     .push("complete");
+                                drop(observed);
+                                if close_on_complete {
+                                    io.jobs_mut()
+                                        .close(job);
+                                    let result = io
+                                        .jobs_mut()
+                                        .write(job, b"late-\xff");
+                                    let Err(mpsc::error::TrySendError::Closed(bytes)) = result else {
+                                        panic!("closing job did not reject input as closed: {result:?}");
+                                    };
+                                    assert_eq!(bytes, b"late-\xff");
+                                }
                             })),
                             on_release: Some(Box::new(move || {
                                 released
@@ -1198,9 +1277,20 @@ mod tests {
                         },
                     )
                     .expect("job startup");
+                    if let Some(size) = inputs.resize {
+                        driver
+                            .io_context()
+                            .jobs_mut()
+                            .resize(job, size.width, size.height);
+                        job_dispatch(&mut driver);
+                        let mut io = driver.io_context();
+                        io.jobs_mut()
+                            .write(job, b"go\n")
+                            .expect("release resize query");
+                    }
                     let io = driver.io_context();
-                    let pid = io
-                        .jobs
+                    let jobs = io.jobs();
+                    let pid = jobs
                         .jobs
                         .get(&job)
                         .and_then(|job| job.pid)
@@ -1254,6 +1344,29 @@ mod tests {
             .expect("job runtime")
         }
 
+        /// Given socket and PTY jobs, when launched, then all standard descriptors retain their transport policy.
+        #[test]
+        fn standard_descriptors_follow_the_selected_transport() {
+            // Given
+            let command = b"if [ -t 0 ] && [ -t 1 ] && [ -t 2 ]; then printf pty; \
+                else printf socket; fi; printf stderr >&2";
+            let inputs = [JobFlags::empty(), JobFlags::SHOWSTDERR, JobFlags::PTY].map(|flags| Inputs {
+                command: Some(command),
+                flags,
+                ..Inputs::default()
+            });
+            // When
+            let results = outputs(inputs);
+            // Then
+            for ((bytes, status, _), expected) in results
+                .into_iter()
+                .zip([b"socket".as_slice(), b"socketstderr", b"ptystderr"])
+            {
+                assert_eq!(bytes, expected, "standard descriptor routing");
+                assert_eq!(status, 0, "transport child status");
+            }
+        }
+
         /// Given raw argv bytes, when exec runs, then arguments are literal and preserve non-UTF-8 bytes.
         #[test]
         fn argv_preserves_literal_bytes() {
@@ -1293,6 +1406,54 @@ mod tests {
                     .all(|event| *event == "update"),
                 "{events:?}"
             );
+        }
+
+        /// Given a completed job, when its callback closes it, then output and status precede its single release.
+        #[test]
+        fn completion_can_close_the_job_before_release() {
+            // Given
+            let inputs = Inputs {
+                command: Some(b"printf '\\377tail'; exit 9"),
+                close_on_complete: true,
+                ..Inputs::default()
+            };
+
+            // When
+            let (bytes, status, events) = outputs([inputs]).remove(0);
+
+            // Then
+            assert_eq!(bytes, b"\xfftail");
+            assert_eq!(status, 9 << 8);
+            assert_eq!(&events[events.len() - 2..], ["complete", "release"]);
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| **event == "release")
+                    .count(),
+                1,
+                "{events:?}"
+            );
+        }
+
+        /// Given a PTY job awaiting input, when resized before release, then stty observes truncated cells.
+        #[test]
+        fn pending_resize_updates_the_live_job_pty() {
+            // Given
+            let inputs = Inputs {
+                command: Some(b"read gate; stty size"),
+                flags: JobFlags::PTY,
+                resize: Some(Size {
+                    width: 65549,
+                    height: 65543,
+                }),
+                ..Inputs::default()
+            };
+            // When
+            let (bytes, status, events) = outputs([inputs]).remove(0);
+            // Then
+            assert!(bytes.ends_with(b"7 13\r\n"), "{bytes:?}");
+            assert_eq!(status, 0);
+            assert_eq!(&events[events.len() - 2..], ["complete", "release"]);
         }
 
         /// Given requested, missing and absent cwd, when launched, then PWD follows the selected directory only.

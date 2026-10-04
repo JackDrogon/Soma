@@ -6,7 +6,7 @@ use crate::ui::prompt::PromptDrawing;
 /// Drawing borrows the facade, never its RefCell across mode callbacks.
 pub(crate) struct TreeDraw<'a> {
     tree: &'a ModeTree,
-    screen: Rc<RefCell<Screen>>,
+    screen: Rc<RefCell<Option<Box<Screen>>>>,
     writer: WriterState,
 }
 
@@ -24,31 +24,29 @@ impl<'a> TreeDraw<'a> {
         let mut screen = self
             .screen
             .borrow_mut();
-        let mut writer = ScreenWriter::resume(core, &mut screen, mem::take(&mut self.writer));
+        let screen = screen
+            .as_deref_mut()
+            .expect("mode screen is with its writer");
+        let mut writer = ScreenWriter::resume(core, screen, mem::take(&mut self.writer));
         let result = write(&mut writer);
         self.writer = writer.into_state();
         result
     }
 
     pub(crate) fn cursor(&self) -> Point {
-        let screen = self
-            .screen
-            .borrow();
-        Point {
-            x: screen.cursor_x,
-            y: screen.cursor_y,
-        }
+        self.tree
+            .with_screen(Screen::cursor)
     }
 
     pub(crate) fn size(&self) -> Size {
-        let screen = self
-            .screen
-            .borrow();
-        let grid = screen.grid();
-        Size {
-            width: grid.width,
-            height: grid.height,
-        }
+        self.tree
+            .with_screen(|screen| {
+                let grid = screen.grid();
+                Size {
+                    width: grid.width(),
+                    height: grid.height(),
+                }
+            })
     }
 
     fn finish(&mut self, core: &CoreState) {
@@ -77,17 +75,17 @@ impl<'a> TreeDraw<'a> {
             if item.key != Key::NONE {
                 key_width = key_width.max(item.keylen + 3);
             }
-            if item.align != 0 {
+            if item.align != Align::Default {
                 let name = &item.name;
                 let alignment = &mut alignments[line.depth as usize];
                 *alignment = (*alignment).max(name.len());
             }
         }
         drop(state);
-        let mut selected_cell = grid_default_cell;
-        style_apply(&mut selected_cell, core.options(owner), b"tree-mode-selection-style", None);
-        let mut border_cell = grid_default_cell;
-        style_apply(&mut border_cell, core.options(owner), b"tree-mode-border-style", None);
+        let mut selected_cell = GRID_DEFAULT_CELL;
+        selected_cell.apply_style(core.options(owner), b"tree-mode-selection-style", None);
+        let mut border_cell = GRID_DEFAULT_CELL;
+        border_cell.apply_style(core.options(owner), b"tree-mode-border-style", None);
 
         self.write(core, |writer| writer.clear_screen(Colour::Default));
         let mut formats = FormatTree::new_with_defaults(core, None, None, None, None, Some(pane_key));
@@ -130,38 +128,38 @@ impl<'a> TreeDraw<'a> {
                 let has_children = i32::from(!children.is_empty());
                 formats.add(b"mode_tree_has_children", |out| write!(out, "{has_children}"));
                 formats.add(b"mode_tree_last", |out| write!(out, "{}", line.last));
-                formats.add(b"mode_tree_expanded", |out| write!(out, "{}", item.expanded));
+                formats.add(b"mode_tree_expanded", |out| write!(out, "{}", u8::from(item.expanded)));
                 formats.add(b"mode_tree_flat", |out| write!(out, "{}", line.flat));
                 let name = &item.name;
                 let detail = item
                     .text
                     .clone();
                 text.clear();
-                if item.align != 0 {
+                if item.align != Align::Default {
                     text.resize(alignments[line.depth as usize] - name.len(), b' ');
                 }
                 text.extend_from_slice(name);
-                if item.tagged != 0 {
+                if item.tagged {
                     text.push(b'*');
                 }
                 if detail.is_some() {
                     text.extend_from_slice(b"#[fg=themelightgrey]: #[default]");
                 }
-                (item.tagged != 0, detail)
+                (item.tagged, detail)
             };
             let prefix = formats.expand(MODE_TREE_PREFIX_FORMAT.to_bytes());
             let prefix_width = format_width(core.utf8(), &prefix).min(width);
             let remaining = width - prefix_width;
             let used = prefix_width + format_width(core.utf8(), &text).min(remaining);
             let y = row as u32 - offset;
-            let mut cell = if selected { selected_cell } else { grid_default_cell };
+            let mut cell = if selected { selected_cell } else { GRID_DEFAULT_CELL };
             if tagged {
                 cell.foreground = Colour::Theme(ThemeColour::Cyan);
             }
             self.write(core, |writer| {
                 writer.cursor_move(Some(0), Some(y), false);
                 writer.clear_end_of_line(if selected { cell.background } else { Colour::Default });
-                let prefix_cell = if selected { cell } else { grid_default_cell };
+                let prefix_cell = if selected { cell } else { GRID_DEFAULT_CELL };
                 format_draw(writer, &prefix_cell, prefix_width, &prefix, None, selected);
                 if remaining == 0 {
                     return;
@@ -195,7 +193,7 @@ impl<'a> TreeDraw<'a> {
                         .current();
                     let line = state.line(selected);
                     let mut item = state.item(line.item);
-                    if item.draw_as_parent != 0 {
+                    if item.draw_as_parent {
                         item = state.item(
                             item.parent
                                 .expect("preview child has no parent"),
@@ -242,14 +240,7 @@ impl<'a> TreeDraw<'a> {
             if let Some((title, filtered, filter, item)) = preview {
                 self.write(core, |writer| {
                     writer.cursor_move(Some(0), Some(height), false);
-                    screen_write_box(
-                        writer,
-                        width,
-                        preview_rows,
-                        BoxLines::BOX_LINES_DEFAULT,
-                        Some(&border_cell),
-                        None,
-                    );
+                    writer.draw_box(width, preview_rows, BoxLines::BOX_LINES_DEFAULT, Some(&border_cell), None);
                     if (width - 2) as usize >= title.len() {
                         writer.cursor_move(Some(1), Some(height), false);
                         writer.puts(&border_cell, |out| out.bytes(&title));
@@ -304,9 +295,8 @@ impl<'a> TreeDraw<'a> {
         } else {
             self.write(core, |writer| {
                 writer
-                    .screen
-                    .mode
-                    .remove(ScreenMode::CURSOR);
+                    .screen_mut()
+                    .remove_mode(ScreenMode::CURSOR);
                 writer.cursor_move(Some(0), Some(cursor_y), false);
             });
         }
@@ -328,9 +318,8 @@ impl<'a> TreeDraw<'a> {
         };
         self.write(core, |writer| {
             writer
-                .screen
-                .mode
-                .insert(ScreenMode::CURSOR)
+                .screen_mut()
+                .insert_mode(ScreenMode::CURSOR)
         });
         let prepared = prompt.prepare(core, &layout);
         self.write(core, |writer| {
@@ -344,6 +333,7 @@ impl<'a> TreeDraw<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::grid::Cell;
 
     /// Given one screen, when two frames write pending text, then each frame releases it without losing the run.
     #[test]
@@ -359,24 +349,25 @@ mod tests {
         let core = options.core();
         let tree = test_support::tree();
         let screen = tree.screen();
-        screen
-            .borrow_mut()
-            .init(core, 10, 2, 0);
+        tree.with_screen_mut(|screen| screen.init(core, 10, 2, 0));
         let mut draw = TreeDraw::new(&tree);
 
         // When / Then
-        draw.write(core, |writer| writer.puts(&grid_default_cell, |out| out.bytes(b"ab")));
+        draw.write(core, |writer| writer.puts(&GRID_DEFAULT_CELL, |out| out.bytes(b"ab")));
         assert!(
             screen
                 .try_borrow_mut()
                 .is_ok(),
             "a completed frame still owns the screen"
         );
-        draw.write(core, |writer| writer.puts(&grid_default_cell, |out| out.bytes(b"c")));
+        draw.write(core, |writer| writer.puts(&GRID_DEFAULT_CELL, |out| out.bytes(b"c")));
         draw.finish(core);
 
         // Then
         let screen = screen.borrow();
+        let screen = screen
+            .as_deref()
+            .unwrap();
         for (column, byte) in b"abc"
             .iter()
             .enumerate()
@@ -390,7 +381,13 @@ mod tests {
                 &[*byte]
             );
         }
-        assert_eq!((screen.cursor_x, screen.cursor_y), (3, 0));
+        assert_eq!(
+            screen.cursor(),
+            Point {
+                x: 3,
+                y: 0
+            }
+        );
     }
 
     mod rendering {
@@ -406,7 +403,7 @@ mod tests {
             for (has_row, width, height) in [(false, 8, 2), (true, 0, 2), (true, 8, 0)] {
                 let tree = test_support::tree();
                 if has_row {
-                    let row = tree.add(None, TreeItem::None, 1, b"row", None, -1);
+                    let row = tree.add(None, TreeItem::None, 1, b"row", None, true);
                     tree.build_lines(core, &[row], 0);
                 }
                 {
@@ -418,10 +415,14 @@ mod tests {
                     state
                         .screen
                         .borrow_mut()
+                        .as_deref_mut()
+                        .unwrap()
                         .init(core, 8, 2, 0);
                     state
                         .screen
                         .borrow_mut()
+                        .as_deref_mut()
+                        .unwrap()
                         .grid_mut()
                         .set_cell(
                             0,
@@ -443,6 +444,9 @@ mod tests {
                 let screen = state
                     .screen
                     .borrow();
+                let screen = screen
+                    .as_deref()
+                    .unwrap();
                 let cell = screen
                     .grid()
                     .cell(0, 0);
@@ -475,7 +479,7 @@ mod tests {
                 }
             }
             let tree = test_support::tree();
-            let row = tree.add(None, TreeItem::None, 1, b"alpha", Some(b"detail"), -1);
+            let row = tree.add(None, TreeItem::None, 1, b"alpha", Some(b"detail"), true);
             tree.build_lines(core, &[row], 0);
             {
                 let mut state = tree
@@ -486,10 +490,12 @@ mod tests {
                 state
                     .screen
                     .borrow_mut()
+                    .as_deref_mut()
+                    .unwrap()
                     .init(core, 30, 3, 0);
                 state
                     .item_mut(row)
-                    .tagged = 1;
+                    .tagged = true;
             }
             // When
             TreeDraw::new(&tree).draw(core, PaneKey::from_parts(1, 1).unwrap(), OptionOwner::GlobalWindow);
@@ -500,6 +506,9 @@ mod tests {
             let mut screen = state
                 .screen
                 .borrow_mut();
+            let screen = screen
+                .as_deref_mut()
+                .unwrap();
             let bytes = screen
                 .grid()
                 .string_cells(0, 0, 30, None, crate::terminal::grid::GridStringFlags::empty(), None);
@@ -517,7 +526,7 @@ mod tests {
             );
             assert!(
                 !screen
-                    .mode
+                    .mode()
                     .contains(ScreenMode::CURSOR),
                 "the list hides the terminal cursor"
             );

@@ -1,5 +1,6 @@
 use super::*;
 use crate::mux::model::PaneKey;
+use jiff::{SignedDuration, Timestamp};
 
 /// The active table and the last repeatable binding; snapshots survive callbacks.
 #[derive(Default)]
@@ -18,7 +19,7 @@ impl ClientKeys {
             registry
                 .pane(pane_key)
                 .is_some_and(|pane| {
-                    pane.flags
+                    pane.flags()
                         .contains(PaneFlags::EXITED)
                 })
         });
@@ -33,7 +34,7 @@ impl ClientKeys {
             registry
                 .pane_mut(pane_key)
                 .expect("registered pane disappeared")
-                .options
+                .options_mut()
                 .set_number(b"remain-on-exit", 0);
         });
         crate::app::server_actions::ServerActions::new(core).destroy_pane(pane_key, false);
@@ -63,71 +64,54 @@ impl ClientKeys {
 
     pub(super) fn activate_table(core: &CoreState, name: &[u8]) -> KeyTableRef {
         let key_table = KeyTableRef::lookup(core, name, true).expect("created key table should exist");
-        let now = crate::mux::session::SessionTime::now();
         key_table
             .table()
-            .set_activity_time(timeval {
-                tv_sec: now.tv_sec,
-                tv_usec: now.tv_usec,
-            });
+            .set_activity_time(Timestamp::now());
         key_table
     }
 
-    pub(super) fn activity_diff(&self, activity_time: timeval) -> u64 {
+    pub(super) fn activity_diff(&self, activity_time: Timestamp) -> u64 {
         let key_table = self
             .table_ref()
             .expect("active client has a key table");
         let key_table_activity = key_table
             .table()
             .activity_time();
-        let mut seconds = activity_time.tv_sec - key_table_activity.tv_sec;
-        let mut microseconds = activity_time.tv_usec - key_table_activity.tv_usec;
-        if microseconds < 0 {
-            seconds -= 1;
-            microseconds += 1_000_000;
-        }
-        // Wraps like C: a negative activity delta is a u64 multiply modulo 2^64.
-        let seconds = seconds as u64;
-        let milliseconds = microseconds as u64 / 1_000;
-        seconds.wrapping_mul(1_000) + milliseconds
+        let elapsed =
+            SignedDuration::from_micros(activity_time.as_microsecond() - key_table_activity.as_microsecond());
+        // C floors negative deltas to milliseconds, then wraps them into the unsigned timeout value.
+        elapsed
+            .as_micros()
+            .div_euclid(1_000) as u64
     }
-}
-
-/// Sets a named key table, or the client's default table when no name is given.
-pub fn server_client_set_key_table(core: &CoreState, client: ClientKey, name: Option<&[u8]>) {
-    let session = core.with_registry(|registry| {
-        registry
-            .client(client)
-            .expect("key-table client disappeared")
-            .session_key()
-    });
-    let name = match name {
-        Some(name) => BString::from(name),
-        None => default_key_table(core, session),
-    };
-    let table = ClientKeys::activate_table(core, &name);
-    core.with_registry_mut(|registry| {
-        registry
-            .client_mut(client)
-            .expect("key-table client disappeared")
-            .set_key_table(table);
-    });
-}
-
-pub(super) fn default_key_table(core: &CoreState, session: Option<SessionKey>) -> BString {
-    let Some(session) = session else {
-        return BString::from("root");
-    };
-    let name = option_string(core, OptionOwner::Session(session), b"key-table");
-    if name.is_empty() {
-        return BString::from("root");
-    }
-    name
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod activity_interval {
+        use super::*;
+
+        /// Given table activity near a second boundary, when measured, then milliseconds floor and wrap like C.
+        #[test]
+        fn milliseconds_keep_cross_second_and_negative_deltas() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let table = KeyTableRef::lookup(&core, b"interval", true).unwrap();
+            table
+                .table()
+                .set_activity_time(Timestamp::new(123, 999_500_000).unwrap());
+            let mut keys = ClientKeys::default();
+            keys.set_table(table);
+            let cases = [(124, 499, 0), (124, 500, 1), (123, 999_499, u64::MAX)];
+            for (seconds, microseconds, expected) in cases {
+                // When / Then
+                let time = Timestamp::new(seconds, microseconds * 1_000).unwrap();
+                assert_eq!(keys.activity_diff(time), expected, "{seconds}.{microseconds:06}");
+            }
+        }
+    }
 
     mod selection {
         use super::*;
@@ -137,13 +121,9 @@ mod tests {
         #[test]
         fn resetting_by_key_preserves_the_previous_snapshot() {
             // Given
-            let core = crate::app::core::test_core();
-            let key = core.with_registry_mut(|registry| {
-                registry
-                    .try_insert_client(Box::new(Client::empty()))
-                    .unwrap_or_else(|_| panic!("client fixture"))
-            });
-            server_client_set_key_table(&core, key, Some(b"custom-\xff"));
+            let core = crate::app::core::test_support::test_core();
+            let key = core.with_registry_mut(|registry| registry.insert_client(Box::new(Client::empty())));
+            ClientView::new(&core, key).set_key_table(Some(b"custom-\xff"));
             let previous = core.with_registry(|registry| {
                 registry
                     .client(key)
@@ -153,7 +133,7 @@ mod tests {
             });
 
             // When
-            server_client_set_key_table(&core, key, None);
+            ClientView::new(&core, key).set_key_table(None);
 
             // Then
             core.with_registry(|registry| {
@@ -171,7 +151,7 @@ mod tests {
                     "reset did not select root"
                 );
             });
-            assert_eq!(default_key_table(&core, None), b"root", "default table changed");
+            assert_eq!(ClientView::new(&core, key).default_key_table(), b"root", "default table changed");
             assert_eq!(
                 previous
                     .table()

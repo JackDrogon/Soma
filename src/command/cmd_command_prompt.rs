@@ -5,7 +5,7 @@ use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::{QueueItemId, cmdq_get_command};
 use crate::command::command_queues::CommandQueues;
 use crate::mux::window::{PanePromptSpec, PanePrompts};
-use crate::ui::prompt::PromptInputCallback;
+use crate::ui::prompt::{PromptFlags, PromptInputCallback};
 pub use crate::ui::prompt::{PromptKeyResult, PromptKind, PromptResult};
 use bstr::BString;
 use std::cell::Cell;
@@ -19,13 +19,12 @@ pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::CommandTargetSpec;
 
 use crate::command::cmd_queue::cmdq_get_error;
-use crate::mux::window::window_pane_has_prompt;
-use crate::platform::bytes::{build_c_string_or_fatal, c_string_bytes};
+use crate::platform::bytes::{build_c_string, c_string_bytes};
 use crate::ui::status_prompt_spec::StatusPromptSpec;
 pub struct CommandPromptState {
     item: Rc<Cell<Option<QueueItemId>>>,
     state: Box<PreparedCommandState>,
-    flags: i32,
+    flags: PromptFlags,
     prompt_type: PromptKind,
     pane: Option<crate::mux::model::PaneKey>,
     prompts: Vec<CommandPromptEntry>,
@@ -106,14 +105,7 @@ fn prompt_entries(
         .collect()
 }
 use crate::command::cmd::CmdEntryFlags;
-pub const PROMPT_SINGLE: i32 = 0x1 as i32;
-pub const PROMPT_NUMERIC: i32 = 0x2 as i32;
-pub const PROMPT_INCREMENTAL: i32 = 0x4 as i32;
-pub const PROMPT_KEY: i32 = 0x10 as i32;
-pub const PROMPT_BSPACE_EXIT: i32 = 0x80 as i32;
-pub const PROMPT_NOFREEZE: i32 = 0x100 as i32;
-pub const PROMPT_ISPANE: i32 = 0x400 as i32;
-pub static cmd_command_prompt_entry: CommandEntry = CommandEntry {
+pub static CMD_COMMAND_PROMPT_ENTRY: CommandEntry = CommandEntry {
     name: c"command-prompt",
     alias: None,
     args: ArgumentParseSpec {
@@ -149,12 +141,12 @@ fn cmd_command_prompt_exec(command: &Command, ctx: &mut crate::command::cmd_queu
     let already_open = core.with_registry(|registry| {
         if pane_prompt {
             pane.and_then(|pane| registry.pane(pane))
-                .is_none_or(window_pane_has_prompt)
+                .is_none_or(|pane| pane.has_prompt())
         } else {
             registry
                 .client(client.expect("target prompt client key"))
                 .expect("prompt client is live")
-                .prompt
+                .prompt()
                 .is_some()
         }
     });
@@ -179,7 +171,7 @@ fn cmd_command_prompt_exec(command: &Command, ctx: &mut crate::command::cmd_queu
             wait,
             arguments.flag_count(b'F') != 0,
         ),
-        flags: 0,
+        flags: PromptFlags::empty(),
         prompt_type: PromptKind::PROMPT_TYPE_COMMAND,
         pane,
         prompts: Vec::new(),
@@ -189,7 +181,7 @@ fn cmd_command_prompt_exec(command: &Command, ctx: &mut crate::command::cmd_queu
     let (prompts, add_space) = if let Some(prompt) = arguments.get(b'p') {
         (BString::from(prompt), true)
     } else if arguments.count() != 0 {
-        let formatted = build_c_string_or_fatal(|message| {
+        let formatted = build_c_string(|message| {
             message.bytes(b"(");
             message.bytes(
                 data.state
@@ -221,31 +213,33 @@ fn cmd_command_prompt_exec(command: &Command, ctx: &mut crate::command::cmd_queu
         }
     }
     data.flags = if arguments.flag_count(b'1') != 0 {
-        PROMPT_SINGLE
+        PromptFlags::SINGLE
     } else if arguments.flag_count(b'N') != 0 {
-        PROMPT_NUMERIC
+        PromptFlags::NUMERIC
     } else if arguments.flag_count(b'i') != 0 {
-        PROMPT_INCREMENTAL
+        PromptFlags::INCREMENTAL
     } else if arguments.flag_count(b'k') != 0 {
-        PROMPT_KEY
+        PromptFlags::KEY
     } else if arguments.flag_count(b'e') != 0 {
-        PROMPT_BSPACE_EXIT
+        PromptFlags::BACKSPACE_EXIT
     } else {
-        0
+        PromptFlags::empty()
     };
     if arguments.flag_count(b'C') != 0 {
-        data.flags |= PROMPT_NOFREEZE;
+        data.flags
+            .insert(PromptFlags::NO_FREEZE);
     }
     if pane_prompt {
-        data.flags |= PROMPT_ISPANE;
+        data.flags
+            .insert(PromptFlags::IS_PANE);
     }
 
     let prompt = &data.prompts[0];
-    let message = build_c_string_or_fatal(|output| output.bytes(&prompt.prompt));
+    let message = build_c_string(|output| output.bytes(&prompt.prompt));
     let input = prompt
         .input
         .as_ref()
-        .map(|input| build_c_string_or_fatal(|output| output.bytes(input)));
+        .map(|input| build_c_string(|output| output.bytes(input)));
     let flags = data.flags;
     let kind = data.prompt_type;
     let on_free: Option<Box<dyn FnOnce()>> = Some(Box::new(move || drop(release)));
@@ -292,7 +286,10 @@ impl CommandPromptState {
             return self.close(core);
         }
         if key == PromptKeyResult::PROMPT_KEY_CLOSE {
-            if self.flags & PROMPT_INCREMENTAL != 0 {
+            if self
+                .flags
+                .contains(PromptFlags::INCREMENTAL)
+            {
                 return self.close(core);
             }
             self.argv
@@ -304,11 +301,11 @@ impl CommandPromptState {
                     .len()
             {
                 let prompt = &self.prompts[self.current];
-                let message = build_c_string_or_fatal(|output| output.bytes(&prompt.prompt));
+                let message = build_c_string(|output| output.bytes(&prompt.prompt));
                 let input = prompt
                     .input
                     .as_ref()
-                    .map(|input| build_c_string_or_fatal(|output| output.bytes(input)));
+                    .map(|input| build_c_string(|output| output.bytes(input)));
                 if let Some(pane) = self.pane {
                     PanePrompts::new(core).update(
                         pane,
@@ -361,7 +358,10 @@ impl CommandPromptState {
                 CommandQueues::new(core).insert_after(item, commands);
             }
         }
-        if self.flags & PROMPT_INCREMENTAL != 0 {
+        if self
+            .flags
+            .contains(PromptFlags::INCREMENTAL)
+        {
             return PromptResult::PROMPT_CONTINUE;
         }
         self.close(core)
@@ -376,7 +376,7 @@ mod tests {
         use super::*;
 
         /// A waiting prompt with one pending command and no pane or client.
-        fn waiting_prompt(core: &crate::app::core::CoreState, flags: i32) -> Box<CommandPromptState> {
+        fn waiting_prompt(core: &crate::app::core::CoreState, flags: PromptFlags) -> Box<CommandPromptState> {
             let item = CommandQueues::new(core).append(
                 None,
                 crate::command::cmd_queue::QueueItemBatch::callback(b"prompt", |_, _| Ok(CmdFlow::Normal)),
@@ -397,8 +397,8 @@ mod tests {
         #[test]
         fn cancellation_clears_the_waiting_item_once() {
             // Given
-            let core = crate::app::core::test_core();
-            let mut prompt = waiting_prompt(&core, 0);
+            let core = crate::app::core::test_support::test_core();
+            let mut prompt = waiting_prompt(&core, PromptFlags::empty());
             let release = PromptRelease {
                 cleanup: core.cleanup_token(),
                 item: Rc::clone(&prompt.item),
@@ -422,17 +422,16 @@ mod tests {
                     .is_empty(),
                 "cancelled input became a command argument"
             );
-            core.command_state()
-                .discard_global_queue();
             drop(release);
+            crate::command::cmd_queue::test_support::drain_global_queue(core);
         }
 
         /// Given an incremental prompt, when close arrives with text, then the close does not accept the text.
         #[test]
         fn incremental_close_does_not_advance_or_accept_text() {
             // Given
-            let core = crate::app::core::test_core();
-            let mut prompt = waiting_prompt(&core, PROMPT_INCREMENTAL);
+            let core = crate::app::core::test_support::test_core();
+            let mut prompt = waiting_prompt(&core, PromptFlags::INCREMENTAL);
             let release = PromptRelease {
                 cleanup: core.cleanup_token(),
                 item: Rc::clone(&prompt.item),
@@ -457,9 +456,8 @@ mod tests {
                     .is_none(),
                 "incremental close retained its queue item"
             );
-            core.command_state()
-                .discard_global_queue();
             drop(release);
+            crate::command::cmd_queue::test_support::drain_global_queue(core);
         }
     }
 

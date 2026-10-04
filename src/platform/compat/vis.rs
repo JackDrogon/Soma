@@ -6,11 +6,25 @@
 //! the ASCII ones: tmux runs with a UTF-8 `LC_CTYPE`, where no byte above 0x7f
 //! is graphic, so the old `<ctype.h>` lookups reduce to these ranges.
 
+use bitflags::bitflags;
 use core::ffi::CStr;
 
-pub use crate::platform::libc_bindings::{
-    VIS_ALL, VIS_CSTYLE, VIS_DQ, VIS_GLOB, VIS_NL, VIS_NOSLASH, VIS_OCTAL, VIS_SAFE, VIS_SP, VIS_TAB,
-};
+bitflags! {
+    /// OpenBSD `vis(3)` encoding rules; flags combine without changing their fixed bit values.
+    #[derive(Clone, Copy)]
+    pub(crate) struct VisFlags: i32 {
+        const OCTAL = 0x1;
+        const CSTYLE = 0x2;
+        const SP = 0x4;
+        const TAB = 0x8;
+        const NL = 0x10;
+        const SAFE = 0x20;
+        const NOSLASH = 0x40;
+        const GLOB = 0x100;
+        const DQ = 0x200;
+        const ALL = 0x400;
+    }
+}
 
 /// Longest encoding of one byte, e.g. `\M^?` or `\000`.
 const MAX_ENCODED: usize = 4;
@@ -42,26 +56,25 @@ fn is_glob(c: u8) -> bool {
 
 /// Whether `c` passes through as itself (possibly behind a backslash).
 #[inline]
-fn is_visible(c: u8, flag: i32) -> bool {
-    let set = |bit: i32| flag & bit != 0;
-    (c == b'\\' || !set(VIS_ALL))
-        && ((c.is_ascii_graphic() && (!is_glob(c) || !set(VIS_GLOB)))
-            || (!set(VIS_SP) && c == b' ')
-            || (!set(VIS_TAB) && c == b'\t')
-            || (!set(VIS_NL) && c == b'\n')
-            || (set(VIS_SAFE) && (c == 0x08 || c == 0x07 || c == b'\r' || c.is_ascii_graphic())))
+fn is_visible(c: u8, flags: VisFlags) -> bool {
+    (c == b'\\' || !flags.contains(VisFlags::ALL))
+        && ((c.is_ascii_graphic() && (!is_glob(c) || !flags.contains(VisFlags::GLOB)))
+            || (!flags.contains(VisFlags::SP) && c == b' ')
+            || (!flags.contains(VisFlags::TAB) && c == b'\t')
+            || (!flags.contains(VisFlags::NL) && c == b'\n')
+            || (flags.contains(VisFlags::SAFE)
+                && (c == 0x08 || c == 0x07 || c == b'\r' || c.is_ascii_graphic())))
 }
 
-fn encode(c: u8, flag: i32, next: u8) -> Encoded {
-    let set = |bit: i32| flag & bit != 0;
+fn encode(c: u8, flags: VisFlags, next: u8) -> Encoded {
     let mut out = Encoded {
         bytes: [0; MAX_ENCODED],
         len: 0,
     };
 
     // Rule 1: visible bytes are copied, with `"` and `\` optionally escaped.
-    if is_visible(c, flag) {
-        if (c == b'"' && set(VIS_DQ)) || (c == b'\\' && !set(VIS_NOSLASH)) {
+    if is_visible(c, flags) {
+        if (c == b'"' && flags.contains(VisFlags::DQ)) || (c == b'\\' && !flags.contains(VisFlags::NOSLASH)) {
             out.push(b'\\');
         }
         out.push(c);
@@ -69,7 +82,7 @@ fn encode(c: u8, flag: i32, next: u8) -> Encoded {
     }
 
     // Rule 2: C escapes.
-    if set(VIS_CSTYLE) {
+    if flags.contains(VisFlags::CSTYLE) {
         let letter = match c {
             b'\n' => Some(b'n'),
             b'\r' => Some(b'r'),
@@ -95,7 +108,7 @@ fn encode(c: u8, flag: i32, next: u8) -> Encoded {
     }
 
     // Rule 3: octal for (meta-)space, when asked for, and for glob characters.
-    if c & 0o177 == b' ' || set(VIS_OCTAL) || (set(VIS_GLOB) && is_glob(c)) {
+    if c & 0o177 == b' ' || flags.contains(VisFlags::OCTAL) || (flags.contains(VisFlags::GLOB) && is_glob(c)) {
         out.push(b'\\');
         out.push(b'0' + ((c >> 6) & 0o7));
         out.push(b'0' + ((c >> 3) & 0o7));
@@ -104,7 +117,7 @@ fn encode(c: u8, flag: i32, next: u8) -> Encoded {
     }
 
     // Rule 4: meta and control notation, `\M-x`, `\^X`, `\M^?`.
-    if !set(VIS_NOSLASH) {
+    if !flags.contains(VisFlags::NOSLASH) {
         out.push(b'\\');
     }
     let mut c = c;
@@ -124,7 +137,7 @@ fn encode(c: u8, flag: i32, next: u8) -> Encoded {
 
 /// Encodes every byte of `src`, appending to an existing buffer, so a caller that builds a
 /// larger record encodes in place instead of through a temporary.
-pub(crate) fn strvisx_into(out: &mut Vec<u8>, src: &[u8], flag: i32) {
+pub(crate) fn strvisx_into(out: &mut Vec<u8>, src: &[u8], flags: VisFlags) {
     out.reserve(src.len());
     // `windows` would miss the last byte; pairing with the shifted tail keeps
     // the "next byte" lookahead branch-free.
@@ -137,13 +150,13 @@ pub(crate) fn strvisx_into(out: &mut Vec<u8>, src: &[u8], flag: i32) {
         .iter()
         .zip(nexts)
     {
-        out.extend_from_slice(encode(c, flag, next).as_slice());
+        out.extend_from_slice(encode(c, flags, next).as_slice());
     }
 }
 
 /// Encodes the single byte `c`, `vis(3)`, with `next` as the byte after it.
-pub(crate) fn vis_into(out: &mut Vec<u8>, c: u8, flag: i32, next: u8) {
-    out.extend_from_slice(encode(c, flag, next).as_slice());
+pub(crate) fn vis_into(out: &mut Vec<u8>, c: u8, flags: VisFlags, next: u8) {
+    out.extend_from_slice(encode(c, flags, next).as_slice());
 }
 
 /// `strnvis(3)` into a buffer of `size` bytes including the terminator.
@@ -152,7 +165,7 @@ pub(crate) fn vis_into(out: &mut Vec<u8>, c: u8, flag: i32, next: u8) {
 /// value: the full encoded length when the output was truncated, else the
 /// written length. The C quirk that a one-byte buffer reports 0 is kept.
 #[must_use]
-pub(crate) fn strnvis(src: &[u8], size: usize, flag: i32) -> (Vec<u8>, usize) {
+pub(crate) fn strnvis(src: &[u8], size: usize, flags: VisFlags) -> (Vec<u8>, usize) {
     let src = CStr::from_bytes_until_nul(src).map_or(src, CStr::to_bytes);
     // `end` is where the terminator goes; a zero size has no room even for it.
     let end = size.checked_sub(1);
@@ -167,7 +180,7 @@ pub(crate) fn strnvis(src: &[u8], size: usize, flag: i32) -> (Vec<u8>, usize) {
             .get(index + 1)
             .copied()
             .unwrap_or(0);
-        let encoded = encode(c, flag, next);
+        let encoded = encode(c, flags, next);
         last = encoded.len;
         if out.len() + encoded.len > end {
             break;
@@ -191,7 +204,7 @@ pub(crate) fn strnvis(src: &[u8], size: usize, flag: i32) -> (Vec<u8>, usize) {
                 .get(index + offset + 1)
                 .copied()
                 .unwrap_or(0);
-            total += encode(c, flag, next).len;
+            total += encode(c, flags, next).len;
         }
     }
     (out, total)
@@ -204,11 +217,46 @@ pub(crate) fn strnvis(src: &[u8], size: usize, flag: i32) -> (Vec<u8>, usize) {
 mod tests {
     use super::*;
 
-    const LOG: i32 = VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL;
+    const LOG: VisFlags = VisFlags::OCTAL
+        .union(VisFlags::CSTYLE)
+        .union(VisFlags::TAB)
+        .union(VisFlags::NL);
 
-    fn strvisx(src: &[u8], flag: i32) -> Vec<u8> {
+    mod flag_contract {
+        use super::*;
+
+        #[test]
+        fn fixed_openbsd_bits_are_preserved() {
+            assert_eq!(
+                [
+                    VisFlags::OCTAL,
+                    VisFlags::CSTYLE,
+                    VisFlags::SP,
+                    VisFlags::TAB,
+                    VisFlags::NL,
+                    VisFlags::SAFE,
+                    VisFlags::NOSLASH,
+                    VisFlags::GLOB,
+                    VisFlags::DQ,
+                    VisFlags::ALL,
+                ]
+                .map(|flags| flags.bits()),
+                [0x1, 0x2, 0x4, 0x8, 0x10, 0x20, 0x40, 0x100, 0x200, 0x400]
+            );
+        }
+
+        #[test]
+        fn combined_flags_keep_quote_glob_and_visibility_rules() {
+            assert_eq!(strvisx(b"\"\\ ", VisFlags::DQ | VisFlags::SP | VisFlags::CSTYLE), b"\\\"\\\\\\s");
+            assert_eq!(strvisx(b"*?[#]", VisFlags::GLOB), b"\\052\\077\\133\\043]");
+            assert_eq!(strvisx(b"a ", VisFlags::ALL | VisFlags::OCTAL), b"\\141\\040");
+            assert_eq!(strvisx(b"\"\\", VisFlags::DQ | VisFlags::NOSLASH), b"\\\"\\");
+        }
+    }
+
+    fn strvisx(src: &[u8], flags: VisFlags) -> Vec<u8> {
         let mut out = Vec::with_capacity(src.len());
-        strvisx_into(&mut out, src, flag);
+        strvisx_into(&mut out, src, flags);
         out
     }
 
@@ -229,14 +277,14 @@ mod tests {
 
     #[test]
     fn flags_without_tab_or_newline_pass_them_through() {
-        let flag = VIS_OCTAL | VIS_CSTYLE;
+        let flag = VisFlags::OCTAL | VisFlags::CSTYLE;
         assert_eq!(strvisx(b"a\tb\nc", flag), b"a\tb\nc");
-        assert_eq!(strvisx(b"a\tb\nc", flag | VIS_TAB), b"a\\tb\nc");
+        assert_eq!(strvisx(b"a\tb\nc", flag | VisFlags::TAB), b"a\\tb\nc");
     }
 
     #[test]
     fn safe_noslash_uses_caret_and_meta_notation() {
-        let flag = VIS_SAFE | VIS_NOSLASH;
+        let flag = VisFlags::SAFE | VisFlags::NOSLASH;
         assert_eq!(strvisx(b"\x01\x7f\xff\xe9", flag), b"^A^?M^?M-i");
         assert_eq!(strvisx(b"\x08\x07\r\\ ", flag), b"\x08\x07\r\\ ");
         assert_eq!(strvisx(b"\xa0", flag), b"\\240");

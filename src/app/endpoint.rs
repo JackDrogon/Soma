@@ -22,9 +22,9 @@ use std::task::{Context, Poll, Wake, Waker, ready};
 
 use tokio::io::unix::AsyncFd;
 
-use nix::fcntl::{FcntlArg, OFlag, fcntl};
+use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 
-use crate::app::driver::{CoreStep, IoContext, RoleDriver};
+use crate::app::driver::{CoreStep, IoContext};
 use crate::mux::model::{ClientKey, PaneKey};
 use crate::process::job_driver::{JOB_READ_QUANTUM, JobTerminalCause, terminal_from_error};
 use crate::runtime::flow::ResourceEpoch;
@@ -203,10 +203,21 @@ enum EndpointState {
     },
 }
 
-#[derive(Debug)]
 pub(crate) enum EndpointCloseError {
     InvalidState,
     Resource(ResourceOperationError),
+}
+
+impl std::fmt::Debug for EndpointCloseError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidState => formatter.write_str("InvalidState"),
+            Self::Resource(error) => formatter
+                .debug_tuple("Resource")
+                .field(error)
+                .finish(),
+        }
+    }
 }
 
 impl From<ResourceOperationError> for EndpointCloseError {
@@ -269,11 +280,54 @@ pub(crate) struct NativeEndpoint {
     // Upstream EV_READ: a pane owner disables it after consuming a read and
     // enables it again once maintenance allows more.
     read_enabled: bool,
-    pub(crate) ingress: Vec<u8>,
-    pub(crate) terminal: Option<JobTerminalCause>,
+    ingress: Vec<u8>,
+    terminal: Option<JobTerminalCause>,
 }
 
 impl NativeEndpoint {
+    /// Bytes read from the descriptor that its owner has not consumed.
+    pub(crate) fn ingress(&self) -> &[u8] {
+        &self.ingress
+    }
+
+    /// Transfers buffered input for synchronous parsing without lending the endpoint across callbacks.
+    pub(crate) fn take_ingress(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.ingress)
+    }
+
+    pub(crate) fn restore_ingress(&mut self, ingress: Vec<u8>) {
+        debug_assert!(
+            self.ingress
+                .is_empty()
+        );
+        self.ingress = ingress;
+    }
+
+    /// Consume at most the buffered input, keeping its allocation for the next read.
+    pub(crate) fn consume_ingress(&mut self, length: usize) {
+        let length = length.min(
+            self.ingress
+                .len(),
+        );
+        self.ingress
+            .drain(..length);
+    }
+
+    /// Release drained input storage before a resource census, without discarding a partial line.
+    pub(crate) fn release_empty_ingress(&mut self) {
+        if self
+            .ingress
+            .is_empty()
+        {
+            self.ingress
+                .shrink_to_fit();
+        }
+    }
+
+    pub(crate) fn terminal(&self) -> Option<JobTerminalCause> {
+        self.terminal
+    }
+
     /// Borrow the descriptor while this endpoint still owns or registers it.
     pub(crate) fn descriptor(&self) -> Option<BorrowedFd<'_>> {
         match &self.state {
@@ -296,9 +350,8 @@ impl NativeEndpoint {
     /// Take ownership of `fd`; the endpoint is opened by the next server loop
     /// turn. Writes before that are queued.
     pub(crate) fn create(fd: OwnedFd, model: ModelLink, read_enabled: bool, write_enabled: bool) -> Self {
-        if let Ok(current) = fcntl(&fd, FcntlArg::F_GETFL) {
-            let flags = OFlag::from_bits_retain(current) | OFlag::O_NONBLOCK;
-            let _ = fcntl(&fd, FcntlArg::F_SETFL(flags));
+        if let Ok(flags) = fcntl_getfl(&fd) {
+            let _ = fcntl_setfl(&fd, flags | OFlags::NONBLOCK);
         }
         Self::pending(Descriptor::owned(fd), model, read_enabled, write_enabled)
     }
@@ -400,7 +453,7 @@ impl NativeEndpoint {
     pub(crate) fn write(&mut self, bytes: &[u8]) {
         if bytes.is_empty()
             || self
-                .terminal
+                .terminal()
                 .is_some()
             || !matches!(self.state, EndpointState::Pending { .. } | EndpointState::Open(_))
         {
@@ -418,7 +471,7 @@ impl NativeEndpoint {
     /// its own write progress instead.
     pub(crate) fn request_writable(&mut self) {
         if self
-            .terminal
+            .terminal()
             .is_some()
             || !matches!(self.state, EndpointState::Pending { .. } | EndpointState::Open(_))
         {
@@ -472,7 +525,7 @@ impl NativeEndpoint {
         if enabled
             && !was_enabled
             && self
-                .terminal
+                .terminal()
                 .is_none()
         {
             self.request_service();
@@ -500,15 +553,15 @@ impl NativeEndpoint {
             return [None, None];
         };
         if self
-            .terminal
+            .terminal()
             .is_some()
         {
             return [None, None];
         }
         let mut context = Context::from_waker(&endpoint.waker);
-        let registration = &endpoint
+        let registration = endpoint
             .registration
-            .registration;
+            .registration();
         let mut again = false;
 
         // Step 1: one write attempt out of the queued output or, with nothing
@@ -558,14 +611,7 @@ impl NativeEndpoint {
                 None
             }
             Poll::Ready(Err(error)) => {
-                let cause = terminal_from_error(&error);
-                self.terminal = Some(cause);
-                return [
-                    Some(EndpointEvent::Terminal {
-                        cause,
-                    }),
-                    None,
-                ];
+                return [Some(self.stop(terminal_from_error(&error))), None];
             }
         };
 
@@ -598,7 +644,7 @@ impl NativeEndpoint {
 
         if again
             && self
-                .terminal
+                .terminal()
                 .is_none()
         {
             self.request_service();
@@ -811,56 +857,74 @@ pub(crate) fn poll_close_set(
     Ok(CoreStep::Complete)
 }
 
-/// Service the endpoints whose readiness queued them and route what each one
-/// reported to its owner (pane PTY, pipe-pane, control).
-pub(crate) fn endpoint_dispatch(driver: &mut RoleDriver) {
-    driver.dispatch_endpoint_turn(|io, source| {
-        let mut found = None;
-        // Service is leaf descriptor I/O; routing may re-enter the owner registry.
-        io.visit_owned_endpoints(|owner, endpoint| {
-            let matched = endpoint.is_source(source);
-            if matched {
-                found = Some((owner, endpoint.service()));
-            }
-            matched
-        });
-        // An endpoint closed and freed after it was queued has no owner left.
-        let Some((owner, events)) = found else {
-            return;
-        };
-        for event in events
-            .into_iter()
-            .flatten()
-        {
-            match owner {
-                EndpointOwner::Pane(pane) => {
-                    crate::mux::window::window_pane_endpoint_event(io, pane, source, &event);
-                }
-                EndpointOwner::Pipe(pane) => {
-                    crate::command::cmd_pipe_pane::pipe_pane_endpoint_event(io, pane, source, &event);
-                }
-                EndpointOwner::Control(client) => {
-                    crate::control::control_endpoint_event(io, client, source, &event);
-                }
-            }
-        }
-    });
-}
-
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
+    use crate::app::driver::RoleDriver;
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    type EndpointEdit<'a> = &'a mut (dyn FnMut(&mut NativeEndpoint) + 'a);
 
     /// A role-owned endpoint with the same nonblocking descriptor setup as production creation.
     pub(crate) fn pending_endpoint(fd: OwnedFd, read_enabled: bool, write_enabled: bool) -> Box<NativeEndpoint> {
-        let flags = OFlag::from_bits_retain(fcntl(&fd, FcntlArg::F_GETFL).expect("descriptor flags"));
-        fcntl(&fd, FcntlArg::F_SETFL(flags | OFlag::O_NONBLOCK)).expect("nonblocking test endpoint");
-        Box::new(NativeEndpoint::pending(Descriptor::owned(fd), ModelLink::Role, read_enabled, write_enabled))
+        Box::new(NativeEndpoint::create(fd, ModelLink::Role, read_enabled, write_enabled))
+    }
+
+    /// Read fixture bytes through a real peer and the ordinary endpoint service, without routing owner callbacks.
+    pub(crate) async fn receive_input(
+        driver: &mut RoleDriver,
+        mut with_endpoint: impl FnMut(EndpointEdit<'_>),
+        peer: &mut UnixStream,
+        bytes: &[u8],
+    ) {
+        let mut expected_length = bytes.len();
+        with_endpoint(&mut |endpoint| {
+            expected_length += endpoint
+                .ingress()
+                .len()
+        });
+        peer.write_all(bytes)
+            .expect("fixture input");
+        with_endpoint(&mut |endpoint| endpoint.open(&mut driver.io_context()));
+        for _ in 0..16 {
+            let mut received = 0;
+            with_endpoint(&mut |endpoint| {
+                received = endpoint
+                    .ingress()
+                    .len()
+            });
+            if received == expected_length {
+                return;
+            }
+            tokio::time::timeout(Duration::from_millis(250), driver.wait_for_progress())
+                .await
+                .expect("fixture endpoint made no progress")
+                .expect("fixture endpoint progress");
+            driver.dispatch_endpoint_turn(|_, source| {
+                with_endpoint(&mut |endpoint| {
+                    if endpoint.is_source(source) {
+                        let _ = endpoint.service();
+                    }
+                });
+            });
+        }
+        with_endpoint(&mut |endpoint| {
+            assert_eq!(
+                endpoint
+                    .ingress()
+                    .len(),
+                expected_length,
+                "fixture input was not read"
+            );
+        });
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::app::driver::RoleDriver;
     use std::fs::File;
     use std::io::{self, Read, Write};
     use std::os::fd::OwnedFd;
@@ -873,7 +937,7 @@ mod tests {
 
     use super::*;
     use crate::app::driver::run_role;
-    use crate::runtime::io::AdmissionStage;
+    #[cfg(soma_internal_resource_probe)]
     use crate::runtime::witness::{LiveCounts, live_counts};
 
     const CLOSE_PROTOCOL_CHILD_ENV: &str = "SOMA_WP7_ENDPOINT_CLOSE_CHILD";
@@ -1016,6 +1080,7 @@ mod tests {
 
     /// The witnessed descriptor resources: roots, leases, descriptors and
     /// reactor registrations. A closed endpoint must give every one back.
+    #[cfg(soma_internal_resource_probe)]
     fn descriptor_counts(counts: LiveCounts) -> [usize; 4] {
         [counts.roots, counts.leases, counts.descriptors, counts.registrations]
     }
@@ -1057,7 +1122,8 @@ mod tests {
         }
 
         run_role(|| async {
-            let mut driver = RoleDriver::start(crate::app::core::test_core())?;
+            let mut driver = RoleDriver::start(crate::app::core::test_support::test_core())?;
+            #[cfg(soma_internal_resource_probe)]
             let baseline = descriptor_counts(live_counts());
             let mut byte = [0; 1];
 
@@ -1213,6 +1279,7 @@ mod tests {
             ));
 
             drop((pending, open, sibling, pinned, failure));
+            #[cfg(soma_internal_resource_probe)]
             assert_eq!(
                 descriptor_counts(live_counts()),
                 baseline,
@@ -1238,21 +1305,10 @@ mod tests {
         const RETRY_PROBE: &[u8] = b"native endpoint retry";
 
         run_role(|| async {
-            let mut driver = RoleDriver::start(crate::app::core::test_core())?;
+            let mut driver = RoleDriver::start(crate::app::core::test_support::test_core())?;
+            #[cfg(soma_internal_resource_probe)]
             let baseline = descriptor_counts(live_counts());
             let mut byte = [0; 1];
-
-            // Registration rejects the endpoint before any runtime state
-            // exists. `open` owns the returned descriptor and must close it.
-            let (registration_stream, mut registration_peer) = UnixStream::pair()?;
-            let mut registration = pending_endpoint(registration_stream);
-            driver
-                .io_context()
-                .resources_mut()
-                .fail_next_admission_for_test(AdmissionStage::Registration);
-            registration.open(&mut driver.io_context());
-            assert_open_failure_is_retired(&mut driver, &mut registration);
-            assert_eq!(registration_peer.read(&mut byte)?, 0, "rejected registration leaked its descriptor");
 
             // A registered descriptor whose class cannot be polled fails at
             // the reactor registration, so the rollback starts from a live root.
@@ -1260,7 +1316,7 @@ mod tests {
             unpollable.open(&mut driver.io_context());
             assert_open_failure_is_retired(&mut driver, &mut unpollable);
 
-            // After both rollbacks a fresh endpoint still opens, reads through
+            // After rollback a fresh endpoint still opens, reads through
             // the core without any task, and gives its root and registration
             // back through the ordinary close set.
             let (retry_stream, mut retry_peer) = UnixStream::pair()?;
@@ -1281,7 +1337,8 @@ mod tests {
             );
             assert!(matches!(retry.state, EndpointState::Closed));
             assert_eq!(retry_peer.read(&mut byte)?, 0, "closed endpoint leaked its descriptor");
-            drop((registration, unpollable, retry));
+            drop((unpollable, retry));
+            #[cfg(soma_internal_resource_probe)]
             assert_eq!(descriptor_counts(live_counts()), baseline);
 
             driver
@@ -1302,13 +1359,15 @@ mod tests {
         }
 
         run_role(|| async {
-            let mut driver = RoleDriver::start(crate::app::core::test_core())?;
+            let mut driver = RoleDriver::start(crate::app::core::test_support::test_core())?;
+            #[cfg(soma_internal_resource_probe)]
             let baseline = descriptor_counts(live_counts());
             a_read_waits_for_its_owner_and_eof_follows_the_tail(&mut driver).await?;
             a_turn_reads_at_most_one_quantum(&mut driver).await?;
             writes_report_progress_and_wait_for_readiness(&mut driver).await?;
             a_write_callback_waits_for_a_writable_descriptor(&mut driver).await?;
             a_short_write_waits_for_the_reader(&mut driver).await?;
+            #[cfg(soma_internal_resource_probe)]
             assert_eq!(
                 descriptor_counts(live_counts()),
                 baseline,
@@ -1332,10 +1391,11 @@ mod tests {
     /// and re-enabled -- what made the kernel wait in `n_tty_read` -- must
     /// not happen, however ready the PTY is.
     async fn a_read_waits_for_its_owner_and_eof_follows_the_tail(driver: &mut RoleDriver) -> io::Result<()> {
-        let pty = nix::pty::openpty(None, None)?;
+        let pty = crate::platform::pty::open_pty(None, None)?;
         let mut slave = File::from(pty.slave);
         let mut endpoint = test_support::pending_endpoint(pty.master, true, true);
         endpoint.open(&mut driver.io_context());
+        #[cfg(soma_internal_resource_probe)]
         let registered = live_counts();
 
         slave.write_all(b"first")?;
@@ -1399,8 +1459,11 @@ mod tests {
         assert!(stays_idle(driver).await, "a stopped endpoint kept polling");
         assert!(service_turn(driver, &mut endpoint).is_empty());
 
-        assert_eq!(live_counts().registrations, registered.registrations);
-        assert_eq!(live_counts().leases, registered.leases);
+        #[cfg(soma_internal_resource_probe)]
+        {
+            assert_eq!(live_counts().registrations, registered.registrations);
+            assert_eq!(live_counts().leases, registered.leases);
+        }
         assert_eq!(
             begin_close_set(&mut driver.io_context(), &mut [endpoint.as_mut()])
                 .expect("PTY endpoint close failed"),
@@ -1525,12 +1588,12 @@ mod tests {
     /// the descriptor is writable. With nothing queued and a full pipe, asking
     /// for that callback must wait for the reader, not answer at once.
     async fn a_write_callback_waits_for_a_writable_descriptor(driver: &mut RoleDriver) -> io::Result<()> {
-        use nix::fcntl::{FcntlArg, OFlag, fcntl};
+        use rustix::pipe::{PipeFlags, fcntl_setpipe_size, pipe_with};
 
-        let (reader, writer) = nix::unistd::pipe2(OFlag::O_NONBLOCK)?;
-        fcntl(&writer, FcntlArg::F_SETPIPE_SZ(4096))?;
+        let (reader, writer) = pipe_with(PipeFlags::NONBLOCK)?;
+        fcntl_setpipe_size(&writer, 4096)?;
         let mut filled = 0;
-        while let Ok(written) = nix::unistd::write(&writer, &[b'f'; 512]) {
+        while let Ok(written) = rustix::io::write(&writer, &[b'f'; 512]) {
             filled += written;
         }
         let mut endpoint = test_support::pending_endpoint(writer, false, true);
@@ -1544,7 +1607,7 @@ mod tests {
         }
 
         let mut drained = vec![0; filled];
-        assert_eq!(nix::unistd::read(&reader, &mut drained)?, filled);
+        assert_eq!(rustix::io::read(&reader, &mut drained)?, filled);
         assert_eq!(
             next_events(driver, &mut endpoint).await?,
             [EndpointEvent::WriteProgress {
@@ -1568,10 +1631,10 @@ mod tests {
     /// for its reader to make room, not spend another turn to learn about
     /// EAGAIN: a slow pipe-pane reader otherwise costs two role turns per read.
     async fn a_short_write_waits_for_the_reader(driver: &mut RoleDriver) -> io::Result<()> {
-        use nix::fcntl::{FcntlArg, OFlag, fcntl};
+        use rustix::pipe::{PipeFlags, fcntl_setpipe_size, pipe_with};
 
-        let (reader, writer) = nix::unistd::pipe2(OFlag::O_NONBLOCK)?;
-        fcntl(&writer, FcntlArg::F_SETPIPE_SZ(4096))?;
+        let (reader, writer) = pipe_with(PipeFlags::NONBLOCK)?;
+        fcntl_setpipe_size(&writer, 4096)?;
         let mut endpoint = test_support::pending_endpoint(writer, false, true);
         endpoint.open(&mut driver.io_context());
         endpoint.write(&[b's'; 10_000]);
@@ -1584,7 +1647,7 @@ mod tests {
         assert!(stays_idle(driver).await, "a short write queued the endpoint again instead of waiting");
 
         let mut drained = vec![0; 4096];
-        assert_eq!(nix::unistd::read(&reader, &mut drained)?, 4096);
+        assert_eq!(rustix::io::read(&reader, &mut drained)?, 4096);
         assert_eq!(
             next_events(driver, &mut endpoint).await?,
             [EndpointEvent::WriteProgress {
@@ -1601,5 +1664,101 @@ mod tests {
         drop(endpoint);
         drop(reader);
         Ok(())
+    }
+
+    mod owner_input {
+        use super::*;
+
+        /// Given a blocking descriptor, when made an endpoint, then only NONBLOCK changes and fd flags survive.
+        #[test]
+        fn creation_preserves_status_and_descriptor_flags() {
+            // Given
+            let (stream, _peer) = UnixStream::pair().expect("endpoint socket");
+            let status = rustix::fs::fcntl_getfl(&stream).expect("initial status flags");
+            let descriptor_flags = rustix::io::fcntl_getfd(&stream).expect("initial descriptor flags");
+            // When
+            let endpoint = NativeEndpoint::create(stream.into(), ModelLink::Role, true, true);
+            let descriptor = endpoint
+                .descriptor()
+                .expect("pending endpoint descriptor");
+            // Then
+            assert_eq!(
+                rustix::fs::fcntl_getfl(descriptor).expect("endpoint status flags"),
+                status | rustix::fs::OFlags::NONBLOCK,
+                "endpoint changed unrelated status flags"
+            );
+            assert_eq!(
+                rustix::io::fcntl_getfd(descriptor).expect("endpoint descriptor flags"),
+                descriptor_flags,
+                "endpoint changed close-on-exec"
+            );
+        }
+
+        /// Given a newly created endpoint, when output is queued before opening, then input and terminal stay empty.
+        #[test]
+        fn creation_keeps_input_empty_while_writes_are_pending() {
+            // Given
+            let (stream, _peer) = UnixStream::pair().expect("endpoint socket");
+            let mut endpoint = NativeEndpoint::create(stream.into(), ModelLink::Role, true, true);
+
+            // When
+            endpoint.write(b"queued\0\xff");
+
+            // Then
+            assert!(
+                endpoint
+                    .ingress
+                    .is_empty(),
+                "pending writes became input"
+            );
+            assert_eq!(endpoint.terminal, None, "creation recorded a terminal event");
+            assert_eq!(endpoint.pending_write_bytes(), 8);
+            assert!(
+                endpoint
+                    .descriptor()
+                    .is_some(),
+                "pending endpoint lost its descriptor"
+            );
+        }
+
+        /// Given binary input with a consumed prefix, when its peer closes, then EOF preserves the unread tail.
+        #[test]
+        fn eof_keeps_the_unread_binary_tail_and_rejects_new_writes() -> io::Result<()> {
+            run_role(|| async {
+                // Given
+                let mut driver = RoleDriver::start(crate::app::core::test_support::test_core())?;
+                let (stream, mut peer) = UnixStream::pair()?;
+                let mut endpoint = open_endpoint(&mut driver, stream);
+                peer.write_all(b"old\0\xff\npartial")?;
+                read_until(&mut driver, &mut endpoint, b"old\0\xff\npartial").await?;
+                endpoint
+                    .ingress
+                    .drain(..3);
+
+                // When
+                drop(peer);
+                let events = next_events(&mut driver, &mut endpoint).await?;
+                endpoint.write(b"ignored");
+
+                // Then
+                assert_eq!(
+                    events,
+                    [EndpointEvent::Terminal {
+                        cause: JobTerminalCause::Eof
+                    }]
+                );
+                assert_eq!(endpoint.ingress, b"\0\xff\npartial", "EOF discarded unread input");
+                assert_eq!(endpoint.terminal, Some(JobTerminalCause::Eof));
+                assert_eq!(endpoint.pending_write_bytes(), 0, "stopped endpoint accepted output");
+                assert_eq!(endpoint.service(), [None, None], "terminal event was delivered twice");
+                assert_eq!(
+                    begin_close_set(&mut driver.io_context(), &mut [endpoint.as_mut()]).expect("endpoint close"),
+                    CoreStep::Complete
+                );
+                driver
+                    .shutdown()
+                    .await
+            })?
+        }
     }
 }

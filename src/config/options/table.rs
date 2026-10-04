@@ -5,26 +5,18 @@
 
 use super::schema::{OptionDef, OptionFlags, OptionKind, OptionScope};
 use crate::config::key_string::{Key, KeyModifiers};
-use crate::mux::window::PaneBorderLines;
+use crate::mux::alerts::{AlertAction, VisualAlert};
+use crate::mux::resize::WindowSizePolicy;
+use crate::mux::window::{BORDER_COLOUR_INDICATOR, PaneBorderLines};
+use crate::platform::PATH_BSHELL;
+use crate::terminal::input::INPUT_BUF_DEFAULT_SIZE;
+use crate::terminal::screen::ModeKeys;
 use crate::ui::menu::BoxLines;
 
 // Stored choice and number defaults, spelled as tmux names them.
-const ALERT_ANY: i64 = 1;
-const ALERT_OTHER: i64 = 3;
-const VISUAL_OFF: i64 = 0;
-const MODEKEY_EMACS: i64 = 0;
-const PANE_BORDER_COLOUR: i64 = 1;
-const WINDOW_SIZE_LATEST: i64 = 3;
-const PANE_STATUS_OFF: i64 = 0;
-const PANE_SCROLLBARS_OFF: i64 = 0;
-const PANE_SCROLLBARS_RIGHT: i64 = 0;
-const INPUT_BUF_DEFAULT_SIZE: i64 = 1048576;
 const TMUX_MOUSE: i64 = 1;
 const TMUX_LOCK_CMD: &str = "lock -np";
 const TMUX_TERM: &str = "tmux-256color";
-// The platform's `_PATH_BSHELL` and `_PATH_VI`; a test in `platform::libc_bindings` keeps
-// them equal.
-const PATH_BSHELL: &str = "/bin/sh";
 const PATH_VI: &str = "/usr/bin/vi";
 
 /// The hook run after a command completes (upstream `OPTIONS_TABLE_AFTER_HOOK`).
@@ -263,7 +255,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
         scope: OptionScope::SERVER,
         minimum: INPUT_BUF_DEFAULT_SIZE as u32,
         maximum: u32::MAX,
-        default_number: INPUT_BUF_DEFAULT_SIZE,
+        default_number: INPUT_BUF_DEFAULT_SIZE as i64,
         text: "Number of bytes accepted in a single input before dropping.",
         ..OptionDef::UNSPECIFIED
     },
@@ -302,7 +294,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
         kind: OptionKind::Choice,
         scope: OptionScope::WINDOW,
         choices: POPUP_BORDER_LINES_CHOICES,
-        default_number: BoxLines::BOX_LINES_SINGLE.0 as i64,
+        default_number: BoxLines::BOX_LINES_SINGLE.choice(),
         text: "Type of characters used to draw menu border lines. Some of these are only supported on terminals with UTF-8 support.",
         ..OptionDef::UNSPECIFIED
     },
@@ -578,7 +570,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
         kind: OptionKind::Choice,
         scope: OptionScope::SESSION,
         choices: BELL_ACTION_CHOICES,
-        default_number: ALERT_OTHER,
+        default_number: AlertAction::Other as i64,
         text: "Action to take on an activity alert.",
         ..OptionDef::UNSPECIFIED
     },
@@ -608,7 +600,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
         kind: OptionKind::Choice,
         scope: OptionScope::SESSION,
         choices: BELL_ACTION_CHOICES,
-        default_number: ALERT_ANY,
+        default_number: AlertAction::Any as i64,
         text: "Action to take on a bell alert.",
         ..OptionDef::UNSPECIFIED
     },
@@ -624,7 +616,10 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
         name: "default-shell",
         kind: OptionKind::String,
         scope: OptionScope::SESSION,
-        default_string: Some(PATH_BSHELL),
+        default_string: Some(match str::from_utf8(PATH_BSHELL.to_bytes()) {
+            Ok(path) => path,
+            Err(_) => panic!("platform shell path is UTF-8"),
+        }),
         text: "Location of default shell.",
         ..OptionDef::UNSPECIFIED
     },
@@ -830,7 +825,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
         kind: OptionKind::Choice,
         scope: OptionScope::SESSION,
         choices: BELL_ACTION_CHOICES,
-        default_number: ALERT_OTHER,
+        default_number: AlertAction::Other as i64,
         text: "Action to take on a silence alert.",
         ..OptionDef::UNSPECIFIED
     },
@@ -893,7 +888,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
         kind: OptionKind::Choice,
         scope: OptionScope::SESSION,
         choices: STATUS_KEYS_CHOICES,
-        default_number: MODEKEY_EMACS,
+        default_number: ModeKeys::Emacs as i64,
         text: "Key set to use at the command prompt.",
         ..OptionDef::UNSPECIFIED
     },
@@ -1066,7 +1061,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
         kind: OptionKind::Choice,
         scope: OptionScope::SESSION,
         choices: VISUAL_BELL_CHOICES,
-        default_number: VISUAL_OFF,
+        default_number: VisualAlert::Off as i64,
         text: "How activity alerts should be shown: a message ('on'), a message and a bell ('both') or nothing ('off').",
         ..OptionDef::UNSPECIFIED
     },
@@ -1075,7 +1070,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
         kind: OptionKind::Choice,
         scope: OptionScope::SESSION,
         choices: VISUAL_BELL_CHOICES,
-        default_number: VISUAL_OFF,
+        default_number: VisualAlert::Off as i64,
         text: "How bell alerts should be shown: a message ('on'), a message and a bell ('both') or nothing ('off').",
         ..OptionDef::UNSPECIFIED
     },
@@ -1084,7 +1079,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
         kind: OptionKind::Choice,
         scope: OptionScope::SESSION,
         choices: VISUAL_BELL_CHOICES,
-        default_number: VISUAL_OFF,
+        default_number: VisualAlert::Off as i64,
         text: "How silence alerts should be shown: a message ('on'), a message and a bell ('both') or nothing ('off').",
         ..OptionDef::UNSPECIFIED
     },
@@ -1346,7 +1341,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
         kind: OptionKind::Choice,
         scope: OptionScope::WINDOW,
         choices: MODE_KEYS_CHOICES,
-        default_number: MODEKEY_EMACS,
+        default_number: ModeKeys::Emacs as i64,
         text: "Key set used in copy mode.",
         ..OptionDef::UNSPECIFIED
     },
@@ -1439,7 +1434,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
         kind: OptionKind::Choice,
         scope: OptionScope::WINDOW,
         choices: PANE_BORDER_INDICATORS_CHOICES,
-        default_number: PANE_BORDER_COLOUR,
+        default_number: BORDER_COLOUR_INDICATOR as i64,
         text: "Whether to indicate the active pane by colouring border or displaying arrow markers.",
         ..OptionDef::UNSPECIFIED
     },
@@ -1448,7 +1443,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
         kind: OptionKind::Choice,
         scope: OptionScope::WINDOW.union(OptionScope::PANE),
         choices: PANE_BORDER_LINES_CHOICES,
-        default_number: PaneBorderLines::PANE_LINES_SINGLE.0 as i64,
+        default_number: PaneBorderLines::PANE_LINES_SINGLE.choice(),
         text: "Type of characters used to draw pane border lines. Some of these are only supported on terminals with UTF-8 support.",
         ..OptionDef::UNSPECIFIED
     },
@@ -1457,7 +1452,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
         kind: OptionKind::Choice,
         scope: OptionScope::WINDOW.union(OptionScope::PANE),
         choices: PANE_STATUS_CHOICES,
-        default_number: PANE_STATUS_OFF,
+        default_number: 0,
         text: "Position of the pane status lines.",
         ..OptionDef::UNSPECIFIED
     },
@@ -1485,7 +1480,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
         kind: OptionKind::Choice,
         scope: OptionScope::WINDOW,
         choices: PANE_SCROLLBARS_CHOICES,
-        default_number: PANE_SCROLLBARS_OFF,
+        default_number: 0,
         text: "Pane scrollbar state: off, on, modal, or auto-hide.",
         ..OptionDef::UNSPECIFIED
     },
@@ -1515,7 +1510,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
         kind: OptionKind::Choice,
         scope: OptionScope::WINDOW,
         choices: PANE_SCROLLBARS_POSITION_CHOICES,
-        default_number: PANE_SCROLLBARS_RIGHT,
+        default_number: 0,
         text: "Pane scrollbar position.",
         ..OptionDef::UNSPECIFIED
     },
@@ -1544,7 +1539,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
         kind: OptionKind::Choice,
         scope: OptionScope::WINDOW,
         choices: POPUP_BORDER_LINES_CHOICES,
-        default_number: BoxLines::BOX_LINES_SINGLE.0 as i64,
+        default_number: BoxLines::BOX_LINES_SINGLE.choice(),
         text: "Type of characters used to draw popup border lines. Some of these are only supported on terminals with UTF-8 support.",
         ..OptionDef::UNSPECIFIED
     },
@@ -1674,7 +1669,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
         kind: OptionKind::Choice,
         scope: OptionScope::WINDOW,
         choices: WINDOW_SIZE_CHOICES,
-        default_number: WINDOW_SIZE_LATEST,
+        default_number: WindowSizePolicy::Latest as i64,
         text: "How window size is calculated. 'latest' uses the size of the most recently used client, 'largest' the largest client, 'smallest' the smallest client and 'manual' a size set by the 'resize-window' command.",
         ..OptionDef::UNSPECIFIED
     },

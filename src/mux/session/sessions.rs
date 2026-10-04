@@ -1,32 +1,35 @@
 use std::time::Duration;
 
 use bstr::BString;
+use rustix::termios::Termios;
 use tokio::time::Instant;
 
 use crate::app::core::{CoreState, DeferredFree};
 use crate::app::log::LogBytes;
-use crate::app::server::{marked_pane_state, server_clear_marked, update_marked_pane_state};
 use crate::command::cmd_find::{FindFlags, FindState};
 use crate::config::options::{OptionOwner, OptionStore, number as option_number};
 use crate::environment::Environment;
 use crate::events::{Events, Notification, NotificationData};
 use crate::mux::model::{SessionKey, WinLinkKey, WindowKey};
-use crate::mux::resize::recalculate_sizes;
-use crate::mux::window::{
-    CurrentLinkChange, PaneFlags, window_update_activity, window_update_focus, winlink_clear_flags,
-    winlink_remove, winlink_set_window,
-};
+use crate::mux::resize::WindowResizes;
+use crate::mux::window::{CurrentLinkChange, PaneFlags, WinLinkFlags};
 use crate::platform::bytes::c_string_bytes;
-use crate::platform::libc_bindings::termios;
 use crate::runtime::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
-use crate::ui::status::status_update_cache;
 
-use super::{Session, SessionGroups, SessionRecords, SessionTime, WINLINK_ALERTFLAGS, WINLINK_VISITED};
+use super::{Session, SessionGroups, SessionRecords, SessionTime};
 
 /// Session orchestration over the role root; registry borrows end before effects.
 #[derive(Clone, Copy)]
 pub(crate) struct Sessions<'a> {
     core: &'a CoreState,
+}
+
+/// Whether a requested window exists and changes the session's selection.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum WindowSelection {
+    Missing,
+    Unchanged,
+    Changed,
 }
 
 impl<'a> Sessions<'a> {
@@ -44,55 +47,18 @@ impl<'a> Sessions<'a> {
             let session = registry
                 .session(key)
                 .expect("registered session disappeared");
-            (session.attached, session.lock_deadline_order())
+            (session.attached(), session.lock_deadline_order())
         });
         if attached == 0 || lock_after_seconds == 0 {
             return;
         }
         let order = order.expect("registered session has no deadline order");
-        core.try_arm(
+        core.arm(
             owner,
             DeadlineKind::SessionLock,
             order,
             Instant::now() + Duration::from_secs(lock_after_seconds),
-        )
-        .unwrap_or_else(|_| crate::fatalx!("out of memory"));
-    }
-}
-
-#[cfg(test)]
-pub(crate) mod fixtures {
-    use super::*;
-
-    /// Registers unindexed session storage with the requested keep-alive pins.
-    pub(crate) fn register_session(core: &CoreState, id: u32, name: &[u8], pins: usize) -> SessionKey {
-        let mut owner = Box::new(Session::new(Box::default()));
-        owner.id = crate::mux::SessionId::new(id);
-        owner.model = Some(core.handle());
-        owner.name = BString::from(name);
-        core.with_registry_mut(|registry| {
-            let key = registry
-                .try_insert_session(owner)
-                .unwrap_or_else(|_| panic!("test session registry is full"));
-            registry
-                .session_mut(key)
-                .expect("new test session disappeared")
-                .key = Some(key);
-            let mut current = registry
-                .session_pins(key)
-                .expect("new test session disappeared");
-            while current < pins {
-                current = registry
-                    .pin_session(key)
-                    .expect("failed to pin test session");
-            }
-            while current > pins {
-                current = registry
-                    .unpin_session(key)
-                    .expect("failed to unpin test session");
-            }
-            key
-        })
+        );
     }
 }
 
@@ -103,7 +69,7 @@ pub struct SessionInit<'a> {
     pub cwd: Option<&'a [u8]>,
     pub environment: Box<Environment>,
     pub options: Box<OptionStore>,
-    pub termios: Option<termios>,
+    pub termios: Option<Termios>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,57 +89,44 @@ impl Sessions<'_> {
     /// Registers a session before initializing its status cache and activity deadline.
     pub(crate) fn create(&self, init: SessionInit<'_>) -> SessionKey {
         let core = self.core;
-        let mut owner = Box::new(Session::new(init.environment));
-        owner.model = Some(core.handle());
-        owner.initialize_lock(
-            core.allocate_deadline_order()
-                .unwrap_or_else(|_| crate::fatalx!("session deadline order exhausted")),
-        );
-        owner.cwd = init
-            .cwd
-            .map(|cwd| BString::from(c_string_bytes(cwd)));
-        owner.options = init.options;
-        owner.tio = init
-            .termios
-            .map(Box::new);
-        if let Some(name) = init.name {
-            owner.name = BString::from(c_string_bytes(name));
-            owner.id = core.with_registry_mut(|registry| registry.allocate_session_id());
+        let lock_order = core.new_deadline_order();
+        let (id, name) = if let Some(name) = init.name {
+            let name = BString::from(c_string_bytes(name));
+            (core.with_registry_mut(|registry| registry.allocate_session_id()), name)
         } else {
             loop {
-                owner.id = core.with_registry_mut(|registry| registry.allocate_session_id());
+                let id = core.with_registry_mut(|registry| registry.allocate_session_id());
                 let generated = if let Some(prefix) = init.prefix {
                     let mut generated = c_string_bytes(prefix).to_vec();
-                    generated.extend_from_slice(format!("-{}", owner.id.get()).as_bytes());
+                    generated.extend_from_slice(format!("-{}", id.get()).as_bytes());
                     generated
                 } else {
-                    owner
-                        .id
-                        .get()
+                    id.get()
                         .to_string()
                         .into_bytes()
                 };
-                owner.name = BString::from(generated);
+                let name = BString::from(generated);
                 if core.with_registry(|registry| {
                     registry
-                        .session_key_by_name(&owner.name)
+                        .session_key_by_name(&name)
                         .is_none()
                 }) {
-                    break;
+                    break (id, name);
                 }
             }
-        }
+        };
+        let mut owner = Box::new(Session::create(init, id, name, SessionTime::default()));
+        owner.initialize_lock(lock_order);
         let key = core.with_registry_mut(|registry| {
-            let key = registry
-                .try_insert_session(owner)
-                .unwrap_or_else(|_| crate::fatalx!("session registry full"));
+            let key = registry.insert_session(owner);
             registry
                 .session_mut(key)
                 .expect("newly registered session disappeared")
-                .key = Some(key);
+                .bind_key(key);
             key
         });
-        status_update_cache(core, key);
+        core.status_line()
+            .update_cache(key);
         core.with_registry_mut(|registry| registry.index_session(key));
         core.with_registry(|registry| {
             let session = registry
@@ -181,9 +134,9 @@ impl Sessions<'_> {
                 .expect("newly registered session disappeared");
             crate::log_debug!(
                 "new session {} ${}",
-                LogBytes(&session.name),
+                LogBytes::new(session.name()),
                 session
-                    .id
+                    .id()
                     .get()
             );
         });
@@ -192,7 +145,7 @@ impl Sessions<'_> {
             registry
                 .session_mut(key)
                 .expect("newly registered session disappeared")
-                .creation_time = creation_time;
+                .record_creation_time(creation_time);
         });
         self.update_activity(key, Some(creation_time));
         key
@@ -212,7 +165,7 @@ impl Sessions<'_> {
                     .expect("pinned session disappeared");
                 crate::log_debug!(
                     "session_add_ref: {} {}, now {}",
-                    LogBytes(&session.name),
+                    LogBytes::new(session.name()),
                     LogBytes(source),
                     references
                 );
@@ -231,15 +184,14 @@ impl Sessions<'_> {
                     .expect("unpinned session disappeared");
                 crate::log_debug!(
                     "session_remove_ref: {} {}, now {}",
-                    LogBytes(&session.name),
+                    LogBytes::new(session.name()),
                     LogBytes(source),
                     references
                 );
             });
         if references == 0 {
             self.core
-                .try_defer_free(DeferredFree::Session(key))
-                .unwrap_or_else(|_| crate::fatalx!("out of memory"));
+                .defer_free(DeferredFree::Session(key));
         }
     }
 
@@ -256,8 +208,8 @@ impl Sessions<'_> {
                 let name = if logging {
                     Some(
                         session
-                            .name
-                            .clone(),
+                            .name()
+                            .to_owned(),
                     )
                 } else {
                     None
@@ -287,7 +239,7 @@ impl Sessions<'_> {
             let session = registry
                 .session(key)
                 .expect("destroyed session disappeared");
-            crate::log_debug!("session {} destroyed ({})", LogBytes(&session.name), source);
+            crate::log_debug!("session {} destroyed ({})", LogBytes::new(session.name()), source);
             session
                 .current_key()
                 .is_some()
@@ -315,12 +267,12 @@ impl Sessions<'_> {
             let session = registry
                 .session_mut(key)
                 .expect("destroyed session disappeared");
-            let history = std::mem::take(&mut session.lastw);
+            let history = std::mem::take(session.last_windows_mut());
             for link in history {
                 registry
                     .winlink_mut(link)
                     .expect("history link disappeared")
-                    .flags &= !WINLINK_VISITED;
+                    .clear_visited();
             }
         });
         while let Some(link) = core.with_registry(|registry| {
@@ -333,7 +285,8 @@ impl Sessions<'_> {
             let payload = NotificationData::for_winlink_key(core, link);
             core.events()
                 .fire(Notification::WindowUnlinked(payload));
-            winlink_remove(core, link, None);
+            core.windows()
+                .remove_link(link, None);
         }
         self.unpin(key, b"session_destroy");
     }
@@ -354,15 +307,15 @@ impl Sessions<'_> {
                 let Some(session) = registry.session(key) else {
                     return false;
                 };
-                if session.attached == 0 {
+                if session.attached() == 0 {
                     return false;
                 }
                 crate::log_debug!(
                     "session {} locked, activity time {}",
-                    LogBytes(&session.name),
+                    LogBytes::new(session.name()),
                     session
-                        .activity_time
-                        .tv_sec
+                        .activity_time()
+                        .as_second()
                 );
                 true
             });
@@ -370,7 +323,7 @@ impl Sessions<'_> {
             return;
         }
         crate::app::server_actions::ServerActions::new(self.core).lock_session(key);
-        recalculate_sizes(self.core);
+        WindowResizes::new(self.core).recalculate_all(false);
     }
 }
 
@@ -396,17 +349,14 @@ impl Sessions<'_> {
             .with_registry_mut(|registry| {
                 registry
                     .winlinks_mut()
-                    .add_winlink(
-                        key,
-                        index,
-                        self.core
-                            .handle(),
-                    )
+                    .add_winlink(key, index)
             })
             .ok_or(SessionAttachError {
                 index,
             })?;
-        winlink_set_window(self.core, link_key, window);
+        self.core
+            .windows()
+            .set_link_window(link_key, window);
         let payload = NotificationData::for_winlink_key(self.core, link_key);
         self.core
             .events()
@@ -425,7 +375,10 @@ impl Sessions<'_> {
                     .current_key()
                     == Some(link)
             });
-        if is_current && self.last(key) != 0 && self.previous(key, false) != 0 {
+        if is_current
+            && self.last(key) != WindowSelection::Changed
+            && self.previous(key, false) != WindowSelection::Changed
+        {
             self.next(key, false);
         }
         self.core
@@ -433,7 +386,7 @@ impl Sessions<'_> {
                 registry
                     .winlink_mut(link)
                     .expect("detached link disappeared")
-                    .flags &= !WINLINK_ALERTFLAGS;
+                    .clear_alerts();
             });
         let payload = NotificationData::for_winlink_key(self.core, link);
         self.core
@@ -445,35 +398,35 @@ impl Sessions<'_> {
                     .winlinks_mut()
                     .remove_history(key, link)
             });
-        winlink_remove(self.core, link, None);
+        self.core
+            .windows()
+            .remove_link(link, None);
         SessionGroups::new(self.core).synchronize_from(key);
         self.core
             .with_registry(|registry| {
                 registry
                     .session(key)
                     .expect("link owner disappeared")
-                    .windows
+                    .windows()
                     .is_empty()
             })
     }
 
-    pub(crate) fn next(&self, key: SessionKey, alerts_only: bool) -> i32 {
+    pub(crate) fn next(&self, key: SessionKey, alerts_only: bool) -> WindowSelection {
         let link = self
             .core
             .with_registry(|registry| SessionRecords::new(registry).adjacent_winlink(key, true, alerts_only));
-        let Some(link) = link else { return -1 };
-        self.set_current(key, Some(link))
+        self.set_current(key, link)
     }
 
-    pub(crate) fn previous(&self, key: SessionKey, alerts_only: bool) -> i32 {
+    pub(crate) fn previous(&self, key: SessionKey, alerts_only: bool) -> WindowSelection {
         let link = self
             .core
             .with_registry(|registry| SessionRecords::new(registry).adjacent_winlink(key, false, alerts_only));
-        let Some(link) = link else { return -1 };
-        self.set_current(key, Some(link))
+        self.set_current(key, link)
     }
 
-    pub(crate) fn select(&self, key: SessionKey, index: i32) -> i32 {
+    pub(crate) fn select(&self, key: SessionKey, index: i32) -> WindowSelection {
         let link = self
             .core
             .with_registry(|registry| {
@@ -485,19 +438,18 @@ impl Sessions<'_> {
         self.set_current(key, link)
     }
 
-    pub(crate) fn last(&self, key: SessionKey) -> i32 {
+    pub(crate) fn last(&self, key: SessionKey) -> WindowSelection {
         let link = self
             .core
             .with_registry(|registry| {
                 SessionRecords::new(registry)
                     .last_link(key)
-                    .and_then(|link| link.key)
+                    .and_then(|link| link.key())
             });
-        let Some(link) = link else { return -1 };
-        self.set_current(key, Some(link))
+        self.set_current(key, link)
     }
 
-    pub(crate) fn set_current(&self, key: SessionKey, link: Option<WinLinkKey>) -> i32 {
+    pub(crate) fn set_current(&self, key: SessionKey, link: Option<WinLinkKey>) -> WindowSelection {
         let previous = match self
             .core
             .with_registry_mut(|registry| {
@@ -505,8 +457,8 @@ impl Sessions<'_> {
                     .winlinks_mut()
                     .set_current_winlink(key, link)
             }) {
-            CurrentLinkChange::Missing => return -1,
-            CurrentLinkChange::Unchanged => return 1,
+            CurrentLinkChange::Missing => return WindowSelection::Missing,
+            CurrentLinkChange::Unchanged => return WindowSelection::Unchanged,
             CurrentLinkChange::Changed(previous) => previous,
         };
         let link = link.expect("changed selection has no link");
@@ -530,13 +482,16 @@ impl Sessions<'_> {
             .options(OptionOwner::Global)
             .number(b"focus-events")
             != 0;
+        let windows = self
+            .core
+            .windows();
         if focus_events {
             if let Some(previous) = previous_window {
-                window_update_focus(self.core, previous);
+                windows.update_focus(previous);
             }
-            window_update_focus(self.core, focus_window);
+            windows.update_focus(focus_window);
         }
-        winlink_clear_flags(self.core, link);
+        windows.clear_link_flags(link);
         let window = self
             .core
             .with_registry(|registry| {
@@ -546,10 +501,8 @@ impl Sessions<'_> {
                     .window_key()
                     .expect("activity window key")
             });
-        window_update_activity(self.core, window);
-        self.core
-            .windows()
-            .update_offset(window);
+        windows.update_activity(window);
+        windows.update_offset(window);
 
         let mut event_payload = NotificationData::new();
         let mut target = FindState::default();
@@ -573,10 +526,10 @@ impl Sessions<'_> {
                         winlink
                             .window_key()
                             .expect("event window key"),
-                        winlink.idx,
+                        winlink.index(),
                     )
                 });
-                (window, winlink.idx, old)
+                (window, winlink.index(), old)
             });
         event_payload.set_window_key(self.core, b"window", window);
         event_payload.set_window_key(self.core, b"new_window", window);
@@ -587,7 +540,7 @@ impl Sessions<'_> {
             event_payload.set_int(b"old_window_index", index);
         }
         Events::new(self.core).fire(Notification::SessionWindowChanged(event_payload));
-        0
+        WindowSelection::Changed
     }
 
     pub(crate) fn theme_changed(&self, key: SessionKey) {
@@ -600,7 +553,7 @@ impl Sessions<'_> {
                     let window = registry
                         .winlink(link)
                         .expect("session link disappeared")
-                        .window_key
+                        .window_key()
                         .expect("linked window missing");
                     let panes = registry
                         .window_pane_keys(window)
@@ -609,8 +562,7 @@ impl Sessions<'_> {
                         registry
                             .pane_mut(key)
                             .expect("window pane disappeared")
-                            .flags
-                            .insert(PaneFlags::THEMECHANGED);
+                            .insert_flags(PaneFlags::THEMECHANGED);
                     }
                 }
             });
@@ -627,7 +579,7 @@ impl Sessions<'_> {
                     let window = registry
                         .winlink(link)
                         .expect("session link disappeared")
-                        .window_key
+                        .window_key()
                         .expect("linked window missing");
                     let panes = registry
                         .window_pane_keys(window)
@@ -637,20 +589,20 @@ impl Sessions<'_> {
                             .pane_mut(key)
                             .expect("window pane disappeared");
                         let pane_id = pane
-                            .id
+                            .id()
                             .get();
                         let grid = pane
                             .base_mut()
                             .grid_mut();
-                        let old_history_size = grid.history_size;
-                        grid.history_limit = history_limit;
+                        let old_history_size = grid.history_size();
+                        grid.set_history_limit(history_limit);
                         grid.collect_history(true);
-                        if grid.history_size != old_history_size {
+                        if grid.history_size() != old_history_size {
                             crate::log_debug!(
                                 "session_update_history: %{} {} -> {}",
                                 pane_id,
                                 old_history_size,
-                                grid.history_size
+                                grid.history_size()
                             );
                         }
                     }
@@ -664,17 +616,14 @@ impl Sessions<'_> {
             .core
             .with_registry_mut(|registry| {
                 std::mem::take(
-                    &mut registry
+                    registry
                         .session_mut(key)
                         .expect("renumbered session disappeared")
-                        .windows,
+                        .windows_mut(),
                 )
             });
         let mut marked_index = None;
         let mut current_index = 0;
-        let model = self
-            .core
-            .handle();
         for (next_index, &old_key) in (new_index..).zip(old_windows.values()) {
             let (window, alert_flags, is_current) = self
                 .core
@@ -688,7 +637,7 @@ impl Sessions<'_> {
                     (
                         old.window_key()
                             .expect("linked window key"),
-                        old.flags & WINLINK_ALERTFLAGS,
+                        old.flags() & WinLinkFlags::ALERTS,
                         session.current_key() == Some(old_key),
                     )
                 });
@@ -697,20 +646,28 @@ impl Sessions<'_> {
                 .with_registry_mut(|registry| {
                     registry
                         .winlinks_mut()
-                        .add_winlink(key, next_index, model)
+                        .add_winlink(key, next_index)
                 })
                 .expect("renumbered link index is free");
-            winlink_set_window(self.core, new_key, window);
+            self.core
+                .windows()
+                .set_link_window(new_key, window);
             let index = self
                 .core
                 .with_registry_mut(|registry| {
                     let link = registry
                         .winlink_mut(new_key)
                         .expect("new link disappeared");
-                    link.flags |= alert_flags;
-                    link.idx
+                    link.add_alerts(alert_flags);
+                    link.index()
                 });
-            if marked_pane_state(self.core).winlink_key() == Some(old_key) {
+            if self
+                .core
+                .server_state()
+                .marked_pane()
+                .winlink_key()
+                == Some(old_key)
+            {
                 marked_index = Some(index)
             }
             if is_current {
@@ -720,16 +677,16 @@ impl Sessions<'_> {
         self.core
             .with_registry_mut(|registry| {
                 let history = std::mem::take(
-                    &mut registry
+                    registry
                         .session_mut(key)
                         .expect("renumbered session disappeared")
-                        .lastw,
+                        .last_windows_mut(),
                 );
                 for old_key in history {
                     let old = registry
                         .winlink_mut(old_key)
                         .expect("history link disappeared");
-                    old.flags &= !WINLINK_VISITED;
+                    old.clear_visited();
                     let window_key = old
                         .window_key()
                         .expect("history link has no window");
@@ -738,17 +695,17 @@ impl Sessions<'_> {
                         .expect("renumbered session disappeared");
                     let replacement = registry
                         .winlinks()
-                        .winlink_by_window(&session.windows, window_key);
+                        .winlink_by_window(session.windows(), window_key);
                     if let Some(replacement) = replacement {
                         registry
                             .session_mut(key)
                             .expect("renumbered session disappeared")
-                            .lastw
+                            .last_windows_mut()
                             .push(replacement);
                         registry
                             .winlink_mut(replacement)
                             .expect("replacement link disappeared")
-                            .flags |= WINLINK_VISITED;
+                            .mark_visited();
                     }
                 }
             });
@@ -760,13 +717,17 @@ impl Sessions<'_> {
                         .session(key)
                         .expect("renumbered session disappeared");
                     let marked = session.winlink_at_index(index);
-                    update_marked_pane_state(self.core, |state| {
-                        state.set_winlink(marked.and_then(|key| registry.winlink(key)))
-                    });
+                    self.core
+                        .server_state()
+                        .update_marked_pane(|state| {
+                            state.set_winlink(marked.and_then(|key| registry.winlink(key)))
+                        });
                     marked
                 });
             if marked.is_none() {
-                server_clear_marked(self.core)
+                self.core
+                    .server_state()
+                    .clear_marked()
             }
         }
         self.core
@@ -774,13 +735,15 @@ impl Sessions<'_> {
                 let session = registry
                     .session_mut(key)
                     .expect("renumbered session disappeared");
-                session.curw = session.winlink_at_index(current_index);
+                session.set_current_key(session.winlink_at_index(current_index));
             });
         while let Some(&old_key) = old_windows
             .values()
             .next()
         {
-            winlink_remove(self.core, old_key, Some(&mut old_windows));
+            self.core
+                .windows()
+                .remove_link(old_key, Some(&mut old_windows));
         }
     }
 
@@ -794,13 +757,13 @@ impl Sessions<'_> {
                 let session = registry
                     .session_mut(key)
                     .expect("active session disappeared");
-                session.activity_time = activity_time;
+                session.touch_activity(activity_time);
                 if logging {
                     Some((
-                        session.id,
+                        session.id(),
                         session
-                            .name
-                            .clone(),
+                            .name()
+                            .to_owned(),
                     ))
                 } else {
                     None
@@ -811,12 +774,55 @@ impl Sessions<'_> {
                 "session ${} {} activity {}.{:06}",
                 id.get(),
                 LogBytes(&name),
-                activity_time.tv_sec,
-                activity_time.tv_usec,
+                activity_time.as_second(),
+                activity_time.subsec_microsecond(),
             );
         }
         let lock_after_seconds = option_number(self.core, OptionOwner::Session(key), b"lock-after-time") as u64;
         self.sync_lock(key, lock_after_seconds);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod fixtures {
+    use super::*;
+
+    /// Registers unindexed session storage with the requested keep-alive pins.
+    pub(crate) fn register_session(core: &CoreState, id: u32, name: &[u8], pins: usize) -> SessionKey {
+        let owner = Box::new(Session::create(
+            SessionInit {
+                prefix: None,
+                name: None,
+                cwd: None,
+                environment: Box::default(),
+                options: Box::new(OptionStore::new(Some(crate::config::options::OptionScope::SESSION))),
+                termios: None,
+            },
+            crate::mux::SessionId::new(id),
+            BString::from(name),
+            SessionTime::default(),
+        ));
+        core.with_registry_mut(|registry| {
+            let key = registry.insert_session(owner);
+            registry
+                .session_mut(key)
+                .expect("new test session disappeared")
+                .bind_key(key);
+            let mut current = registry
+                .session_pins(key)
+                .expect("new test session disappeared");
+            while current < pins {
+                current = registry
+                    .pin_session(key)
+                    .expect("failed to pin test session");
+            }
+            while current > pins {
+                current = registry
+                    .unpin_session(key)
+                    .expect("failed to unpin test session");
+            }
+            key
+        })
     }
 }
 
@@ -848,52 +854,303 @@ mod tests {
         }
     }
 
+    mod creation_inputs {
+        use super::*;
+
+        /// Given one role root, when sessions are created, then each keeps a distinct increasing lock order.
+        #[test]
+        fn session_creation_allocates_distinct_lock_orders() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+
+            // When
+            let first = core
+                .sessions()
+                .create(session_init());
+            let second = core
+                .sessions()
+                .create(session_init());
+
+            // Then
+            assert_ne!(first, second, "session registrations must remain independent");
+            core.with_registry(|registry| {
+                let first = registry
+                    .session(first)
+                    .unwrap();
+                let second = registry
+                    .session(second)
+                    .unwrap();
+                let first = first
+                    .lock_deadline_order()
+                    .unwrap();
+                let second = second
+                    .lock_deadline_order()
+                    .unwrap();
+                assert!(first < second, "lock orders: {first:?}, {second:?}");
+            });
+        }
+
+        /// Given owned environment and local options, when creating a session, then both remain local.
+        #[test]
+        fn local_components_survive_registration_without_changing_global_state() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let mut init = session_init();
+            init.environment
+                .set(b"LOCAL", b"value\xff", true);
+            init.options
+                .set_string(b"@local", b"option\xfe", false);
+
+            // When
+            let key = core
+                .sessions()
+                .create(init);
+
+            // Then
+            core.with_registry(|registry| {
+                let session = registry
+                    .session(key)
+                    .unwrap();
+                let local = session
+                    .environ()
+                    .find(b"LOCAL")
+                    .unwrap();
+                assert_eq!(local.value(), Some(BString::from(b"value\xff")), "environment bytes");
+                assert!(local.is_hidden(), "hidden marker lost");
+                assert!(
+                    session
+                        .options()
+                        .get_only(b"@local")
+                        .is_some(),
+                    "local option lost"
+                );
+                assert_eq!(session.key(), Some(key), "identity not bound");
+                assert_eq!(session.creation_time(), session.activity_time(), "sampling point changed");
+                assert_eq!(session.current_key(), None, "creation selected a window");
+                assert!(
+                    session
+                        .last_windows()
+                        .is_empty(),
+                    "creation added history"
+                );
+            });
+            assert_eq!(
+                core.options(OptionOwner::Session(key))
+                    .string(b"@local"),
+                BString::from(b"option\xfe")
+            );
+            assert!(
+                core.global_environment()
+                    .borrow()
+                    .find(b"LOCAL")
+                    .is_none(),
+                "environment escaped its owner"
+            );
+            assert!(
+                core.global_session_options()
+                    .borrow()
+                    .get_only(b"@local")
+                    .is_none(),
+                "option escaped its owner"
+            );
+        }
+    }
+
+    mod history_limit {
+        use crate::terminal::grid::GridFlags;
+        use crate::terminal::input::test_support::PaneFixture;
+
+        /// Given excess pane history, when the session limit shrinks, then collection uses the new limit immediately.
+        #[test]
+        fn shrinking_collects_oldest_history_under_the_new_limit() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(0);
+            let core = fixture.core();
+            let session = core
+                .sessions()
+                .find(b"input-fixture")
+                .unwrap();
+            core.with_registry_mut(|registry| {
+                let pane = registry
+                    .pane_mut(fixture.pane())
+                    .unwrap();
+                let grid = pane
+                    .base_mut()
+                    .grid_mut();
+                grid.set_history_limit(10);
+                grid.insert_grid_flags(GridFlags::HISTORY);
+                let session = registry
+                    .session_mut(session)
+                    .unwrap();
+                session
+                    .options_mut()
+                    .set_number(b"history-limit", 1);
+            });
+            fixture.parse(b"zero\r\none\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix");
+
+            // When
+            core.sessions()
+                .update_history(session);
+
+            // Then
+            core.with_registry(|registry| {
+                let pane = registry
+                    .pane(fixture.pane())
+                    .unwrap();
+                let grid = pane
+                    .base()
+                    .grid();
+                assert_eq!((grid.history_limit(), grid.history_size()), (1, 1));
+                assert_eq!(
+                    grid.string_cells(0, 0, 20, None, crate::terminal::grid::GridStringFlags::TRIM_SPACES, None),
+                    b"one"
+                );
+                assert_eq!(grid.view_string_cells(0, 0, 20), b"two");
+            });
+        }
+    }
+
     mod window_contracts {
         use super::*;
 
         /// A registered empty window with alert monitoring disabled, so selection has no timer effects.
         fn window(core: &CoreState) -> WindowKey {
-            core.with_registry_mut(|registry| {
-                let mut window = Box::new(crate::mux::window::window_empty());
-                window.model = Some(core.handle());
-                window.id = registry.allocate_window_id();
-                for definition in crate::config::options::OPTIONS_TABLE {
-                    if definition
-                        .scope
-                        .contains(crate::config::options::OptionScope::WINDOW)
-                    {
-                        window
-                            .options
-                            .set_default(core, definition);
-                    }
+            let mut options = Box::new(OptionStore::new(Some(crate::config::options::OptionScope::WINDOW)));
+            for definition in crate::config::options::OPTIONS_TABLE {
+                if definition
+                    .scope
+                    .contains(crate::config::options::OptionScope::WINDOW)
+                {
+                    options.set_default(core, definition);
                 }
-                window
-                    .options
-                    .set_number(b"monitor-bell", 0);
-                window
-                    .options
-                    .set_number(b"monitor-silence", 0);
-                window
-                    .options
-                    .set_number(b"monitor-activity", 0);
-                let key = registry
-                    .try_insert_window(window)
-                    .unwrap_or_else(|_| panic!("window fixture"));
+            }
+            options.set_number(b"monitor-bell", 0);
+            options.set_number(b"monitor-silence", 0);
+            options.set_number(b"monitor-activity", 0);
+            let orders = (core.new_deadline_order(), core.new_deadline_order(), core.new_deadline_order());
+            let window = Box::new(crate::mux::window::Window::create(
+                crate::geometry::Size::default(),
+                crate::geometry::Size::default(),
+                orders,
+                options,
+                Default::default(),
+            ));
+            core.with_registry_mut(|registry| {
+                let id = registry.allocate_window_id();
+                let key = registry.insert_window(window);
                 registry
                     .window_mut(key)
                     .unwrap()
-                    .key = Some(key);
+                    .bind(id, key);
                 registry.index_window(key);
                 key
             })
         }
 
+        /// Given no windows, when selection has no target, then the current link and history stay empty.
+        #[test]
+        fn missing_targets_leave_selection_and_history_empty() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let session = core
+                .sessions()
+                .create(session_init());
+
+            // When
+            core.sessions()
+                .set_current(session, None);
+            core.sessions()
+                .select(session, 99);
+            core.sessions()
+                .next(session, false);
+            core.sessions()
+                .previous(session, false);
+            core.sessions()
+                .last(session);
+
+            // Then
+            core.with_registry(|registry| {
+                let session = registry
+                    .session(session)
+                    .unwrap();
+                assert_eq!(session.current_key(), None);
+                assert!(
+                    session
+                        .last_windows()
+                        .is_empty(),
+                    "missing targets must not add history"
+                );
+            });
+        }
+
+        /// Given one current window with alerts, when selected again or cycled, then no alerts or history change.
+        #[test]
+        fn unchanged_selection_keeps_alerts_and_history() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let focus_events = crate::config::options::OptionDef::find(b"focus-events").unwrap();
+            core.global_options()
+                .borrow_mut()
+                .set_default(&core, focus_events);
+            let session = core
+                .sessions()
+                .create(session_init());
+            let link = core
+                .sessions()
+                .attach(session, window(&core), 3)
+                .unwrap();
+            core.sessions()
+                .set_current(session, Some(link));
+            core.with_registry_mut(|registry| {
+                registry
+                    .winlink_mut(link)
+                    .unwrap()
+                    .add_alerts(WinLinkFlags::ALERTS);
+            });
+
+            // When
+            core.sessions()
+                .set_current(session, Some(link));
+            core.sessions()
+                .select(session, 3);
+            core.sessions()
+                .next(session, false);
+            core.sessions()
+                .previous(session, false);
+            core.sessions()
+                .set_current(session, None);
+
+            // Then
+            core.with_registry(|registry| {
+                let session = registry
+                    .session(session)
+                    .unwrap();
+                assert_eq!(session.current_key(), Some(link));
+                assert!(
+                    session
+                        .last_windows()
+                        .is_empty(),
+                    "unchanged selection must not add history"
+                );
+                assert_eq!(
+                    registry
+                        .winlink(link)
+                        .unwrap()
+                        .flags()
+                        & WinLinkFlags::ALERTS,
+                    WinLinkFlags::ALERTS
+                );
+            });
+        }
+
         /// Given three links with one alert, when selecting, wrapping and returning to the last link,
-        /// then return codes, alert clearing and history follow the existing session rules.
+        /// then selection outcomes, alert clearing and history follow the existing session rules.
         #[test]
         fn selection_wraps_clears_alerts_and_keeps_last_history() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let focus_events = crate::config::options::OptionDef::find(b"focus-events")
                 .expect("focus-events is a known option");
             core.global_options()
@@ -910,13 +1167,13 @@ mod tests {
             assert_eq!(
                 core.sessions()
                     .last(session),
-                -1,
+                WindowSelection::Missing,
                 "empty history must fail"
             );
             assert_eq!(
                 core.sessions()
                     .select(session, 99),
-                -1,
+                WindowSelection::Missing,
                 "missing index must fail"
             );
 
@@ -924,43 +1181,43 @@ mod tests {
             assert_eq!(
                 core.sessions()
                     .select(session, 9),
-                0
+                WindowSelection::Changed
             );
             assert_eq!(
                 core.sessions()
                     .select(session, 9),
-                1
+                WindowSelection::Unchanged
             );
             assert_eq!(
                 core.sessions()
                     .next(session, true),
-                -1
+                WindowSelection::Missing
             );
             core.with_registry_mut(|registry| {
                 registry
                     .winlink_mut(links[1])
                     .unwrap()
-                    .flags |= WINLINK_ALERTFLAGS
+                    .add_alerts(WinLinkFlags::ALERTS)
             });
             assert_eq!(
                 core.sessions()
                     .next(session, true),
-                0
+                WindowSelection::Changed
             );
             assert_eq!(
                 core.sessions()
                     .last(session),
-                0
+                WindowSelection::Changed
             );
             assert_eq!(
                 core.sessions()
                     .next(session, false),
-                0
+                WindowSelection::Changed
             );
             assert_eq!(
                 core.sessions()
                     .previous(session, false),
-                0
+                WindowSelection::Changed
             );
             core.with_registry(|registry| {
                 assert_eq!(
@@ -974,9 +1231,9 @@ mod tests {
                     registry
                         .winlink(links[1])
                         .unwrap()
-                        .flags
-                        & WINLINK_ALERTFLAGS,
-                    0
+                        .flags()
+                        & WinLinkFlags::ALERTS,
+                    WinLinkFlags::empty()
                 );
             });
         }
@@ -986,7 +1243,7 @@ mod tests {
         #[test]
         fn group_sync_and_renumber_preserve_windows_selection_and_alerts() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let focus_events = crate::config::options::OptionDef::find(b"focus-events")
                 .expect("focus-events is a known option");
             core.global_options()
@@ -1015,25 +1272,29 @@ mod tests {
                 registry
                     .session_mut(source)
                     .unwrap()
-                    .curw = Some(second);
+                    .set_current_key(Some(second));
                 registry
                     .session_mut(member)
                     .unwrap()
-                    .curw = Some(initial);
+                    .set_current_key(Some(initial));
                 registry
                     .session_mut(source)
                     .unwrap()
-                    .lastw
+                    .last_windows_mut()
                     .push(first);
                 registry
                     .session_mut(source)
                     .unwrap()
-                    .options
+                    .options_mut()
                     .set_number(b"base-index", 1);
                 registry
                     .winlink_mut(first)
                     .unwrap()
-                    .flags = WINLINK_ALERTFLAGS | WINLINK_VISITED;
+                    .add_alerts(WinLinkFlags::ALERTS);
+                registry
+                    .winlink_mut(first)
+                    .unwrap()
+                    .mark_visited();
             });
             let group = core
                 .session_groups()
@@ -1059,7 +1320,7 @@ mod tests {
                     .unwrap();
                 assert_eq!(
                     source
-                        .windows
+                        .windows()
                         .keys()
                         .copied()
                         .collect::<Vec<_>>(),
@@ -1067,7 +1328,7 @@ mod tests {
                 );
                 assert_eq!(
                     member
-                        .windows
+                        .windows()
                         .keys()
                         .copied()
                         .collect::<Vec<_>>(),
@@ -1081,7 +1342,7 @@ mod tests {
                                 .unwrap()
                         )
                         .unwrap()
-                        .idx,
+                        .index(),
                     2
                 );
                 let first = registry
@@ -1091,9 +1352,9 @@ mod tests {
                             .unwrap(),
                     )
                     .unwrap();
-                assert_eq!(first.flags & WINLINK_ALERTFLAGS, WINLINK_ALERTFLAGS);
+                assert_eq!(first.flags() & WinLinkFlags::ALERTS, WinLinkFlags::ALERTS);
                 assert_eq!(
-                    first.window_key,
+                    first.window_key(),
                     registry
                         .winlink(
                             member
@@ -1101,7 +1362,7 @@ mod tests {
                                 .unwrap()
                         )
                         .unwrap()
-                        .window_key
+                        .window_key()
                 );
                 assert_eq!(
                     registry
@@ -1111,7 +1372,7 @@ mod tests {
                                 .unwrap()
                         )
                         .unwrap()
-                        .idx,
+                        .index(),
                     1
                 );
             });
@@ -1134,12 +1395,9 @@ mod tests {
                 registry
                     .session_mut(key)
                     .unwrap()
-                    .attached = 1
+                    .note_attached_client()
             });
-            let sample = SessionTime {
-                tv_sec: 7,
-                tv_usec: 999_999,
-            };
+            let sample = SessionTime::new(7, 999_999_000).unwrap();
 
             // When
             core.sessions()
@@ -1150,7 +1408,7 @@ mod tests {
                 registry
                     .session(key)
                     .unwrap()
-                    .activity_time
+                    .activity_time()
             });
             assert_eq!(activity, sample, "activity {activity:?} differs from sample {sample:?}");
             assert!(
@@ -1189,44 +1447,28 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 first_session
-                    .id
+                    .id()
                     .get(),
                 0
             );
             assert_eq!(
                 second_session
-                    .id
+                    .id()
                     .get(),
                 2
             );
-            assert_eq!(
-                second_session
-                    .name
-                    .as_slice(),
-                b"\xff-2"
-            );
-            assert_eq!(
-                second_session
-                    .cwd
-                    .as_ref()
-                    .map(|cwd| cwd.as_slice()),
-                Some(b"/tmp/\xff".as_slice())
-            );
-            assert_eq!((second_session.statuslines, second_session.statusat), (2, 1));
-            assert_eq!(second_session.creation_time, second_session.activity_time);
+            assert_eq!(second_session.name(), b"\xff-2");
+            assert_eq!(second_session.cwd(), Some(bstr::BStr::new(b"/tmp/\xff")));
+            assert_eq!((second_session.status_lines(), second_session.status_at()), (2, 1));
+            assert_eq!(second_session.creation_time(), second_session.activity_time());
             assert!(
                 second_session
-                    .tio
+                    .tio()
                     .is_none()
             );
             assert_eq!(registry.session_key_by_name(b"\xff-1"), Some(first));
             assert_eq!(registry.session_key_by_name(b"\xff-2"), Some(second));
-            assert_eq!(
-                third_session
-                    .name
-                    .as_slice(),
-                b"3"
-            );
+            assert_eq!(third_session.name(), b"3");
             assert_eq!(registry.session_pins(second), Some(1));
         });
     }
@@ -1246,12 +1488,9 @@ mod tests {
             registry
                 .session_mut(key)
                 .unwrap()
-                .attached = 1
+                .note_attached_client()
         });
-        let supplied = SessionTime {
-            tv_sec: 123,
-            tv_usec: 456,
-        };
+        let supplied = SessionTime::new(123, 456_000).unwrap();
         core.sessions()
             .update_activity(key, Some(supplied));
         assert!(core.is_armed(DeadlineOwner::Session(key), DeadlineKind::SessionLock));
@@ -1260,7 +1499,7 @@ mod tests {
                 registry
                     .session(key)
                     .unwrap()
-                    .activity_time,
+                    .activity_time(),
                 supplied
             )
         });
@@ -1269,7 +1508,7 @@ mod tests {
             registry
                 .session_mut(key)
                 .unwrap()
-                .options
+                .options_mut()
                 .set_number(b"lock-after-time", 0);
         });
         let before = SessionTime::now();
@@ -1280,7 +1519,7 @@ mod tests {
             let session = registry
                 .session(key)
                 .unwrap();
-            assert!(before <= session.activity_time && session.activity_time <= after);
+            assert!(before <= session.activity_time() && session.activity_time() <= after);
         });
         assert!(!core.is_armed(DeadlineOwner::Session(key), DeadlineKind::SessionLock));
     }
@@ -1299,7 +1538,7 @@ mod tests {
             let session = registry
                 .session(key)
                 .unwrap();
-            assert_eq!(registry.session_key_by_name(&session.name), Some(key));
+            assert_eq!(registry.session_key_by_name(session.name()), Some(key));
             assert_eq!(registry.session_pins(key), Some(1));
         });
     }
@@ -1309,23 +1548,23 @@ mod tests {
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
         let fixture = RegisteredSession::new(1);
-        let core = &fixture._core;
+        let core = fixture.core();
         let order = core.with_registry(|registry| {
             registry
-                .session(fixture.key)
+                .session(fixture.key())
                 .unwrap()
                 .lock_deadline_order()
         });
         core.sessions()
-            .sync_lock(fixture.key, 30);
+            .sync_lock(fixture.key(), 30);
         assert!(fixture.is_armed());
         core.sessions()
-            .sync_lock(fixture.key, 60);
+            .sync_lock(fixture.key(), 60);
         assert!(fixture.is_armed());
         core.with_registry(|registry| {
             assert_eq!(
                 registry
-                    .session(fixture.key)
+                    .session(fixture.key())
                     .unwrap()
                     .lock_deadline_order(),
                 order
@@ -1340,29 +1579,29 @@ mod tests {
         let _entered = runtime.enter();
         let fixture = RegisteredSession::new(1);
 
-        let core = &fixture._core;
+        let core = fixture.core();
         core.sessions()
-            .sync_lock(fixture.key, 30);
+            .sync_lock(fixture.key(), 30);
         core.with_registry_mut(|registry| {
             registry
-                .session_mut(fixture.key)
+                .session_mut(fixture.key())
                 .unwrap()
-                .attached = 0
+                .reset_attached()
         });
         core.sessions()
-            .sync_lock(fixture.key, 30);
+            .sync_lock(fixture.key(), 30);
         assert!(!fixture.is_armed());
 
         core.with_registry_mut(|registry| {
             registry
-                .session_mut(fixture.key)
+                .session_mut(fixture.key())
                 .unwrap()
-                .attached = 1
+                .note_attached_client()
         });
         core.sessions()
-            .sync_lock(fixture.key, 30);
+            .sync_lock(fixture.key(), 30);
         core.sessions()
-            .sync_lock(fixture.key, 0);
+            .sync_lock(fixture.key(), 0);
         assert!(!fixture.is_armed());
     }
 
@@ -1373,12 +1612,12 @@ mod tests {
         let fixture = RegisteredSession::new(1);
 
         fixture
-            ._core
+            .core()
             .sessions()
-            .sync_lock(fixture.key, 30);
+            .sync_lock(fixture.key(), 30);
         assert!(fixture.is_armed());
         fixture
-            ._core
+            .core()
             .remove_deadline_owner(fixture.owner());
         assert!(!fixture.is_armed());
     }
@@ -1399,9 +1638,7 @@ mod tests {
                 .unwrap()
         });
         let owner = DeadlineOwner::Session(key);
-        let revision = core
-            .try_arm(owner, DeadlineKind::SessionLock, order, Instant::now())
-            .unwrap();
+        let revision = core.arm(owner, DeadlineKind::SessionLock, order, Instant::now());
         let due = DueDeadline {
             owner,
             kind: DeadlineKind::SessionLock,
@@ -1425,7 +1662,7 @@ mod tests {
                 registry
                     .session(key)
                     .unwrap()
-                    .attached,
+                    .attached(),
                 0
             )
         });
@@ -1436,8 +1673,8 @@ mod tests {
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
         let fixture = RegisteredSession::new(1);
-        let old_key = fixture.key;
-        let core = &fixture._core;
+        let old_key = fixture.key();
+        let core = fixture.core();
         let old_order = core.with_registry(|registry| {
             registry
                 .session(old_key)
@@ -1447,9 +1684,7 @@ mod tests {
         });
         let now = Instant::now();
         let mut deadlines = Deadlines::default();
-        deadlines
-            .try_register(DeadlineOwner::Session(old_key), DeadlineKind::SessionLock, old_order, now)
-            .unwrap();
+        deadlines.register(DeadlineOwner::Session(old_key), DeadlineKind::SessionLock, old_order, now);
         let cutoff = deadlines.revision_cutoff();
         let due = deadlines
             .pop_due(now, cutoff)
@@ -1482,38 +1717,38 @@ mod tests {
         let _options = global_options_guard();
         let fixture = RegisteredSession::new(0);
         fixture
-            ._core
+            .core()
             .with_registry_mut(|registry| {
                 let session = registry
-                    .session_mut(fixture.key)
+                    .session_mut(fixture.key())
                     .unwrap();
-                session.name = BString::from(b"deferred-test");
-                *session.options = OptionStore::new(Some(crate::config::options::OptionScope::SESSION));
+                session.rename(BString::from(b"deferred-test"));
+                *session.options_mut() = OptionStore::new(Some(crate::config::options::OptionScope::SESSION));
             });
-        let sessions = Sessions::new(&fixture._core);
-        sessions.pin(fixture.key, b"test");
-        sessions.reclaim(fixture.key);
+        let sessions = Sessions::new(fixture.core());
+        sessions.pin(fixture.key(), b"test");
+        sessions.reclaim(fixture.key());
         assert!(
             fixture
-                ._core
+                .core()
                 .with_registry(|registry| registry
-                    .session(fixture.key)
+                    .session(fixture.key())
                     .is_some()),
             "pinned session {:?} was reclaimed",
-            fixture.key
+            fixture.key()
         );
 
-        sessions.unpin(fixture.key, b"test");
-        sessions.reclaim(fixture.key);
+        sessions.unpin(fixture.key(), b"test");
+        sessions.reclaim(fixture.key());
         assert!(
             fixture
-                ._core
+                .core()
                 .with_registry(|registry| registry
-                    .session(fixture.key)
+                    .session(fixture.key())
                     .is_none()),
             "unpinned session {:?} was retained",
-            fixture.key
+            fixture.key()
         );
-        sessions.reclaim(fixture.key);
+        sessions.reclaim(fixture.key());
     }
 }

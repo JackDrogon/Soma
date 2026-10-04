@@ -34,7 +34,6 @@ pub(crate) enum CodecConfigurationError {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DecodeErrorKind {
     MalformedLength,
-    StorageUnavailable,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -59,16 +58,7 @@ impl DecodeProgress {
     }
 }
 
-#[derive(Debug)]
-pub(crate) struct EncodeError {
-    message: PeerMessage,
-}
-
-impl EncodeError {
-    pub(crate) fn into_message(self) -> PeerMessage {
-        self.message
-    }
-}
+pub(crate) type EncodeError = PeerMessage;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct FrameProgressError;
@@ -198,36 +188,15 @@ impl PeerMessageCodec {
     }
 
     pub(crate) fn encode(&self, message: PeerMessage) -> Result<EncodedPeerFrame, EncodeError> {
-        self.encode_with(message, |bytes, required| {
-            bytes
-                .try_reserve_exact(required)
-                .map_err(|_| ())
-        })
-    }
-
-    fn encode_with(
-        &self,
-        message: PeerMessage,
-        reserve: impl FnOnce(&mut Vec<u8>, usize) -> Result<(), ()>,
-    ) -> Result<EncodedPeerFrame, EncodeError> {
         let (header, payload, descriptor) = message.into_parts();
         let Some(frame_len) = WIRE_HEADER_LEN.checked_add(payload.len()) else {
-            return Err(EncodeError {
-                message: PeerMessage::from_parts(header, payload, descriptor),
-            });
+            return Err(PeerMessage::from_parts(header, payload, descriptor));
         };
         if frame_len > self.max_frame_len as usize {
-            return Err(EncodeError {
-                message: PeerMessage::from_parts(header, payload, descriptor),
-            });
+            return Err(PeerMessage::from_parts(header, payload, descriptor));
         }
 
-        let mut bytes = Vec::new();
-        if reserve(&mut bytes, frame_len).is_err() {
-            return Err(EncodeError {
-                message: PeerMessage::from_parts(header, payload, descriptor),
-            });
-        }
+        let mut bytes = Vec::with_capacity(frame_len);
 
         let mut encoded_len = frame_len as u32;
         if descriptor.is_some() {
@@ -251,19 +220,6 @@ impl PeerMessageCodec {
         &mut self,
         source: &[u8],
         descriptors: &mut ReceivedDescriptors,
-    ) -> Result<DecodeProgress, DecodeError> {
-        self.decode_with(source, descriptors, |bytes, required| {
-            bytes
-                .try_reserve_exact(required)
-                .map_err(|_| ())
-        })
-    }
-
-    fn decode_with(
-        &mut self,
-        source: &[u8],
-        descriptors: &mut ReceivedDescriptors,
-        mut reserve: impl FnMut(&mut Vec<u8>, usize) -> Result<(), ()>,
     ) -> Result<DecodeProgress, DecodeError> {
         let mut consumed = 0;
 
@@ -342,14 +298,7 @@ impl PeerMessageCodec {
                 process_id: read_host_u32(&self.header[12..16]),
             };
             let body_len = frame_len as usize - WIRE_HEADER_LEN;
-            let mut bytes = Vec::new();
-            if reserve(&mut bytes, body_len).is_err() {
-                self.header_len = 0;
-                return Err(DecodeError {
-                    kind: DecodeErrorKind::StorageUnavailable,
-                    consumed,
-                });
-            }
+            let bytes = Vec::with_capacity(body_len);
             let descriptor = if wire_len & IMSG_FD_MARK != 0 {
                 descriptors.take()
             } else {
@@ -371,25 +320,6 @@ impl PeerMessageCodec {
                 descriptor,
             });
         }
-    }
-
-    #[cfg(test)]
-    pub(super) fn encode_with_reserve(
-        &self,
-        message: PeerMessage,
-        reserve: impl FnOnce(&mut Vec<u8>, usize) -> Result<(), ()>,
-    ) -> Result<EncodedPeerFrame, EncodeError> {
-        self.encode_with(message, reserve)
-    }
-
-    #[cfg(test)]
-    pub(super) fn decode_with_reserve(
-        &mut self,
-        source: &[u8],
-        descriptors: &mut ReceivedDescriptors,
-        reserve: impl FnMut(&mut Vec<u8>, usize) -> Result<(), ()>,
-    ) -> Result<DecodeProgress, DecodeError> {
-        self.decode_with(source, descriptors, reserve)
     }
 }
 
@@ -427,7 +357,7 @@ mod tests {
     }
 
     fn message(payload: &[u8], descriptor: Option<Descriptor<OwnedFd>>) -> PeerMessage {
-        PeerMessage::try_copy(header(0xfeed_beef), payload, descriptor).expect("test message allocation failed")
+        PeerMessage::new(header(0xfeed_beef), payload, descriptor)
     }
 
     /// A descriptor acquired the way a received one is, together with its peer so
@@ -476,6 +406,48 @@ mod tests {
         bytes
     }
 
+    mod frame_bounds {
+        use super::*;
+
+        /// Given an oversized marked header, when completed, then it is rejected before binding a descriptor.
+        #[test]
+        fn oversized_split_header_keeps_the_received_descriptor_unbound() {
+            // Given
+            let mut codec = PeerMessageCodec::default();
+            let bytes = wire_header(17, IMSG_FD_MARK | (MAX_IMSGSIZE as u32 + 1), 23, 29);
+            let (descriptor, mut peer) = owned_descriptor();
+            let mut descriptors = ReceivedDescriptors::new([descriptor]);
+
+            // When
+            assert_eq!(
+                codec
+                    .decode(&bytes[..7], &mut descriptors)
+                    .unwrap()
+                    .consumed(),
+                7
+            );
+            let error = codec
+                .decode(&bytes[7..], &mut descriptors)
+                .unwrap_err();
+
+            // Then
+            assert_eq!(error.kind, DecodeErrorKind::MalformedLength);
+            assert_eq!(error.consumed, WIRE_HEADER_LEN - 7);
+            assert_descriptor_open(&mut peer);
+            drop(descriptors);
+            assert_descriptor_closed(&mut peer);
+            let valid = wire_header(17, WIRE_HEADER_LEN as u32, 23, 29);
+            let mut descriptors = ReceivedDescriptors::new([]);
+            assert!(
+                codec
+                    .decode(&valid, &mut descriptors)
+                    .unwrap()
+                    .into_message()
+                    .is_some()
+            );
+        }
+    }
+
     fn decode_one(
         codec: &mut PeerMessageCodec,
         bytes: &[u8],
@@ -500,7 +472,7 @@ mod tests {
 
     #[test]
     fn codec_golden_frame_uses_existing_host_order_and_explicit_fields() {
-        assert!(cfg!(target_endian = "little"), "the fixed baseline is little-endian");
+        const { assert!(cfg!(target_endian = "little"), "the fixed baseline is little-endian") };
         let codec = PeerMessageCodec::default();
         let frame = codec
             .encode(message(b"data", None))
@@ -838,7 +810,6 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             oversized
-                .into_message()
                 .payload()
                 .len(),
             MAX_IMSGSIZE as usize - WIRE_HEADER_LEN + 1
@@ -854,48 +825,6 @@ mod tests {
             assert_eq!(error.kind, DecodeErrorKind::MalformedLength);
             assert_eq!(error.consumed, WIRE_HEADER_LEN);
         }
-    }
-
-    #[test]
-    fn codec_allocation_failures_preserve_unconsumed_data_and_owned_values() {
-        let bytes = {
-            let mut bytes = wire_header(1, 20 | IMSG_FD_MARK, 8, 2);
-            bytes.extend_from_slice(b"body");
-            bytes
-        };
-        let (descriptor, mut peer) = owned_descriptor();
-        let mut descriptors = ReceivedDescriptors::new([descriptor]);
-        let mut codec = PeerMessageCodec::default();
-        let error = codec
-            .decode_with_reserve(&bytes, &mut descriptors, |_, _| Err(()))
-            .unwrap_err();
-        assert_eq!(error.kind, DecodeErrorKind::StorageUnavailable);
-        assert_eq!(error.consumed, WIRE_HEADER_LEN);
-        assert_eq!(&bytes[error.consumed..], b"body");
-        assert!(
-            descriptors
-                .descriptor
-                .is_some()
-        );
-        drop(descriptors);
-        assert_descriptor_closed(&mut peer);
-
-        let (descriptor, mut peer) = owned_descriptor();
-        let raw_fd = descriptor.as_raw_fd();
-        let error = PeerMessageCodec::default()
-            .encode_with_reserve(message(b"body", Some(descriptor)), |_, _| Err(()))
-            .unwrap_err();
-        let mut returned = error.into_message();
-        assert_eq!(returned.payload(), b"body");
-        assert_eq!(
-            returned
-                .take_descriptor()
-                .unwrap()
-                .as_raw_fd(),
-            raw_fd
-        );
-        drop(returned);
-        assert_descriptor_closed(&mut peer);
     }
 
     #[test]
@@ -968,45 +897,6 @@ mod tests {
             .expect("valid progress was rejected");
         assert_eq!(counted_descriptors(baseline), 0);
         assert_descriptor_closed(&mut peer);
-    }
-
-    #[cfg(soma_internal_resource_probe)]
-    #[test]
-    fn codec_keeps_counting_a_passed_descriptor_a_failure_hands_back() {
-        let encode_baseline = live_counts().descriptors;
-        let (descriptor, mut encode_peer) = owned_descriptor();
-        let returned = PeerMessageCodec::default()
-            .encode_with_reserve(message(b"body", Some(descriptor)), |_, _| Err(()))
-            .unwrap_err()
-            .into_message();
-        assert_eq!(
-            counted_descriptors(encode_baseline),
-            1,
-            "a message returned for retry still owns its descriptor"
-        );
-        assert_descriptor_open(&mut encode_peer);
-        drop(returned);
-        assert_eq!(counted_descriptors(encode_baseline), 0);
-        assert_descriptor_closed(&mut encode_peer);
-
-        let decode_baseline = live_counts().descriptors;
-        let (descriptor, mut decode_peer) = owned_descriptor();
-        let mut descriptors = ReceivedDescriptors::new([descriptor]);
-        let mut bytes = wire_header(1, 20 | IMSG_FD_MARK, 8, 2);
-        bytes.extend_from_slice(b"body");
-        let error = PeerMessageCodec::default()
-            .decode_with_reserve(&bytes, &mut descriptors, |_, _| Err(()))
-            .unwrap_err();
-        assert_eq!(error.kind, DecodeErrorKind::StorageUnavailable);
-        assert_eq!(
-            counted_descriptors(decode_baseline),
-            1,
-            "a frame that never formed left its descriptor with the receiver"
-        );
-        assert_descriptor_open(&mut decode_peer);
-        drop(descriptors);
-        assert_eq!(counted_descriptors(decode_baseline), 0);
-        assert_descriptor_closed(&mut decode_peer);
     }
 
     /// Payload counted on this thread beyond `baseline`, as bytes and the storage

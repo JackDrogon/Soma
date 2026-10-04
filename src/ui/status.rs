@@ -1,9 +1,9 @@
 use crate::app::core::CoreState;
 use crate::app::log::LogBytes;
-use crate::app::server::server_add_message;
+use crate::app::server_actions::ServerActions;
 pub use crate::app::server_client::Client;
-use crate::mux::model::{ClientKey, SessionKey};
-use crate::platform::bytes::{ByteWriter, try_build_bytes, try_build_c_string};
+use crate::mux::model::ClientKey;
+use crate::platform::bytes::{ByteWriter, build_bytes, build_c_string};
 use crate::runtime::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
 pub use crate::terminal::grid::Cell;
 pub use crate::terminal::screen::Screen;
@@ -18,52 +18,14 @@ use std::time::Duration;
 
 pub use crate::config::key_string::Key;
 use crate::config::options::{OptionOwner, number as option_number};
+#[derive(Default)]
 pub struct StatusLine {
-    pub screen: Screen,
+    screen: Screen,
     pushed: Option<Box<Screen>>,
-    pub references: i32,
-    pub prompt_cx: u32,
-    pub style: Cell,
-    pub entries: [StyleLine; 5],
-}
-
-impl Default for StatusLine {
-    fn default() -> Self {
-        Self {
-            screen: Screen::default(),
-            pushed: None,
-            references: 0,
-            prompt_cx: 0,
-            style: Cell::default(),
-            entries: std::array::from_fn(|_| StyleLine::default()),
-        }
-    }
-}
-
-pub const MOUSE_MASK_BUTTONS: i32 = 195;
-pub const MOUSE_MASK_DRAG: i32 = 32;
-pub const MOUSE_BUTTON_1: i32 = 0;
-pub const PROMPT_SINGLE: i32 = 1;
-pub const PROMPT_INCREMENTAL: i32 = 4;
-pub const PROMPT_ACCEPT: i32 = 0x20;
-pub const PROMPT_NOFREEZE: i32 = 0x100;
-
-pub const FORMAT_STATUS: i32 = 1;
-pub const FORMAT_FORCE: i32 = 2;
-pub const FORMAT_NONE: i32 = 0;
-pub fn status_timer_start(core: &CoreState, client: ClientKey) {
-    let session = core.with_registry(|registry| {
-        registry
-            .client(client)
-            .expect("status client disappeared")
-            .session_key()
-    });
-    core.disarm(DeadlineOwner::Client(client), DeadlineKind::ClientStatus);
-    if let Some(session) = session
-        && option_number(core, OptionOwner::Session(session), b"status") != 0
-    {
-        StatusView::new(core).timer_due(client);
-    }
+    references: i32,
+    prompt_cx: u32,
+    style: Cell,
+    entries: [StyleLine; 5],
 }
 
 pub(crate) fn status_handle_deadline(core: &CoreState, client: ClientKey, due: DueDeadline) {
@@ -71,111 +33,90 @@ pub(crate) fn status_handle_deadline(core: &CoreState, client: ClientKey, due: D
     match due.kind {
         DeadlineKind::ClientStatus => StatusView::new(core).timer_due(client),
         DeadlineKind::ClientMessage => core.with_registry_mut(|registry| {
-            status_message_clear(
-                registry
-                    .client_mut(client)
-                    .expect("message client disappeared"),
-            );
+            registry
+                .client_mut(client)
+                .expect("message client disappeared")
+                .clear_status_message();
         }),
         _ => panic!("unexpected status deadline kind: {:?}", due.kind),
     }
 }
 
-pub fn status_timer_start_all(core: &CoreState) {
-    let clients = core.with_registry(|registry| registry.client_keys());
-    for client in clients {
-        status_timer_start(core, client);
-    }
-}
-pub(crate) fn status_update_cache(core: &CoreState, key: SessionKey) {
-    let owner = core.with_registry(|registry| {
-        registry
-            .session(key)
-            .expect("status session disappeared")
-            .option_owner()
-    });
-    let options = core.options(owner);
-    let lines = options.number(b"status") as u32;
-    let position = if lines == 0 {
-        -1
-    } else if options.number(b"status-position") == 0 {
-        0
-    } else {
-        1
-    };
-    core.with_registry_mut(|registry| {
-        let session = registry
-            .session_mut(key)
-            .expect("status session disappeared");
-        session.statuslines = lines;
-        session.statusat = position;
-    });
-}
-pub(super) fn status_bottom_line(height: u32, lines: u32) -> i32 {
+pub(super) fn status_bottom_line(height: u32, lines: u32) -> u32 {
     // A terminal size reply may report fewer rows than the configured status lines.
-    height.wrapping_sub(lines) as i32
+    height.wrapping_sub(lines)
 }
 
-pub fn status_at_line(core: &CoreState, client: &Client) -> i32 {
-    if client
-        .flags
-        .intersects(
-            crate::app::server_client::ClientFlags::STATUS_OFF | crate::app::server_client::ClientFlags::CONTROL,
-        )
-    {
-        return -1;
-    }
-    let (position, lines) = core.with_registry(|registry| {
-        let session = registry
-            .session(
-                client
-                    .session_key()
-                    .expect("status client has no session"),
-            )
-            .expect("status session disappeared");
-        (session.statusat, session.statuslines)
-    });
-    if position != 1 {
-        return position;
-    }
-    status_bottom_line(
-        client
-            .tty
-            .height,
-        lines,
-    )
-}
-pub fn status_line_size(core: &CoreState, client: &Client) -> u32 {
-    if client
-        .flags
-        .intersects(
-            crate::app::server_client::ClientFlags::STATUS_OFF | crate::app::server_client::ClientFlags::CONTROL,
-        )
-    {
-        return 0;
-    }
-    let Some(session) = client.session_key() else {
-        return option_number(core, OptionOwner::GlobalSession, b"status") as u32;
-    };
-    core.with_registry(|registry| {
-        registry
-            .session(session)
-            .expect("status session disappeared")
-            .statuslines
-    })
-}
-/// Copies the matching range so a later status redraw cannot invalidate it.
-pub fn status_get_range(client: &Client, column: u32, row: u32) -> Option<StyleRange> {
-    let status_line = &client.status;
-    let entry = status_line
-        .entries
-        .get(row as usize)?;
-    entry
-        .ranges
-        .get_range(column)
-        .copied()
-}
 impl StatusLine {
+    /// Initializes the client-owned base screen with its terminal width.
+    pub(crate) fn init(&mut self, core: &CoreState, width: u32) {
+        self.entries = std::array::from_fn(|_| StyleLine::default());
+        self.screen
+            .init(core, width, 1, 0);
+    }
+
+    /// The column committed by the last prompt drawing.
+    pub(super) fn prompt_column(&self) -> u32 {
+        self.prompt_cx
+    }
+
+    /// Copies the matching range so a later status redraw cannot invalidate it.
+    pub(crate) fn range(&self, column: u32, row: u32) -> Option<StyleRange> {
+        let entry = self
+            .entries
+            .get(row as usize)?;
+        entry
+            .ranges()
+            .get_range(column)
+            .copied()
+    }
+
+    /// Releases screen storage at client teardown, before the client itself is reclaimed.
+    pub(crate) fn clear(&mut self) {
+        for entry in &mut self.entries {
+            *entry = StyleLine::default();
+        }
+        self.pushed = None;
+        self.screen
+            .free();
+    }
+
+    pub(crate) fn entries(&self) -> &[StyleLine; 5] {
+        &self.entries
+    }
+
+    pub(crate) fn base_screen(&self) -> &Screen {
+        &self.screen
+    }
+
+    pub(crate) fn is_base_screen_active(&self) -> bool {
+        self.pushed
+            .is_none()
+    }
+
+    /// Prepares detached status storage without borrowing its screen during drawing.
+    pub(crate) fn prepare_redraw(&mut self, width: u32, lines: u32, style: Cell) -> (bool, bool) {
+        let grid = self
+            .screen
+            .grid();
+        let resized = grid.width() != width || grid.height() != lines;
+        let force = self.style != style || resized;
+        self.style = style;
+        if resized {
+            self.screen
+                .resize(width, lines, false);
+        }
+        (force, resized)
+    }
+
+    pub(crate) fn drawing(&mut self) -> (&mut Screen, &mut [StyleLine; 5]) {
+        (&mut self.screen, &mut self.entries)
+    }
+
+    pub(crate) fn record_prompt_column(&mut self, column: u32) {
+        self.prompt_cx = column;
+    }
+
     pub(crate) fn active_screen(&self) -> &Screen {
         match &self.pushed {
             Some(screen) => screen,
@@ -202,7 +143,7 @@ impl StatusLine {
         self.references += 1;
     }
 
-    pub(super) fn pop_screen(&mut self) {
+    pub(crate) fn pop_screen(&mut self) {
         self.references -= 1;
         if self.references == 0 {
             self.pushed = None;
@@ -210,41 +151,225 @@ impl StatusLine {
     }
 }
 
-pub fn status_init(core: &CoreState, client: &mut Client) {
-    let status = &mut client.status;
-    status.entries = std::array::from_fn(|_| StyleLine::default());
-    status
-        .screen
-        .init(
+pub(super) fn status_message_escape(message: &[u8]) -> bstr::BString {
+    let escaped = build_bytes(|escaped| {
+        for &byte in message {
+            if byte == b'#' {
+                escaped.bytes(b"#");
+            }
+            escaped.bytes(&[byte]);
+        }
+    });
+    bstr::BString::new(escaped)
+}
+
+fn log_status_message(core: &CoreState, name: Option<&[u8]>, text: &[u8]) {
+    ServerActions::new(core).add_message(|message| {
+        if let Some(name) = name {
+            message.bytes(name);
+            message.bytes(b" ");
+        }
+        message.bytes(b"message: ");
+        message.bytes(text);
+    });
+}
+/// Replaces a client's status-line message, or only records it in the server log when the client is absent.
+///
+/// `delay` is milliseconds, or `None` for the session's `display-time`.
+/// Zero preserves the previous deadline and key policy; negative delays update the key policy without a timer.
+pub(crate) fn status_message_set(
+    core: &CoreState,
+    client_key: Option<ClientKey>,
+    delay: Option<i32>,
+    ignore_styles: bool,
+    ignore_keys: bool,
+    no_freeze: bool,
+    build: impl FnOnce(&mut ByteWriter),
+) {
+    let text = BString::from(build_c_string(build).into_bytes());
+    crate::log_debug!("status_message_set: {}", LogBytes(&text));
+    let Some(client_key) = client_key else {
+        log_status_message(core, None, &text);
+        return;
+    };
+
+    let lines = StatusView::new(core).line_size(client_key);
+    let (name, session) = core.with_registry_mut(|registry| {
+        let client = registry
+            .client_mut(client_key)
+            .expect("message client disappeared");
+        client.clear_status_message();
+        let width = client
+            .tty()
+            .size()
+            .width;
+        client
+            .status_line_mut()
+            .push_screen(core, width, lines);
+        (BString::from(client.name()), client.session_key())
+    });
+    log_status_message(core, Some(&name), &text);
+    let delay = delay.unwrap_or_else(|| {
+        option_number(
             core,
-            client
-                .tty
-                .width,
-            1,
-            0,
+            OptionOwner::Session(session.expect("message client has no session")),
+            b"display-time",
+        ) as i32
+    });
+    if delay > 0 {
+        StatusView::new(core).arm_deadline(
+            client_key,
+            DeadlineKind::ClientMessage,
+            Duration::from_millis(delay as u64),
         );
-}
-pub fn status_free(client: &mut Client) {
-    let status = &mut client.status;
-    // Reset rather than drop in place: the client's owner drops these fields
-    // again when it frees the client.
-    for entry in &mut status.entries {
-        *entry = StyleLine::default();
     }
-    status.pushed = None;
-    status
-        .screen
-        .free();
+    core.with_registry_mut(|registry| {
+        let client = registry
+            .client_mut(client_key)
+            .expect("message client disappeared");
+        client.show_message(text, (delay != 0).then_some(ignore_keys), ignore_styles);
+        if !no_freeze {
+            client
+                .tty_mut()
+                .insert_flags(TtyFlags::FREEZE);
+        }
+        client
+            .tty_mut()
+            .insert_flags(TtyFlags::NO_CURSOR);
+        client.request_redraw_of(crate::app::server_client::ClientFlags::REDRAW_STATUS);
+    });
 }
+
+/// Shows a message for the session's `display-time`, drawn as literal text rather than parsed for styles: how
+/// callbacks without a queue item report errors and alerts.
+pub(crate) fn status_message_plain(
+    core: &CoreState,
+    client_key: Option<ClientKey>,
+    build: impl FnOnce(&mut ByteWriter),
+) {
+    status_message_set(core, client_key, None, true, false, false, build);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct MessageArea {
+    pub(super) x: u32,
+    pub(super) width: u32,
+}
+
+impl MessageArea {
+    pub(super) fn new(tty_width: u32, style: Option<&crate::terminal::style::Style>) -> Self {
+        let mut width = match style {
+            Some(style) => match style.width {
+                // Both tty width and a percentage are external u32 values, as in C.
+                Some(width) if style.width_percentage => tty_width.wrapping_mul(width) / 100,
+                Some(width) => width,
+                None => tty_width,
+            },
+            None => tty_width,
+        };
+        if width == 0 || width > tty_width {
+            width = tty_width;
+        }
+        let x = match style.map(|style| style.align) {
+            Some(Align::Centre | Align::AbsoluteCentre) => (tty_width - width) / 2,
+            Some(Align::Right) => tty_width - width,
+            _ => 0,
+        };
+        Self {
+            x,
+            width,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Align, MessageArea};
-    use crate::app::core::test_core;
-    use crate::terminal::grid::grid_default_cell;
+    use crate::app::core::test_support::test_core;
+    use crate::terminal::grid::GRID_DEFAULT_CELL;
     use crate::terminal::style::Style;
 
+    mod timers {
+        use super::super::*;
+
+        /// Given a client without a session, when status timing restarts, then its previous deadline is disarmed.
+        #[test]
+        fn clients_without_sessions_do_not_keep_status_deadlines() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let core = crate::app::core::test_support::test_core();
+            let client = crate::app::server_client::test_support::register_test_client(&core, b"status-timer");
+            core.arm(
+                DeadlineOwner::Client(client),
+                DeadlineKind::ClientStatus,
+                core.new_deadline_order(),
+                tokio::time::Instant::now() + Duration::from_secs(1),
+            );
+            assert!(core.is_armed(DeadlineOwner::Client(client), DeadlineKind::ClientStatus));
+            // When
+            core.status_line()
+                .start_timer(client);
+            // Then
+            assert!(!core.is_armed(DeadlineOwner::Client(client), DeadlineKind::ClientStatus));
+        }
+    }
+
+    mod screen_stack {
+        use super::super::StatusLine;
+
+        /// Given a status screen, when two overlays push and pop, then the first overlay lives until the last pop.
+        #[test]
+        fn nested_overlays_share_the_first_pushed_screen() {
+            // Given
+            let options = crate::terminal::screen_write::test_support::ScreenOptions::install();
+            let core = options.core();
+            let mut status = StatusLine::default();
+            status
+                .screen
+                .init(core, 80, 1, 0);
+
+            // When
+            status.push_screen(core, 40, 2);
+            status.push_screen(core, 20, 3);
+            status.pop_screen();
+
+            // Then
+            assert_eq!(status.references, 1);
+            assert_eq!(
+                status
+                    .active_screen()
+                    .grid()
+                    .width(),
+                40
+            );
+            assert_eq!(
+                status
+                    .active_screen()
+                    .grid()
+                    .height(),
+                2
+            );
+            status.pop_screen();
+            assert_eq!(status.references, 0);
+            assert_eq!(
+                status
+                    .active_screen()
+                    .grid()
+                    .width(),
+                80
+            );
+            assert_eq!(
+                status
+                    .active_screen()
+                    .grid()
+                    .height(),
+                1
+            );
+        }
+    }
+
     mod prompt_cursor {
-        use super::super::{Client, status_prompt_cursor};
         use super::*;
         use crate::app::server_client::ClientFlags;
         use crate::config::options::OptionDef;
@@ -271,39 +396,40 @@ mod tests {
                         .unwrap();
                     for name in [b"status-position".as_slice(), b"message-line"] {
                         session
-                            .options
+                            .options_mut()
                             .set_default(&core, OptionDef::find(name).unwrap());
                     }
                     session
-                        .options
+                        .options_mut()
                         .set_number(b"status-position", position);
                     session
-                        .options
+                        .options_mut()
                         .set_number(b"message-line", line);
-                    session.statuslines = lines;
+                    session.set_status_geometry(lines, session.status_at());
                 });
-                let mut client = Box::new(Client::empty());
-                client.flags = flags;
-                client
-                    .tty
-                    .height = height;
-                client
-                    .status
-                    .prompt_cx = 7;
-                core.with_registry(|registry| client.set_session(registry.session(session)));
-                let key = core.with_registry_mut(|registry| {
-                    let key = registry
-                        .try_insert_client(client)
-                        .unwrap_or_else(|_| panic!("client registry full"));
-                    registry
+                let key = crate::app::server_client::test_support::register_test_client_with_flags_and_session(
+                    &core,
+                    b"prompt-cursor",
+                    flags,
+                    Some(session),
+                );
+                core.with_registry_mut(|registry| {
+                    let client = registry
                         .client_mut(key)
-                        .unwrap()
-                        .model_key = Some(key);
-                    key
+                        .unwrap();
+                    let tty = client.tty_mut();
+                    let mut size = tty.size();
+                    size.height = height;
+                    tty.set_size(size, tty.cell_pixels());
+                    client
+                        .status_line_mut()
+                        .prompt_cx = 7;
                 });
 
                 // When
-                let cursor = status_prompt_cursor(&core, key);
+                let cursor = core
+                    .status_line()
+                    .prompt_cursor(key);
 
                 // Then
                 assert_eq!(
@@ -355,8 +481,8 @@ mod tests {
                     let session = registry
                         .session(key)
                         .unwrap();
-                    assert_eq!((session.statuslines, session.statusat), (lines as u32, expected));
-                    assert_eq!(session.creation_time, session.activity_time, "creation sample is shared");
+                    assert_eq!((session.status_lines(), session.status_at()), (lines as u32, expected));
+                    assert_eq!(session.creation_time(), session.activity_time(), "creation sample is shared");
                     assert_eq!(registry.session_key_by_name(b"cache"), Some(key), "session is indexed");
                 });
 
@@ -366,12 +492,14 @@ mod tests {
                         .session_mut(key)
                         .unwrap();
                     session
-                        .options
+                        .options_mut()
                         .set_number(b"status", 2);
                     session
-                        .options
+                        .options_mut()
                         .set_number(b"status-position", 1 - position);
-                    session.attached = 7;
+                    for _ in 0..7 {
+                        session.note_attached_client();
+                    }
                 });
                 OptionChanges::new(&core).push(b"status-position");
 
@@ -380,15 +508,15 @@ mod tests {
                     let session = registry
                         .session(key)
                         .unwrap();
-                    assert_eq!((session.statuslines, session.statusat), (2, (1 - position) as i32));
-                    assert_eq!(session.attached, 0, "resize pass resets attachment count");
+                    assert_eq!((session.status_lines(), session.status_at()), (2, (1 - position) as i32));
+                    assert_eq!(session.attached(), 0, "resize pass resets attachment count");
                 });
             }
         }
     }
 
     mod mouse_ranges {
-        use super::super::{Client, status_get_range};
+        use super::super::Client;
         use super::*;
         use crate::format::draw::format_draw;
         use crate::terminal::screen::Screen;
@@ -407,39 +535,117 @@ mod tests {
             let mut writer = ScreenWriter::start(options.core(), &mut screen);
             format_draw(
                 &mut writer,
-                &grid_default_cell,
+                &GRID_DEFAULT_CELL,
                 8,
                 b"#[range=window|3]AB#[norange]C",
                 Some(
-                    &mut client
-                        .status
+                    client
+                        .status_line_mut()
                         .entries[0]
-                        .ranges,
+                        .ranges_mut(),
                 ),
                 false,
             );
             writer.finish();
             // When
-            let selected = status_get_range(&client, 1, 0).expect("column inside status range");
+            let selected = client
+                .status_line()
+                .range(1, 0)
+                .expect("column inside status range");
             // Then
             assert_eq!(
                 (selected.range_type, selected.range_argument, selected.start, selected.end),
                 (RangeType::Window, 3, 0, 2),
                 "selected {selected:?}"
             );
-            assert_eq!(status_get_range(&client, 2, 0), None, "range end is excluded");
-            assert_eq!(status_get_range(&client, 0, 5), None, "unknown row has no range");
+            assert_eq!(
+                client
+                    .status_line()
+                    .range(2, 0),
+                None,
+                "range end is excluded"
+            );
+            assert_eq!(
+                client
+                    .status_line()
+                    .range(0, 5),
+                None,
+                "unknown row has no range"
+            );
             client
-                .status
+                .status_line_mut()
                 .entries[0]
-                .ranges
+                .ranges_mut()
                 .clear();
             assert_eq!((selected.start, selected.end), (0, 2), "copied range outlives its cache");
+        }
+
+        /// Given a cached status range and overlay screen, when released twice, then both owners are empty.
+        #[test]
+        fn releasing_status_is_repeatable_and_clears_ranges_and_overlays() {
+            // Given
+            let options = ScreenOptions::install();
+            let mut client = Client::empty();
+            let status = client.status_line_mut();
+            status
+                .screen
+                .init(options.core(), 8, 1, 0);
+            {
+                let mut writer = ScreenWriter::start(options.core(), &mut status.screen);
+                format_draw(
+                    &mut writer,
+                    &GRID_DEFAULT_CELL,
+                    8,
+                    b"#[range=window|3]AB#[norange]C",
+                    Some(status.entries[0].ranges_mut()),
+                    false,
+                );
+                writer.finish();
+            }
+            status.push_screen(options.core(), 8, 1);
+            assert!(
+                client
+                    .status_line()
+                    .range(1, 0)
+                    .is_some()
+            );
+            // When
+            client
+                .status_line_mut()
+                .clear();
+            client
+                .status_line_mut()
+                .clear();
+            // Then
+            assert!(
+                client
+                    .status_line()
+                    .is_base_screen_active(),
+                "overlay storage is released"
+            );
+            assert_eq!(
+                client
+                    .status_line()
+                    .range(1, 0),
+                None,
+                "cached ranges are released"
+            );
         }
     }
 
     mod message_alignment {
         use super::*;
+
+        /// Given a large byte message, when escaped, then growth doubles only its literal hashes.
+        #[test]
+        fn escaping_a_large_message_keeps_nuls_and_binary_bytes() {
+            // Given
+            let message = b"\xff#\0".repeat(4096);
+            // When
+            let escaped = super::super::status_message_escape(&message);
+            // Then
+            assert_eq!(escaped, b"\xff##\0".repeat(4096), "escape growth changed bytes");
+        }
 
         /// Given a byte message containing format markers, when escaped, then only hashes are doubled.
         #[test]
@@ -456,7 +662,7 @@ mod tests {
         #[test]
         fn alignment_keeps_the_half_open_message_area() {
             // Given
-            let mut style = Style::from(grid_default_cell);
+            let mut style = Style::from(GRID_DEFAULT_CELL);
             style.width = Some(20);
             for (alignment, expected_x) in
                 [(Align::Left, 0), (Align::Centre, 30), (Align::AbsoluteCentre, 30), (Align::Right, 61)]
@@ -480,7 +686,7 @@ mod tests {
         #[test]
         fn percentages_round_down_and_invalid_widths_fill_the_terminal() {
             // Given
-            let mut style = Style::from(grid_default_cell);
+            let mut style = Style::from(GRID_DEFAULT_CELL);
             style.width_percentage = true;
             style.align = Align::Right;
             for (percentage, expected) in [
@@ -515,7 +721,7 @@ mod tests {
 
     #[test]
     fn message_area_preserves_width_alignment_and_percentage() {
-        let mut style = Style::from(grid_default_cell);
+        let mut style = Style::from(GRID_DEFAULT_CELL);
         style.width = Some(20);
         style.align = Align::Centre;
         assert_eq!(
@@ -570,7 +776,7 @@ mod tests {
 
     #[test]
     fn bottom_status_position_is_signed_when_lines_exceed_client_height() {
-        assert_eq!(super::status_bottom_line(2, 5), -3);
+        assert_eq!(super::status_bottom_line(2, 5), u32::MAX - 2);
         assert_eq!(super::status_bottom_line(0, 0), 0);
         assert_eq!(super::status_bottom_line(10, 2), 8);
     }
@@ -589,18 +795,12 @@ mod tests {
         //! message that never expires is the only case that needs neither a session to
         //! read `display-time` from nor a running event loop to arm a deadline. The
         //! expiry path is not directly asserted by these tests or the existing PTY evidence.
-        //!
-        //! Allocation failure ends the process, so those cases go through the shared
-        //! [`crate::platform::alloc_failure_harness`] instead of being observed here.
 
         use std::ffi::CStr;
 
-        use crate::app::log::{log_add_level, log_open};
         use crate::app::server::tests::message::MessageLog;
         use crate::config::options::{OptionDef, OptionStore};
-        use crate::platform::alloc_failure_harness::{
-            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root, run_child,
-        };
+        use crate::mux::model::SessionKey;
 
         use super::super::*;
 
@@ -646,30 +846,33 @@ mod tests {
 
         impl MessageClient {
             fn new(name: &str) -> Self {
-                Self::configured(name, |_, _| {})
+                Self::configured(name, |_| None)
             }
 
-            /// Configures an owned client before transferring it to the registry.
-            fn configured(name: &str, configure: impl FnOnce(&CoreState, &mut Client)) -> Self {
-                let log = MessageLog::new(1000, 0);
+            /// Configures a registered client without keeping a registry borrow across setup.
+            fn configured(name: &str, configure: impl FnOnce(&CoreState) -> Option<SessionKey>) -> Self {
+                let log = MessageLog::new(1000);
                 let status_options = StatusOptions::install(log.core());
                 let core = log.core();
-                let mut owner = Box::new(Client::empty());
-                owner.name = Some(BString::from(name));
-                owner.fd = -1;
-                configure(core, &mut owner);
-                let key = core.with_registry_mut(|registry| {
-                    let key = registry
-                        .try_insert_client(owner)
-                        .ok()
-                        .expect("test client registry");
+                let session = configure(core);
+                let key = crate::app::server_client::test_support::register_test_client_with_flags_and_session(
+                    core,
+                    name.as_bytes(),
+                    crate::app::server_client::ClientFlags::empty(),
+                    session,
+                );
+                core.with_registry_mut(|registry| {
                     let client = registry
                         .client_mut(key)
                         .expect("test client");
-                    client.core_handle = Some(core.handle());
-                    client.model_key = Some(key);
-                    status_init(core, client);
-                    key
+                    client.forget_fd();
+                    let width = client
+                        .tty()
+                        .size()
+                        .width;
+                    client
+                        .status_line_mut()
+                        .init(core, width);
                 });
 
                 Self {
@@ -682,11 +885,10 @@ mod tests {
             fn clear(&self) {
                 self.state()
                     .with_registry_mut(|registry| {
-                        status_message_clear(
-                            registry
-                                .client_mut(self.key)
-                                .unwrap(),
-                        );
+                        registry
+                            .client_mut(self.key)
+                            .unwrap()
+                            .clear_status_message();
                     });
             }
 
@@ -703,8 +905,7 @@ mod tests {
                         registry
                             .client(self.key)
                             .unwrap()
-                            .message_string
-                            .as_ref()
+                            .message_string()
                             .map(|message| message.to_vec())
                     })
             }
@@ -715,8 +916,8 @@ mod tests {
                         registry
                             .client(self.key)
                             .unwrap()
-                            .tty
-                            .flags
+                            .tty()
+                            .flags()
                     })
             }
 
@@ -728,7 +929,7 @@ mod tests {
                         registry
                             .client(self.key)
                             .unwrap()
-                            .status
+                            .status_line()
                             .references
                     })
             }
@@ -743,7 +944,7 @@ mod tests {
             }
 
             fn show(&mut self, build: impl FnOnce(&mut ByteWriter)) {
-                status_message_set(self.state(), Some(self.key), 0, 0, 0, 0, build);
+                status_message_set(self.state(), Some(self.key), Some(0), false, false, false, build);
             }
         }
 
@@ -758,9 +959,62 @@ mod tests {
                         registry.remove_client(self.key)
                     })
                     .unwrap();
-                status_message_clear(&mut client);
-                status_free(&mut client);
+                client.clear_status_message();
+                client
+                    .status_line_mut()
+                    .clear();
             }
+        }
+
+        /// Given a read-only client, when showing and clearing a message, then redraw does not change its policy.
+        #[test]
+        fn message_redraw_requests_preserve_read_only_state() {
+            // Given
+            let mut client = MessageClient::new("redraw-flags");
+            client
+                .state()
+                .with_registry_mut(|registry| {
+                    registry
+                        .client_mut(client.key)
+                        .unwrap()
+                        .set_read_only(true);
+                });
+            // When
+            client.show(|message| message.bytes(b"shown"));
+            // Then
+            let flags = client
+                .state()
+                .with_registry(|registry| {
+                    registry
+                        .client(client.key)
+                        .unwrap()
+                        .flags()
+                });
+            assert!(
+                flags.contains(
+                    crate::app::server_client::ClientFlags::READ_ONLY
+                        | crate::app::server_client::ClientFlags::REDRAW_STATUS
+                ),
+                "message flags {flags:?}"
+            );
+            // When
+            client.clear();
+            // Then
+            let flags = client
+                .state()
+                .with_registry(|registry| {
+                    registry
+                        .client(client.key)
+                        .unwrap()
+                        .flags()
+                });
+            assert!(
+                flags.contains(
+                    crate::app::server_client::ClientFlags::READ_ONLY
+                        | crate::app::server_client::ClientFlags::ALL_REDRAW
+                ),
+                "clear flags {flags:?}"
+            );
         }
 
         /// Given a zero-height tty, when redraw is requested, then status forces a redraw but a message does not.
@@ -771,11 +1025,13 @@ mod tests {
             client
                 .state()
                 .with_registry_mut(|registry| {
-                    registry
+                    let tty = registry
                         .client_mut(client.key)
                         .unwrap()
-                        .tty
-                        .height = 0;
+                        .tty_mut();
+                    let mut size = tty.size();
+                    size.height = 0;
+                    tty.set_size(size, tty.cell_pixels());
                 });
             // When
             let view = StatusView::new(client.state());
@@ -788,7 +1044,7 @@ mod tests {
         #[test]
         fn cached_status_and_message_screens_keep_their_changed_results() {
             // Given
-            let mut client = MessageClient::configured("cached-status-redraw", |core, owner| {
+            let mut client = MessageClient::configured("cached-status-redraw", |core| {
                 let mut options = Box::new(OptionStore::new(Some(crate::config::options::OptionScope::SESSION)));
                 for name in [
                     b"status".as_slice(),
@@ -822,22 +1078,23 @@ mod tests {
                     let session = registry
                         .session_mut(session)
                         .unwrap();
-                    session.statuslines = 1;
-                    session.statusat = 0;
-                    owner.set_session(Some(session));
+                    session.set_status_geometry(1, 0);
                 });
+                Some(session)
             });
             let core = client.state();
             core.with_registry_mut(|registry| {
                 let owner = registry
                     .client_mut(client.key)
                     .unwrap();
-                owner
-                    .tty
-                    .width = 20;
-                owner
-                    .tty
-                    .height = 5;
+                let tty = owner.tty_mut();
+                tty.set_size(
+                    crate::geometry::Size {
+                        width: 20,
+                        height: 5,
+                    },
+                    tty.cell_pixels(),
+                );
             });
             // When / Then
             let view = StatusView::new(core);
@@ -849,7 +1106,7 @@ mod tests {
                     .unwrap();
                 assert_eq!(
                     owner
-                        .status
+                        .status_line()
                         .screen
                         .grid()
                         .cell(0, 0)
@@ -857,7 +1114,13 @@ mod tests {
                         .as_bytes(),
                     b"A"
                 );
-                assert!(status_get_range(owner, 1, 0).is_some(), "cached status range is present");
+                assert!(
+                    owner
+                        .status_line()
+                        .range(1, 0)
+                        .is_some(),
+                    "cached status range is present"
+                );
             });
             client.show(|message| message.bytes(b"M"));
             let view = StatusView::new(client.state());
@@ -867,10 +1130,10 @@ mod tests {
             client
                 .state()
                 .with_registry(|registry| {
-                    let status = &registry
+                    let status = registry
                         .client(client.key)
                         .unwrap()
-                        .status;
+                        .status_line();
                     assert_eq!(
                         status
                             .active_screen()
@@ -896,6 +1159,26 @@ mod tests {
                     .shown()
                     .as_deref(),
                 Some(&b"broken \xff\xfe utf-8"[..]),
+            );
+        }
+
+        /// Given a message larger than the initial buffer, when shown, then it keeps its bytes up to NUL.
+        #[test]
+        fn a_large_message_keeps_its_bytes_and_first_nul_boundary() {
+            // Given
+            let mut client = MessageClient::new("large-message");
+            let text = vec![0xff; 8192];
+            // When
+            client.show(|message| {
+                message.bytes(&text);
+                message.bytes(b"\0hidden");
+            });
+            // Then
+            assert_eq!(
+                client
+                    .shown()
+                    .as_deref(),
+                Some(text.as_slice())
             );
         }
 
@@ -995,7 +1278,9 @@ mod tests {
         fn a_message_that_never_expires_still_accepts_keys() {
             let client = MessageClient::new("ignore-keys");
 
-            status_message_set(client.state(), Some(client.key), 0, 0, 1, 0, |message| message.bytes(b"stays"));
+            status_message_set(client.state(), Some(client.key), Some(0), false, true, false, |message| {
+                message.bytes(b"stays")
+            });
 
             assert!(
                 !client
@@ -1003,8 +1288,129 @@ mod tests {
                     .with_registry(|registry| registry
                         .client(client.key)
                         .unwrap()
-                        .message_ignore_keys)
+                        .message_ignore_keys())
             );
+        }
+
+        /// Given a message that ignores keys, when replaced with zero delay, then its key policy stays unchanged.
+        #[test]
+        fn zero_delay_preserves_an_existing_ignore_keys_policy() {
+            // Given
+            let client = MessageClient::new("sticky-keys");
+            status_message_set(client.state(), Some(client.key), Some(-2), true, true, false, |message| {
+                message.bytes(b"first")
+            });
+
+            // When
+            status_message_set(client.state(), Some(client.key), Some(0), false, false, false, |message| {
+                message.bytes(b"\xff")
+            });
+
+            // Then
+            client
+                .state()
+                .with_registry(|registry| {
+                    let owner = registry
+                        .client(client.key)
+                        .unwrap();
+                    assert!(owner.message_ignore_keys(), "zero delay must preserve the previous key policy");
+                    assert!(!owner.message_ignore_styles(), "style policy is replaced on every message");
+                });
+            assert_eq!(client.shown(), Some(b"\xff".to_vec()), "replacement keeps raw bytes");
+            assert_eq!(client.screen_references(), 1, "replacement keeps one pushed screen");
+        }
+
+        /// Given a session display-time, when a plain message is shown, then it ignores styles and arms that delay.
+        #[test]
+        fn plain_messages_use_the_session_display_time() {
+            crate::app::driver::run_role(|| async {
+                // Given
+                let owner = crate::app::core::test_support::test_core();
+                let root = owner.shared_state();
+                let core = root.as_ref();
+                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                for definition in crate::config::options::OPTIONS_TABLE {
+                    if definition
+                        .kind
+                        .is_command()
+                    {
+                        continue;
+                    }
+                    let store = if definition
+                        .scope
+                        .contains(crate::config::options::OptionScope::SERVER)
+                    {
+                        core.global_options()
+                    } else if definition
+                        .scope
+                        .contains(crate::config::options::OptionScope::SESSION)
+                    {
+                        core.global_session_options()
+                    } else {
+                        core.global_window_options()
+                    };
+                    store
+                        .borrow_mut()
+                        .set_default(core, definition);
+                }
+                let session = crate::app::server_client::test_support::session(core, b"plain");
+                let window = core
+                    .windows()
+                    .create_window(80, 24, 0, 0);
+                let pane = core
+                    .panes()
+                    .add(window, None, 0, Default::default());
+                core.with_registry_mut(|registry| {
+                    registry
+                        .window_mut(window)
+                        .unwrap()
+                        .set_active(Some(pane))
+                });
+                crate::mux::layout::layout_init(core, window, pane);
+                let link = core
+                    .sessions()
+                    .attach(session, window, 0)
+                    .unwrap();
+                core.with_registry_mut(|registry| {
+                    let session = registry
+                        .session_mut(session)
+                        .unwrap();
+                    session.set_current_key(Some(link));
+                    session
+                        .options_mut()
+                        .set_number(b"display-time", 91);
+                });
+                let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+                let key = crate::app::server_client::create_client_from_fd(core, socket.into(), &mut driver);
+                crate::app::server_client::ClientView::new(core, key).set_session(Some(session));
+                let before = tokio::time::Instant::now();
+
+                // When
+                status_message_plain(core, Some(key), |message| message.bytes(b"#[fg=red]literal\xff"));
+                let after = tokio::time::Instant::now();
+
+                // Then
+                core.with_registry(|registry| {
+                    let client = registry
+                        .client(key)
+                        .unwrap();
+                    assert_eq!(client.message_string(), Some(bstr::BStr::new(b"#[fg=red]literal\xff")));
+                    assert!(client.message_ignore_styles(), "plain messages ignore style markup");
+                    assert!(!client.message_ignore_keys(), "plain messages accept keys");
+                });
+                let cutoff = core.deadline_revision_cutoff();
+                assert_eq!(core.pop_due(before + Duration::from_millis(90), cutoff), None);
+                let due = core
+                    .pop_due(after + Duration::from_millis(91), cutoff)
+                    .unwrap();
+                assert_eq!(due.owner, DeadlineOwner::Client(key));
+                assert_eq!(due.kind, DeadlineKind::ClientMessage);
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
         }
 
         /// `no_freeze` is the one caller-selected part of the terminal state: the
@@ -1014,7 +1420,9 @@ mod tests {
         fn a_message_can_leave_the_terminal_unfrozen() {
             let client = MessageClient::new("no-freeze");
 
-            status_message_set(client.state(), Some(client.key), 0, 0, 0, 1, |message| message.bytes(b"live"));
+            status_message_set(client.state(), Some(client.key), Some(0), false, false, true, |message| {
+                message.bytes(b"live")
+            });
 
             assert!(
                 !client
@@ -1042,309 +1450,13 @@ mod tests {
         /// the fixed C path used.
         #[test]
         fn a_message_without_a_client_is_only_recorded() {
-            let log = MessageLog::new(1000, 0);
+            let log = MessageLog::new(1000);
 
-            status_message_set(log.core(), None, 0, 0, 0, 0, |message| message.bytes(b"no client"));
+            status_message_set(log.core(), None, Some(0), false, false, false, |message| {
+                message.bytes(b"no client")
+            });
 
             assert_eq!(log.stored(), vec![(b"message: no client".to_vec(), 0)],);
         }
-
-        /// Bytes the child's message carries. The length is odd and unusual so no
-        /// unrelated allocation in the child matches the message reservation.
-        const MESSAGE_SIZE: usize = 6143;
-
-        const CHILD_ENV: &str = "SOMA_STATUS_MESSAGE_ALLOC_FAILURE_CHILD";
-        const CHILD_TEST: &str = "ui::status::tests::status_message::allocation_failure_child";
-        const LOG_PREFIX: &str = "tmux-status-message-allocation-";
-        const PROCEEDED: &str = "proceeded";
-
-        /// Building the message is the first of the two allocations that replaced
-        /// `xvasprintf`, and it reports what `xvasprintf` reported.
-        #[test]
-        fn message_allocation_failure_exits_like_fatal() {
-            prove_fatal("status-message", MESSAGE_SIZE, "fatal: Cannot allocate memory: xvasprintf");
-        }
-
-        /// The second: the assembled bytes are copied into the independent
-        /// buffer the client goes on to own.
-        #[test]
-        fn nul_buffer_allocation_failure_exits_like_fatal() {
-            prove_fatal("status-message-nul", MESSAGE_SIZE + 1, "fatal: Cannot allocate memory: xvasprintf");
-        }
-
-        /// Negative control: the same child and the same payload with only the refused
-        /// reservation removed, so the fatal exits above are attributable to the
-        /// injected failure rather than to the payload or the harness.
-        #[test]
-        fn showing_a_message_succeeds_without_the_injected_failure() {
-            let run_root = new_run_root("status-message-control");
-
-            let output = run_child(&run_root, CHILD_ENV, CHILD_TEST, MESSAGE_SIZE, None);
-            let log = child_log(&run_root, LOG_PREFIX);
-
-            assert_eq!(
-                output
-                    .status
-                    .code(),
-                Some(0),
-                "control child did not finish normally: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
-                output.status,
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
-            );
-            assert!(
-                !log.contains("fatal:"),
-                "control child reported a fatal without an injected failure:\n{log}",
-            );
-            assert!(
-                run_root
-                    .join(PROCEEDED)
-                    .is_file(),
-                "control child never recorded its message",
-            );
-
-            std::fs::remove_dir_all(&run_root).expect("failed to clean the message allocation directory");
-        }
-
-        fn prove_fatal(case: &str, fail_size: usize, expected_fatal: &str) {
-            let run_root = new_run_root(case);
-            let preload = compile_interposer(&run_root);
-
-            let output = run_child(&run_root, CHILD_ENV, CHILD_TEST, fail_size, Some(&preload));
-            let log = child_log(&run_root, LOG_PREFIX);
-
-            assert_eq!(
-                output
-                    .status
-                    .code(),
-                Some(1),
-                "{case} refused allocation did not exit like fatal: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
-                output.status,
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
-            );
-            let child_stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(
-                !child_stderr.contains("memory allocation of"),
-                "{case} aborted in the allocator instead of exiting like fatal:\n{child_stderr}",
-            );
-            assert_timestamped_fatal(&log, expected_fatal);
-            assert!(
-                !run_root
-                    .join(PROCEEDED)
-                    .exists(),
-                "{case} recorded a message after a refused allocation",
-            );
-
-            std::fs::remove_dir_all(&run_root).expect("failed to clean the message allocation directory");
-        }
-
-        /// The child shows one large message to no client, which is the shortest path
-        /// through both message allocations.
-        #[test]
-        fn allocation_failure_child() {
-            if std::env::var_os(CHILD_ENV).is_none() {
-                return;
-            }
-            // `fatal` reports to the log file rather than to a standard stream.
-            log_add_level();
-            log_open(b"status-message-allocation");
-
-            let log = MessageLog::new(1000, 0);
-
-            // The payload is built with spare capacity, before arming, so neither its
-            // own buffer nor its length can be confused with the reservations under
-            // test.
-            let mut text = Vec::with_capacity(2 * MESSAGE_SIZE);
-            text.resize(MESSAGE_SIZE, b'x');
-
-            arm_interposer();
-            status_message_set(log.core(), None, 0, 0, 0, 0, |message| message.bytes(&text));
-
-            let mut expected = b"message: ".to_vec();
-            expected.extend_from_slice(&text);
-            assert_eq!(log.stored(), vec![(expected, 0)], "the message did not reach the server log",);
-            std::fs::write(PROCEEDED, b"1").expect("failed to record message allocation progress");
-        }
-    }
-}
-
-pub(super) fn status_message_escape(message: &[u8]) -> bstr::BString {
-    let escaped = try_build_bytes(|escaped| {
-        for &byte in message {
-            if byte == b'#' {
-                escaped.bytes(b"#");
-            }
-            escaped.bytes(&[byte]);
-        }
-    })
-    .unwrap_or_else(|_| crate::fatal!(nix::errno::Errno::ENOMEM, "xvasprintf"));
-    bstr::BString::new(escaped)
-}
-
-fn log_status_message(core: &CoreState, name: Option<&[u8]>, text: &[u8]) {
-    server_add_message(core, |message| {
-        if let Some(name) = name {
-            message.bytes(name);
-            message.bytes(b" ");
-        }
-        message.bytes(b"message: ");
-        message.bytes(text);
-    });
-}
-/// Shows one message on a client's status line, replacing whatever it was
-/// showing.
-///
-/// An absent client records the message only in
-/// the server log, which is what a command run without a client produces.
-///
-/// `delay` is how long the message stays, in milliseconds. `-1` asks the
-/// session's `display-time`. A zero delay does not arm a new deadline or update
-/// `message_ignore_keys`; any earlier deadline and key policy remain in effect.
-pub(crate) fn status_message_set(
-    core: &CoreState,
-    client_key: Option<ClientKey>,
-    mut delay: i32,
-    ignore_styles: i32,
-    ignore_keys: i32,
-    no_freeze: i32,
-    build: impl FnOnce(&mut ByteWriter),
-) {
-    let mut text =
-        try_build_c_string(build).unwrap_or_else(|_| crate::fatal!(nix::errno::Errno::ENOMEM, "xvasprintf"));
-    text.pop();
-    let text = BString::from(text);
-    crate::log_debug!("status_message_set: {}", LogBytes(&text));
-    let Some(client_key) = client_key else {
-        log_status_message(core, None, &text);
-        return;
-    };
-
-    let lines = StatusView::new(core).line_size(client_key);
-    let (name, session) = core.with_registry_mut(|registry| {
-        let client = registry
-            .client_mut(client_key)
-            .expect("message client disappeared");
-        status_message_clear(client);
-        client
-            .status
-            .push_screen(
-                core,
-                client
-                    .tty
-                    .width,
-                lines,
-            );
-        (BString::from(client.name()), client.session_key())
-    });
-    log_status_message(core, Some(&name), &text);
-    if delay == -1 {
-        delay = option_number(
-            core,
-            OptionOwner::Session(session.expect("message client has no session")),
-            b"display-time",
-        ) as i32;
-    }
-    if delay > 0 {
-        StatusView::new(core).arm_deadline(
-            client_key,
-            DeadlineKind::ClientMessage,
-            Duration::from_millis(delay as u64),
-        );
-    }
-    core.with_registry_mut(|registry| {
-        let client = registry
-            .client_mut(client_key)
-            .expect("message client disappeared");
-        client.message_string = Some(text);
-        if delay != 0 {
-            client.message_ignore_keys = ignore_keys != 0;
-        }
-        client.message_ignore_styles = ignore_styles != 0;
-        if no_freeze == 0 {
-            client
-                .tty
-                .flags |= TtyFlags::FREEZE;
-        }
-        client
-            .tty
-            .flags |= TtyFlags::NO_CURSOR;
-        client
-            .flags
-            .insert(crate::app::server_client::ClientFlags::REDRAW_STATUS);
-    });
-}
-
-/// Stops showing a message and releases it. Doing this to a client that has no
-/// message must stay free, because every key press reaches it.
-pub(crate) fn status_message_clear(client: &mut Client) {
-    if client
-        .message_string
-        .take()
-        .is_none()
-    {
-        return;
-    }
-    // A prompt is still using the frozen terminal it shares with the message.
-    if client
-        .prompt
-        .is_none()
-    {
-        client
-            .tty
-            .flags
-            .remove(TtyFlags::NO_CURSOR | TtyFlags::FREEZE);
-    }
-    client
-        .flags
-        .insert(crate::app::server_client::ClientFlags::ALL_REDRAW);
-    client
-        .status
-        .pop_screen();
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct MessageArea {
-    pub(super) x: u32,
-    pub(super) width: u32,
-}
-
-impl MessageArea {
-    pub(super) fn new(tty_width: u32, style: Option<&crate::terminal::style::Style>) -> Self {
-        let mut width = match style {
-            Some(style) => match style.width {
-                // Both tty width and a percentage are external u32 values, as in C.
-                Some(width) if style.width_percentage => tty_width.wrapping_mul(width) / 100,
-                Some(width) => width,
-                None => tty_width,
-            },
-            None => tty_width,
-        };
-        if width == 0 || width > tty_width {
-            width = tty_width;
-        }
-        let x = match style.map(|style| style.align) {
-            Some(Align::Centre | Align::AbsoluteCentre) => (tty_width - width) / 2,
-            Some(Align::Right) => tty_width - width,
-            _ => 0,
-        };
-        Self {
-            x,
-            width,
-        }
-    }
-}
-
-pub(crate) fn status_prompt_cursor(core: &CoreState, key: ClientKey) -> crate::geometry::Point {
-    let x = core.with_registry(|registry| {
-        registry
-            .client(key)
-            .expect("prompt cursor client disappeared")
-            .status
-            .prompt_cx
-    });
-    crate::geometry::Point {
-        x,
-        y: StatusView::new(core).prompt_screen_line(key),
     }
 }

@@ -40,7 +40,7 @@ impl<'a> GridReader<'a> {
     pub fn cursor_right(&mut self, wrap: bool, all: bool, one_more: bool) {
         let line_end = if all {
             self.grid
-                .width
+                .width()
         } else if one_more {
             self.line_length()
         } else {
@@ -105,7 +105,7 @@ impl<'a> GridReader<'a> {
         }
         self.cursor_x = if all {
             self.grid
-                .width
+                .width()
         } else {
             self.line_length()
         };
@@ -219,7 +219,7 @@ impl<'a> GridReader<'a> {
         let mut start_x = self.cursor_x;
         for y in self.cursor_y..=last_line {
             for x in start_x..self.line_length_at(y) {
-                if cell_matches(&self.cell(x, y), target) {
+                if is_jump_target(&self.cell(x, y), target) {
                     self.cursor_x = x;
                     self.cursor_y = y;
                     return true;
@@ -239,7 +239,7 @@ impl<'a> GridReader<'a> {
         let mut end_x = self.cursor_x + 1;
         loop {
             for x in (0..end_x).rev() {
-                if cell_matches(&self.cell(x, y), target) {
+                if is_jump_target(&self.cell(x, y), target) {
                     self.cursor_x = x;
                     self.cursor_y = y;
                     return true;
@@ -292,7 +292,7 @@ impl<'a> GridReader<'a> {
     fn is_wrapped(&self, y: u32) -> bool {
         self.grid
             .line(y)
-            .flags
+            .flags()
             .contains(LineFlags::WRAPPED)
     }
 
@@ -300,7 +300,7 @@ impl<'a> GridReader<'a> {
     #[inline]
     fn last_line(&self) -> u32 {
         let grid = self.grid;
-        grid.history_size + grid.height - 1
+        grid.history_size() + grid.height() - 1
     }
 
     fn line_length(&self) -> u32 {
@@ -340,7 +340,7 @@ impl<'a> GridReader<'a> {
     fn word_line_end(&self) -> u32 {
         if self.is_wrapped(self.cursor_y) {
             self.grid
-                .width
+                .width()
                 - 1
         } else {
             self.line_length()
@@ -382,7 +382,7 @@ impl<'a> GridReader<'a> {
 }
 
 /// Whether a jump lands on `cell`: never on padding, and a tab cell matches a tab.
-fn cell_matches(cell: &Cell, target: &Utf8Char) -> bool {
+fn is_jump_target(cell: &Cell, target: &Utf8Char) -> bool {
     if cell
         .flags
         .contains(CellFlags::PADDING)
@@ -418,9 +418,36 @@ fn is_indentation(cell: &Cell) -> bool {
 mod tests {
     use super::*;
     use crate::terminal::colour::Colour;
-    use crate::terminal::grid::grid_default_cell;
+    use crate::terminal::grid::GRID_DEFAULT_CELL;
+    use crate::terminal::grid::test_support::standalone_grid;
 
     const SEPARATORS: &[u8] = b",";
+
+    mod history_bounds {
+        use super::*;
+
+        /// Given one history row and two visible rows, when moving down, then the last visible row is the bound.
+        #[test]
+        fn vertical_motion_counts_history_and_visible_rows() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let mut grid = standalone_grid(4, 2, 10);
+            grid.view_set_cells(0, 0, &GRID_DEFAULT_CELL, b"old");
+            grid.view_scroll_region_up(&core, 0, 1, Colour::Default);
+            let mut reader = GridReader::new(&grid, 0, 0);
+
+            // When
+            for _ in 0..4 {
+                reader.cursor_down();
+            }
+            reader.cursor_end_of_line(false, true);
+
+            // Then
+            assert_eq!(reader.cursor(), (4, 2), "reader crossed the visible bottom");
+            reader.cursor_up();
+            assert_eq!(reader.cursor(), (4, 1), "reader skipped a visible row");
+        }
+    }
 
     /// Three unwrapped rows, 12 columns:
     /// `foo,,bar baz`, then two spaces, a two-column tab and `x`, then a wide
@@ -429,10 +456,10 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
-            let mut fixture = Self(Grid::standalone(12, 3, 0));
+            let mut fixture = Self(standalone_grid(12, 3, 0));
             fixture.text(0, 0, b"foo,,bar baz");
             fixture.text(0, 1, b"  ");
-            let mut tab = grid_default_cell;
+            let mut tab = GRID_DEFAULT_CELL;
             tab.set_tab(2);
             fixture
                 .0
@@ -450,7 +477,7 @@ mod tests {
         }
 
         fn put(&mut self, x: u32, y: u32, bytes: &[u8], width: u8) {
-            let mut cell = grid_default_cell;
+            let mut cell = GRID_DEFAULT_CELL;
             cell.character = Utf8Char::from_parts(bytes, width);
             self.0
                 .set_cell(x, y, &cell);

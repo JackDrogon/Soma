@@ -1,93 +1,92 @@
-#![allow(unsafe_code)]
-
 use super::theme::ColourComponent;
 use super::*;
 use crate::app::server_client::ClientFlags;
+use crate::geometry::{Point, Size};
 use crate::mux::model::ModelRegistry;
+use crate::platform::bytes::c_string_bytes;
+use crate::platform::posix_regex::PosixRegex;
+use crate::terminal::input::InputParserHandle;
+use bstr::BStr;
+use std::os::fd::BorrowedFd;
 
-#[repr(C)]
 pub struct Pane {
-    pub id: PaneId,
-    pub(crate) model: Option<ModelHandle>,
-    pub(crate) key: Option<PaneKey>,
-    pub(super) pending_lifecycle: Option<crate::platform::opaque::OpaqueBox<PanePendingLifecycle>>,
-    pub active_point: u32,
-    pub(crate) window: Option<WindowKey>,
-    pub options: Box<OptionStore>,
-    pub layout_cell: Option<LayoutNodeKey>,
-    pub saved_layout_cell: Option<LayoutNodeKey>,
-    pub sx: u32,
-    pub sy: u32,
-    pub xoff: i32,
-    pub yoff: i32,
-    pub flags: PaneFlags,
-    pub sync_dirty: Vec<bool>,
-    pub sb_slider_y: u32,
-    pub sb_slider_h: u32,
-    pub sb_auto_visible: i32,
-    pub sb_auto_hover: i32,
+    id: PaneId,
+    key: Option<PaneKey>,
+    pending_lifecycle: Option<Box<PanePendingLifecycle>>,
+    active_point: u32,
+    window: Option<WindowKey>,
+    options: Box<OptionStore>,
+    layout_cell: Option<LayoutNodeKey>,
+    saved_layout_cell: Option<LayoutNodeKey>,
+    sx: u32,
+    sy: u32,
+    xoff: i32,
+    yoff: i32,
+    flags: PaneFlags,
+    sync_dirty: Vec<bool>,
+    sb_slider_y: u32,
+    sb_slider_h: u32,
+    sb_auto_visible: bool,
+    sb_auto_hover: bool,
     scrollbar_deadline_order: Option<DeadlineDispatchOrder>,
-    pub argv: Vec<BString>,
-    pub shell: Option<BString>,
-    pub cwd: Option<BString>,
-    pub pid: i32,
-    pub tty: BString,
-    pub status: i32,
-    pub dead_time: Option<i64>,
-    pub(crate) wait_item: Option<QueueItemId>,
-    pub editor: Option<Box<SpawnEditorState>>,
-    pub output_generation: u64,
-    pub last_output_time: i64,
-    pub last_prompt_time: i64,
-    pub cmd_start_time: i64,
-    pub cmd_end_time: i64,
-    pub cmd_status: i32,
-    pub(crate) endpoint: Option<NativeEndpoint>,
-    pub offset: PaneBufferOffset,
-    pub base_offset: usize,
+    argv: Vec<BString>,
+    shell: Option<BString>,
+    cwd: Option<BString>,
+    pid: i32,
+    tty: BString,
+    status: i32,
+    dead_time: Option<i64>,
+    wait_item: Option<QueueItemId>,
+    editor: Option<Box<SpawnEditorState>>,
+    output_generation: u64,
+    last_output_time: i64,
+    last_prompt_time: i64,
+    cmd_start_time: i64,
+    cmd_end_time: i64,
+    command_status: Option<u8>,
+    endpoint: Option<NativeEndpoint>,
+    offset: PaneBufferOffset,
+    base_offset: usize,
     resizes: PaneResizes,
-    pub(crate) resize_deadline_order: Option<DeadlineDispatchOrder>,
-    pub(crate) sync_deadline_order: Option<DeadlineDispatchOrder>,
-    pub ictx: Option<Box<InputParser>>,
-    pub cached_gc: Cell,
-    pub cached_active_gc: Cell,
-    pub cached_dim: u32,
-    pub cached_active_dim: u32,
-    pub palette: ColourPalette,
-    pub last_theme: ClientTheme,
-    pub border_status_line: StyleLine,
-    pub pipe_pid: Option<nix::unistd::Pid>,
-    pub(crate) pipe_endpoint: Option<NativeEndpoint>,
-    pub pipe_offset: PaneBufferOffset,
-    pub base: Screen,
-    pub status_screen: Screen,
-    pub(super) mode_order: Vec<ModeId>,
-    pub(super) mode_entries: BTreeMap<ModeId, Box<WindowModeEntry>>,
-    pub searchstr: Option<BString>,
-    pub searchregex: i32,
-    pub prompt: Option<Box<Prompt>>,
-    pub(super) prompt_data: Option<Rc<PanePrompt>>,
-    pub prompt_cx: u32,
-    pub border_gc_set: i32,
-    pub border_gc: Cell,
-    pub active_border_gc_set: i32,
-    pub active_border_gc: Cell,
+    resize_deadline_order: Option<DeadlineDispatchOrder>,
+    sync_deadline_order: Option<DeadlineDispatchOrder>,
+    ictx: Option<InputParserHandle>,
+    cached_gc: Cell,
+    cached_active_gc: Cell,
+    cached_dim: u32,
+    cached_active_dim: u32,
+    palette: ColourPalette,
+    last_theme: ClientTheme,
+    border_status_line: StyleLine,
+    pipe_pid: Option<nix::unistd::Pid>,
+    pipe_endpoint: Option<NativeEndpoint>,
+    pipe_offset: PaneBufferOffset,
+    base: Option<Box<Screen>>,
+    status_screen: Screen,
+    mode_order: Vec<ModeId>,
+    mode_entries: BTreeMap<ModeId, Box<WindowModeEntry>>,
+    searchstr: Option<BString>,
+    searchregex: bool,
+    prompt: Option<Box<Prompt>>,
+    prompt_data: Option<Rc<PanePrompt>>,
+    prompt_cx: u32,
+    border_gc: Option<Cell>,
+    active_border_gc: Option<Cell>,
     /// Colours a control client reported for this pane (`refresh-client -r`).
-    pub control_bg: Option<Colour>,
-    pub control_fg: Option<Colour>,
-    pub scrollbar_style: Style,
+    control_bg: Option<Colour>,
+    control_fg: Option<Colour>,
+    scrollbar_style: Style,
 }
 
 impl Pane {
     pub(super) fn new(core: &CoreState, window: WindowKey, width: u32, height: u32) -> Self {
         let mut pane = Self::empty();
-        pane.model = Some(core.handle());
         pane.window = Some(window);
-        pane.resize_deadline_order = Some(allocate_owner_deadline_order(core));
-        pane.sync_deadline_order = Some(allocate_owner_deadline_order(core));
-        pane.scrollbar_deadline_order = Some(allocate_owner_deadline_order(core));
+        pane.resize_deadline_order = Some(core.new_deadline_order());
+        pane.sync_deadline_order = Some(core.new_deadline_order());
+        pane.scrollbar_deadline_order = Some(core.new_deadline_order());
         pane.flags = PaneFlags::STYLECHANGED;
-        pane.cmd_status = -1;
+        pane.command_status = None;
         pane.sx = width;
         pane.sy = height;
         pane
@@ -101,7 +100,6 @@ impl Pane {
     pub(crate) fn empty() -> Self {
         Self {
             id: PaneId::new(0),
-            model: None,
             key: None,
             pending_lifecycle: None,
             active_point: 0,
@@ -117,8 +115,8 @@ impl Pane {
             sync_dirty: Vec::new(),
             sb_slider_y: 0,
             sb_slider_h: 0,
-            sb_auto_visible: 0,
-            sb_auto_hover: 0,
+            sb_auto_visible: false,
+            sb_auto_hover: false,
             scrollbar_deadline_order: None,
             argv: Vec::new(),
             shell: None,
@@ -134,7 +132,7 @@ impl Pane {
             last_prompt_time: 0,
             cmd_start_time: 0,
             cmd_end_time: 0,
-            cmd_status: 0,
+            command_status: Some(0),
             endpoint: None,
             offset: PaneBufferOffset {
                 used: 0,
@@ -156,19 +154,17 @@ impl Pane {
             pipe_offset: PaneBufferOffset {
                 used: 0,
             },
-            base: Screen::default(),
+            base: Some(Box::default()),
             status_screen: Screen::default(),
             mode_order: Vec::new(),
             mode_entries: BTreeMap::new(),
             searchstr: None,
-            searchregex: 0,
+            searchregex: false,
             prompt: None,
             prompt_data: None,
             prompt_cx: 0,
-            border_gc_set: 0,
-            border_gc: Cell::ZEROED,
-            active_border_gc_set: 0,
-            active_border_gc: Cell::ZEROED,
+            border_gc: None,
+            active_border_gc: None,
             control_bg: None,
             control_fg: None,
             scrollbar_style: Style::default(),
@@ -176,11 +172,31 @@ impl Pane {
     }
 
     pub(crate) fn base(&self) -> &Screen {
-        &self.base
+        self.base
+            .as_deref()
+            .expect("pane screen is with its writer")
     }
 
     pub(crate) fn base_mut(&mut self) -> &mut Screen {
-        &mut self.base
+        self.base
+            .as_deref_mut()
+            .expect("pane screen is with its writer")
+    }
+
+    /// Transfers the screen to its writer until that writer restores it.
+    pub(crate) fn take_base(&mut self) -> Box<Screen> {
+        self.base
+            .take()
+            .expect("pane screen is with its writer")
+    }
+
+    pub(crate) fn restore_base(&mut self, screen: Box<Screen>) {
+        debug_assert!(
+            self.base
+                .is_none(),
+            "pane screen was not taken by its writer"
+        );
+        self.base = Some(screen);
     }
 
     pub(crate) fn has_mode_screen(&self) -> bool {
@@ -193,7 +209,7 @@ impl Pane {
     pub(crate) fn with_screen<R>(&self, read: impl FnOnce(&Screen) -> R) -> R {
         match self.visible_mode() {
             Some(mode) => mode.with_screen(read),
-            None => read(&self.base),
+            None => read(self.base()),
         }
     }
 
@@ -201,31 +217,25 @@ impl Pane {
     pub(crate) fn with_screen_mut<R>(&mut self, write: impl FnOnce(&mut Screen) -> R) -> R {
         match self.visible_mode() {
             Some(mode) => mode.with_screen_mut(write),
-            None => write(&mut self.base),
+            None => write(self.base_mut()),
         }
     }
 
-    /// Pointer bridge for callers not yet using the lending screen accessors.
-    pub fn screen(&self) -> *mut Screen {
-        match self.visible_mode() {
-            Some(mode) => mode.with_screen_mut(ptr::from_mut),
-            None => ptr::from_ref(&self.base).cast_mut(),
+    /// Transfers the visible screen and retains the exact mode owner even if the stack changes.
+    pub(crate) fn take_visible_screen(&mut self) -> (Box<Screen>, Option<ModeState>) {
+        if let Some(mode) = self.visible_mode() {
+            return (mode.take_screen(), Some(mode.clone()));
         }
+        (self.take_base(), None)
     }
 
     fn visible_mode(&self) -> Option<&ModeState> {
-        for id in &self.mode_order {
-            let entry = self.mode_entry(*id);
-            if entry.initialized {
-                return Some(
-                    entry
-                        .state
-                        .as_ref()
-                        .expect("initialized mode state is absent"),
-                );
-            }
-        }
-        None
+        self.mode_order
+            .iter()
+            .find_map(|id| {
+                self.mode_entry(*id)
+                    .visible_state()
+            })
     }
 
     #[inline]
@@ -254,45 +264,11 @@ impl Pane {
         self.window
     }
 
-    /// Resolve the pane's parent through its retained window storage.
-    #[inline]
-    pub fn window(&self) -> *mut Window {
-        let Some(key) = self.window_key() else {
-            return ptr::null_mut();
-        };
-        let model = self.model();
-        // SAFETY: a registered pane's handle names the live core for this lookup.
-        unsafe {
-            model
-                .state()
-                .with_registry(|registry| match registry.window_storage(key) {
-                    Some(window) => ptr::from_ref(window).cast_mut(),
-                    None => ptr::null_mut(),
-                })
-        }
-    }
-
-    /// Updates the pane's parent window during creation or movement.
-    #[inline]
-    pub fn set_window(&mut self, window: &Window) {
-        self.window = Some(
-            window
-                .key
-                .expect("parent window must be registered"),
-        );
-    }
-
     /// Internal identity of a registered pane, distinct from its public pane number.
     #[inline]
     pub(crate) fn model_key(&self) -> PaneKey {
         self.key
             .expect("registered pane must have a key")
-    }
-
-    /// The role handle of this registered pane.
-    pub(crate) fn model(&self) -> ModelHandle {
-        self.model
-            .expect("registered pane has no model owner")
     }
 
     #[inline]
@@ -311,7 +287,7 @@ impl Pane {
     /// The descriptor of the active mode, which identifies its kind.
     pub(crate) fn current_mode_descriptor(&self) -> Option<&'static WindowModeDescriptor> {
         let id = self.current_mode_id()?;
-        Some(self.mode_entries[&id].mode)
+        Some(self.mode_entries[&id].descriptor())
     }
 
     pub(crate) fn mode_id(&self, instance: ModeInstance) -> Option<ModeId> {
@@ -349,12 +325,6 @@ impl Pane {
         self.mode_entries
             .remove(&id)
             .expect("registered mode entry disappeared")
-    }
-
-    /// Borrows the parser owned by this pane without resolving the pane again.
-    pub(crate) fn parser_mut(&mut self) -> Option<&mut InputParser> {
-        self.ictx
-            .as_deref_mut()
     }
 
     pub(super) fn queue_resize(&mut self, width: u32, height: u32) -> PaneResize {
@@ -396,7 +366,8 @@ impl Pane {
 }
 
 impl Pane {
-    pub(super) fn is_destroy_ready(&self) -> bool {
+    /// Whether exit status, PTY data and pipe output allow this pane to be destroyed.
+    pub(crate) fn is_destroy_ready(&self) -> bool {
         crate::runtime::probe::observe_pipe_queue(
             self.id
                 .get(),
@@ -466,7 +437,9 @@ impl Pane {
     }
 
     pub(crate) fn is_visible(&self, window: &Window) -> bool {
-        window.flags & WINDOW_ZOOMED == 0
+        !window
+            .flags()
+            .contains(WindowFlags::ZOOMED)
             || self
                 .layout_cell()
                 .is_some()
@@ -496,7 +469,7 @@ impl Pane {
         {
             flags.push(b'Z');
         }
-        if self.is_floating(&window.layout) {
+        if self.is_floating(window.layout()) {
             flags.push(b'F');
         }
         if self
@@ -520,11 +493,12 @@ impl Pane {
         if status_row != row {
             return None;
         }
+        // Mouse hits before the status text, or on a negatively positioned pane, use unsigned column offsets.
         let column = column
             .wrapping_sub(self.xoff as u32)
             .wrapping_sub(2);
         self.border_status_line
-            .ranges
+            .ranges()
             .get_range(column)
             .copied()
     }
@@ -538,7 +512,7 @@ impl Pane {
             .expect("pane window disappeared");
         if window.active_key() != Some(self.model_key())
             || window
-                .menu
+                .menu()
                 .is_some()
         {
             return false;
@@ -553,9 +527,9 @@ impl Pane {
             let current = session
                 .current_key()
                 .and_then(|key| registry.winlink(key));
-            if session.attached != 0
+            if session.attached() != 0
                 && client
-                    .flags
+                    .flags()
                     .contains(ClientFlags::FOCUSED)
                 && current.is_some_and(|link| link.window_key() == Some(window_key))
                 && !client.has_overlay()
@@ -604,13 +578,13 @@ impl Pane {
                     .expect("active client disappeared");
                 let session = registry.client_session(key)?;
                 if client
-                    .flags
+                    .flags()
                     .intersects(ClientFlags::UNATTACHED)
                     || !registry
                         .session_records()
                         .has_window(
                             session
-                                .key
+                                .key()
                                 .expect("registered session has no key"),
                             window,
                         )
@@ -619,6 +593,13 @@ impl Pane {
                 }
                 Some(client)
             })
+    }
+
+    /// A floating overlay may retain its own layout above a zoomed pane.
+    pub(super) fn floats_over_zoom(&self, layout: &LayoutTree) -> bool {
+        self.flags
+            .contains(PaneFlags::FLOATOVERZOOM)
+            && self.is_floating(layout)
     }
 
     pub(super) fn control_colour(&self, registry: &ModelRegistry, component: ColourComponent) -> Option<Colour> {
@@ -633,7 +614,7 @@ impl Pane {
                 registry
                     .client(key)
                     .expect("active client disappeared")
-                    .flags
+                    .flags()
                     .contains(ClientFlags::CONTROL)
             });
         has_control_client.then_some(colour)
@@ -641,17 +622,12 @@ impl Pane {
 
     pub(super) fn client_colour(&self, registry: &ModelRegistry, component: ColourComponent) -> Option<Colour> {
         for client in self.attached_clients(registry) {
+            let (foreground, background) = client
+                .tty()
+                .reported_colours();
             let colour = match component {
-                ColourComponent::Foreground => {
-                    client
-                        .tty
-                        .fg
-                }
-                ColourComponent::Background => {
-                    client
-                        .tty
-                        .bg
-                }
+                ColourComponent::Foreground => foreground,
+                ColourComponent::Background => background,
             };
             if colour.is_some() {
                 return colour;
@@ -664,7 +640,7 @@ impl Pane {
         let mut light = false;
         let mut dark = false;
         for client in self.attached_clients(registry) {
-            match client.theme {
+            match client.theme() {
                 ClientTheme::THEME_LIGHT => light = true,
                 ClientTheme::THEME_DARK => dark = true,
                 _ => {}
@@ -714,31 +690,40 @@ impl Pane {
 
     pub(crate) fn shows_scrollbar(&self, window: &Window, registry: &ModelRegistry) -> bool {
         if self
-            .base
-            .saved_grid
+            .base()
+            .saved_grid()
             .is_some()
         {
             return false;
         }
-        if window.flags & WINDOW_ZOOMED != 0
+        if window
+            .flags()
+            .contains(WindowFlags::ZOOMED)
             && let Some(active) = window
                 .active_key()
                 .and_then(|key| registry.pane(key))
             && let Some(mode) = active.current_mode_descriptor()
-            && mode.flags & WINDOW_MODE_HIDE_SCROLLBARS != 0
+            && mode
+                .flags
+                .contains(crate::ui::window_panes::WindowPanesFlags::HIDE_SCROLLBARS)
         {
             return false;
         }
-        window.sb == PANE_SCROLLBARS_ALWAYS
-            || window.sb == PANE_SCROLLBARS_AUTOHIDE
-            || window.sb == PANE_SCROLLBARS_MODAL
+        let (policy, _) = window.scrollbar();
+        policy == ScrollbarMode::On
+            || policy == ScrollbarMode::AutoHide
+            || policy == ScrollbarMode::Modal
                 && self
                     .current_mode_descriptor()
-                    .is_some_and(|mode| ptr::eq(mode, &window_copy_mode) || ptr::eq(mode, &window_view_mode))
+                    .is_some_and(|mode| ptr::eq(mode, &WINDOW_COPY_MODE) || ptr::eq(mode, &WINDOW_VIEW_MODE))
     }
 
     pub(crate) fn reserves_scrollbar(&self, window: &Window, registry: &ModelRegistry) -> bool {
-        window.sb == PANE_SCROLLBARS_ALWAYS && self.shows_scrollbar(window, registry)
+        window
+            .scrollbar()
+            .0
+            == ScrollbarMode::On
+            && self.shows_scrollbar(window, registry)
     }
 
     pub(crate) fn scrollbar_overlay(&self, window: &Window, registry: &ModelRegistry) -> bool {
@@ -746,14 +731,14 @@ impl Pane {
     }
 
     pub(crate) fn scrollbar_visible(&self, window: &Window, registry: &ModelRegistry) -> bool {
-        self.shows_scrollbar(window, registry) && (!window.scrollbar_auto_hides() || self.sb_auto_visible != 0)
+        self.shows_scrollbar(window, registry) && (!window.scrollbar_auto_hides() || self.sb_auto_visible)
     }
 
     pub(super) fn set_scrollbar_visible(&mut self, visible: bool) -> bool {
-        let changed = (self.sb_auto_visible != 0) != visible;
-        self.sb_auto_visible = i32::from(visible);
+        let changed = self.sb_auto_visible != visible;
+        self.sb_auto_visible = visible;
         if !visible {
-            self.sb_auto_hover = 0;
+            self.sb_auto_hover = false;
         }
         changed
     }
@@ -768,26 +753,9 @@ impl Pane {
     }
 
     pub(super) fn advance_lifecycle(&mut self) {
-        let next = match self
-            .pending_lifecycle
-            .as_mut()
-        {
-            Some(pending) => pending
-                .queued
-                .pop_front(),
-            None => None,
-        };
-        if let Some(action) = next {
-            let close = action.close_set(self);
-            let pending = self
-                .pending_lifecycle
-                .as_mut()
-                .expect("pane lifecycle disappeared while advancing");
-            pending.close = Some(close);
-            pending.action = Some(action);
-        } else {
-            self.pending_lifecycle = None;
-        }
+        self.pending_lifecycle = self
+            .take_pending_lifecycle()
+            .and_then(|pending| pending.advance(self));
     }
 
     pub(super) fn respawn_needs_close(&self) -> bool {
@@ -802,35 +770,1091 @@ impl Pane {
     }
 
     pub(super) fn enqueue_lifecycle(&mut self, action: PaneCloseAction) -> PaneLifecycleResult {
-        if let Some(pending) = self
+        match self
             .pending_lifecycle
             .as_mut()
         {
-            pending
-                .queued
-                .push_back(action);
-            return PaneLifecycleResult::Pending;
+            Some(pending) => pending.enqueue(action),
+            None => self.pending_lifecycle = Some(Box::new(PanePendingLifecycle::new(self, action))),
         }
-        let close = action.close_set(self);
-        self.pending_lifecycle = Some(crate::platform::opaque::OpaqueBox::new(PanePendingLifecycle {
-            pane: self
-                .key
-                .expect("registered pane must have a key"),
-            close: Some(close),
-            action: Some(action),
-            queued: VecDeque::new(),
-        }));
         PaneLifecycleResult::Pending
+    }
+}
+
+impl Pane {
+    pub(crate) fn id(&self) -> PaneId {
+        self.id
+    }
+
+    pub(crate) fn key(&self) -> Option<PaneKey> {
+        self.key
+    }
+
+    pub(crate) fn bind(&mut self, id: PaneId, key: PaneKey) {
+        self.id = id;
+        self.key = Some(key);
+    }
+
+    pub(crate) fn move_to_window(&mut self, key: WindowKey) {
+        self.window = Some(key);
+    }
+
+    pub(crate) fn size(&self) -> Size {
+        Size {
+            width: self.sx,
+            height: self.sy,
+        }
+    }
+
+    pub(crate) fn position(&self) -> Point<i32> {
+        Point {
+            x: self.xoff,
+            y: self.yoff,
+        }
+    }
+
+    pub(crate) fn set_position(&mut self, position: Point<i32>) {
+        self.xoff = position.x;
+        self.yoff = position.y;
+    }
+
+    pub(crate) fn flags(&self) -> PaneFlags {
+        self.flags
+    }
+
+    pub(crate) fn insert_flags(&mut self, flags: PaneFlags) {
+        self.flags
+            .insert(flags);
+    }
+
+    pub(crate) fn remove_flags(&mut self, flags: PaneFlags) {
+        self.flags
+            .remove(flags);
+    }
+
+    pub(crate) fn set_flags(&mut self, flags: PaneFlags, enabled: bool) {
+        self.flags
+            .set(flags, enabled);
+    }
+
+    pub(crate) fn input_parser_owner(&self) -> Option<crate::runtime::deadline::InputDeadlineOwner> {
+        self.ictx
+            .as_ref()
+            .map(InputParserHandle::owner)
+    }
+
+    /// Detaches the parser so it can be dropped after the registry borrow ends (respawn, destroy).
+    pub(crate) fn take_input_parser(&mut self) -> Option<InputParserHandle> {
+        self.ictx
+            .take()
+    }
+
+    pub(crate) fn options(&self) -> &OptionStore {
+        &self.options
+    }
+
+    pub(crate) fn options_mut(&mut self) -> &mut OptionStore {
+        &mut self.options
+    }
+
+    pub(crate) fn colour_palette(&self) -> &ColourPalette {
+        &self.palette
+    }
+
+    pub(crate) fn colour_palette_mut(&mut self) -> &mut ColourPalette {
+        &mut self.palette
+    }
+
+    pub(crate) fn status_screen(&self) -> &Screen {
+        &self.status_screen
+    }
+
+    pub(crate) fn status_screen_mut(&mut self) -> &mut Screen {
+        &mut self.status_screen
+    }
+
+    pub(crate) fn install_input_parser(&mut self, parser: InputParserHandle) {
+        self.ictx = Some(parser);
+    }
+
+    pub(crate) fn install_endpoint(&mut self, endpoint: NativeEndpoint) {
+        self.endpoint = Some(endpoint);
+    }
+
+    pub(crate) fn take_endpoint(&mut self) -> Option<NativeEndpoint> {
+        self.endpoint
+            .take()
+    }
+
+    pub(crate) fn editor_mut(&mut self) -> &mut Option<Box<SpawnEditorState>> {
+        &mut self.editor
+    }
+
+    pub(crate) fn install_editor(&mut self, state: Box<SpawnEditorState>) {
+        self.editor = Some(state);
+    }
+
+    pub(super) fn pending_lifecycle(&self) -> Option<&PanePendingLifecycle> {
+        self.pending_lifecycle
+            .as_deref()
+    }
+
+    pub(super) fn pending_lifecycle_mut(&mut self) -> Option<&mut PanePendingLifecycle> {
+        self.pending_lifecycle
+            .as_deref_mut()
+    }
+
+    /// Transfers lifecycle ownership for pure advancement or cancellation outside the registry borrow.
+    pub(super) fn take_pending_lifecycle(&mut self) -> Option<Box<PanePendingLifecycle>> {
+        self.pending_lifecycle
+            .take()
+    }
+
+    pub(crate) fn argv(&self) -> &[BString] {
+        &self.argv
+    }
+
+    pub(crate) fn shell(&self) -> Option<&BStr> {
+        self.shell
+            .as_ref()
+            .map(|shell| BStr::new(shell.as_slice()))
+    }
+
+    pub(crate) fn cwd(&self) -> Option<&BStr> {
+        self.cwd
+            .as_ref()
+            .map(|cwd| BStr::new(cwd.as_slice()))
+    }
+
+    pub(crate) fn pid(&self) -> i32 {
+        self.pid
+    }
+
+    pub(crate) fn tty(&self) -> &BStr {
+        BStr::new(
+            self.tty
+                .as_slice(),
+        )
+    }
+
+    pub(crate) fn exit_status(&self) -> i32 {
+        self.status
+    }
+
+    pub(crate) fn dead_time(&self) -> Option<i64> {
+        self.dead_time
+    }
+
+    /// Stores the raw wait status before making it available to exit handlers.
+    pub(crate) fn record_exit_status(&mut self, status: i32) {
+        self.status = status;
+        self.flags
+            .insert(PaneFlags::STATUSREADY | PaneFlags::EXITED);
+    }
+
+    /// Remain-on-exit drawing is distinct from receiving the child's wait status.
+    pub(crate) fn mark_dead(&mut self, now: i64) {
+        self.flags
+            .insert(PaneFlags::STATUSDRAWN);
+        self.dead_time = Some(now);
+    }
+
+    pub(crate) fn take_wait_item(&mut self) -> Option<QueueItemId> {
+        self.wait_item
+            .take()
+    }
+
+    pub(crate) fn set_wait_item(&mut self, item: Option<QueueItemId>) {
+        self.wait_item = item;
+    }
+
+    pub(crate) fn output_offset(&self) -> &PaneBufferOffset {
+        &self.offset
+    }
+
+    pub(crate) fn output_offset_mut(&mut self) -> &mut PaneBufferOffset {
+        &mut self.offset
+    }
+
+    pub(crate) fn base_offset(&self) -> usize {
+        self.base_offset
+    }
+
+    pub(crate) fn set_base_offset(&mut self, offset: usize) {
+        self.base_offset = offset;
+    }
+
+    pub(crate) fn output_generation(&self) -> u64 {
+        self.output_generation
+    }
+
+    pub(crate) fn last_output_time(&self) -> i64 {
+        self.last_output_time
+    }
+
+    pub(crate) fn save_layout_cell(&mut self) {
+        self.saved_layout_cell = self.layout_cell;
+        self.layout_cell = None;
+    }
+
+    pub(crate) fn restore_layout_cell(&mut self) {
+        self.layout_cell = self
+            .saved_layout_cell
+            .take();
+        self.flags
+            .remove(PaneFlags::ZOOMED);
+    }
+
+    pub(crate) fn active_point(&self) -> u32 {
+        self.active_point
+    }
+
+    pub(crate) fn set_active_point(&mut self, point: u32) {
+        self.active_point = point;
+    }
+
+    pub(crate) fn search(&self) -> (Option<&BStr>, bool) {
+        let text = self
+            .searchstr
+            .as_ref()
+            .map(|text| BStr::new(text.as_slice()));
+        (text, self.searchregex)
+    }
+
+    pub(crate) fn set_search(&mut self, text: Option<BString>, regex: bool) {
+        self.searchstr = text;
+        self.searchregex = regex;
+    }
+
+    pub(crate) fn set_last_theme(&mut self, theme: ClientTheme) {
+        self.last_theme = theme;
+    }
+
+    pub(crate) fn control_colours(&self) -> (Option<Colour>, Option<Colour>) {
+        (self.control_bg, self.control_fg)
+    }
+
+    pub(crate) fn set_control_colours(&mut self, background: Option<Colour>, foreground: Option<Colour>) {
+        self.control_bg = background;
+        self.control_fg = foreground;
+    }
+
+    pub(crate) fn resize_deadline_order(&self) -> Option<DeadlineDispatchOrder> {
+        self.resize_deadline_order
+    }
+
+    pub(crate) fn sync_deadline_order(&self) -> Option<DeadlineDispatchOrder> {
+        self.sync_deadline_order
+    }
+
+    pub(crate) fn scrollbar_style(&self) -> &Style {
+        &self.scrollbar_style
+    }
+
+    pub(crate) fn set_scrollbar_style(&mut self, style: Style) {
+        self.scrollbar_style = style;
+    }
+
+    /// The slider's top row and height from the last scrollbar draw.
+    pub(crate) fn scrollbar_slider(&self) -> (u32, u32) {
+        (self.sb_slider_y, self.sb_slider_h)
+    }
+
+    pub(crate) fn set_scrollbar_slider(&mut self, top: u32, height: u32) {
+        self.sb_slider_y = top;
+        self.sb_slider_h = height;
+    }
+
+    pub(crate) fn set_scrollbar_hover(&mut self, hovered: bool) {
+        self.sb_auto_hover = hovered;
+    }
+
+    pub(crate) fn prompt(&self) -> Option<&Prompt> {
+        self.prompt
+            .as_deref()
+    }
+
+    /// Whether input is currently routed through a pane prompt.
+    pub(crate) fn has_prompt(&self) -> bool {
+        self.prompt
+            .is_some()
+    }
+
+    /// The cursor column of the pane prompt as last drawn.
+    pub(crate) fn prompt_column(&self) -> u32 {
+        self.prompt_cx
+    }
+
+    pub(crate) fn set_prompt_column(&mut self, column: u32) {
+        self.prompt_cx = column;
+    }
+
+    pub(crate) fn last_prompt_time(&self) -> i64 {
+        self.last_prompt_time
+    }
+
+    /// OSC 133 `A`: a shell prompt was shown.
+    pub(crate) fn mark_prompt(&mut self, now: i64) {
+        self.last_prompt_time = now;
+    }
+
+    pub(crate) fn command_start_time(&self) -> i64 {
+        self.cmd_start_time
+    }
+
+    pub(crate) fn command_end_time(&self) -> i64 {
+        self.cmd_end_time
+    }
+
+    pub(crate) fn command_status(&self) -> Option<u8> {
+        self.command_status
+    }
+
+    /// OSC 133 `C`: a command started; the previous end time and status are forgotten.
+    pub(crate) fn start_command(&mut self, now: i64) {
+        self.cmd_start_time = now;
+        self.cmd_end_time = 0;
+        self.flags
+            .insert(PaneFlags::CMDRUNNING);
+        self.command_status = None;
+    }
+
+    /// OSC 133 `D`: the running command finished with `status`.
+    pub(crate) fn finish_command(&mut self, now: i64, status: u8) {
+        self.cmd_end_time = now;
+        self.flags
+            .remove(PaneFlags::CMDRUNNING);
+        self.command_status = Some(status);
+    }
+
+    pub(crate) fn pipe_pid(&self) -> Option<nix::unistd::Pid> {
+        self.pipe_pid
+    }
+
+    pub(crate) fn set_pipe_pid(&mut self, pid: Option<nix::unistd::Pid>) {
+        self.pipe_pid = pid;
+    }
+
+    pub(crate) fn pipe_offset(&self) -> &PaneBufferOffset {
+        &self.pipe_offset
+    }
+
+    /// Starts piping from the current output position (C `cmd_pipe_pane_exec`).
+    pub(crate) fn start_pipe(&mut self, endpoint: NativeEndpoint) {
+        self.pipe_offset = self.offset;
+        self.pipe_endpoint = Some(endpoint);
+    }
+
+    /// Respawn starts the pane, buffer base and pipe at the beginning of the new output.
+    pub(crate) fn reset_output_offsets(&mut self) {
+        self.offset
+            .used = 0;
+        self.base_offset = 0;
+        self.pipe_offset
+            .used = 0;
+    }
+
+    pub(crate) fn border_status_line_mut(&mut self) -> &mut StyleLine {
+        &mut self.border_status_line
+    }
+
+    /// The border cell cached for the active or inactive style, if computed since the last reset.
+    pub(crate) fn cached_border_cell(&self, active: bool) -> Option<Cell> {
+        if active { self.active_border_gc } else { self.border_gc }
+    }
+
+    pub(crate) fn cache_border_cell(&mut self, active: bool, cell: Cell) {
+        if active {
+            self.active_border_gc = Some(cell);
+        } else {
+            self.border_gc = Some(cell);
+        }
+    }
+
+    /// Forgets both cached border cells so the next draw recomputes them.
+    pub(crate) fn clear_border_cells(&mut self) {
+        self.border_gc = None;
+        self.active_border_gc = None;
+    }
+
+    /// The cached `window-active-style` or `window-style` cell and its dim level.
+    pub(crate) fn cached_window_cell(&self, active: bool) -> (Cell, u32) {
+        if active {
+            (self.cached_active_gc, self.cached_active_dim)
+        } else {
+            (self.cached_gc, self.cached_dim)
+        }
+    }
+
+    pub(crate) fn set_cached_window_cell(&mut self, active: bool, cell: Cell) {
+        if active {
+            self.cached_active_gc = cell;
+        } else {
+            self.cached_gc = cell;
+        }
+    }
+
+    pub(crate) fn set_cached_window_dim(&mut self, active: bool, dim: u32) {
+        if active {
+            self.cached_active_dim = dim;
+        } else {
+            self.cached_dim = dim;
+        }
+    }
+
+    pub(crate) fn sync_dirty_rows_mut(&mut self) -> &mut Vec<bool> {
+        &mut self.sync_dirty
+    }
+
+    // Spawn commits process data in the order C's `spawn_pane` assigns it: command and cwd while
+    // preparing, the shell once chosen, the pid right after fork (-1 on failure), the tty name last.
+    pub(crate) fn set_argv(&mut self, argv: Vec<BString>) {
+        self.argv = argv;
+    }
+
+    pub(crate) fn set_cwd(&mut self, cwd: BString) {
+        self.cwd = Some(cwd);
+    }
+
+    pub(crate) fn set_shell(&mut self, shell: BString) {
+        self.shell = Some(shell);
+    }
+
+    pub(crate) fn set_pid(&mut self, pid: i32) {
+        self.pid = pid;
+    }
+
+    pub(crate) fn set_tty(&mut self, tty: BString) {
+        self.tty = tty;
+    }
+
+    /// A PTY read produced bytes (C `window_pane_read_callback` stamps the time).
+    pub(crate) fn record_output_time(&mut self, now: i64) {
+        self.last_output_time = now;
+    }
+
+    /// One parse of new output (C `input_parse_buffer` bumps the generation).
+    pub(crate) fn bump_output_generation(&mut self) {
+        self.output_generation += 1;
+    }
+
+    pub(crate) fn scrollbar_auto_visible(&self) -> bool {
+        self.sb_auto_visible
+    }
+
+    pub(crate) fn take_pipe_endpoint(&mut self) -> Option<NativeEndpoint> {
+        self.pipe_endpoint
+            .take()
+    }
+
+    /// Both endpoints at once, PTY first, for a close barrier that walks them together.
+    pub(crate) fn endpoints_mut(&mut self) -> [Option<&mut NativeEndpoint>; 2] {
+        [
+            self.endpoint
+                .as_mut(),
+            self.pipe_endpoint
+                .as_mut(),
+        ]
+    }
+
+    pub(super) fn find_mode_entry(&self, id: ModeId) -> Option<&WindowModeEntry> {
+        self.mode_entries
+            .get(&id)
+            .map(|entry| &**entry)
+    }
+
+    pub(super) fn mode_entry_mut(&mut self, id: ModeId) -> Option<&mut WindowModeEntry> {
+        self.mode_entries
+            .get_mut(&id)
+            .map(|entry| &mut **entry)
+    }
+
+    /// Mode identities in stack order, current first.
+    pub(super) fn mode_ids(&self) -> &[ModeId] {
+        &self.mode_order
+    }
+
+    pub(crate) fn prompt_mut(&mut self) -> Option<&mut Prompt> {
+        self.prompt
+            .as_deref_mut()
+    }
+
+    pub(super) fn prompt_data(&self) -> Option<&Rc<PanePrompt>> {
+        self.prompt_data
+            .as_ref()
+    }
+
+    /// Installs a prompt with its shared identity, returning the prompt it replaces.
+    pub(super) fn install_prompt(&mut self, prompt: Box<Prompt>, data: Rc<PanePrompt>) -> Option<Box<Prompt>> {
+        let replaced = self
+            .prompt
+            .replace(prompt);
+        self.prompt_data = Some(data);
+        replaced
+    }
+
+    /// Takes the prompt and its identity together; the identity is absent only for a prompt without one.
+    pub(super) fn take_prompt(&mut self) -> Option<(Box<Prompt>, Option<Rc<PanePrompt>>)> {
+        let prompt = self
+            .prompt
+            .take()?;
+        Some((
+            prompt,
+            self.prompt_data
+                .take(),
+        ))
+    }
+
+    /// Forgets the prompt identity only if it is still `data` (a newer prompt may have replaced it).
+    pub(super) fn forget_prompt_data(&mut self, data: &Rc<PanePrompt>) {
+        if self
+            .prompt_data
+            .as_ref()
+            .is_some_and(|current| Rc::ptr_eq(current, data))
+        {
+            self.prompt_data = None;
+        }
+    }
+
+    /// Borrow the PTY descriptor for no longer than the pane endpoint borrow.
+    pub(crate) fn descriptor(&self) -> Option<BorrowedFd<'_>> {
+        self.endpoint()?
+            .descriptor()
+    }
+
+    pub(crate) fn pipe_descriptor(&self) -> Option<BorrowedFd<'_>> {
+        self.pipe_endpoint()?
+            .descriptor()
+    }
+
+    /// Native endpoint of the pane PTY, if the pane has one.
+    pub(crate) fn endpoint(&self) -> Option<&NativeEndpoint> {
+        self.endpoint
+            .as_ref()
+    }
+
+    /// Mutable native endpoint of the pane PTY, if the pane has one.
+    pub(crate) fn endpoint_mut(&mut self) -> Option<&mut NativeEndpoint> {
+        self.endpoint
+            .as_mut()
+    }
+
+    pub(crate) fn pipe_endpoint(&self) -> Option<&NativeEndpoint> {
+        self.pipe_endpoint
+            .as_ref()
+    }
+
+    pub(crate) fn pipe_endpoint_mut(&mut self) -> Option<&mut NativeEndpoint> {
+        self.pipe_endpoint
+            .as_mut()
+    }
+
+    /// Bytes read from the PTY and not yet drained by the minimum consumer.
+    pub(crate) fn input_len(&self) -> usize {
+        match self.endpoint() {
+            Some(endpoint) => endpoint
+                .ingress()
+                .len(),
+            None => 0,
+        }
+    }
+
+    pub(crate) fn drain_input(&mut self, length: usize) {
+        if let Some(endpoint) = self.endpoint_mut() {
+            endpoint.consume_ingress(length);
+        }
+    }
+
+    pub(crate) fn set_read_enabled(&mut self, enabled: bool) {
+        if let Some(endpoint) = self.endpoint_mut() {
+            endpoint.set_read_enabled(enabled);
+        }
+    }
+
+    /// Queue bytes for the pane PTY.
+    pub fn write(&mut self, bytes: &[u8]) {
+        if let Some(endpoint) = self.endpoint_mut() {
+            endpoint.write(bytes);
+        }
+    }
+
+    /// Bytes queued for the pipe-pane child but not yet written.
+    pub(crate) fn pipe_queue(&self) -> usize {
+        match self.pipe_endpoint() {
+            Some(endpoint) => endpoint.pending_write_bytes(),
+            None => 0,
+        }
+    }
+
+    pub fn new_data(&self, offset: PaneBufferOffset) -> &[u8] {
+        let Some(endpoint) = self.endpoint() else {
+            return &[];
+        };
+        let input_length = endpoint
+            .ingress()
+            .len();
+        let consumed = Self::consumed_input(self.base_offset(), offset, input_length);
+        &endpoint.ingress()[consumed..]
+    }
+
+    /// Reads the consumed prefix from a buffer snapshot without retaining the pane borrow.
+    pub(crate) fn consumed_input(base_offset: usize, offset: PaneBufferOffset, input_length: usize) -> usize {
+        // Absolute PTY byte counters can wrap while a consumer's relative offset remains valid.
+        offset
+            .used
+            .wrapping_sub(base_offset)
+            .min(input_length)
+    }
+
+    pub(crate) fn unread_len(&self, offset: PaneBufferOffset) -> usize {
+        // Keep the same modulo byte accounting as the absolute consumer and base counters.
+        let consumed = offset
+            .used
+            .wrapping_sub(self.base_offset());
+        self.input_len()
+            .wrapping_sub(consumed)
+    }
+
+    fn enqueue_new_pipe_data(&mut self) {
+        let (Some(endpoint), Some(pipe)) = (&self.endpoint, &mut self.pipe_endpoint) else {
+            return;
+        };
+        let consumed = Self::consumed_input(
+            self.base_offset,
+            self.pipe_offset,
+            endpoint
+                .ingress()
+                .len(),
+        );
+        pipe.write(&endpoint.ingress()[consumed..]);
+    }
+
+    /// Forward pipe input while borrowing both endpoints in place, preserving the pipe's read allocation.
+    pub(crate) fn forward_pipe_input(&mut self) {
+        let Some(pipe) = &mut self.pipe_endpoint else {
+            return;
+        };
+        // Endpoint writes only enqueue bytes and wake the role; they do not re-enter the pane.
+        if let Some(endpoint) = &mut self.endpoint {
+            endpoint.write(pipe.ingress());
+        }
+        pipe.consume_ingress(
+            pipe.ingress()
+                .len(),
+        );
+    }
+
+    /// Copies unread PTY output to the pipe-pane child and logs what stays buffered.
+    pub(super) fn forward_output_to_pipe(&mut self) {
+        let has_pipe_descriptor = self
+            .pipe_descriptor()
+            .is_some();
+        if has_pipe_descriptor {
+            let new_size = self
+                .new_data(*self.pipe_offset())
+                .len();
+            if new_size > 0 {
+                let probe_pipe_before = crate::runtime::probe::measure(|| self.pipe_queue());
+                self.enqueue_new_pipe_data();
+                crate::runtime::probe::observe_pipe_enqueue(
+                    self.id()
+                        .get(),
+                    new_size,
+                    probe_pipe_before,
+                    || self.pipe_queue(),
+                );
+                let unread = self.unread_len(*self.pipe_offset());
+                self.pipe_offset
+                    .advance(unread, new_size);
+            }
+        }
+        crate::log_debug!(
+            "%{} has {} bytes",
+            self.id()
+                .get(),
+            self.input_len()
+        );
+    }
+
+    /// Classifies the current descriptor as copy, view or another mode.
+    pub(crate) fn mode(&self) -> i32 {
+        if let Some(descriptor) = self.current_mode_descriptor() {
+            if ptr::eq(descriptor, &WINDOW_COPY_MODE) {
+                return WINDOW_PANE_COPY_MODE;
+            }
+            if ptr::eq(descriptor, &WINDOW_VIEW_MODE) {
+                return WINDOW_PANE_VIEW_MODE;
+            }
+        }
+        WINDOW_PANE_NO_MODE
+    }
+
+    /// Returns the first matching visible base-screen line, one-based, or zero when no line matches.
+    pub(crate) fn search_visible_line(&self, term: &[u8], regex: bool, ignore_case: bool) -> u32 {
+        let grid = self
+            .base()
+            .grid();
+        let term = c_string_bytes(term);
+        let mut glob_pattern = Vec::new();
+        let mut expression = if regex {
+            let Some(expression) = PosixRegex::new(term, ignore_case) else {
+                return 0;
+            };
+            Some(expression)
+        } else {
+            glob_pattern.reserve(term.len() + 2);
+            glob_pattern.push(b'*');
+            glob_pattern.extend_from_slice(term);
+            glob_pattern.push(b'*');
+            None
+        };
+        for row in 0..grid.height() {
+            let mut line = grid.view_string_cells(0, row, grid.width());
+            while line
+                .last()
+                .is_some_and(|byte| matches!(*byte, b' ' | b'\t'..=b'\r'))
+            {
+                line.pop();
+            }
+            crate::log_debug!("window_pane_search: {}", LogBytes::new(&line));
+            let found = if let Some(expression) = &mut expression {
+                expression.exec_at(&line, 0, &mut [], false)
+            } else {
+                fnmatch::matches(&glob_pattern, &line, ignore_case)
+            };
+            if found {
+                return row + 1;
+            }
+        }
+        0
+    }
+
+    /// Sends a size transition to the PTY, doing nothing when the pane has no descriptor.
+    pub(crate) fn send_resize(&self, size: Size, pixels: Size) {
+        let Some(descriptor) = self.descriptor() else {
+            return;
+        };
+        crate::log_debug!(
+            "window_pane_send_resize: %{} resize to {},{}",
+            self.id
+                .get(),
+            size.width,
+            size.height
+        );
+        if let Err(error) = crate::platform::osdep_linux::set_terminal_size(descriptor, size, pixels) {
+            crate::fatal!(error, "ioctl failed");
+        }
+    }
+
+    /// Installs the pane endpoint and binds its parser without looking the pane up again.
+    pub(crate) fn set_event(&mut self, core: &CoreState, descriptor: Option<OwnedFd>) {
+        if let Some(descriptor) = descriptor {
+            self.install_endpoint(NativeEndpoint::create(descriptor, ModelLink::Pane(self.id()), true, true));
+        }
+        self.install_input_parser(InputParserHandle::new(
+            core,
+            crate::terminal::input::InputOwner::Pane(self.model_key()),
+        ));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mux::window::test_support::window_empty;
+
+    mod zoom {
+        use super::*;
+
+        mod saved_layout {
+            use super::*;
+
+            /// Given a pane without a layout cell, when zoom state is restored, then only the zoom flag is cleared.
+            #[test]
+            fn an_empty_snapshot_preserves_unrelated_flags() {
+                // Given
+                let mut pane = Pane::empty();
+                pane.insert_flags(PaneFlags::ZOOMED | PaneFlags::INPUTOFF | PaneFlags::CHANGED);
+
+                // When
+                pane.save_layout_cell();
+                pane.restore_layout_cell();
+
+                // Then
+                assert_eq!(pane.layout_cell(), None, "an empty pane has no live cell");
+                assert_eq!(pane.saved_layout_cell(), None, "the snapshot is consumed");
+                assert_eq!(pane.flags(), PaneFlags::INPUTOFF | PaneFlags::CHANGED);
+            }
+
+            /// Given a pane with a layout cell, when zoomed then unzoomed, then its cell and other flags survive.
+            #[test]
+            fn a_zoom_round_trip_restores_the_cell_and_preserves_other_flags() {
+                // Given
+                let mut layout = LayoutTree::default();
+                let cell = layout.create(None);
+                let mut pane = Pane::empty();
+                pane.set_layout_cell(Some(cell));
+                pane.insert_flags(PaneFlags::ZOOMED | PaneFlags::INPUTOFF);
+
+                // When
+                pane.save_layout_cell();
+                assert_eq!(pane.layout_cell(), None);
+                assert_eq!(pane.saved_layout_cell(), Some(cell));
+                pane.restore_layout_cell();
+
+                // Then
+                assert_eq!(pane.layout_cell(), Some(cell));
+                assert_eq!(pane.saved_layout_cell(), None);
+                assert_eq!(pane.flags(), PaneFlags::INPUTOFF);
+            }
+        }
+
+        #[test]
+        fn pane_zoom_layout_is_saved_and_restored_without_losing_other_flags() {
+            let mut layout = LayoutTree::default();
+            let cell = layout.create(None);
+            let mut pane = Pane::empty();
+            pane.set_layout_cell(Some(cell));
+            pane.insert_flags(PaneFlags::ZOOMED | PaneFlags::FLOATOVERZOOM);
+            pane.save_layout_cell();
+            assert_eq!(pane.layout_cell(), None);
+            assert_eq!(pane.saved_layout_cell(), Some(cell));
+            pane.restore_layout_cell();
+            assert_eq!(pane.layout_cell(), Some(cell));
+            assert_eq!(pane.saved_layout_cell(), None);
+            assert!(
+                !pane
+                    .flags()
+                    .contains(PaneFlags::ZOOMED)
+            );
+            assert!(
+                pane.flags()
+                    .contains(PaneFlags::FLOATOVERZOOM)
+            );
+        }
+    }
+
+    mod search {
+        use super::*;
+
+        /// Given visible text, when searched, then glob and regex matching keep line numbers and C-string bounds.
+        #[test]
+        fn matching_keeps_case_trimming_and_invalid_regex_behavior() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = crate::terminal::input::test_support::PaneFixture::new(0);
+            fixture.parse(b"alpha \r\nBeta42\t\r\nomega");
+            let cases: [(&[u8], bool, bool, u32); 7] = [
+                (b"alpha", false, false, 1),
+                (b"alpha\0missing", false, false, 1),
+                (b"beta*", false, false, 0),
+                (b"beta*", false, true, 2),
+                (b"^Beta[0-9]+$", true, false, 2),
+                (b"^beta[0-9]+$", true, true, 2),
+                (b"[", true, false, 0),
+            ];
+
+            // When / Then
+            fixture
+                .core()
+                .with_registry(|registry| {
+                    let pane = registry
+                        .pane(fixture.pane())
+                        .unwrap();
+                    for (term, regex, ignore_case, expected) in cases {
+                        assert_eq!(pane.search_visible_line(term, regex, ignore_case), expected, "{term:?}");
+                    }
+                });
+        }
+
+        /// Given a mode above the base screen, when searched, then the base screen still supplies matches.
+        #[test]
+        fn mode_screens_do_not_replace_the_search_source() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = crate::terminal::input::test_support::PaneFixture::new(0);
+            fixture.parse(b"base text");
+            test_support::install_mode_screen(fixture.core(), fixture.pane(), Screen::default());
+
+            // When / Then
+            fixture
+                .core()
+                .with_registry(|registry| {
+                    let pane = registry
+                        .pane(fixture.pane())
+                        .unwrap();
+                    assert_eq!(pane.search_visible_line(b"base", false, false), 1);
+                });
+        }
+    }
+
+    mod exit_record {
+        use super::*;
+
+        /// Given a live pane, when wait status arrives, then its raw status and both exit bits commit together.
+        #[test]
+        fn raw_wait_status_sets_exit_bits_without_drawing_or_marking_death() {
+            for status in [0, 7 << 8, 15] {
+                // Given
+                let mut pane = Pane::empty();
+                pane.flags = PaneFlags::ACTIVITY;
+
+                // When
+                pane.record_exit_status(status);
+
+                // Then
+                assert_eq!(pane.exit_status(), status, "wait status was decoded instead of stored");
+                assert_eq!(pane.flags(), PaneFlags::ACTIVITY | PaneFlags::STATUSREADY | PaneFlags::EXITED);
+                assert_eq!(pane.dead_time(), None, "exit status arrival marked remain-on-exit death");
+            }
+        }
+    }
+
+    mod death_record {
+        use super::*;
+
+        /// Given an exited pane, when remain-on-exit keeps it, then only STATUSDRAWN and death time change.
+        #[test]
+        fn marking_death_preserves_the_raw_exit_status_and_other_flags() {
+            // Given
+            let mut pane = Pane::empty();
+            let retained = PaneFlags::STATUSREADY | PaneFlags::EXITED | PaneFlags::ACTIVITY;
+            pane.flags = retained;
+            pane.status = 9;
+            pane.dead_time = Some(10);
+
+            // When
+            pane.mark_dead(30);
+
+            // Then
+            assert_eq!(pane.flags(), retained | PaneFlags::STATUSDRAWN);
+            assert_eq!(pane.dead_time(), Some(30));
+            assert_eq!(pane.exit_status(), 9, "marking death rewrote the raw exit status");
+        }
+    }
+
+    mod layout_snapshot {
+        use super::*;
+        use crate::runtime::slots::GenerationalKey;
+
+        /// Given a pane layout, when zoom saves and restores it, then the original cell returns and zoom clears.
+        #[test]
+        fn restoring_consumes_the_saved_cell_and_preserves_unrelated_flags() {
+            // Given
+            let original = LayoutNodeKey::from_parts(1, 1).unwrap();
+            let zoomed = LayoutNodeKey::from_parts(2, 1).unwrap();
+            let mut pane = Pane::empty();
+            pane.layout_cell = Some(original);
+            pane.flags = PaneFlags::ZOOMED | PaneFlags::FLOATOVERZOOM;
+
+            // When
+            pane.save_layout_cell();
+
+            // Then
+            assert_eq!(pane.layout_cell(), None);
+            assert_eq!(pane.saved_layout_cell(), Some(original));
+            assert_eq!(pane.flags(), PaneFlags::ZOOMED | PaneFlags::FLOATOVERZOOM);
+
+            // When
+            pane.set_layout_cell(Some(zoomed));
+            pane.restore_layout_cell();
+
+            // Then
+            assert_eq!(pane.layout_cell(), Some(original));
+            assert_eq!(pane.saved_layout_cell(), None);
+            assert_eq!(pane.flags(), PaneFlags::FLOATOVERZOOM);
+        }
+
+        /// Given no current cell and an old snapshot, when saved and restored, then absence replaces the snapshot.
+        #[test]
+        fn absent_current_layout_replaces_a_previous_snapshot() {
+            // Given
+            let mut pane = Pane::empty();
+            pane.saved_layout_cell = LayoutNodeKey::from_parts(1, 1);
+
+            // When
+            pane.save_layout_cell();
+            pane.restore_layout_cell();
+
+            // Then
+            assert_eq!(pane.layout_cell(), None);
+            assert_eq!(pane.saved_layout_cell(), None);
+        }
+    }
+
+    mod output_record {
+        use super::*;
+
+        /// Given previous output, when a read and its parse are recorded, then each parse increments generation once.
+        #[test]
+        fn each_batch_records_its_time_even_when_the_clock_moves_backwards() {
+            // Given
+            let mut pane = Pane::empty();
+            pane.output_generation = 3;
+            pane.last_output_time = 20;
+            pane.flags = PaneFlags::CHANGED;
+
+            for (now, generation) in [(25, 4), (25, 5), (10, 6)] {
+                // When
+                pane.record_output_time(now);
+                pane.bump_output_generation();
+
+                // Then
+                assert_eq!(pane.last_output_time(), now);
+                assert_eq!(pane.output_generation(), generation);
+                assert_eq!(pane.flags(), PaneFlags::CHANGED, "output accounting changed flags");
+            }
+        }
+    }
 
     mod appearance {
         use super::*;
         use crate::runtime::slots::GenerationalKey;
+
+        /// Given separate active and inactive borders, when reset, then neither cached style survives.
+        #[test]
+        fn border_caches_are_independent_and_reset_together() {
+            // Given
+            let mut pane = Pane::empty();
+            let inactive = Cell {
+                foreground: Colour::Palette(2),
+                ..Cell::default()
+            };
+            let active = Cell {
+                foreground: Colour::Palette(3),
+                ..Cell::default()
+            };
+            assert_eq!(pane.cached_border_cell(false), None);
+            assert_eq!(pane.cached_border_cell(true), None);
+            // When / Then
+            pane.cache_border_cell(false, inactive);
+            assert_eq!(pane.cached_border_cell(false), Some(inactive));
+            assert_eq!(pane.cached_border_cell(true), None);
+            pane.cache_border_cell(true, active);
+            assert_eq!(pane.cached_border_cell(false), Some(inactive));
+            assert_eq!(pane.cached_border_cell(true), Some(active));
+            pane.clear_border_cells();
+            assert_eq!(pane.cached_border_cell(false), None);
+            assert_eq!(pane.cached_border_cell(true), None);
+        }
+
+        /// Given remembered raw search bytes, when regex mode changes or text clears, then both values round-trip.
+        #[test]
+        fn remembered_search_keeps_bytes_and_regex_policy() {
+            // Given
+            let mut pane = Pane::empty();
+            assert_eq!(pane.search(), (None, false));
+            for regex in [false, true] {
+                // When
+                pane.set_search(Some(BString::from(b"a\xff".as_slice())), regex);
+                // Then
+                assert_eq!(pane.search(), (Some(BStr::new(b"a\xff")), regex));
+            }
+            pane.set_search(None, false);
+            assert_eq!(pane.search(), (None, false));
+        }
 
         /// Given identical style caches, when only active dimming changes, then the pane needs redraw.
         #[test]
@@ -862,16 +1886,16 @@ mod tests {
             pane.flags
                 .insert(PaneFlags::ZOOMED | PaneFlags::FLOATOVERZOOM);
             let mut window = window_empty();
-            window.active = Some(key);
-            window.modal = Some(key);
+            window.set_active_key(Some(key));
+            window.begin_modal(key);
             window
-                .last_panes
+                .last_panes_mut()
                 .push(key);
             let cell = window
-                .layout
+                .layout_mut()
                 .create(None);
             window
-                .layout
+                .layout_mut()
                 .set_floating(cell, true);
             pane.layout_cell = Some(cell);
             // When / Then
@@ -880,7 +1904,7 @@ mod tests {
                     .as_slice(),
                 b"*-ZFAO"
             );
-            window.flags |= WINDOW_ZOOMED;
+            window.set_zoomed(true);
             assert!(pane.is_visible(&window));
             pane.layout_cell = None;
             assert!(!pane.is_visible(&window));
@@ -889,6 +1913,47 @@ mod tests {
 
     mod theme {
         use super::*;
+
+        /// Given a cursor-dependent background, when theme updates are enabled, then the saved theme is live.
+        #[test]
+        fn theme_updates_follow_live_style() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = crate::terminal::input::test_support::PaneFixture::new(0);
+            let style = b"bg=#{?#{==:#{cursor_x},1},white,black}";
+
+            for (input, expected) in
+                [(b"".as_slice(), ClientTheme::THEME_DARK), (b"A".as_slice(), ClientTheme::THEME_LIGHT)]
+            {
+                // When
+                fixture.parse(input);
+                fixture
+                    .core()
+                    .with_registry_mut(|registry| {
+                        let pane = registry
+                            .pane_mut(fixture.pane())
+                            .unwrap();
+                        pane.options_mut()
+                            .set_string(b"window-style", style, false);
+                        pane.insert_flags(PaneFlags::STYLECHANGED);
+                    });
+                fixture.parse(b"\x1b[?2031h");
+
+                // Then
+                fixture
+                    .core()
+                    .with_registry(|registry| {
+                        assert_eq!(
+                            registry
+                                .pane(fixture.pane())
+                                .unwrap()
+                                .last_theme,
+                            expected
+                        );
+                    });
+            }
+        }
 
         /// Given a pending theme change, when the theme is unchanged, then only a later change commits it.
         #[test]
@@ -930,6 +1995,91 @@ mod tests {
     mod scrollbar {
         use super::*;
 
+        mod visibility {
+            use super::*;
+
+            /// Given reserved and auto-hidden scrollbar policies, when queried through borrowed panes,
+            /// then reservation, overlay eligibility and current visibility remain distinct.
+            #[test]
+            fn borrowed_queries_preserve_scrollbar_policies() {
+                // Given
+                let core = crate::app::core::test_support::test_core();
+                let mut window = window_empty();
+                let mut pane = Pane::empty();
+                let cases = [
+                    (ScrollbarMode::On, 0, (1, 0, 1, 0)),
+                    (ScrollbarMode::AutoHide, 0, (0, 1, 0, 0)),
+                    (ScrollbarMode::AutoHide, 1, (0, 1, 1, 1)),
+                    (ScrollbarMode::Modal, 1, (0, 0, 0, 0)),
+                ];
+
+                for (policy, visible, expected) in cases {
+                    window.set_scrollbar(
+                        policy,
+                        window
+                            .scrollbar()
+                            .1,
+                    );
+                    pane.set_scrollbar_visible(visible != 0);
+                    // When
+                    let actual = core.with_registry(|registry| {
+                        let overlay = pane.scrollbar_overlay(&window, registry);
+                        let visible = pane.scrollbar_visible(&window, registry);
+                        (
+                            pane.reserves_scrollbar(&window, registry) as i32,
+                            overlay as i32,
+                            visible as i32,
+                            (overlay && visible) as i32,
+                        )
+                    });
+                    // Then
+                    assert_eq!(actual, expected, "policy={policy:?}, visible={visible}");
+                }
+            }
+        }
+
+        /// Given a visible hovered scrollbar with a timer, when it expires, then visibility and hover are cleared.
+        #[test]
+        fn expiry_clears_visibility_hover_and_timer() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let core = crate::app::core::test_support::test_core();
+            let key = test_support::pane(&core, Size::default());
+            let order = core.with_registry_mut(|registry| {
+                let pane = registry
+                    .pane_mut(key)
+                    .unwrap();
+                pane.set_scrollbar_visible(true);
+                pane.set_scrollbar_hover(true);
+                pane.scrollbar_deadline_order()
+            });
+            let now = tokio::time::Instant::now();
+            core.arm(DeadlineOwner::Pane(key), DeadlineKind::PaneScrollbar, order, now);
+            let due = core
+                .pop_due(now, core.deadline_revision_cutoff())
+                .unwrap();
+
+            // When
+            core.panes()
+                .handle_scrollbar_due(key, due);
+
+            // Then
+            assert!(!core.is_armed(DeadlineOwner::Pane(key), DeadlineKind::PaneScrollbar));
+            core.with_registry(|registry| {
+                let pane = registry
+                    .pane(key)
+                    .unwrap();
+                assert!(!pane.scrollbar_auto_visible(), "expired visibility");
+                assert!(!pane.sb_auto_hover, "expired hover");
+                assert!(
+                    pane.flags()
+                        .contains(PaneFlags::REDRAW),
+                    "visibility invalidates pane"
+                );
+            });
+        }
+
         /// Given scrollbar policies, when visibility changes, then reservation, overlay and hover stay distinct.
         #[test]
         fn scrollbar_policy_distinguishes_reserved_and_autohide_visibility() {
@@ -938,66 +2088,37 @@ mod tests {
             let mut window = window_empty();
             let mut pane = Pane::empty();
             // When / Then
-            window.sb = PANE_SCROLLBARS_ALWAYS;
+            window.set_scrollbar(
+                ScrollbarMode::On,
+                window
+                    .scrollbar()
+                    .1,
+            );
             assert!(pane.reserves_scrollbar(&window, &registry));
             assert!(pane.scrollbar_visible(&window, &registry));
             assert!(!pane.scrollbar_overlay(&window, &registry));
-            window.sb = PANE_SCROLLBARS_AUTOHIDE;
+            window.set_scrollbar(
+                ScrollbarMode::AutoHide,
+                window
+                    .scrollbar()
+                    .1,
+            );
             assert!(!pane.reserves_scrollbar(&window, &registry));
             assert!(pane.scrollbar_overlay(&window, &registry));
             assert!(!pane.scrollbar_visible(&window, &registry));
             assert!(pane.set_scrollbar_visible(true));
             assert!(!pane.set_scrollbar_visible(true));
             assert!(pane.scrollbar_visible(&window, &registry));
-            pane.sb_auto_hover = 1;
+            pane.set_scrollbar_hover(true);
             assert!(pane.set_scrollbar_visible(false));
-            assert_eq!(pane.sb_auto_hover, 0);
-            window.sb = PANE_SCROLLBARS_MODAL;
-            assert!(!pane.shows_scrollbar(&window, &registry));
-        }
-    }
-
-    mod lifecycle {
-        use super::*;
-
-        /// Given queued pane actions, when each advances, then FIFO order is kept and exhausted state clears.
-        #[test]
-        fn advancing_pane_lifecycle_keeps_fifo_order_and_clears_exhausted_state() {
-            // Given
-            let mut registry = ModelRegistry::new();
-            let key = PaneRecordsMut::new(&mut registry).create_pane(Box::new(Pane::empty()));
-            let pane = registry
-                .pane_mut(key)
-                .unwrap();
-            pane.enqueue_lifecycle(PaneCloseAction::PipeClose);
-            pane.enqueue_lifecycle(PaneCloseAction::ServerDestroy {
-                notify: false,
-            });
-            pane.enqueue_lifecycle(PaneCloseAction::Reclaim);
-            // When / Then
-            pane.advance_lifecycle();
-            assert!(matches!(
-                pane.pending_lifecycle
-                    .as_ref()
-                    .unwrap()
-                    .action,
-                Some(PaneCloseAction::ServerDestroy {
-                    notify: false
-                })
-            ));
-            pane.advance_lifecycle();
-            assert!(matches!(
-                pane.pending_lifecycle
-                    .as_ref()
-                    .unwrap()
-                    .action,
-                Some(PaneCloseAction::Reclaim)
-            ));
-            pane.advance_lifecycle();
-            assert!(
-                pane.pending_lifecycle
-                    .is_none()
+            assert!(!pane.sb_auto_hover);
+            window.set_scrollbar(
+                ScrollbarMode::Modal,
+                window
+                    .scrollbar()
+                    .1,
             );
+            assert!(!pane.shows_scrollbar(&window, &registry));
         }
     }
 
@@ -1011,7 +2132,7 @@ mod tests {
             let mut pane = Pane::empty();
             pane.flags
                 .insert(PaneFlags::EXITED);
-            pane.wait_item = Some(QueueItemId::from_raw(1));
+            pane.wait_item = Some(crate::command::cmd_queue::test_support::completed_item());
 
             // When / Then
             assert!(!pane.is_destroy_ready(), "waiter must retain the pane until status arrives");

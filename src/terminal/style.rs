@@ -1,12 +1,12 @@
 use crate::app::core::CoreState;
 use crate::app::log::LogBytes;
 use crate::config::options::{OptionOwner, OptionView};
-use crate::format::FORMAT_NOJOBS;
 pub use crate::format::FormatTree;
+use crate::format::{FormatFlags, FormatTag};
 use crate::platform::compat::strtonum::strtonum;
 use crate::terminal::attributes::InvalidAttributes;
 use crate::terminal::colour::{AnsiColour, Colour, InvalidColour};
-use crate::terminal::grid::{Cell, CellAttributes, CellFlags, grid_default_cell};
+use crate::terminal::grid::{Cell, CellAttributes, CellFlags, GRID_DEFAULT_CELL};
 use crate::terminal::hyperlinks::{Hyperlink, HyperlinkStore, Hyperlinks, LinkId};
 use crate::terminal::utf8::Utf8Char;
 use std::cell::RefCell;
@@ -95,10 +95,24 @@ impl Style {
         colour_only: bool,
     ) -> Result<(), InvalidStyle> {
         if colour_only {
-            style_parse_colour(self, grid_default_cell, text).map_err(InvalidStyle::from)
+            self.parse_colour(GRID_DEFAULT_CELL, text)
+                .map_err(InvalidStyle::from)
         } else {
-            self.parse(links, grid_default_cell, text)
+            self.parse(links, GRID_DEFAULT_CELL, text)
         }
+    }
+
+    /// Resets to `base` and parses a foreground colour; empty text leaves it unset.
+    pub fn parse_colour(&mut self, base: Cell, text: &[u8]) -> Result<(), InvalidColour> {
+        *self = Style::from(base);
+        if text.is_empty() {
+            self.cell
+                .foreground = Colour::Unset;
+            return Ok(());
+        }
+        self.cell
+            .foreground = colour_or_base(Colour::try_from(text)?, base.foreground);
+        Ok(())
     }
 
     /// Applies tmux style directives in order, using `base` for defaults and
@@ -294,12 +308,6 @@ pub(crate) struct StyleHyperlinkStore {
 }
 
 impl StyleHyperlinkStore {
-    /// Creates an isolated store for parsing link-free styles in tests.
-    #[cfg(test)]
-    pub(crate) fn new() -> Self {
-        Self::with_store(Rc::new(RefCell::new(HyperlinkStore::new())))
-    }
-
     /// Creates the style registry within a role's shared hyperlink store.
     pub(crate) fn with_store(store: Rc<RefCell<HyperlinkStore>>) -> Self {
         Self {
@@ -432,11 +440,7 @@ fn apply_directive(
     } else if let Some(pad) = non_empty_value(b"pad=") {
         style.pad = stored_count(parse_count(pad, u32::MAX)?);
     } else if let Some(uri) = value(b"link=") {
-        style.link = if uri.is_empty() {
-            None
-        } else {
-            style_hyperlink(links, uri)
-        };
+        style.link = if uri.is_empty() { None } else { links.put(uri) };
     } else {
         style
             .cell
@@ -537,15 +541,10 @@ fn colour_or_base(colour: Colour, base: Colour) -> Colour {
     if colour == Colour::Default { base } else { colour }
 }
 
-/// Stores `uri` in the style registry, under itself as the link's ID.
-fn style_hyperlink(links: &StyleHyperlinkStore, uri: &[u8]) -> Option<LinkId> {
-    links.put(uri)
-}
-
 impl Style {
     /// The text [`Style::parse`] reads back as this style (tmux `style_tostring`),
     /// or `default` when there is nothing to print. `links` holds the `link=` URIs.
-    pub(crate) fn to_bytes(&self, links: &StyleHyperlinkStore) -> Vec<u8> {
+    pub(crate) fn to_bytes(self, links: &StyleHyperlinkStore) -> Vec<u8> {
         let cell = &self.cell;
         let mut parts: Vec<Vec<u8>> = Vec::new();
 
@@ -640,7 +639,7 @@ pub fn style_add(
     formats: Option<&mut FormatTree>,
 ) -> Style {
     let mut own_formats = if formats.is_none() {
-        Some(FormatTree::new_no_jobs(options.core(), None, None, 0, FORMAT_NOJOBS))
+        Some(FormatTree::new_no_jobs(options.core(), None, None, FormatTag::None, FormatFlags::NO_JOBS))
     } else {
         None
     };
@@ -684,36 +683,15 @@ pub fn style_add(
         );
     style
 }
-/// Sets `cell` to the default cell with the style option `name` added.
-pub fn style_apply(cell: &mut Cell, options: OptionView<'_>, name: &[u8], formats: Option<&mut FormatTree>) {
-    *cell = grid_default_cell;
-    style_add(cell, options, name, formats);
-}
 /// Reads a byte-named cursor colour option (`cursor-colour`, `prompt-cursor-colour`, ...);
 /// an empty value leaves the colour [`Colour::Unset`].
 pub(crate) fn style_cursor_colour_bytes(options: OptionView<'_>, name: &[u8]) -> Colour {
     let value = options.string(name);
-    let mut style = Style::from(grid_default_cell);
-    let _ = style_parse_colour(&mut style, grid_default_cell, &value);
+    let mut style = Style::from(GRID_DEFAULT_CELL);
+    let _ = style.parse_colour(GRID_DEFAULT_CELL, &value);
     style
         .cell
         .foreground
-}
-/// Sets `style` to the colour option text `text` over `base` (tmux
-/// `style_parse_colour`): the colour becomes the foreground, `default` meaning
-/// the base's, and an empty text leaves it unset.
-pub fn style_parse_colour(style: &mut Style, base: Cell, text: &[u8]) -> Result<(), InvalidColour> {
-    *style = Style::from(base);
-    if text.is_empty() {
-        style
-            .cell
-            .foreground = Colour::Unset;
-        return Ok(());
-    }
-    style
-        .cell
-        .foreground = colour_or_base(Colour::try_from(text)?, base.foreground);
-    Ok(())
 }
 /// The scrollbar style a pane's `options` give (tmux
 /// `style_set_scrollbar_style_from_option`): `pane-scrollbars-style` over its
@@ -736,9 +714,9 @@ pub(crate) fn pane_scrollbar_style(core: &CoreState, owner: OptionOwner) -> Styl
             (default, entry.to_bytes(core.utf8(), None, false))
         });
     let default_text = FormatTree::new_with_defaults(core, None, None, None, None, None).expand(default);
-    let mut style = Style::from(grid_default_cell);
+    let mut style = Style::from(GRID_DEFAULT_CELL);
     if core
-        .with_style_hyperlinks(|links| style.parse(links, grid_default_cell, &default_text))
+        .with_style_hyperlinks(|links| style.parse(links, GRID_DEFAULT_CELL, &default_text))
         .is_err()
     {
         crate::fatalx!("bad pane-scrollbars-style default");
@@ -748,10 +726,10 @@ pub(crate) fn pane_scrollbar_style(core: &CoreState, owner: OptionOwner) -> Styl
     // value that does not parse, ignoring the result as that parse succeeded.
     let expanded = FormatTree::new_with_defaults(core, None, None, None, None, None).expand(&value);
     if core
-        .with_style_hyperlinks(|links| style.parse(links, grid_default_cell, &expanded))
+        .with_style_hyperlinks(|links| style.parse(links, GRID_DEFAULT_CELL, &expanded))
         .is_err()
     {
-        let _ = core.with_style_hyperlinks(|links| style.parse(links, grid_default_cell, &default_text));
+        let _ = core.with_style_hyperlinks(|links| style.parse(links, GRID_DEFAULT_CELL, &default_text));
     }
 
     // Step 3: what every scrollbar needs, whatever the option says.
@@ -773,9 +751,46 @@ pub(crate) fn pane_scrollbar_style(core: &CoreState, owner: OptionOwner) -> Styl
     style
 }
 #[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    /// Creates an isolated style registry through the production store constructor.
+    pub(crate) fn style_links() -> StyleHyperlinkStore {
+        StyleHyperlinkStore::with_store(Rc::new(RefCell::new(HyperlinkStore::new(Rc::default()))))
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use super::test_support::style_links;
     use super::*;
     use std::ffi::{CStr, CString};
+
+    mod hyperlink_store {
+        use super::*;
+
+        /// Given isolated stores, when raw URI styles are parsed, then each store renders its own escaped target.
+        #[test]
+        fn isolated_stores_keep_raw_link_bytes() {
+            // Given
+            let first = style_links();
+            let second = style_links();
+            let mut first_style = Style::default();
+            let mut second_style = Style::default();
+
+            // When
+            first_style
+                .parse(&first, GRID_DEFAULT_CELL, b"link=first-\xff")
+                .unwrap();
+            second_style
+                .parse(&second, GRID_DEFAULT_CELL, b"link=second-\xfe")
+                .unwrap();
+
+            // Then
+            assert_eq!(first_style.to_bytes(&first), b"us=black,link=first-\\377");
+            assert_eq!(second_style.to_bytes(&second), b"us=black,link=second-\\376");
+        }
+    }
 
     fn base_cell() -> Cell {
         Cell {
@@ -801,7 +816,7 @@ mod tests {
     /// the style afterwards.
     fn parse_on(base: Cell, text: &CStr) -> (bool, Style) {
         let mut sy = Style::from(base);
-        let links = StyleHyperlinkStore::new();
+        let links = style_links();
         let accepted = sy
             .parse(&links, base, text.to_bytes())
             .is_ok();
@@ -824,12 +839,12 @@ mod tests {
 
     /// Renders a style that carries no `link=`, which needs no role store.
     fn to_text(sy: Style) -> CString {
-        CString::new(sy.to_bytes(&StyleHyperlinkStore::new())).expect("a style prints no NUL")
+        CString::new(sy.to_bytes(&style_links())).expect("a style prints no NUL")
     }
 
     fn parse_colour(text: &CStr) -> Option<Style> {
         let mut sy = Style::default();
-        style_parse_colour(&mut sy, base_cell(), text.to_bytes())
+        sy.parse_colour(base_cell(), text.to_bytes())
             .is_ok()
             .then_some(sy)
     }
@@ -838,11 +853,29 @@ mod tests {
         use super::*;
         use crate::config::options::OptionDef;
 
+        /// Given a coloured style, when colour parsing fails, then the base is restored before reporting failure.
+        #[test]
+        fn invalid_colour_restores_the_base_before_failing() {
+            // Given
+            let base = base_cell();
+            let mut style = Style::default();
+            style
+                .cell
+                .foreground = Colour::Rgb(1, 2, 3);
+
+            // When
+            let result = style.parse_colour(base, b"not-a-colour");
+
+            // Then
+            assert!(result.is_err(), "invalid colour was accepted");
+            assert_eq!(style.cell, base, "failed parse retained the previous style");
+        }
+
         /// Given a style option, when added, then default colours preserve the source and attributes merge.
         #[test]
         fn adding_preserves_default_colours_and_merges_attributes() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             core.global_window_options()
                 .borrow_mut()
                 .set_default(&core, OptionDef::find(b"window-style").unwrap());
@@ -852,7 +885,7 @@ mod tests {
             let mut cell = Cell {
                 background: Colour::Basic(AnsiColour::Blue),
                 attributes: CellAttributes::ITALICS,
-                ..grid_default_cell
+                ..GRID_DEFAULT_CELL
             };
             // When
             style_add(&mut cell, core.options(OptionOwner::GlobalWindow), b"window-style", None);
@@ -866,7 +899,7 @@ mod tests {
         #[test]
         fn invalid_style_uses_default_cell_and_style() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             core.global_window_options()
                 .borrow_mut()
                 .set_default(&core, OptionDef::find(b"window-style").unwrap());
@@ -875,7 +908,7 @@ mod tests {
                 .set_string(b"window-style", b"not-a-style", false);
             let mut cell = Cell::ZEROED;
             // When
-            style_apply(&mut cell, core.options(OptionOwner::GlobalWindow), b"window-style", None);
+            cell.apply_style(core.options(OptionOwner::GlobalWindow), b"window-style", None);
             // Then
             assert_eq!(
                 cell.character
@@ -1107,7 +1140,7 @@ mod tests {
 
     #[test]
     fn hyperlink_directives_use_the_role_store() {
-        let core = crate::app::core::test_core();
+        let core = crate::app::core::test_support::test_core();
         let mut style = Style::from(plain_cell());
         core.with_style_hyperlinks(|links| {
             style
@@ -1126,7 +1159,7 @@ mod tests {
 
     #[test]
     fn hyperlink_directives_keep_one_registry_and_put_order() {
-        let core = crate::app::core::test_core();
+        let core = crate::app::core::test_support::test_core();
         let mut first = Style::from(plain_cell());
         let mut second = Style::from(plain_cell());
         let mut repeated = Style::from(plain_cell());
@@ -1215,7 +1248,7 @@ mod tests {
     fn parser_edge_cases() {
         let parsed = |text: &[u8]| {
             let mut sy = Style::from(plain_cell());
-            let links = StyleHyperlinkStore::new();
+            let links = style_links();
             sy.parse(&links, plain_cell(), text)
                 .ok()
                 .map(|()| sy)

@@ -100,7 +100,7 @@ impl CollectBuffer {
             self.pending
                 .cell = *cell;
         }
-        let column = screen.cursor_x
+        let column = screen.cursor_x()
             + self
                 .pending
                 .used;
@@ -108,9 +108,9 @@ impl CollectBuffer {
             .used += 1;
         let columns = screen
             .grid()
-            .width;
+            .width();
         screen
-            .write_line_mut(screen.cursor_y)
+            .write_line_mut(screen.cursor_y())
             .push_byte(
                 column,
                 columns,
@@ -120,34 +120,36 @@ impl CollectBuffer {
     }
 
     pub(super) fn clear(screen: &mut Screen, y: u32, count: u32) {
-        for line in &mut screen.write_list[y as usize..(y + count) as usize] {
+        for line in &mut screen.write_list_mut()[y as usize..(y + count) as usize] {
             line.clear();
         }
     }
 
     pub(super) fn scroll(screen: &mut Screen, background: Colour) {
-        let (upper, lower) = (screen.scroll_upper as usize, screen.scroll_lower as usize);
+        let (upper, lower) = screen.scroll_region();
         let width = screen
             .grid()
-            .width;
+            .width();
         crate::log_debug!(
             "screen_write_collect_scroll: at {},{} (region {}-{})",
-            screen.cursor_x,
-            screen.cursor_y,
+            screen.cursor_x(),
+            screen.cursor_y(),
             upper,
             lower
         );
-        Self::clear(screen, upper as u32, 1);
+        Self::clear(screen, upper, 1);
         // Rotate the emptied top row to the bottom without losing its byte allocation.
-        screen.write_list[upper..=lower].rotate_left(1);
-        screen.write_list[lower].push(CollectItem {
-            x: 0,
-            used: width,
-            kind: CollectKind::Clear {
-                background,
-            },
-            ..CollectItem::default()
-        });
+        screen.write_list_mut()[upper as usize..=lower as usize].rotate_left(1);
+        screen
+            .write_line_mut(lower)
+            .push(CollectItem {
+                x: 0,
+                used: width,
+                kind: CollectKind::Clear {
+                    background,
+                },
+                ..CollectItem::default()
+            });
     }
 
     pub(super) fn insert_clear(&mut self, screen: &mut Screen, x: u32, width: u32, background: Colour) {
@@ -163,12 +165,12 @@ impl CollectBuffer {
             background,
         };
         screen
-            .write_line_mut(screen.cursor_y)
+            .write_line_mut(screen.cursor_y())
             .insert(mem::take(&mut self.pending));
     }
 
     pub(super) fn clear_line(&mut self, screen: &mut Screen, width: u32, background: Colour) {
-        let line = screen.write_line_mut(screen.cursor_y);
+        let line = screen.write_line_mut(screen.cursor_y());
         line.clear();
         self.pending
             .x = 0;
@@ -182,7 +184,7 @@ impl CollectBuffer {
     }
 
     fn insert_clears(&mut self, screen: &mut Screen, x: u32, width: u32) {
-        let y = screen.cursor_y;
+        let y = screen.cursor_y();
         let mut start = x;
         let mut background = Colour::Default;
         let end = x + width;
@@ -215,9 +217,11 @@ impl CollectBuffer {
             return None;
         }
         self.pending
-            .x = screen.cursor_x;
-        let cursor_x = screen.cursor_x;
-        let cursor_y = screen.cursor_y;
+            .x = screen.cursor_x();
+        let Point {
+            x: cursor_x,
+            y: cursor_y,
+        } = screen.cursor();
         let item = screen
             .write_line_mut(cursor_y)
             .insert(mem::take(&mut self.pending));
@@ -284,11 +288,14 @@ impl CollectBuffer {
     }
 
     pub(super) fn clear_tail(&mut self, screen: &mut Screen) {
-        let (cursor_x, cursor_y) = (screen.cursor_x, screen.cursor_y);
+        let Point {
+            x: cursor_x,
+            y: cursor_y,
+        } = screen.cursor();
         let x = {
             let grid = screen.grid_mut();
             let mut x = cursor_x;
-            while x < grid.width {
+            while x < grid.width() {
                 let cell = grid.view_cell(x, cursor_y);
                 if !cell
                     .flags
@@ -401,29 +408,16 @@ impl WriteLine {
 
 #[cfg(test)]
 mod tests {
-    //! The callback writer records each tty command's cursor, region, count,
-    //! colours, cell and bytes in order, followed by the final grid. The hash
-    //! predates the collect queue's representation change and must not move.
+    //! Collected commands are pinned through their written terminal bytes and final grid.
 
     use super::*;
-    use crate::app::server_client::Client;
+    use crate::app::server_client::test_support::register_test_client_with_session;
     use crate::config::options::{OptionDef, OptionScope, OptionStore};
     use crate::mux::session::SessionInit;
     use crate::terminal::colour::AnsiColour;
     use crate::terminal::screen_write::test_support::ScreenOptions;
     use crate::terminal::tty_term::TermCaps;
-    use std::cell::RefCell;
     use std::io::Write;
-
-    thread_local! {
-        static TRANSCRIPT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-    }
-
-    fn record(entry: impl FnOnce(&mut Vec<u8>) -> std::io::Result<()>) {
-        TRANSCRIPT
-            .with(|transcript| entry(&mut transcript.borrow_mut()))
-            .expect("writing to a Vec cannot fail");
-    }
 
     fn record_cell(out: &mut Vec<u8>, cell: &Cell) -> std::io::Result<()> {
         out.extend_from_slice(
@@ -442,90 +436,14 @@ mod tests {
         )
     }
 
-    /// Every initialized context reaches the recording client callback.
-    fn record_init(_core: &CoreState, _target: WriterTarget, tty_context: &mut TtyCommandContext) {
-        tty_context.set_client = Some(skip_recorded_command);
-        tty_context.record_commands(record_command);
-    }
-
-    /// Records a command without drawing: the fake client has no terminal.
-    fn skip_recorded_command(
-        _core: &crate::app::core::CoreState,
-        _context: &mut TtyCommandContext,
-        _client: crate::mux::model::ClientKey,
-    ) -> i32 {
-        0
-    }
-
-    fn record_command(context: &TtyCommandContext, command: TtyCommand<'_>) {
-        record(|out| {
-            write!(
-                out,
-                "cmd at {},{} region {}-{} size {}x{} flags {:x} bg {:?}",
-                context
-                    .cursor()
-                    .x,
-                context
-                    .cursor()
-                    .y,
-                context.scroll_upper,
-                context.scroll_lower,
-                context
-                    .size()
-                    .width,
-                context
-                    .size()
-                    .height,
-                context
-                    .flags
-                    .bits(),
-                context.background()
-            )?;
-            // Only the cells command carries bytes; the others record a count.
-            if let TtyCommand::Cells {
-                bytes,
-                ..
-            } = command
-            {
-                out.extend_from_slice(b" data ");
-                out.extend_from_slice(bytes);
-            } else {
-                let count = match command {
-                    TtyCommand::RedrawLine(count)
-                    | TtyCommand::InsertCharacters(count)
-                    | TtyCommand::DeleteCharacters(count)
-                    | TtyCommand::ClearCharacters(count)
-                    | TtyCommand::InsertLines(count)
-                    | TtyCommand::DeleteLines(count)
-                    | TtyCommand::ScrollUp(count)
-                    | TtyCommand::ScrollDown(count) => count,
-                    _ => 0,
-                };
-                write!(out, " n {count}")?;
-            }
-            if let TtyCommand::Cell(cell)
-            | TtyCommand::Cells {
-                cell,
-                ..
-            } = command
-            {
-                out.extend_from_slice(b" cell ");
-                record_cell(out, cell)?;
-            }
-            out.push(b'\n');
-            Ok(())
-        });
-    }
-
-    /// Keeps a fake client attached for every command offered by the writer.
-    struct RecordingClient {
+    /// Keeps a terminal client attached while the writer dispatches its commands.
+    struct AttachedClient {
         cleanup: std::sync::Weak<crate::app::core::CoreState>,
         key: crate::mux::model::ClientKey,
     }
 
-    impl RecordingClient {
+    impl AttachedClient {
         fn attach(core: &crate::app::core::CoreState) -> Self {
-            let model = core.handle();
             let mut options = Box::new(OptionStore::new(Some(OptionScope::SESSION)));
             for name in [b"status".as_slice(), b"status-position", b"lock-after-time"] {
                 options.set_default(core, OptionDef::find(name).expect("recording session option"));
@@ -540,22 +458,13 @@ mod tests {
                     options,
                     termios: None,
                 });
-            let mut owner = Box::new(Client::empty());
-            owner.core_handle = Some(model);
-            owner
-                .tty
-                .term = Some(TermCaps::unregistered_for_test());
-            let key = core
-                .with_registry_mut(|registry| {
-                    owner.set_session(registry.session(session));
-                    registry.try_insert_client(owner)
-                })
-                .unwrap_or_else(|_| panic!("recording client registry is full"));
+            let key = register_test_client_with_session(core, b"recording", session);
             core.with_registry_mut(|registry| {
                 registry
                     .client_mut(key)
                     .expect("recording client is not registered")
-                    .model_key = Some(key);
+                    .tty_mut()
+                    .install_term(Box::new(TermCaps::new(None, b"test", None)));
             });
             Self {
                 cleanup: core.cleanup_token(),
@@ -564,7 +473,7 @@ mod tests {
         }
     }
 
-    impl Drop for RecordingClient {
+    impl Drop for AttachedClient {
         fn drop(&mut self) {
             let core = self
                 .cleanup
@@ -582,7 +491,7 @@ mod tests {
     /// Exercises overlapping runs, wraps, wide cells, edits, region scrolls,
     /// oversized scroll counts and text still pending at finish.
     fn drive(writer: &mut ScreenWriter<'_>) {
-        let plain = grid_default_cell;
+        let plain = GRID_DEFAULT_CELL;
         let mut red = plain;
         red.foreground = Colour::Basic(AnsiColour::Red);
         let blue = Colour::Basic(AnsiColour::Blue);
@@ -661,114 +570,171 @@ mod tests {
             })
     }
 
+    fn draw_init(_core: &CoreState, _target: WriterTarget, context: &mut TtyCommandContext) {
+        context.set_client = Some(|_, _, _| crate::terminal::tty::TtyClientSelection::Send);
+        context.visible_width = context
+            .size()
+            .width;
+        context.visible_height = context
+            .size()
+            .height;
+    }
+
+    /// Given collected edits, wraps and scrolls, when dispatched, then the terminal and final grid stay pinned.
+    #[test]
+    fn collected_bytes_and_grid_keep_order_and_clipping() {
+        use crate::geometry::Size;
+        use crate::terminal::tty::test_support::tty_bytes;
+
+        // Given
+        let options = ScreenOptions::install();
+        let core = options.core();
+        let client = AttachedClient::attach(core);
+        let mut term = Box::new(TermCaps::new(None, b"test", None));
+        for capability in [
+            b"cup=C%i%p1%d;%p2%d;".as_slice(),
+            b"sgr0=Z",
+            b"setaf=F%p1%d;",
+            b"setab=B%p1%d;",
+            b"colors=8",
+            b"bce=1",
+            b"el=E",
+            b"el1=L",
+            b"ech=X%p1%d;",
+            b"ich=I%p1%d;",
+            b"dch=D%p1%d;",
+            b"il=A%p1%d;",
+            b"il1=A",
+            b"dl=Q%p1%d;",
+            b"dl1=Q",
+            b"csr=R%p1%d;%p2%d;",
+            b"indn=N%p1%d;",
+            b"ri=U",
+            b"clear=K",
+        ] {
+            term.apply(capability, false);
+        }
+        core.with_registry_mut(|registry| {
+            let client = registry
+                .client_mut(client.key)
+                .unwrap();
+            client.mark_utf8();
+            let tty = client.tty_mut();
+            tty.install_term(term);
+            tty.set_size(
+                Size {
+                    width: 12,
+                    height: 6,
+                },
+                Size::default(),
+            );
+        });
+        let mut screen = Screen::default();
+        screen.init(core, 12, 6, 0);
+
+        // When
+        let mut writer =
+            ScreenWriter::start_callback(core, &mut screen, Some(draw_init), WriterTarget::Detached);
+        drive(&mut writer);
+        writer.finish();
+        drop(writer);
+
+        // Then
+        let output = tty_bytes(core, client.key);
+        let mut grid = Vec::new();
+        let cursor = screen.cursor();
+        let (upper, lower) = screen.scroll_region();
+        writeln!(grid, "cursor {},{} region {}-{}", cursor.x, cursor.y, upper, lower).unwrap();
+        for y in 0..6 {
+            for x in 0..12 {
+                let cell = screen
+                    .grid()
+                    .view_cell(x, y);
+                record_cell(&mut grid, &cell).unwrap();
+                grid.push(b' ');
+            }
+            grid.push(b'\n');
+        }
+        assert_eq!(
+            output,
+            b"C3;7;Z\xe4\xb8\x96aC1;2;LC1;3;F1;XYZo wB4;EC2;7;Zwrapping-run\r\nline3R0;5;C4;6;A1;C4;5;F1;midZB4;I2;ZD1;B4;X2;ZQ1;C1;1;R1;4;C1;1;N3;B4;N3;ZN4;\r\nE\r\nE\r\nEC5;5;LC5;6;keptEC3;3;pendingB4;C6;1;E",
+            "collected output order or clipping changed",
+        );
+        assert_eq!(fnv1a(&grid), 14_634_537_783_506_196_108, "grid: {}", String::from_utf8_lossy(&grid));
+    }
+
     /// Given collected text around a query, when parsed, then the reply precedes all TTY commands.
     #[test]
     fn reply_precedes_collected_output() {
-        use crate::terminal::input::test_support::ReplyFixture;
-        fn record_reply(bytes: &[u8]) {
-            record(|out| {
-                out.extend_from_slice(b"reply ");
-                for byte in bytes {
-                    write!(out, "{byte:02x}")?;
-                }
-                out.push(b'\n');
-                Ok(())
+        use crate::app::endpoint::NativeEndpoint;
+        use crate::runtime::io::ModelLink;
+        use crate::terminal::input::test_support::PaneFixture;
+        use crate::terminal::input::{InputOwner, InputParserHandle, input_parse_screen};
+
+        fn init_after_reply(core: &CoreState, target: WriterTarget, context: &mut TtyCommandContext) {
+            core.with_registry(|registry| {
+                let pane = registry
+                    .pane_keys()
+                    .next()
+                    .expect("reply pane is registered");
+                let endpoint = registry
+                    .pane(pane)
+                    .unwrap()
+                    .endpoint()
+                    .unwrap();
+                assert_eq!(endpoint.pending_write_bytes(), b"\x1b[1;2R".len(), "reply was overtaken");
             });
+            draw_init(core, target, context);
         }
         // Given
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
-        let mut fixture = ReplyFixture::new();
-        let _client = RecordingClient::attach(fixture.core());
-        TRANSCRIPT.with(|transcript| {
-            transcript
-                .borrow_mut()
-                .clear()
+        let fixture = PaneFixture::new(0);
+        let core = fixture.core();
+        let (stream, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let endpoint = NativeEndpoint::create(stream.into(), ModelLink::Role, true, true);
+        core.with_registry_mut(|registry| {
+            registry
+                .pane_mut(fixture.pane())
+                .unwrap()
+                .install_endpoint(endpoint)
         });
-        fixture
-            .context
-            .record_replies(record_reply);
-        // When
-        fixture.parse_with_callback(b"A\x1b[6nB", Some(record_init));
-        // Then
-        TRANSCRIPT.with(|transcript| {
-            let transcript = transcript.borrow();
-            let mut lines = transcript.split(|&byte| byte == b'\n');
-            assert_eq!(lines.next(), Some(b"reply 1b5b313b3252".as_slice()), "reply was overtaken");
-            let mut data = Vec::new();
-            for line in lines {
-                if let Some(start) = line
-                    .windows(6)
-                    .position(|bytes| bytes == b" data ")
-                {
-                    let bytes = &line[start + 6..];
-                    let end = bytes
-                        .windows(6)
-                        .position(|bytes| bytes == b" cell ")
-                        .unwrap();
-                    data.extend_from_slice(&bytes[..end]);
-                }
-            }
-            assert_eq!(data, b"AB", "collected bytes changed");
-        });
-    }
-
-    /// Given collected edits and scrolls, when committed, then output and screen retain the pinned transcript.
-    #[test]
-    fn collected_output_and_screen_match_the_recorded_snapshot() {
-        const COLUMNS: u32 = 12;
-        const ROWS: u32 = 6;
-        // Given
-        let _options = ScreenOptions::install();
-        TRANSCRIPT.with(|transcript| {
-            transcript
-                .borrow_mut()
-                .clear()
-        });
+        let parser = InputParserHandle::new(core, InputOwner::Pane(fixture.pane()));
         let mut screen = Screen::default();
-        screen.init(_options.core(), COLUMNS, ROWS, 0);
-        // When
-        {
-            let _client = RecordingClient::attach(_options.core());
-            let mut writer = ScreenWriter::start_callback(
-                _options.core(),
-                &mut screen,
-                Some(record_init),
-                WriterTarget::Detached,
-            );
-            drive(&mut writer);
-            writer.finish();
-        }
-        record(|out| {
-            writeln!(
-                out,
-                "cursor {},{} region {}-{}",
-                screen.cursor_x, screen.cursor_y, screen.scroll_upper, screen.scroll_lower
-            )?;
-            for y in 0..ROWS {
-                for x in 0..COLUMNS {
-                    let cell = screen
-                        .grid()
-                        .view_cell(x, y);
-                    record_cell(out, &cell)?;
-                    out.push(b' ');
-                }
-                out.push(b'\n');
-            }
-            Ok(())
+        screen.init(core, 80, 24, 0);
+        let client = AttachedClient::attach(core);
+        core.with_registry_mut(|registry| {
+            let client = registry
+                .client_mut(client.key)
+                .unwrap();
+            let tty = client.tty_mut();
+            let mut term = Box::new(TermCaps::new(None, b"test", None));
+            term.apply(b"cup=C%i%p1%d;%p2%d;", false);
+            term.apply(b"sgr0=Z", false);
+            tty.install_term(term);
         });
-        screen.free();
-        let transcript = TRANSCRIPT.with(|transcript| transcript.take());
-        let commands = transcript
-            .split(|&byte| byte == b'\n')
-            .filter(|line| line.starts_with(b"cmd"))
-            .count();
+        // When
+        core.with_input_parser(parser.owner(), |parser| {
+            input_parse_screen(
+                core,
+                parser,
+                &mut screen,
+                Some(init_after_reply),
+                WriterTarget::Detached,
+                b"A\x1b[6nB",
+            );
+        })
+        .unwrap();
         // Then
-        assert_eq!(
-            (commands, fnv1a(&transcript)),
-            (27, 12_367_494_760_864_814_140),
-            "transcript:\n{}",
-            String::from_utf8_lossy(&transcript)
-        );
+        let output = crate::terminal::tty::test_support::tty_bytes(core, client.key);
+        assert_eq!(output, b"C1;1;ZAB", "collected bytes changed");
+        // The byte oracle uses the production capture constructor, not a reply recorder on the live parser.
+        let captured = InputParserHandle::new_bytes(core, InputOwner::default());
+        screen.set_cursor(crate::geometry::Point::default());
+        core.with_input_parser(captured.owner(), |parser| {
+            input_parse_screen(core, parser, &mut screen, None, WriterTarget::Detached, b"A\x1b[6nB");
+            assert_eq!(parser.take_replies(), b"\x1b[1;2R", "reply bytes changed");
+        })
+        .unwrap();
     }
 }

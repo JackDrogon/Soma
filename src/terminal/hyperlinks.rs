@@ -8,8 +8,8 @@
 
 use crate::app::core::CoreState;
 use crate::platform::bytes::c_string_bytes;
-use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_OCTAL};
-use crate::terminal::utf8::strvis_bytes;
+use crate::platform::compat::vis::VisFlags;
+use crate::terminal::utf8::Utf8State;
 use bstr::BString;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -110,6 +110,7 @@ const LIVE_REGISTRY: &str = "a live Hyperlinks handle has a registry";
 /// eviction order span the role (tmux's `global_hyperlinks`): adding a link to
 /// one registry can evict one from another.
 pub(crate) struct HyperlinkStore {
+    utf8: Rc<Utf8State>,
     registries: BTreeMap<RegistryId, Registry>,
     /// Every stored link, oldest first.
     by_age: BTreeMap<u64, (RegistryId, LinkId)>,
@@ -120,8 +121,9 @@ pub(crate) struct HyperlinkStore {
 }
 
 impl HyperlinkStore {
-    pub(crate) const fn new() -> Self {
+    pub(crate) fn new(utf8: Rc<Utf8State>) -> Self {
         Self {
+            utf8,
             registries: BTreeMap::new(),
             by_age: BTreeMap::new(),
             next_registry: 0,
@@ -189,11 +191,11 @@ impl HyperlinkStore {
     /// have. `None` when the escaped URI is too long.
     fn put(&mut self, registry: RegistryId, uri: &[u8], internal_id: Option<&[u8]>) -> Option<LinkId> {
         // Step 1: escape both strings, rejecting a URI too long to keep.
-        let uri = escaped(uri);
+        let uri = self.escaped(uri);
         if uri.len() > MAX_HYPERLINK_URI {
             return None;
         }
-        let internal_id = escaped(internal_id.unwrap_or_default());
+        let internal_id = self.escaped(internal_id.unwrap_or_default());
 
         // Step 2: a named pair already stored is shared.
         let entry = self
@@ -282,11 +284,13 @@ impl HyperlinkStore {
             .get(&link)
             .cloned()
     }
-}
 
-/// `text` escaped (`VIS_OCTAL | VIS_CSTYLE`) as tmux stores link strings.
-fn escaped(text: &[u8]) -> BString {
-    strvis_bytes(c_string_bytes(text), VIS_OCTAL | VIS_CSTYLE).into()
+    /// `text` escaped (`VIS_OCTAL | VIS_CSTYLE`) as tmux stores link strings.
+    fn escaped(&self, text: &[u8]) -> BString {
+        self.utf8
+            .strvis(c_string_bytes(text), VisFlags::OCTAL | VisFlags::CSTYLE)
+            .into()
+    }
 }
 
 /// One reference to a hyperlink registry (tmux's `struct hyperlinks`).
@@ -369,7 +373,7 @@ mod tests {
     }
 
     fn store_with_registry() -> (HyperlinkStore, RegistryId) {
-        let mut store = HyperlinkStore::new();
+        let mut store = HyperlinkStore::new(Rc::default());
         let registry = store.create_registry();
         (store, registry)
     }
@@ -468,7 +472,7 @@ mod tests {
 
     #[test]
     fn reaching_the_limit_evicts_the_oldest_link_of_any_registry() {
-        let mut store = HyperlinkStore::new();
+        let mut store = HyperlinkStore::new(Rc::default());
         let first = store.create_registry();
         let second = store.create_registry();
         assert_eq!(store.put(first, b"https://oldest.invalid/", Some(b"id")), Some(link(1)));
@@ -534,7 +538,7 @@ mod tests {
 
     #[test]
     fn reset_forgets_links_but_keeps_numbering() {
-        let mut store = HyperlinkStore::new();
+        let mut store = HyperlinkStore::new(Rc::default());
         let reset = store.create_registry();
         let kept = store.create_registry();
         store
@@ -602,7 +606,7 @@ mod tests {
     #[test]
     fn handles_keep_their_store_after_the_role_root_is_gone() {
         let (hyperlinks, stored) = {
-            let _core = crate::app::core::test_core();
+            let _core = crate::app::core::test_support::test_core();
             let hyperlinks = Hyperlinks::for_core(&_core);
             let stored = hyperlinks
                 .put(b"https://example.invalid/", Some(b"id"))
@@ -628,7 +632,7 @@ mod tests {
     }
 
     fn role_first_external_id() -> BString {
-        let _core = crate::app::core::test_core();
+        let _core = crate::app::core::test_support::test_core();
         let hyperlinks = Hyperlinks::for_core(&_core);
         let stored = hyperlinks
             .put(b"https://example.invalid/", None)

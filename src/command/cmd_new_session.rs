@@ -1,15 +1,12 @@
-use crate::app::server_client::{
-    ClientFlags, ClientView, server_client_get_cwd, server_client_open, server_client_set_key_table,
-};
+use crate::app::server_client::{ClientFlags, ClientView, server_client_get_cwd};
 use crate::command::cmd_attach_session::{AttachRequest, cmd_attach_session};
 pub use crate::command::cmd_find::FindState;
 use crate::config::options::OptionStore;
 use crate::environment::Environment;
 use crate::mux::resize::parse_window_size;
 use crate::mux::session::SessionInit;
-use crate::platform::libc_bindings::{USHRT_MAX, termios, termios_input_speed, termios_output_speed};
 pub use crate::process::proc::MessageType;
-use nix::sys::termios::tcgetattr;
+use rustix::termios::tcgetattr;
 use std::ffi::CStr;
 use std::ptr;
 
@@ -31,13 +28,13 @@ use crate::platform::bytes::c_string_bytes;
 use bstr::BString;
 
 pub const NEW_SESSION_TEMPLATE: &CStr = c"#{session_name}:";
-pub static cmd_new_session_entry: CommandEntry = CommandEntry {
+pub static CMD_NEW_SESSION_ENTRY: CommandEntry = CommandEntry {
     name: c"new-session",
     alias: Some(c"new"),
     args: ArgumentParseSpec {
         template: c"Ac:dDe:EF:f:n:Ps:t:x:Xy:",
         lower: 0,
-        upper: -1,
+        upper: u32::MAX,
         cb: None,
     },
     usage: c"[-AdDEPX] [-c start-directory] [-e environment] [-F format] [-f flags] [-n window-name] [-s session-name] [-t target-session] [-x width] [-y height] [shell-command [argument ...]]",
@@ -50,7 +47,7 @@ pub static cmd_new_session_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::START_SERVER,
     exec: cmd_new_session_exec,
 };
-pub static cmd_has_session_entry: CommandEntry = CommandEntry {
+pub static CMD_HAS_SESSION_ENTRY: CommandEntry = CommandEntry {
     name: c"has-session",
     alias: Some(c"has"),
     args: ArgumentParseSpec {
@@ -87,7 +84,7 @@ fn cmd_new_session_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
     let mut group_prefix: Option<BString> = None;
     let count = arguments.count();
     let mut hook_target = FindState::default();
-    if ptr::eq(command.entry(), &cmd_has_session_entry) {
+    if ptr::eq(command.entry(), &CMD_HAS_SESSION_ENTRY) {
         return Ok(CmdFlow::Normal);
     }
     if arguments.flag_count(b't') != 0 && (count != 0 || arguments.flag_count(b'n') != 0) {
@@ -103,7 +100,7 @@ fn cmd_new_session_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
             });
             return Err(CmdError);
         }
-        window_name = clean_name(&expanded, false);
+        window_name = clean_name(core.utf8(), &expanded, false);
     }
     if let Some(name_format) = arguments.get(b's') {
         let expanded = expand_name_format(name_format);
@@ -114,7 +111,7 @@ fn cmd_new_session_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
             });
             return Err(CmdError);
         }
-        session_name = clean_name(&expanded, false);
+        session_name = clean_name(core.utf8(), &expanded, false);
     }
     if arguments.flag_count(b'A') != 0 {
         let existing_session = if let Some(name) = &session_name {
@@ -126,7 +123,7 @@ fn cmd_new_session_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
                 .with_registry(|registry| {
                     target
                         .session_in(registry)
-                        .and_then(|session| session.key)
+                        .and_then(|session| session.key())
                 })
         };
         if let Some(session) = existing_session {
@@ -136,8 +133,8 @@ fn cmd_new_session_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
                     registry
                         .session(session)
                         .expect("existing session is live")
-                        .name
-                        .clone()
+                        .name()
+                        .to_owned()
                 });
             return cmd_attach_session(
                 ctx,
@@ -173,7 +170,7 @@ fn cmd_new_session_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
     if let Some(group) = group {
         (grouped_session_key, session_group_key, group_prefix) = core.with_registry(|registry| {
             let session = target.session_in(registry);
-            let session_key = session.and_then(|session| session.key);
+            let session_key = session.and_then(|session| session.key());
             let group_key = match session_key {
                 Some(key) => registry
                     .session_records()
@@ -185,13 +182,13 @@ fn cmd_new_session_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
                     registry
                         .group(key)
                         .expect("indexed group is registered")
-                        .name
-                        .clone(),
+                        .name()
+                        .into(),
                 ),
                 None => session.map(|session| {
                     session
-                        .name
-                        .clone()
+                        .name()
+                        .to_owned()
                 }),
             };
             (session_key, group_key, prefix)
@@ -204,7 +201,7 @@ fn cmd_new_session_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
                 });
                 return Err(CmdError);
             }
-            group_prefix = clean_name(group, false);
+            group_prefix = clean_name(core.utf8(), group, false);
         }
     }
     let detached = arguments.flag_count(b'd') != 0 || client_key.is_none();
@@ -212,17 +209,17 @@ fn cmd_new_session_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
         Some(view) => view.read(|client| {
             (
                 client
-                    .flags
+                    .flags()
                     .contains(ClientFlags::CONTROL),
                 client.session_key(),
-                client.fd,
+                client.fd(),
                 client
-                    .tty
-                    .native
-                    .resource,
+                    .tty()
+                    .native()
+                    .resource(),
             )
         }),
-        None => (false, None, -1, None),
+        None => (false, None, None, None),
     };
     let already_attached = core.with_registry(|registry| {
         previous_session
@@ -233,7 +230,7 @@ fn cmd_new_session_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
         Some(cwd_format) => expand_name_format(cwd_format),
         None => server_client_get_cwd(core, client_key, None),
     };
-    let save_termios = !detached && !already_attached && client_fd != -1 && !is_control;
+    let save_termios = !detached && !already_attached && client_fd.is_some() && !is_control;
     if save_termios
         && client_view
             .as_ref()
@@ -252,31 +249,16 @@ fn cmd_new_session_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
             let fd = resources
                 .descriptor(tty_resource.expect("live client fd has a TTY resource"))
                 .expect("client TTY resource has a descriptor");
-            let settings: nix::libc::termios = match tcgetattr(fd) {
-                Ok(settings) => settings.into(),
+            Some(match tcgetattr(fd) {
+                Ok(settings) => settings,
                 Err(error) => crate::fatal!(error, "tcgetattr failed"),
-            };
-            // Session storage still uses the fixed Linux mirror; preserve every field at this boundary.
-            Some(termios {
-                c_iflag: settings.c_iflag,
-                c_oflag: settings.c_oflag,
-                c_cflag: settings.c_cflag,
-                c_lflag: settings.c_lflag,
-                c_line: settings.c_line,
-                c_cc: settings.c_cc,
-                c2rust_unnamed: termios_input_speed {
-                    __ispeed: settings.c_ispeed,
-                },
-                c2rust_unnamed_0: termios_output_speed {
-                    __ospeed: settings.c_ospeed,
-                },
             })
         } else {
             None
         };
         if !detached && !already_attached {
             let key = client_key.expect("attached client exists");
-            if let Err(open_cause) = server_client_open(core, key) {
+            if let Err(open_cause) = ClientView::new(core, key).open() {
                 ctx.error_fmt(|message| {
                     message.bytes(b"open terminal failed: ");
                     message.bytes(&open_cause);
@@ -287,14 +269,10 @@ fn cmd_new_session_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
         // Opening the terminal can update its size, so read the tty only after it succeeds.
         let (client_width, client_height) = match &client_view {
             Some(view) => view.read(|client| {
-                (
-                    client
-                        .tty
-                        .width,
-                    client
-                        .tty
-                        .height,
-                )
+                let size = client
+                    .tty()
+                    .size();
+                (size.width, size.height)
             }),
             None => (80, 24),
         };
@@ -305,7 +283,7 @@ fn cmd_new_session_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
                 Ok(client_value)
             } else {
                 arguments
-                    .number(flag, 1, i64::from(USHRT_MAX))
+                    .number(flag, 1, i64::from(u16::MAX))
                     .map(|value| value as u32)
             };
             parsed.map_err(|error| {
@@ -357,7 +335,7 @@ fn cmd_new_session_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
         && arguments.flag_count(b'E') == 0
     {
         view.read(|client| {
-            environment.update_from(core.options(OptionOwner::GlobalSession), &client.environ);
+            environment.update_from(core.options(OptionOwner::GlobalSession), client.environ());
         });
     }
     for value in arguments.flag_values(b'e') {
@@ -380,21 +358,22 @@ fn cmd_new_session_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
             options,
             termios: session_termios,
         });
-    let mut spawn = SpawnContext::default();
-    core.with_registry(|registry| {
-        spawn.set_session(Some(
+    let mut spawn = core.with_registry(|registry| {
+        SpawnContext::new(Some(
             registry
                 .session(session_key)
                 .expect("new session is registered"),
-        ));
+        ))
     });
-    spawn.name = window_name;
+    spawn.set_name(window_name);
     spawn.set_arguments(arguments);
-    spawn.index = -1;
-    spawn.cwd = arguments
-        .get(b'c')
-        .map(BString::from);
-    spawn.flags = 0;
+    spawn.set_index(None);
+    spawn.set_cwd(
+        arguments
+            .get(b'c')
+            .map(BString::from),
+    );
+    spawn.set_flags(Default::default());
     let spawn_client = if detached { None } else { client_key };
     if let Err(cause) = spawn_window(core, &mut spawn, Some(ctx.item_id()), spawn_client) {
         core.sessions()
@@ -412,8 +391,8 @@ fn cmd_new_session_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
                     registry
                         .session(grouped_session_key)
                         .expect("group target is registered")
-                        .name
-                        .clone()
+                        .name()
+                        .to_owned()
                 });
                 let key = core
                     .session_groups()
@@ -444,7 +423,7 @@ fn cmd_new_session_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
             registry
                 .winlink(first)
                 .expect("first winlink is registered")
-                .idx
+                .index()
         });
         core.sessions()
             .select(session_key, first_index);
@@ -463,7 +442,7 @@ fn cmd_new_session_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
                 previous.and_then(|key| {
                     registry
                         .session(key)?
-                        .key
+                        .key()
                 })
             });
             if previous.is_some() {
@@ -471,7 +450,7 @@ fn cmd_new_session_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
             }
         } else if !view.read(|client| {
             client
-                .flags
+                .flags()
                 .contains(ClientFlags::CONTROL)
         }) {
             let _ = view.send(MessageType::MSG_READY, &[]);
@@ -481,7 +460,7 @@ fn cmd_new_session_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
             .flags()
             .contains(QueueStateFlags::REPEAT)
         {
-            server_client_set_key_table(core, client_key.expect("attached client exists"), None);
+            view.set_key_table(None);
         }
     }
     if arguments.flag_count(b'P') != 0 {
@@ -510,9 +489,7 @@ fn cmd_new_session_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
             .as_ref()
             .expect("attached client exists")
             .update(|client| {
-                client
-                    .flags
-                    .insert(ClientFlags::ATTACHED);
+                client.mark_attached(true);
             });
     }
     if arguments.flag_count(b'd') == 0 {
@@ -530,14 +507,18 @@ fn cmd_new_session_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::core::test_core;
+    use crate::app::core::test_support::test_core;
     use crate::app::server_client::test_support::session;
 
     mod terminal_capture {
         use super::*;
+        use crate::app::server_client::server_client_dispatch;
         use crate::command::cmd::CmdList;
         use crate::command::cmd_queue::{cmdq_get_command, cmdq_next};
-        use crate::runtime::io::{ModelLink, UnregisteredResource};
+        use crate::ipc::codec::WIRE_HEADER_LEN;
+        use crate::ipc::owned::{PeerMessage, PeerMessageHeader};
+        use crate::process::proc::MessageType;
+        use crate::runtime::witness::Descriptor;
         use std::os::fd::AsRawFd;
 
         /// Given a live PTY on a nonterminal client, when creating a session, then termios is read before open fails.
@@ -547,37 +528,51 @@ mod tests {
                 // Given
                 let core = test_core();
                 let root = core.shared_state();
-                let definition = crate::config::options::OptionDef::find(b"message-limit").unwrap();
-                root.global_options()
-                    .borrow_mut()
-                    .set_default(&root, definition);
+                crate::command::test_support::initialize_options(&root);
                 let client = crate::control::test_support::queued_client(&root);
-                let pty = nix::pty::openpty(None, None).unwrap();
+                let pty = crate::platform::pty::open_pty(None, None).unwrap();
                 let fd = pty
                     .slave
                     .as_raw_fd();
                 let mut driver = crate::app::driver::RoleDriver::start(core).unwrap();
-                let mut io = driver.io_context();
-                let resource = io
-                    .resources_mut()
-                    .try_register(UnregisteredResource::fd(pty.slave), ModelLink::Role)
-                    .unwrap();
+                crate::config::cfg::test_support::finish_loading(&mut driver.io_context());
+                for (message_type, descriptor) in [
+                    (MessageType::MSG_IDENTIFY_STDIN, Some(Descriptor::owned(pty.slave))),
+                    (MessageType::MSG_IDENTIFY_DONE, None),
+                ] {
+                    let mut message = PeerMessage::from_parts(
+                        PeerMessageHeader {
+                            message_type: u32::from(message_type),
+                            encoded_len: WIRE_HEADER_LEN as u32,
+                            peer_id: 0,
+                            process_id: 0,
+                        },
+                        Vec::new(),
+                        descriptor,
+                    );
+                    server_client_dispatch(client, Some(&mut message), &mut driver);
+                }
                 root.with_registry_mut(|registry| {
                     let client = registry
                         .client_mut(client)
                         .unwrap();
-                    client.fd = fd;
-                    client
-                        .tty
-                        .native
-                        .resource = Some(resource);
+                    assert_eq!(client.fd(), Some(fd), "identify did not register the PTY");
+                    assert!(
+                        client
+                            .tty()
+                            .native()
+                            .resource()
+                            .is_some(),
+                        "identify left no TTY resource"
+                    );
+                    client.apply_flags(ClientFlags::empty(), ClientFlags::TERMINAL);
                 });
                 let commands = CmdList::parse(&root, b"new-session -s termios-capture -X", None)
                     .unwrap_or_else(|error| panic!("new-session fixture: {:?}", error.message()));
                 root.command_queues()
                     .append(Some(client), cmdq_get_command(commands, None));
                 // When
-                let completed = cmdq_next(Some(client), &mut io);
+                let completed = cmdq_next(Some(client), &mut driver.io_context());
                 // Then
                 assert_eq!(completed, 1, "new-session did not finish its open failure");
                 assert_eq!(
@@ -590,7 +585,7 @@ mod tests {
                         registry
                             .client(client)
                             .unwrap()
-                            .retval,
+                            .exit_status(),
                         1,
                         "open failure did not set exit status"
                     );
@@ -653,13 +648,8 @@ mod tests {
                 let resolved = target
                     .session_in(registry)
                     .expect("target session exists");
-                assert_eq!(resolved.key, Some(key));
-                assert_eq!(
-                    resolved
-                        .name
-                        .as_slice(),
-                    b"group-source"
-                );
+                assert_eq!(resolved.key(), Some(key));
+                assert_eq!(resolved.name(), b"group-source");
                 assert_eq!(
                     registry
                         .session_records()

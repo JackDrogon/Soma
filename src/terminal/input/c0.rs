@@ -39,30 +39,21 @@ impl<'a> C0Dispatch<'a> {
                     .parser
                     .pane_key()
                 {
-                    let payload = NotificationData::for_pane_key(
-                        self.parser
-                            .core(),
-                        key,
-                    );
-                    self.parser
-                        .core()
-                        .events()
-                        .fire(Notification::PaneBell(payload));
-                    let window = self
-                        .parser
-                        .core()
-                        .with_registry(|registry| {
+                    let core = writer.core();
+                    writer.released(|| {
+                        let payload = NotificationData::for_pane_key(core, key);
+                        core.events()
+                            .fire(Notification::PaneBell(payload));
+                        let window = core.with_registry(|registry| {
                             registry
                                 .pane(key)
                                 .expect("bell pane is registered")
                                 .window_key()
                                 .expect("bell pane has a window")
                         });
-                    crate::mux::alerts::Alerts::new(
-                        self.parser
-                            .core(),
-                    )
-                    .queue(window, crate::mux::alerts::AlertFlags::BELL);
+                        crate::mux::alerts::Alerts::new(core)
+                            .queue(window, crate::mux::alerts::AlertFlags::BELL);
+                    });
                 }
             }
             // BS
@@ -79,8 +70,8 @@ impl<'a> C0Dispatch<'a> {
                         .background,
                 );
                 if writer
-                    .screen
-                    .mode
+                    .screen()
+                    .mode()
                     .contains(ScreenMode::CRLF)
                 {
                     writer.carriage_return();
@@ -113,19 +104,19 @@ impl<'a> C0Dispatch<'a> {
 /// Moves to the next tab stop. Over blank cells that all look alike, the
 /// run becomes one tab cell instead, so it is copied as a tab.
 fn input_horizontal_tab(writer: &mut ScreenWriter<'_>) {
-    let screen = &mut *writer.screen;
+    let screen = writer.screen_mut();
     let last_column = screen
         .grid()
-        .width
+        .width()
         - 1;
-    let start = screen.cursor_x;
+    let start = screen.cursor_x();
     if start >= last_column {
         return;
     }
-    let line = screen.cursor_y
+    let line = screen.cursor_y()
         + screen
             .grid()
-            .history_size;
+            .history_size();
     let (column, has_content, mut cell) = {
         let grid = screen.grid();
         let first = grid.cell(start, line);
@@ -146,7 +137,7 @@ fn input_horizontal_tab(writer: &mut ScreenWriter<'_>) {
             }
             column += 1;
             if screen
-                .tab_stops
+                .tab_stops()
                 .contains(column)
                 || column >= last_column
             {
@@ -159,7 +150,7 @@ fn input_horizontal_tab(writer: &mut ScreenWriter<'_>) {
     // tmux compares against the size of a cell's character bytes.
     let width = column - start;
     if has_content || width as usize > Utf8Char::CAPACITY {
-        screen.cursor_x = column;
+        screen.set_cursor_x(column);
     } else {
         cell.set_tab(width);
         writer.collect_add(&cell);

@@ -14,12 +14,14 @@ pub(crate) enum InputReply<'a> {
 
 /// Reply effects and terminal queries over one parser's ordered queue.
 pub(in crate::terminal::input) struct ReplyDispatch<'a> {
+    core: &'a CoreState,
     parser: &'a mut InputParser,
 }
 
 impl<'a> ReplyDispatch<'a> {
-    pub(in crate::terminal::input) fn new(parser: &'a mut InputParser) -> Self {
+    pub(in crate::terminal::input) fn new(core: &'a CoreState, parser: &'a mut InputParser) -> Self {
         Self {
+            core,
             parser,
         }
     }
@@ -37,8 +39,7 @@ impl<'a> ReplyDispatch<'a> {
             .pane_key()
         {
             // Pane::write only enqueues endpoint bytes; it cannot re-enter the registry.
-            self.parser
-                .core()
+            self.core
                 .with_registry_mut(|registry| {
                     if let Some(pane) = registry.pane_mut(key) {
                         pane.write(data);
@@ -66,12 +67,10 @@ impl<'a> ReplyDispatch<'a> {
 
     /// Answers the terminal with one complete escape sequence.
     ///
-    /// The reply exists in full before anything can happen to it, so a refused
-    /// allocation ends the process under `xvasprintf`'s diagnostic rather than
-    /// letting half a sequence reach the pane. With `add` the reply waits behind
+    /// The reply exists in full before anything can happen to it. With `add` it waits behind
     /// the requests already outstanding instead of overtaking their answers.
     pub(in crate::terminal::input) fn reply(&mut self, add: bool, build: impl FnOnce(&mut ByteWriter)) {
-        let reply = OpaqueCString::new(build_c_string_or_fatal(build));
+        let reply = build_c_string(build);
         if add
             && !self
                 .parser
@@ -111,7 +110,7 @@ impl<'a> ReplyDispatch<'a> {
                 .request_id(sequence);
             let mut request = self
                 .parser
-                .remove_request(id);
+                .remove_request(self.core, id);
             if queued {
                 self.send_queued_reply(&mut request);
             }
@@ -127,7 +126,7 @@ impl<'a> ReplyDispatch<'a> {
 
     pub(in crate::terminal::input) fn start_request_timer(&self) {
         self.parser
-            .arm_deadline(DeadlineKind::InputRequest, Instant::now() + Duration::from_millis(100));
+            .arm_deadline(self.core, DeadlineKind::InputRequest, Instant::now() + Duration::from_millis(100));
     }
 
     /// Queues a request of `request_type` on the parser, starting the timer for
@@ -161,8 +160,7 @@ impl<'a> ReplyDispatch<'a> {
             return;
         };
         let chosen = self
-            .parser
-            .core()
+            .core
             .with_registry_mut(|registry| {
                 let window = registry
                     .pane(pane)?
@@ -177,11 +175,11 @@ impl<'a> ReplyDispatch<'a> {
                         continue;
                     };
                     if client
-                        .flags
+                        .flags()
                         .intersects(crate::app::server_client::ClientFlags::UNATTACHED)
                         || !client
-                            .tty
-                            .flags
+                            .tty()
+                            .flags()
                             .contains(TtyFlags::STARTED)
                         || !registry
                             .session_records()
@@ -189,24 +187,14 @@ impl<'a> ReplyDispatch<'a> {
                     {
                         continue;
                     }
-                    let activity = client.activity_time;
-                    let time = (activity.tv_sec, activity.tv_usec);
+                    let activity = client.activity_time();
+                    let time = activity;
                     // Strict comparison preserves the first client on an activity-time tie.
                     if chosen.is_none_or(|(_, previous)| time > previous) {
                         chosen = Some((key, time));
                     }
                 }
                 let (key, _) = chosen?;
-                let client = registry
-                    .client_mut(key)
-                    .expect("chosen client is registered");
-                if client
-                    .input_requests
-                    .try_reserve(1)
-                    .is_err()
-                {
-                    crate::fatalx!("out of memory");
-                }
                 Some(key)
             });
         let Some(client) = chosen else {
@@ -223,19 +211,16 @@ impl<'a> ReplyDispatch<'a> {
         request.client = Some(client);
         request.index = index;
         request.end = end;
-        self.parser
-            .core()
+        self.core
             .with_registry_mut(|registry| {
                 registry
                     .client_mut(client)
                     .expect("chosen client is registered")
-                    .input_requests
+                    .input_requests_mut()
                     .push_back(request_id);
             });
 
-        let core = self
-            .parser
-            .core();
+        let core = self.core;
         match request_type {
             InputRequestKind::INPUT_REQUEST_PALETTE => {
                 let query = format!("\x1B]4;{index};?\x1B\\");
@@ -253,25 +238,25 @@ impl<'a> ReplyDispatch<'a> {
     }
 
     /// Reports the pane's theme (CSI ? 996 n) and clears its pending change.
-    pub(in crate::terminal::input) fn report_current_theme(&mut self) {
+    pub(in crate::terminal::input) fn report_current_theme(&mut self, writer: &mut ScreenWriter<'_>) {
         let Some(key) = self
             .parser
             .pane_key()
         else {
             return;
         };
-        let core = self
-            .parser
-            .core();
-        let theme = window_pane_get_theme(core, Some(key));
+        let core = writer.core();
+        let theme = writer.released(|| {
+            core.panes()
+                .theme(Some(key))
+        });
         let pane_id = core.with_registry_mut(|registry| {
             let pane = registry
                 .pane_mut(key)
                 .expect("theme pane is registered");
-            pane.last_theme = theme;
-            pane.flags
-                .remove(PaneFlags::THEMECHANGED);
-            pane.id
+            pane.set_last_theme(theme);
+            pane.remove_flags(PaneFlags::THEMECHANGED);
+            pane.id()
                 .get()
         });
         match theme {
@@ -303,7 +288,7 @@ pub(crate) fn input_request_reply(core: &CoreState, client: ClientKey, reply: In
         let Some(id) = core.with_registry(|registry| {
             registry
                 .client(client)?
-                .input_requests
+                .input_requests()
                 .front()
                 .copied()
         }) else {
@@ -325,7 +310,7 @@ pub(crate) fn input_request_reply(core: &CoreState, client: ClientKey, reply: In
                     } => request.request_type == InputRequestKind::INPUT_REQUEST_CLIPBOARD,
                 };
                 if !answered {
-                    parser.remove_request(id);
+                    parser.remove_request(core, id);
                 }
                 answered
             })
@@ -341,14 +326,13 @@ pub(crate) fn input_request_reply(core: &CoreState, client: ClientKey, reply: In
         while let Some(id) = parser.first_request_id() {
             let queued = parser
                 .request(id)
-                .request_type
-                == InputRequestKind::INPUT_REQUEST_QUEUE;
+                .is_queued();
             if complete && !queued {
                 break;
             }
-            let mut request = parser.remove_request(id);
+            let mut request = parser.remove_request(core, id);
             if queued {
-                ReplyDispatch::new(parser).send_queued_reply(&mut request);
+                ReplyDispatch::new(core, parser).send_queued_reply(&mut request);
             } else if id == found {
                 match reply {
                     InputReply::Palette {
@@ -356,6 +340,7 @@ pub(crate) fn input_request_reply(core: &CoreState, client: ClientKey, reply: In
                         colour,
                     } => {
                         ColourRequests::new(parser).osc_colour_reply(
+                            core,
                             false,
                             4,
                             index,
@@ -367,7 +352,7 @@ pub(crate) fn input_request_reply(core: &CoreState, client: ClientKey, reply: In
                         bytes,
                         selection,
                     } => {
-                        ClipboardRequests::new(parser).request_clipboard_reply(&request, bytes, selection);
+                        ClipboardRequests::new(core, parser).request_clipboard_reply(&request, bytes, selection);
                     }
                 }
                 complete = true;
@@ -382,11 +367,11 @@ pub(crate) fn input_cancel_requests(core: &CoreState, client: ClientKey) {
     while let Some(id) = core.with_registry(|registry| {
         registry
             .client(client)?
-            .input_requests
+            .input_requests()
             .front()
             .copied()
     }) {
-        core.with_input_parser(id.owner, |parser| parser.remove_request(id))
+        core.with_input_parser(id.owner, |parser| parser.remove_request(core, id))
             .expect("input request parser missing");
     }
 }
@@ -395,18 +380,17 @@ pub(crate) fn input_cancel_requests(core: &CoreState, client: ClientKey) {
 mod tests {
     mod input_request_lifetimes {
         use super::super::ReplyDispatch;
-        use std::collections::VecDeque;
         use std::ptr;
 
         use crate::app::core::CoreState;
-        use crate::app::server_client::Client;
+        use crate::app::server_client::test_support::register_test_client;
         use crate::mux::model::ClientKey;
         use crate::terminal::colour::Colour;
         use crate::terminal::input::test_support::ReplyFixture;
 
         use super::super::{
-            InputOwner, InputParser, InputReply, InputRequestId, InputRequestKind, input_cancel_requests,
-            input_request_reply, input_take_replies,
+            InputOwner, InputParser, InputParserHandle, InputReply, InputRequestId, InputRequestKind,
+            input_cancel_requests, input_request_reply,
         };
 
         struct RegisteredClient<'a> {
@@ -416,18 +400,7 @@ mod tests {
 
         impl<'a> RegisteredClient<'a> {
             fn new(core: &'a CoreState) -> Self {
-                let mut owner = Box::new(Client::empty());
-                owner.input_requests = VecDeque::new();
-                owner.core_handle = Some(core.handle());
-                let key = core
-                    .with_registry_mut(|registry| registry.try_insert_client(owner))
-                    .unwrap_or_else(|_| panic!("failed to register test client"));
-                core.with_registry_mut(|registry| {
-                    registry
-                        .client_mut(key)
-                        .expect("registered test client")
-                        .model_key = Some(key);
-                });
+                let key = register_test_client(core, b"input-requests");
                 Self {
                     core,
                     key,
@@ -440,13 +413,14 @@ mod tests {
                         registry
                             .client(self.key)
                             .expect("registered test client")
-                            .input_requests
+                            .input_requests()
                             .len()
                     })
             }
 
             fn link_palette_request(&mut self, parser: &mut InputParser, index: i32) -> InputRequestId {
-                let id = ReplyDispatch::new(parser).make_request(InputRequestKind::INPUT_REQUEST_PALETTE);
+                let id =
+                    ReplyDispatch::new(self.core, parser).make_request(InputRequestKind::INPUT_REQUEST_PALETTE);
                 let request = parser.request_mut(id);
                 request.client = Some(self.key);
                 request.index = index;
@@ -455,7 +429,7 @@ mod tests {
                         registry
                             .client_mut(self.key)
                             .expect("registered test client")
-                            .input_requests
+                            .input_requests_mut()
                             .push_back(id);
                     });
                 id
@@ -495,11 +469,12 @@ mod tests {
         fn parser_teardown_removes_its_ids_from_the_client() {
             let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
             let _entered = runtime.enter();
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let mut client = RegisteredClient::new(&core);
-            let mut parser = InputParser::new(&core, InputOwner::default());
+            let parser = InputParserHandle::new(&core, InputOwner::default());
 
-            client.link_palette_request(parser.as_mut(), 1);
+            core.with_input_parser(parser.owner(), |parser| client.link_palette_request(parser, 1))
+                .unwrap();
             assert_eq!(client.request_count(), 1);
 
             drop(parser);
@@ -511,18 +486,20 @@ mod tests {
         fn client_teardown_removes_its_requests_from_the_parser_owner() {
             let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
             let _entered = runtime.enter();
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let mut client = RegisteredClient::new(&core);
-            let mut parser = InputParser::new(&core, InputOwner::default());
+            let parser = InputParserHandle::new(&core, InputOwner::default());
 
-            client.link_palette_request(parser.as_mut(), 1);
+            core.with_input_parser(parser.owner(), |parser| client.link_palette_request(parser, 1))
+                .unwrap();
             input_cancel_requests(&core, client.key);
 
             assert_eq!(client.request_count(), 0);
             assert!(
-                parser
+                core.with_input_parser(parser.owner(), |parser| parser
                     .queue
-                    .is_empty()
+                    .is_empty())
+                    .unwrap()
             );
             drop(parser);
             client.free();
@@ -537,8 +514,7 @@ mod tests {
             let core = fixture.core();
             let owner = fixture
                 .context
-                .deadline_state()
-                .owner;
+                .owner();
 
             // When / Then
             core.with_input_parser(owner, |_| {
@@ -557,12 +533,11 @@ mod tests {
             let mut client = RegisteredClient::new(core);
             let owner = fixture
                 .context
-                .deadline_state()
-                .owner;
+                .owner();
             core.with_input_parser(owner, |parser| {
                 client.link_palette_request(parser, 1);
                 client.link_palette_request(parser, 3);
-                ReplyDispatch::new(parser).reply(true, |reply| reply.bytes(b"queued"));
+                ReplyDispatch::new(core, parser).reply(true, |reply| reply.bytes(b"queued"));
             });
 
             // When
@@ -577,7 +552,7 @@ mod tests {
 
             // Then
             assert_eq!(
-                core.with_input_parser(owner, input_take_replies)
+                core.with_input_parser(owner, InputParser::take_replies)
                     .unwrap(),
                 b"\x1B]4;3;rgb:0a0a/b0b0/ffff\x1B\\queued",
                 "queued replies overtook the palette reply"
@@ -602,22 +577,16 @@ mod tests {
         //! deferred one.
         //!
         //! The cases drive a real parser whose replies are captured instead of written
-        //! to a pane, which is the same context popups already parse in. Allocation
-        //! failure ends the process, so it goes through the shared
-        //! [`crate::platform::alloc_failure_harness`] rather than being observed here.
+        //! to a pane, which is the same context popups already parse in.
 
-        use super::super::{ColourRequests, ReplyDispatch};
+        use std::time::Duration;
+
+        use super::super::{ColourRequests, INPUT_REQUEST_TIMEOUT, ReplyDispatch};
         use crate::terminal::input::test_support::ReplyFixture;
 
-        use crate::app::log::{log_add_level, log_open};
-        use crate::platform::alloc_failure_harness::{
-            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root, run_child,
-        };
         use crate::terminal::screen::ScreenMode;
 
-        use super::super::{
-            Colour, InputOwner, InputParser, InputRequestKind, InputTerminator, getversion, input_take_replies,
-        };
+        use super::super::{Colour, InputRequestKind, InputTerminator, getversion};
 
         #[test]
         fn repeat_after_narrowing_in_the_alternate_screen_writes_nothing() {
@@ -635,11 +604,11 @@ mod tests {
                 (
                     fixture
                         .screen
-                        .cursor_x,
+                        .cursor_x(),
                     fixture
                         .screen
                         .grid()
-                        .width
+                        .width()
                 ),
                 (70, 1)
             );
@@ -647,14 +616,14 @@ mod tests {
             assert_eq!(
                 fixture
                     .screen
-                    .cursor_x,
+                    .cursor_x(),
                 70
             );
             assert_eq!(
                 fixture
                     .screen
                     .grid()
-                    .width,
+                    .width(),
                 1
             );
             fixture.free();
@@ -706,22 +675,28 @@ mod tests {
             let mut fixture = ReplyFixture::new();
             let colour = i32::from(Colour::Rgb(0x0a, 0xb0, 0xff));
 
-            ColourRequests::new(fixture.context()).osc_colour_reply(
-                false,
-                4,
-                3,
-                colour,
-                InputTerminator::INPUT_END_ST,
-            );
+            fixture.with_parser(|core, parser| {
+                ColourRequests::new(parser).osc_colour_reply(
+                    core,
+                    false,
+                    4,
+                    3,
+                    colour,
+                    InputTerminator::INPUT_END_ST,
+                );
+            });
             assert_eq!(fixture.replies(), b"\x1B]4;3;rgb:0a0a/b0b0/ffff\x1B\\".to_vec(),);
 
-            ColourRequests::new(fixture.context()).osc_colour_reply(
-                false,
-                11,
-                -1,
-                colour,
-                InputTerminator::INPUT_END_BEL,
-            );
+            fixture.with_parser(|core, parser| {
+                ColourRequests::new(parser).osc_colour_reply(
+                    core,
+                    false,
+                    11,
+                    -1,
+                    colour,
+                    InputTerminator::INPUT_END_BEL,
+                );
+            });
             assert_eq!(fixture.replies(), b"\x1B]11;rgb:0a0a/b0b0/ffff\x07".to_vec(),);
 
             fixture.free();
@@ -738,7 +713,7 @@ mod tests {
             assert_eq!(
                 fixture
                     .screen
-                    .mode,
+                    .mode(),
                 initial
             );
 
@@ -746,14 +721,14 @@ mod tests {
             assert_eq!(
                 fixture
                     .screen
-                    .mode,
+                    .mode(),
                 initial | ScreenMode::MOUSE_STANDARD
             );
             fixture.parse(b"\x1B[?1002h\x1B[?1006h\x1B[?2004h\x1B[?1h");
             assert_eq!(
                 fixture
                     .screen
-                    .mode,
+                    .mode(),
                 initial
                     | ScreenMode::MOUSE_BUTTON
                     | ScreenMode::MOUSE_SGR
@@ -768,7 +743,7 @@ mod tests {
             assert_eq!(
                 fixture
                     .screen
-                    .mode,
+                    .mode(),
                 ScreenMode::WRAP | ScreenMode::MOUSE_SGR
             );
 
@@ -783,14 +758,15 @@ mod tests {
 
             // A palette request the terminal has not answered yet. Everything replied
             // to after it has to wait, or it would overtake that answer.
-            ReplyDispatch::new(fixture.context()).make_request(InputRequestKind::INPUT_REQUEST_PALETTE);
+            fixture.with_parser(|core, parser| {
+                ReplyDispatch::new(core, parser).make_request(InputRequestKind::INPUT_REQUEST_PALETTE)
+            });
             fixture.parse(b"\x1B[c");
             fixture.parse(b"\x1B[5n");
             assert_eq!(
-                fixture
-                    .context
+                fixture.with_parser(|_, parser| parser
                     .queue
-                    .len(),
+                    .len()),
                 3
             );
             assert!(
@@ -802,23 +778,21 @@ mod tests {
 
             // Time out every request, which is what releases the queued replies when
             // the terminal never answers.
-            fixture
-                .context
-                .queue
-                .expire_all();
-            ReplyDispatch::new(fixture.context()).request_timer_expired();
+            std::thread::sleep(Duration::from_millis(INPUT_REQUEST_TIMEOUT + 1));
+            fixture.with_parser(|core, parser| {
+                ReplyDispatch::new(core, parser).request_timer_expired();
+            });
 
             assert_eq!(
                 fixture.replies(),
                 b"\x1B[?1;2c\x1B[0n".to_vec(),
                 "queued replies left in the wrong order",
             );
-            assert!(
-                fixture
-                    .context
+            assert!(fixture.with_parser(|_, parser| {
+                parser
                     .queue
                     .is_empty()
-            );
+            }));
 
             fixture.free();
         }
@@ -827,6 +801,74 @@ mod tests {
             use super::*;
             use crate::app::paste::paste_get_top;
             use crate::terminal::input::parser::ClipboardRequests;
+
+            /// Given a C-string reply builder, when sent immediately, then bytes stop only at the first NUL.
+            #[test]
+            fn immediate_built_replies_preserve_non_utf8_and_stop_at_nul() {
+                // Given
+                let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
+                let _entered = runtime.enter();
+                let mut fixture = ReplyFixture::new();
+                let cases: [(&[u8], &[u8]); 3] =
+                    [(b"", b""), (b"\xff\x1b\\", b"\xff\x1b\\"), (b"a\xff\0tail", b"a\xff")];
+
+                for (bytes, expected) in cases {
+                    // When
+                    fixture.with_parser(|core, parser| {
+                        ReplyDispatch::new(core, parser).reply(false, |reply| reply.bytes(bytes))
+                    });
+
+                    // Then
+                    assert_eq!(fixture.replies(), expected, "built reply changed {bytes:?}");
+                }
+                fixture.free();
+            }
+
+            /// Given a pending query, when binary C-string replies queue, then timeout drains them once in order.
+            #[test]
+            fn queued_built_replies_keep_c_string_bytes_and_drain_once() {
+                // Given
+                let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
+                let _entered = runtime.enter();
+                let mut fixture = ReplyFixture::new();
+                fixture.with_parser(|core, parser| {
+                    ReplyDispatch::new(core, parser).make_request(InputRequestKind::INPUT_REQUEST_PALETTE)
+                });
+                for bytes in [b"\xff\0tail".as_slice(), b"", b"\x1b[0n"] {
+                    fixture.with_parser(|core, parser| {
+                        ReplyDispatch::new(core, parser).reply(true, |reply| reply.bytes(bytes))
+                    });
+                }
+                assert!(
+                    fixture
+                        .replies()
+                        .is_empty(),
+                    "queued reply overtook its query"
+                );
+
+                // When
+                std::thread::sleep(Duration::from_millis(INPUT_REQUEST_TIMEOUT + 1));
+                fixture.with_parser(|core, parser| {
+                    ReplyDispatch::new(core, parser).request_timer_expired();
+                });
+
+                // Then
+                assert_eq!(fixture.replies(), b"\xff\x1b[0n", "queued reply bytes or order changed");
+                assert!(
+                    fixture.with_parser(|_, parser| parser
+                        .queue
+                        .is_empty()),
+                    "queued reply retained its owner"
+                );
+                fixture.with_parser(|core, parser| ReplyDispatch::new(core, parser).request_timer_expired());
+                assert!(
+                    fixture
+                        .replies()
+                        .is_empty(),
+                    "queued reply was sent twice"
+                );
+                fixture.free();
+            }
 
             /// Given a captured reply sink, when arbitrary fragments arrive, then NUL and non-UTF-8 bytes survive.
             #[test]
@@ -837,8 +879,10 @@ mod tests {
                 let mut fixture = ReplyFixture::new();
 
                 // When
-                ReplyDispatch::new(fixture.context()).write_reply(b"\xff\0");
-                ReplyDispatch::new(fixture.context()).send_reply(b"\x1b[0n");
+                fixture.with_parser(|core, parser| {
+                    ReplyDispatch::new(core, parser).write_reply(b"\xff\0");
+                    ReplyDispatch::new(core, parser).send_reply(b"\x1b[0n");
+                });
 
                 // Then
                 assert_eq!(fixture.replies(), b"\xff\0\x1b[0n", "reply fragments changed");
@@ -860,38 +904,29 @@ mod tests {
                 let mut fixture = ReplyFixture::new();
                 {
                     let mut options = fixture
-                        .context
                         .core()
                         .global_options()
                         .borrow_mut();
                     for name in [b"get-clipboard".as_slice(), b"buffer-limit"] {
                         let definition = crate::config::options::OptionDef::find(name).expect("known option");
-                        options.set_default(
-                            fixture
-                                .context
-                                .core(),
-                            definition,
-                        );
+                        options.set_default(fixture.core(), definition);
                     }
                     options.set_number(b"get-clipboard", 3);
                 }
-                let id = ReplyDispatch::new(fixture.context())
-                    .make_request(InputRequestKind::INPUT_REQUEST_CLIPBOARD);
-                let request = fixture
-                    .context()
-                    .remove_request(id);
+                let request = fixture.with_parser(|core, parser| {
+                    let id =
+                        ReplyDispatch::new(core, parser).make_request(InputRequestKind::INPUT_REQUEST_CLIPBOARD);
+                    parser.remove_request(core, id)
+                });
                 let data = b"\0\xffA";
 
                 // When
-                ClipboardRequests::new(fixture.context()).request_clipboard_reply(&request, data, b'c');
+                fixture.with_parser(|core, parser| {
+                    ClipboardRequests::new(core, parser).request_clipboard_reply(&request, data, b'c')
+                });
 
                 // Then
-                let buffer = paste_get_top(
-                    fixture
-                        .context
-                        .core(),
-                )
-                .expect("clipboard paste buffer");
+                let buffer = paste_get_top(fixture.core()).expect("clipboard paste buffer");
                 assert_eq!(buffer.data(), data, "paste changed binary clipboard data");
                 assert_eq!(fixture.replies(), b"\x1b]52;c;AP9B\x1b\\", "clipboard reply changed");
                 fixture.free();
@@ -904,13 +939,14 @@ mod tests {
             let _entered = runtime.enter();
             let mut fixture = ReplyFixture::new();
 
-            ReplyDispatch::new(fixture.context()).make_request(InputRequestKind::INPUT_REQUEST_PALETTE);
+            fixture.with_parser(|core, parser| {
+                ReplyDispatch::new(core, parser).make_request(InputRequestKind::INPUT_REQUEST_PALETTE)
+            });
             fixture.parse(b"\x1B[c");
             assert_eq!(
-                fixture
-                    .context
+                fixture.with_parser(|_, parser| parser
                     .queue
-                    .len(),
+                    .len()),
                 2
             );
             assert!(
@@ -921,127 +957,6 @@ mod tests {
 
             // The queued reply is never sent, and its owner ends with the parser.
             fixture.free();
-        }
-
-        /// Bytes the child's reply carries. The length is odd and unusual so no
-        /// unrelated allocation in the child matches a reservation under test.
-        const REPLY_SIZE: usize = 6143;
-
-        const CHILD_ENV: &str = "SOMA_INPUT_REPLY_ALLOC_FAILURE_CHILD";
-        const CHILD_TEST: &str = "terminal::input::parser::reply::tests::reply::allocation_failure_child";
-        const LOG_PREFIX: &str = "tmux-input-reply-allocation-";
-        const PROCEEDED: &str = "proceeded";
-
-        /// Building the reply is the first of the two allocations that replaced
-        /// `xvasprintf`, and it reports what `xvasprintf` reported.
-        #[test]
-        fn reply_allocation_failure_exits_like_fatal() {
-            prove_fatal("input-reply", REPLY_SIZE);
-        }
-
-        /// The second: the assembled bytes are copied into the NUL-terminated buffer
-        /// the reply goes on to own.
-        #[test]
-        fn reply_nul_buffer_allocation_failure_exits_like_fatal() {
-            prove_fatal("input-reply-nul", REPLY_SIZE + 1);
-        }
-
-        /// Negative control: the same child and the same payload with only the refused
-        /// reservation removed, so the fatal exits above are attributable to the
-        /// injected failure rather than to the payload or the harness.
-        #[test]
-        fn replying_succeeds_without_the_injected_failure() {
-            let run_root = new_run_root("input-reply-control");
-
-            let output = run_child(&run_root, CHILD_ENV, CHILD_TEST, REPLY_SIZE, None);
-            let log = child_log(&run_root, LOG_PREFIX);
-
-            assert_eq!(
-                output
-                    .status
-                    .code(),
-                Some(0),
-                "control child did not finish normally: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
-                output.status,
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
-            );
-            assert!(
-                !log.contains("fatal:"),
-                "control child reported a fatal without an injected failure:\n{log}",
-            );
-            assert!(
-                run_root
-                    .join(PROCEEDED)
-                    .is_file(),
-                "control child never sent its reply",
-            );
-
-            std::fs::remove_dir_all(&run_root).expect("failed to clean the reply allocation directory");
-        }
-
-        fn prove_fatal(case: &str, fail_size: usize) {
-            let run_root = new_run_root(case);
-            let preload = compile_interposer(&run_root);
-
-            let output = run_child(&run_root, CHILD_ENV, CHILD_TEST, fail_size, Some(&preload));
-            let log = child_log(&run_root, LOG_PREFIX);
-
-            assert_eq!(
-                output
-                    .status
-                    .code(),
-                Some(1),
-                "{case} refused allocation did not exit like fatal: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
-                output.status,
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
-            );
-            let child_stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(
-                !child_stderr.contains("memory allocation of"),
-                "{case} aborted in the allocator instead of exiting like fatal:\n{child_stderr}",
-            );
-            assert_timestamped_fatal(&log, "fatal: Cannot allocate memory: xvasprintf");
-            assert!(
-                !run_root
-                    .join(PROCEEDED)
-                    .exists(),
-                "{case} sent a reply after a refused allocation",
-            );
-
-            std::fs::remove_dir_all(&run_root).expect("failed to clean the reply allocation directory");
-        }
-
-        /// The child answers one parser with a single large reply, which is the
-        /// shortest path through both reply allocations.
-        #[test]
-        fn allocation_failure_child() {
-            if std::env::var_os(CHILD_ENV).is_none() {
-                return;
-            }
-            // `fatal` reports to the log file rather than to a standard stream.
-            log_add_level();
-            log_open(b"input-reply-allocation");
-
-            let core = crate::app::core::test_core();
-            let mut context = InputParser::new_bytes(&core, InputOwner::default());
-
-            // The payload is built with spare capacity, before arming, so neither its
-            // own buffer nor its length can be confused with the reservations under
-            // test.
-            let mut payload = Vec::with_capacity(2 * REPLY_SIZE);
-            payload.resize(REPLY_SIZE, b'x');
-
-            arm_interposer();
-            ReplyDispatch::new(context.as_mut()).reply(false, |reply| reply.bytes(&payload));
-
-            assert_eq!(
-                input_take_replies(context.as_mut()),
-                payload,
-                "the reply did not reach the parser's sink",
-            );
-            std::fs::write(PROCEEDED, b"1").expect("failed to record reply allocation progress");
         }
     }
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::format::{FormatFlags, FormatTag};
 
 /// Key-table rows are built from binding snapshots rather than live binding addresses.
 pub(super) struct CustomizeKeys<'a> {
@@ -23,12 +24,6 @@ impl<'a> CustomizeKeyDraw<'a> {
             item,
         }
     }
-}
-
-pub(super) fn window_customize_binding(core: &CoreState, item: &CustomizeItem) -> Option<KeyBinding> {
-    KeyTableRef::lookup(core, &item.table, false)?
-        .table()
-        .binding_cloned(item.key)
 }
 
 pub(super) fn window_customize_replace_binding(
@@ -63,7 +58,7 @@ pub(super) fn window_customize_set_repeat(core: &CoreState, binding: &KeyBinding
     window_customize_replace_binding(core, binding, note, repeat, commands);
 }
 pub(super) fn window_customize_set_command_value(core: &CoreState, item: &CustomizeItem, value: &[u8]) -> bool {
-    let Some(binding) = window_customize_binding(core, item) else {
+    let Some(binding) = item.binding(core) else {
         return false;
     };
     match CmdList::parse(core, value, None) {
@@ -73,14 +68,14 @@ pub(super) fn window_customize_set_command_value(core: &CoreState, item: &Custom
     true
 }
 pub(super) fn window_customize_set_note_value(core: &CoreState, item: &CustomizeItem, value: &[u8]) -> bool {
-    let Some(binding) = window_customize_binding(core, item) else {
+    let Some(binding) = item.binding(core) else {
         return false;
     };
     let note = if value.is_empty() { None } else { Some(value) };
     window_customize_set_note(core, &binding, note);
     true
 }
-pub(super) fn window_customize_key_is_changed(table: &KeyTable, binding: &KeyBinding) -> bool {
+fn binding_differs_from_default(table: &KeyTable, binding: &KeyBinding) -> bool {
     let Some(default_binding) = table.default_binding_cloned(binding.key()) else {
         return true;
     };
@@ -88,17 +83,25 @@ pub(super) fn window_customize_key_is_changed(table: &KeyTable, binding: &KeyBin
         || binding.note() != default_binding.note()
         || binding
             .command_list()
-            .print(0)
+            .print(CmdListPrint::empty())
             != default_binding
                 .command_list()
-                .print(0)
+                .print(CmdListPrint::empty())
 }
 // Stable across rebind: table name and key, not the binding allocation. Bit 60
-// stays clear of option tags (bits 62-63); the low two bits carry `kind`.
-pub(super) fn window_customize_key_tag(table: &[u8], key: Option<Key>, kind: u32) -> u64 {
+// stays clear of option tags (bits 62-63); the low two bits carry the row part.
+#[derive(Clone, Copy, Debug)]
+enum CustomizeKeyPart {
+    Binding,
+    Command,
+    Note,
+    Repeat,
+}
+
+fn key_tag(table: &[u8], key: Option<Key>, part: CustomizeKeyPart) -> u64 {
     let mut hasher = DefaultHasher::new();
     (table, key.map(u64::from)).hash(&mut hasher);
-    0x1000_0000_0000_0000 | (hasher.finish() & 0x0fff_ffff_ffff_fffc) | u64::from(kind)
+    0x1000_0000_0000_0000 | (hasher.finish() & 0x0fff_ffff_ffff_fffc) | part as u64
 }
 impl CustomizeKeys<'_> {
     pub(super) fn build_keys(&self, core: &CoreState, kt: &KeyTable, filter: Option<&BStr>, target: &FindState) {
@@ -113,11 +116,11 @@ impl CustomizeKeys<'_> {
         let top = self
             .mode
             .tree
-            .add(None, TreeItem::None, window_customize_key_tag(kt.name(), None, 0), &title, None, 0 as i32);
+            .add(None, TreeItem::None, key_tag(kt.name(), None, CustomizeKeyPart::Binding), &title, None, false);
         self.mode
             .tree
             .disable_tag(top);
-        let mut tree = FormatTree::new_for_keys(core, crate::format::FormatContext::Jobs, None, None, 0, 0);
+        let mut tree = FormatTree::new(core, None, None, FormatTag::None, FormatFlags::empty());
         tree.defaults_by_key(None, target.session_key(), target.winlink_key(), target.pane_key());
         tree.add(b"is_option", |message| message.bytes(b"0"));
         tree.add(b"is_key", |message| message.bytes(b"1"));
@@ -127,7 +130,7 @@ impl CustomizeKeys<'_> {
                 .mode
                 .presentation
                 .hides_defaults()
-                && !window_customize_key_is_changed(kt, &binding)
+                && !binding_differs_from_default(kt, &binding)
             {
                 continue;
             }
@@ -154,26 +157,32 @@ impl CustomizeKeys<'_> {
             item.name = key_name;
             let item = Rc::from(item);
             let expanded = tree.expand(
-                &self
-                    .mode
+                self.mode
                     .presentation
                     .format(),
             );
-            let tag = window_customize_key_tag(kt.name(), Some(binding.key()), 0);
+            let tag = key_tag(kt.name(), Some(binding.key()), CustomizeKeyPart::Binding);
             let child = self
                 .mode
                 .tree
-                .add(Some(top), TreeItem::Customize(Rc::clone(&item)), tag, &expanded, None, 0);
+                .add(Some(top), TreeItem::Customize(Rc::clone(&item)), tag, &expanded, None, false);
             let command = binding
                 .command_list()
-                .print(0);
+                .print(CmdListPrint::empty());
             let mut text = b"#[fg=themelightgrey]#[ignore]".to_vec();
             text.extend_from_slice(&command);
-            // kind 0 clears the low bits, so +1/+2/+3 are the child tags.
+            // The binding tag leaves the low bits clear for its child rows.
             let node = self
                 .mode
                 .tree
-                .add(Some(child), TreeItem::Customize(Rc::clone(&item)), tag + 1, b"Command", Some(&text), -1);
+                .add(
+                    Some(child),
+                    TreeItem::Customize(Rc::clone(&item)),
+                    tag | CustomizeKeyPart::Command as u64,
+                    b"Command",
+                    Some(&text),
+                    true,
+                );
             self.mode
                 .tree
                 .draw_as_parent(node);
@@ -187,7 +196,14 @@ impl CustomizeKeys<'_> {
             let node = self
                 .mode
                 .tree
-                .add(Some(child), TreeItem::Customize(Rc::clone(&item)), tag + 2, b"Note", Some(&text), -1);
+                .add(
+                    Some(child),
+                    TreeItem::Customize(Rc::clone(&item)),
+                    tag | CustomizeKeyPart::Note as u64,
+                    b"Note",
+                    Some(&text),
+                    true,
+                );
             self.mode
                 .tree
                 .draw_as_parent(node);
@@ -204,7 +220,14 @@ impl CustomizeKeys<'_> {
             let node = self
                 .mode
                 .tree
-                .add(Some(child), TreeItem::Customize(item), tag + 3, b"Repeat", Some(&text), -1);
+                .add(
+                    Some(child),
+                    TreeItem::Customize(item),
+                    tag | CustomizeKeyPart::Repeat as u64,
+                    b"Repeat",
+                    Some(&text),
+                    true,
+                );
             self.mode
                 .tree
                 .draw_as_parent(node);
@@ -217,7 +240,7 @@ impl CustomizeKeys<'_> {
             .mode
             .presentation
             .hides_defaults()
-            && count == 0 as u32
+            && count == 0
         {
             self.mode
                 .tree
@@ -227,13 +250,14 @@ impl CustomizeKeys<'_> {
 }
 impl CustomizeKeyDraw<'_> {
     pub(super) fn draw_key(&self, ctx: &mut ScreenWriter<'_>, sx: u32, sy: u32) {
-        let cx = ctx
-            .screen
-            .cursor_x;
-        let cy = ctx
-            .screen
-            .cursor_y;
-        let Some(binding) = window_customize_binding(ctx.core(), self.item) else {
+        let cursor = ctx
+            .screen()
+            .cursor();
+        let (cx, cy) = (cursor.x, cursor.y);
+        let Some(binding) = self
+            .item
+            .binding(ctx.core())
+        else {
             return;
         };
         let note: &[u8] = match binding.note() {
@@ -245,7 +269,7 @@ impl CustomizeKeyDraw<'_> {
         } else {
             b""
         };
-        if !ctx.write_text(cx, sx, sy, false, &grid_default_cell, |out| {
+        if !ctx.write_text(cx, sx, sy, false, &GRID_DEFAULT_CELL, |out| {
             out.bytes(note);
             out.bytes(period);
         }) {
@@ -254,15 +278,15 @@ impl CustomizeKeyDraw<'_> {
         ctx.cursor_move(
             Some(cx),
             Some(
-                ctx.screen
-                    .cursor_y
+                ctx.screen()
+                    .cursor_y()
                     + 1,
             ),
             false,
         );
         if ctx
-            .screen
-            .cursor_y
+            .screen()
+            .cursor_y()
             >= cy + sy - 1
         {
             return;
@@ -271,11 +295,11 @@ impl CustomizeKeyDraw<'_> {
             cx,
             sx,
             sy - (ctx
-                .screen
-                .cursor_y
+                .screen()
+                .cursor_y()
                 - cy),
             false,
-            &grid_default_cell,
+            &GRID_DEFAULT_CELL,
             |out| {
                 out.bytes(b"This key is in the ");
                 out.bytes(binding.table_name());
@@ -289,10 +313,10 @@ impl CustomizeKeyDraw<'_> {
             cx,
             sx,
             sy - (ctx
-                .screen
-                .cursor_y
+                .screen()
+                .cursor_y()
                 - cy),
-            0 as i32,
+            0,
             b"Repeat: ",
             |out| {
                 out.bytes(if binding.repeat() {
@@ -308,31 +332,31 @@ impl CustomizeKeyDraw<'_> {
         ctx.cursor_move(
             Some(cx),
             Some(
-                ctx.screen
-                    .cursor_y
+                ctx.screen()
+                    .cursor_y()
                     + 1,
             ),
             false,
         );
         if ctx
-            .screen
-            .cursor_y
+            .screen()
+            .cursor_y()
             >= cy + sy - 1
         {
             return;
         }
         let cmd = binding
             .command_list()
-            .print(0);
+            .print(CmdListPrint::empty());
         if window_customize_write_value(
             ctx,
             cx,
             sx,
             sy - (ctx
-                .screen
-                .cursor_y
+                .screen()
+                .cursor_y()
                 - cy),
-            0 as i32,
+            0,
             b"Command: ",
             |out| out.bytes(&cmd),
         ) == 0
@@ -347,22 +371,20 @@ impl CustomizeKeyDraw<'_> {
         if let Some(default_binding) = default_binding {
             let default_cmd = default_binding
                 .command_list()
-                .print(0);
-            if cmd != default_cmd
-                && window_customize_write_value(
+                .print(CmdListPrint::empty());
+            if cmd != default_cmd {
+                window_customize_write_value(
                     ctx,
                     cx,
                     sx,
                     sy - (ctx
-                        .screen
-                        .cursor_y
+                        .screen()
+                        .cursor_y()
                         - cy),
-                    0 as i32,
+                    0,
                     b"The default is: ",
                     |out| out.bytes(&default_cmd),
-                ) == 0
-            {
-                return;
+                );
             }
         }
     }
@@ -380,7 +402,7 @@ pub(super) fn window_customize_set_command_callback(
     if input.is_empty() {
         return PromptResult::PROMPT_CLOSE;
     }
-    let Some(binding) = window_customize_binding(core, item) else {
+    let Some(binding) = item.binding(core) else {
         return PromptResult::PROMPT_CLOSE;
     };
     let snapshot = state
@@ -392,8 +414,8 @@ pub(super) fn window_customize_set_command_callback(
             if let Some(first) = error.first_mut() {
                 first.make_ascii_uppercase();
             }
-            status_message_set(core, client, -1, 1, 0, 0, |message| message.bytes(&error));
-            return PromptResult::PROMPT_CLOSE;
+            status_message_plain(core, client, |message| message.bytes(&error));
+            PromptResult::PROMPT_CLOSE
         }
         Ok(list) => {
             window_customize_set_commands(core, &binding, list);
@@ -421,7 +443,7 @@ pub(super) fn window_customize_set_note_callback(
     if input.is_empty() {
         return PromptResult::PROMPT_CLOSE;
     }
-    let Some(binding) = window_customize_binding(core, item) else {
+    let Some(binding) = item.binding(core) else {
         return PromptResult::PROMPT_CLOSE;
     };
     let tree = state
@@ -440,7 +462,7 @@ pub(super) fn window_customize_set_key(
     data: &CustomizeModeState,
     item: &CustomizeItem,
 ) {
-    let Some(binding) = window_customize_binding(core, item) else {
+    let Some(binding) = item.binding(core) else {
         return;
     };
     let key = binding.key();
@@ -451,14 +473,14 @@ pub(super) fn window_customize_set_key(
         window_customize_set_repeat(core, &binding, !binding.repeat());
     } else if selected_name == b"Command" {
         let key_name = key.name(core.utf8(), false);
-        let prompt = build_c_string_or_fatal(|out| {
+        let prompt = build_c_string(|out| {
             out.bytes(b"(");
             out.bytes(&key_name);
             out.bytes(b") ");
         });
         let value = binding
             .command_list()
-            .print(0);
+            .print(CmdListPrint::empty());
         let mut new_item = CustomizeItem::new(
             data.weak
                 .clone(),
@@ -474,10 +496,12 @@ pub(super) fn window_customize_set_key(
             .set_prompt(
                 core,
                 client,
-                prompt.to_bytes(),
-                &value,
-                PromptKind::PROMPT_TYPE_COMMAND,
-                PROMPT_NOFORMAT,
+                TreePromptSpec {
+                    message: prompt.to_bytes(),
+                    input: &value,
+                    kind: PromptKind::PROMPT_TYPE_COMMAND,
+                    flags: PromptFlags::NO_FORMAT,
+                },
                 Box::new(move |context, _tree, c, s, key| {
                     window_customize_prompt_callback(
                         context.core(),
@@ -491,7 +515,7 @@ pub(super) fn window_customize_set_key(
             );
     } else if selected_name == b"Note" {
         let key_name = key.name(core.utf8(), false);
-        let prompt = build_c_string_or_fatal(|out| {
+        let prompt = build_c_string(|out| {
             out.bytes(b"(");
             out.bytes(&key_name);
             out.bytes(b") ");
@@ -515,10 +539,12 @@ pub(super) fn window_customize_set_key(
             .set_prompt(
                 core,
                 client,
-                prompt.to_bytes(),
-                note,
-                PromptKind::PROMPT_TYPE_COMMAND,
-                PROMPT_NOFORMAT,
+                TreePromptSpec {
+                    message: prompt.to_bytes(),
+                    input: note,
+                    kind: PromptKind::PROMPT_TYPE_COMMAND,
+                    flags: PromptFlags::NO_FORMAT,
+                },
                 Box::new(move |context, _tree, c, s, key| {
                     window_customize_prompt_callback(
                         context.core(),
@@ -555,9 +581,7 @@ pub(super) fn window_customize_add_key_callback(
         None => input.len(),
     };
     if keylen == 0 || keylen == input.len() {
-        status_message_set(core, client, -1, 1, 0, 0, |message| {
-            message.bytes(b"Key binding must be key command")
-        });
+        status_message_plain(core, client, |message| message.bytes(b"Key binding must be key command"));
         return PromptResult::PROMPT_CLOSE;
     }
     let mut command = &input[keylen..];
@@ -565,9 +589,7 @@ pub(super) fn window_customize_add_key_callback(
         command = &command[1..];
     }
     if command.is_empty() {
-        status_message_set(core, client, -1, 1, 0, 0, |message| {
-            message.bytes(b"Key binding must be key command")
-        });
+        status_message_plain(core, client, |message| message.bytes(b"Key binding must be key command"));
         return PromptResult::PROMPT_CLOSE;
     }
     let key_name = &input[..keylen];
@@ -576,7 +598,7 @@ pub(super) fn window_customize_add_key_callback(
         None => Key::UNKNOWN,
     };
     if key == Key::NONE || key == Key::UNKNOWN {
-        status_message_set(core, client, -1, 1, 0, 0, |message| {
+        status_message_plain(core, client, |message| {
             message.bytes(b"Unknown key: ");
             message.bytes(key_name);
         });
@@ -588,8 +610,8 @@ pub(super) fn window_customize_add_key_callback(
             if let Some(first) = error.first_mut() {
                 first.make_ascii_uppercase();
             }
-            status_message_set(core, client, -1, 1, 0, 0, |message| message.bytes(&error));
-            return PromptResult::PROMPT_CLOSE;
+            status_message_plain(core, client, |message| message.bytes(&error));
+            PromptResult::PROMPT_CLOSE
         }
         Ok(list) => {
             core.key_bindings()
@@ -629,10 +651,12 @@ pub(super) fn window_customize_add_key(
         .set_prompt(
             core,
             client,
-            &prompt,
-            b"",
-            PromptKind::PROMPT_TYPE_COMMAND,
-            PROMPT_NOFORMAT,
+            TreePromptSpec {
+                message: &prompt,
+                input: b"",
+                kind: PromptKind::PROMPT_TYPE_COMMAND,
+                flags: PromptFlags::NO_FORMAT,
+            },
             Box::new(move |context, _tree, c, s, key| {
                 window_customize_prompt_callback(
                     context.core(),
@@ -645,58 +669,32 @@ pub(super) fn window_customize_add_key(
             }),
         );
 }
-pub(super) fn window_customize_unset_key(core: &CoreState, data: &CustomizeModeState, item: &CustomizeItem) {
-    let Some(binding) = window_customize_binding(core, item) else {
-        return;
-    };
-    if (*data)
-        .tree
-        .current_item()
-        .customize()
-        .as_ref()
-        .is_some_and(|current| ptr::eq(current.as_ref(), item))
-    {
-        (*data)
-            .tree
-            .up(false);
-    }
-    core.key_bindings()
-        .remove_binding(core.utf8(), binding.table_name(), binding.key());
-}
-pub(super) fn window_customize_reset_key(core: &CoreState, data: &CustomizeModeState, item: &CustomizeItem) {
-    let Some(binding) = window_customize_binding(core, item) else {
-        return;
-    };
-    let default_binding = KeyTableRef::lookup(core, binding.table_name(), false).and_then(|table| {
-        table
-            .table()
-            .default_binding_cloned(binding.key())
-    });
-    if default_binding
-        .as_ref()
-        .is_some_and(|default_binding| Rc::ptr_eq(binding.command_list(), default_binding.command_list()))
-    {
-        return;
-    }
-    if default_binding.is_none()
-        && (*data)
-            .tree
-            .current_item()
-            .customize()
-            .as_ref()
-            .is_some_and(|current| ptr::eq(current.as_ref(), item))
-    {
-        (*data)
-            .tree
-            .up(false);
-    }
-    core.key_bindings()
-        .reset_binding(core.utf8(), binding.table_name(), binding.key());
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod editing {
+        use super::*;
+
+        /// Given a row without a live binding, when edited, then neither command nor note edits create a binding.
+        #[test]
+        fn missing_bindings_reject_edits() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let item = CustomizeItem::new(Weak::new());
+            // When / Then
+            assert!(
+                item.binding(&core)
+                    .is_none()
+            );
+            assert!(!window_customize_set_command_value(&core, &item, b"display-message test"));
+            assert!(!window_customize_set_note_value(&core, &item, b"note-\xff"));
+            assert!(
+                item.binding(&core)
+                    .is_none()
+            );
+        }
+    }
 
     mod tags {
         use super::*;
@@ -707,12 +705,17 @@ mod tests {
             // Given
             let table = b"table-\xff";
             let key = Key::from_char('x');
-            let base = window_customize_key_tag(table, Some(key), 0);
-            for kind in 0..4 {
+            let base = key_tag(table, Some(key), CustomizeKeyPart::Binding);
+            for (part, value) in [
+                (CustomizeKeyPart::Binding, 0),
+                (CustomizeKeyPart::Command, 1),
+                (CustomizeKeyPart::Note, 2),
+                (CustomizeKeyPart::Repeat, 3),
+            ] {
                 // When
-                let tag = window_customize_key_tag(table, Some(key), kind);
+                let tag = key_tag(table, Some(key), part);
                 // Then
-                assert_eq!(tag, base + u64::from(kind), "kind {kind}");
+                assert_eq!(tag, base + value, "part {part:?}");
                 assert_eq!(tag >> 62, 0, "key tags must not collide with option tags");
             }
         }

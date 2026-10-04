@@ -58,6 +58,12 @@ pub(super) enum CopySearchOrJump {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SearchDirection {
+    Forward,
+    Backward,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CopyRelativePosition {
     Above,
     OnScreen,

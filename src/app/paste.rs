@@ -9,8 +9,8 @@ use crate::events::{Events, Notification, NotificationData};
 
 use crate::app::tmux::clean_name;
 use crate::platform::bytes::c_string_bytes;
-use crate::terminal::utf8::strvis_bytes;
-use rustix::time::{ClockId, clock_gettime};
+use crate::terminal::utf8::Utf8State;
+use jiff::Timestamp;
 
 /// An owned paste buffer snapshot.
 #[derive(Clone)]
@@ -44,9 +44,55 @@ impl PasteBuffer {
         self.data
             .len()
     }
+
+    /// A short printable preview of a paste buffer, the value behind
+    /// `#{buffer_sample}`.
+    ///
+    /// The sample is the buffer's leading bytes escaped by [`Utf8State::strvis`], cut at
+    /// [`SAMPLE_WIDTH`] escaped bytes and marked with [`SAMPLE_ELLIPSIS`] when
+    /// anything was left out. The cut is a byte position, not a character boundary:
+    /// C overwrote the escaped bytes there and that position is kept exactly,
+    /// including in the middle of a multi-byte character.
+    ///
+    /// The add, set and replace paths all refuse a
+    /// zero-length buffer, so an empty sample is unreachable in the server. A zero
+    /// length is still the old `xreallocarray` error: the process ends under
+    /// `fatalx` before any allocation, rather than returning an empty string.
+    ///
+    /// The returned string is the caller's; nothing is handed back to C to free.
+    pub(crate) fn sample(&self, utf8: &Utf8State) -> CString {
+        let flags = VisFlags::OCTAL | VisFlags::CSTYLE | VisFlags::TAB | VisFlags::NL;
+        let size = self
+            .data
+            .len();
+        let len = size.min(SAMPLE_WIDTH);
+
+        // C's `xreallocarray(NULL, len, 8)` ends the process on a zero count before
+        // allocating. Production never stores an empty buffer; the old error stays.
+        if len == 0 {
+            crate::fatalx!("xreallocarray: zero size");
+        }
+
+        // Eight bytes per source byte, as C reserved, also leaves room for the truncation mark.
+        let mut sample = Vec::with_capacity(len * 8);
+        let escaped = utf8.strvis(&self.data[..len], flags);
+        sample.extend_from_slice(&escaped);
+
+        // Either the buffer had more bytes than the width, or escaping grew them
+        // past it. Escaping never shrinks, so a sample wide enough to cut has
+        // already reserved the room the mark needs.
+        if size > SAMPLE_WIDTH || sample.len() > SAMPLE_WIDTH {
+            sample.truncate(SAMPLE_WIDTH);
+            sample.extend_from_slice(SAMPLE_ELLIPSIS);
+        }
+
+        // `VIS_OCTAL` and `VIS_CSTYLE` escape a NUL source byte, and a multi-byte
+        // character never holds one, so the escaped sample carries none.
+        CString::new(sample).expect("an escaped sample has no interior NUL")
+    }
 }
 
-pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
+use crate::platform::compat::vis::VisFlags;
 
 /// Role-local owner of paste buffers and their newest-first order index.
 #[derive(Default)]
@@ -231,7 +277,7 @@ impl PasteError {
 }
 
 fn paste_created_now() -> i64 {
-    clock_gettime(ClockId::Realtime).tv_sec
+    Timestamp::now().as_second()
 }
 
 enum PasteNotification {
@@ -333,7 +379,7 @@ pub(crate) fn paste_rename_bytes(core: &CoreState, old_name: &[u8], new_name: &[
     if new_name.is_empty() {
         return Err(PasteError::NewNameEmpty);
     }
-    let Some(cleaned_name) = clean_name(new_name, false) else {
+    let Some(cleaned_name) = clean_name(core.utf8(), new_name, false) else {
         return Err(PasteError::InvalidName(new_name.into()));
     };
     let Some(old) = core.with_paste_store(|store| store.snapshot(old_name)) else {
@@ -365,7 +411,7 @@ pub(crate) fn paste_set_bytes(core: &CoreState, data: Vec<u8>, name: Option<&[u8
     if name.is_empty() {
         return Err(PasteError::EmptyName);
     }
-    let Some(cleaned_name) = clean_name(name, false) else {
+    let Some(cleaned_name) = clean_name(core.utf8(), name, false) else {
         return Err(PasteError::InvalidName(name.into()));
     };
     let buffer = core.with_paste_store(|store| PasteBuffer {
@@ -397,73 +443,6 @@ const SAMPLE_WIDTH: usize = 200;
 /// What a cut sample ends with, in place of the escaped bytes at the cut.
 const SAMPLE_ELLIPSIS: &[u8] = b"...";
 
-/// A short printable preview of a paste buffer, the value behind
-/// `#{buffer_sample}`.
-///
-/// The sample is the buffer's leading bytes escaped by [`strvis_bytes`], cut at
-/// [`SAMPLE_WIDTH`] escaped bytes and marked with [`SAMPLE_ELLIPSIS`] when
-/// anything was left out. The cut is a byte position, not a character boundary:
-/// C overwrote the escaped bytes there and that position is kept exactly,
-/// including in the middle of a multi-byte character.
-///
-/// The add, set and replace paths all refuse a
-/// zero-length buffer, so an empty sample is unreachable in the server. A zero
-/// length is still the old `xreallocarray` error: the process ends under
-/// `fatalx` before any allocation, rather than returning an empty string.
-///
-/// The returned string is the caller's; nothing is handed back to C to free.
-pub(crate) fn paste_make_sample(buffer: &PasteBuffer) -> CString {
-    /// Bytes `utf8_strvis` can write per source byte. It expands one byte to at
-    /// most four, and C reserved twice that.
-    const EXPANSION: usize = 4 + 4;
-
-    let flags: i32 = VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL;
-    let size = buffer
-        .data
-        .len();
-    let len = size.min(SAMPLE_WIDTH);
-
-    // C's `xreallocarray(NULL, len, 8)` ends the process on a zero count before
-    // allocating. Production never stores an empty buffer; the old error stays.
-    if len == 0 {
-        crate::fatalx!("xreallocarray: zero size");
-    }
-
-    // Eight bytes per source byte, as C reserved. `utf8_strvis` writes at most
-    // four per byte plus a terminator, which fits in `8 * len` once `len` is
-    // nonzero, so the reservation is not padded. A refused reservation ends
-    // the process under the diagnostic C's `xreallocarray` reported, quoting
-    // the bytes actually asked for.
-    let capacity = len * EXPANSION;
-    let mut sample: Vec<u8> = Vec::new();
-    if sample
-        .try_reserve_exact(capacity)
-        .is_err()
-    {
-        crate::fatal!(nix::errno::Errno::ENOMEM, "xreallocarray: allocating {} bytes", capacity);
-    }
-    sample.resize(capacity, 0);
-
-    let escaped = strvis_bytes(&buffer.data[..len], flags);
-    let used = escaped.len();
-    sample[..used].copy_from_slice(&escaped);
-
-    // Either the buffer had more bytes than the width, or escaping grew them
-    // past it. Escaping never shrinks, so a sample wide enough to cut has
-    // already reserved the room the mark needs.
-    let sample_len = if size > SAMPLE_WIDTH || used > SAMPLE_WIDTH {
-        sample[SAMPLE_WIDTH..SAMPLE_WIDTH + SAMPLE_ELLIPSIS.len()].copy_from_slice(SAMPLE_ELLIPSIS);
-        SAMPLE_WIDTH + SAMPLE_ELLIPSIS.len()
-    } else {
-        used
-    };
-    sample.truncate(sample_len);
-
-    // `VIS_OCTAL` and `VIS_CSTYLE` escape a NUL source byte, and a multi-byte
-    // character never holds one, so the escaped sample carries none.
-    CString::new(sample).expect("an escaped sample has no interior NUL")
-}
-
 #[cfg(test)]
 mod tests {
     mod clock {
@@ -473,10 +452,10 @@ mod tests {
         #[test]
         fn creation_time_uses_wall_clock_seconds() {
             // Given
-            let before = rustix::time::clock_gettime(rustix::time::ClockId::Realtime).tv_sec;
+            let before = Timestamp::now().as_second();
             // When
             let sampled = paste_created_now();
-            let after = rustix::time::clock_gettime(rustix::time::ClockId::Realtime).tv_sec;
+            let after = Timestamp::now().as_second();
             // Then
             assert!((before..=after).contains(&sampled), "timestamp {sampled} outside {before}..={after}");
         }
@@ -574,7 +553,7 @@ mod tests {
     }
 
     mod sample {
-        //! [`super::super::paste_make_sample`] against the C body it replaced.
+        //! [`super::super::PasteBuffer::sample`] against the C body it replaced.
         //!
         //! Most cases build the sample twice from the same bytes: once with the
         //! function, once with a reference that still allocates the C way and calls the
@@ -582,12 +561,8 @@ mod tests {
         //! including where a long or heavily escaped sample is cut, so the change of
         //! owner cannot quietly change the escaped text or the cut position.
 
-        use std::path::Path;
-
         use crate::app::log::{log_add_level, log_open};
-        use crate::platform::alloc_failure_harness::{
-            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root, run_child,
-        };
+        use crate::app::test_support::{assert_timestamped_fatal, child_log, new_run_root, run_child};
 
         use super::super::*;
 
@@ -609,7 +584,9 @@ mod tests {
                 .data
                 .len()
                 .min(width);
-            let mut escaped = strvis_bytes(&buffer.data[..len], VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL);
+            let utf8 = Utf8State::default();
+            let mut escaped = utf8
+                .strvis(&buffer.data[..len], VisFlags::OCTAL | VisFlags::CSTYLE | VisFlags::TAB | VisFlags::NL);
             if buffer
                 .data
                 .len()
@@ -623,7 +600,9 @@ mod tests {
         }
 
         fn sample_of(data: &[u8]) -> Vec<u8> {
-            paste_make_sample(&buffer_over(data)).into_bytes()
+            buffer_over(data)
+                .sample(&Utf8State::default())
+                .into_bytes()
         }
 
         fn assert_matches_reference(case: &str, data: &[u8]) {
@@ -700,12 +679,12 @@ mod tests {
         /// zero-length buffer, so an empty sample is unreachable in the server. Asking
         /// anyway is still the old `xreallocarray` error, not a one-byte overrun and
         /// not an empty sample: a zero count ends the process under `fatalx` before
-        /// any allocation. No interposer is involved; nothing is reserved to refuse.
+        /// any allocation.
         #[test]
         fn a_zero_length_buffer_exits_like_fatalx() {
             let run_root = new_run_root("paste-sample-zero-size");
 
-            let output = run_child(&run_root, ZERO_ENV, ZERO_TEST, 0, None);
+            let output = run_child(&run_root, ZERO_ENV, ZERO_TEST);
             let log = child_log(&run_root, ZERO_LOG_PREFIX);
 
             assert_eq!(
@@ -729,119 +708,11 @@ mod tests {
             std::fs::remove_dir_all(&run_root).expect("failed to clean the paste sample zero-size directory");
         }
 
-        const CHILD_ENV: &str = "SOMA_PASTE_SAMPLE_ALLOC_FAILURE_CHILD";
-        const CHILD_TEST: &str = "app::paste::tests::sample::allocation_failure_child";
-        const LOG_PREFIX: &str = "tmux-paste-sample-allocation-";
         const PROCEEDED: &str = "proceeded";
 
         const ZERO_ENV: &str = "SOMA_PASTE_SAMPLE_ZERO_SIZE_CHILD";
         const ZERO_TEST: &str = "app::paste::tests::sample::zero_length_child";
         const ZERO_LOG_PREFIX: &str = "tmux-paste-sample-zero-";
-
-        /// Bytes the refused reservation asks for: the widest sample, eight per source
-        /// byte, the count C passed to `xreallocarray`. The terminator `utf8_strvis`
-        /// writes fits in that reservation, so the diagnostic quotes 1600, not 1601.
-        /// No other allocation in the child has that size.
-        const FAIL_SIZE: usize = SAMPLE_WIDTH * 8;
-
-        /// Source bytes the child samples. Longer than the width so the reservation is
-        /// the largest one, and allocated before the interposer is armed.
-        const CHILD_SIZE: usize = 300;
-
-        #[test]
-        fn sample_allocation_failure_exits_like_fatal() {
-            let run_root = new_run_root("paste-sample-buffer");
-            let preload = compile_interposer(&run_root);
-
-            let output = spawn(&run_root, Some(&preload));
-            let log = child_log(&run_root, LOG_PREFIX);
-
-            assert_eq!(
-                output
-                    .status
-                    .code(),
-                Some(1),
-                "refused sample allocation did not exit like fatal: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
-                output.status,
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
-            );
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(
-                !stderr.contains("memory allocation of"),
-                "the sample aborted in the allocator instead of exiting like fatal:\n{stderr}",
-            );
-            assert_timestamped_fatal(
-                &log,
-                &format!("fatal: Cannot allocate memory: xreallocarray: allocating {FAIL_SIZE} bytes"),
-            );
-            assert!(
-                !run_root
-                    .join(PROCEEDED)
-                    .exists(),
-                "the child finished a sample after a refused allocation",
-            );
-
-            std::fs::remove_dir_all(&run_root).expect("failed to clean the paste sample failure directory");
-        }
-
-        /// Negative control: the same child and the same bytes with only the
-        /// interposer removed, so the fatal above is attributable to the injected
-        /// failure rather than to the sample or the harness.
-        #[test]
-        fn sampling_proceeds_without_the_injected_failure() {
-            let run_root = new_run_root("paste-sample-proceeds");
-
-            let output = spawn(&run_root, None);
-            let log = child_log(&run_root, LOG_PREFIX);
-
-            assert_eq!(
-                output
-                    .status
-                    .code(),
-                Some(0),
-                "control child did not finish normally: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
-                output.status,
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
-            );
-            assert!(
-                !log.contains("fatal:"),
-                "control child reported a fatal without an injected failure:\n{log}",
-            );
-            assert!(
-                run_root
-                    .join(PROCEEDED)
-                    .is_file(),
-                "control child never finished a sample",
-            );
-
-            std::fs::remove_dir_all(&run_root).expect("failed to clean the paste sample control directory");
-        }
-
-        fn spawn(run_root: &Path, preload: Option<&Path>) -> std::process::Output {
-            run_child(run_root, CHILD_ENV, CHILD_TEST, FAIL_SIZE, preload)
-        }
-
-        #[test]
-        fn allocation_failure_child() {
-            if std::env::var_os(CHILD_ENV).is_none() {
-                return;
-            }
-            log_add_level();
-            log_open(b"paste-sample-allocation");
-
-            // Built with spare capacity before arming, so neither the source bytes nor
-            // their length can be confused with the reservation under test.
-            let mut data = Vec::with_capacity(2 * CHILD_SIZE);
-            data.resize(CHILD_SIZE, b'a');
-            let buffer = buffer_over(&data);
-
-            arm_interposer();
-            let sample = paste_make_sample(&buffer);
-
-            std::fs::write(PROCEEDED, sample.as_bytes()).expect("failed to record paste sample progress");
-        }
 
         #[test]
         fn zero_length_child() {
@@ -852,7 +723,7 @@ mod tests {
             log_open(b"paste-sample-zero");
 
             let buffer = buffer_over(b"");
-            let sample = paste_make_sample(&buffer);
+            let sample = buffer.sample(&Utf8State::default());
 
             std::fs::write(PROCEEDED, sample.as_bytes()).expect("failed to record paste sample progress");
         }

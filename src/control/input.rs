@@ -28,7 +28,7 @@ fn control_error(item: QueueItemId, error: &std::ffi::CStr, io: &mut IoContext<'
     io.core()
         .command_queues()
         .item(item)
-        .guard(ControlGuard::Begin, 1);
+        .guard(ControlGuard::Begin, true);
     ControlReplies::new(io.core(), client_key).write_fmt(|line| {
         line.bytes(b"parse error: ");
         line.bytes(error.to_bytes());
@@ -36,7 +36,7 @@ fn control_error(item: QueueItemId, error: &std::ffi::CStr, io: &mut IoContext<'
     io.core()
         .command_queues()
         .item(item)
-        .guard(ControlGuard::Error, 1);
+        .guard(ControlGuard::Error, true);
     Ok(CmdFlow::Normal)
 }
 
@@ -49,8 +49,8 @@ pub(super) fn control_read_lines(io: &mut IoContext<'_>, client_key: ClientKey) 
             let client = registry.client(client_key)?;
             client
                 .control_state()?
-                .read_endpoint
-                .clone()
+                .read_endpoint()
+                .cloned()
         })
     else {
         return;
@@ -58,18 +58,17 @@ pub(super) fn control_read_lines(io: &mut IoContext<'_>, client_key: ClientKey) 
     loop {
         // Command parsing and probe census may borrow this endpoint again.
         let raw: Vec<u8> = {
-            let ingress = &mut read
-                .borrow_mut()
-                .ingress;
+            let mut endpoint = read.borrow_mut();
+            let ingress = endpoint.ingress();
             let Some(newline) = ingress
                 .iter()
                 .position(|byte| *byte == b'\n')
             else {
                 break;
             };
-            ingress
-                .drain(..=newline)
-                .collect()
+            let raw = ingress[..=newline].to_vec();
+            endpoint.consume_ingress(newline + 1);
+            raw
         };
         let mut text = &raw[..raw.len() - 1];
         if text.ends_with(b"\r") {
@@ -81,9 +80,7 @@ pub(super) fn control_read_lines(io: &mut IoContext<'_>, client_key: ClientKey) 
             .with_registry_mut(|registry| {
                 let client = registry.client_mut(client_key)?;
                 if text.is_empty() {
-                    client
-                        .flags
-                        .insert(crate::app::server_client::ClientFlags::EXIT);
+                    client.request_exit();
                 }
                 Some(Vec::from(client.name()))
             })
@@ -95,12 +92,8 @@ pub(super) fn control_read_lines(io: &mut IoContext<'_>, client_key: ClientKey) 
             break;
         }
         if let Some(response) = crate::runtime::probe::answer_request(io, text, || {
-            let ingress = &mut read
-                .borrow_mut()
-                .ingress;
-            if ingress.is_empty() {
-                ingress.shrink_to_fit();
-            }
+            read.borrow_mut()
+                .release_empty_ingress();
         }) {
             let response = response.as_bytes();
             assert!(!response.contains(&0), "internal resource probe response contains NUL");

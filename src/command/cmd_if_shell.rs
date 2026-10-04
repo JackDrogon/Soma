@@ -1,4 +1,4 @@
-use crate::app::server_client::{server_client_get_cwd, server_client_unref};
+use crate::app::server_client::{ClientView, server_client_get_cwd};
 use crate::command::arguments::Args;
 use crate::command::arguments::{args_make_commands_now, args_make_commands_prepare};
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
@@ -6,13 +6,12 @@ use crate::command::cmd_queue::{QueueItemId, cmdq_get_command};
 use crate::command::command_queues::CommandQueues;
 use crate::format::format_single_from_target;
 use crate::mux::model::ClientKey;
-use crate::ui::status::status_message_set;
+use crate::ui::status::status_message_plain;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Weak;
 
-use crate::geometry::Size;
-use crate::process::job::{JobCallbacks, JobCommand, JobFlags, job_run};
+use crate::process::job::{JobCallbacks, JobCommand, JobSpec, job_run};
 use crate::runtime::identity::JobId;
 
 pub use crate::command::arguments::PreparedCommandState;
@@ -34,7 +33,7 @@ impl Drop for IfShellState {
                 .upgrade(),
             self.client,
         ) {
-            server_client_unref(&core, client);
+            ClientView::new(&core, client).release();
         }
         drop(
             self.cmd_else
@@ -47,7 +46,7 @@ impl Drop for IfShellState {
     }
 }
 use crate::command::cmd::CmdEntryFlags;
-pub static cmd_if_shell_entry: CommandEntry = CommandEntry {
+pub static CMD_IF_SHELL_ENTRY: CommandEntry = CommandEntry {
     name: c"if-shell",
     alias: Some(c"if"),
     args: ArgumentParseSpec {
@@ -136,24 +135,19 @@ fn cmd_if_shell_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cmd
     let session = target.session_key();
     let job = job_run(
         ctx.io(),
-        JobCommand::Shell(&shell_command),
-        None,
-        session,
-        Some(&cwd),
-        JobCallbacks {
-            complete: Some(Box::new(move |job, callback_io| {
-                cmd_if_shell_callback(job, &completion_state, callback_io)
-            })),
-            on_release: Some(Box::new(move || {
+        JobSpec {
+            session,
+            cwd: Some(&cwd),
+            ..JobSpec::new(JobCommand::Shell(&shell_command))
+        },
+        JobCallbacks::default()
+            .on_complete(move |job, callback_io| cmd_if_shell_callback(job, &completion_state, callback_io))
+            .on_release(move || {
                 let released = release_state
                     .borrow_mut()
                     .take();
                 drop(released);
-            })),
-            ..JobCallbacks::default()
-        },
-        JobFlags::empty(),
-        Size::default(),
+            }),
     );
     if job.is_none() {
         ctx.error_fmt(|message| {
@@ -175,7 +169,7 @@ fn cmd_if_shell_callback(
 ) {
     let core = io.core();
     let status = io
-        .jobs
+        .jobs()
         .status(job)
         .expect("a completing job is still registered");
     let (client, item, mut prepared) = {
@@ -209,7 +203,7 @@ fn cmd_if_shell_callback(
                         });
                 } else {
                     let error = error.capitalized_message();
-                    status_message_set(core, client, -1, 1, 0, 0, |message| message.bytes(&error));
+                    status_message_plain(core, client, |message| message.bytes(&error));
                 }
             }
             Ok(cmdlist) if item.is_none() => {

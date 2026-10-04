@@ -224,10 +224,10 @@ pub(super) fn window_copy_cmd_pipe_and_cancel(
     CopyCommandAction::Cancel
 }
 impl CopyModeState {
-    pub(super) fn selection_bytes(&self, grid: &Grid, keys: i32) -> Option<Vec<u8>> {
+    pub(super) fn selection_bytes(&self, grid: &Grid, keys: ModeKeys) -> Option<Vec<u8>> {
         if self
-            .screen
-            .sel
+            .screen()
+            .selection()
             .is_none()
             && self
                 .selection()
@@ -310,7 +310,7 @@ impl CopyModeState {
                     .position()
                     .x
             {
-                let end = if keys == MODEKEY_EMACS {
+                let end = if keys == ModeKeys::Emacs {
                     self.position()
                         .x
                 } else {
@@ -330,14 +330,14 @@ impl CopyModeState {
                 )
             }
         } else {
-            let end = if keys == MODEKEY_EMACS { end_x } else { end_x + 1 };
+            let end = if keys == ModeKeys::Emacs { end_x } else { end_x + 1 };
             (
                 start_x,
                 0,
                 end,
-                self.screen
+                self.screen()
                     .grid()
-                    .width,
+                    .width(),
             )
         };
         // Reserve the selected cells and line separators; multibyte cells may grow this estimate.
@@ -349,8 +349,7 @@ impl CopyModeState {
         let rows = (end_y - start_y + 1) as usize;
         let mut bytes = Vec::with_capacity(rows * (columns as usize + 1));
         for row in start_y..=end_y {
-            append_copy_line(
-                grid,
+            GridText::new(grid).append_selected_line(
                 &mut bytes,
                 row,
                 if row == start_y { first_start } else { other_start },
@@ -360,10 +359,10 @@ impl CopyModeState {
         if bytes.is_empty() {
             return None;
         }
-        if (keys == MODEKEY_EMACS || last_end <= last_line_length)
+        if (keys == ModeKeys::Emacs || last_end <= last_line_length)
             && (!grid
                 .line(end_y)
-                .flags
+                .flags()
                 .contains(LineFlags::WRAPPED)
                 || last_end != last_line_length)
         {
@@ -374,64 +373,37 @@ impl CopyModeState {
     }
 }
 
-fn append_copy_line(grid: &Grid, bytes: &mut Vec<u8>, row: u32, start: u32, end: u32) {
-    if start > end {
-        return;
-    }
-    let line = grid.line(row);
-    let wrapped = line
-        .flags
-        .contains(LineFlags::WRAPPED)
-        && line.stored_cell_count() <= grid.width;
-    let length = if wrapped {
-        line.stored_cell_count()
-    } else {
-        grid.line_length(row)
-    };
-    let end = end.min(length);
-    for column in start.min(length)..end {
-        let cell = grid.cell(column, row);
-        if cell
-            .flags
-            .contains(CellFlags::PADDING)
-        {
-            continue;
-        }
-        let mut character = if cell
-            .flags
-            .contains(CellFlags::TAB)
-        {
-            Utf8Char::from_byte(b'\t')
-        } else {
-            cell.character
-        };
-        if character.len() == 1
-            && cell
-                .attributes
-                .contains(CellAttributes::CHARSET)
-            && let Some(drawn) = tty_acs_get(character.first_byte())
-            && drawn
-                .as_ref()
-                .len()
-                <= Utf8Char::CAPACITY
-        {
-            character.set_bytes(drawn.as_ref());
-        }
-        bytes.extend_from_slice(character.as_bytes());
-    }
-    if !wrapped || end != length {
-        bytes.push(b'\n');
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::grid::test_support::standalone_grid;
+
+    mod line_boundaries {
+        use super::*;
+
+        /// Given a wrapped row with trailing spaces, when copying a subrange, then only the full row omits its newline.
+        #[test]
+        fn bounds_preserve_wrapped_spaces_and_partial_newlines() {
+            // Given
+            let mut grid = grid_text::test_support::text_grid(4, b"ab  ");
+            grid.line_mut(0)
+                .insert_flags(LineFlags::WRAPPED);
+            for (start, end, expected) in
+                [(0, 4, b"ab  ".as_slice()), (1, 3, b"b \n"), (4, 4, b""), (4, 2, b""), (0, 8, b"ab  ")]
+            {
+                let mut bytes = Vec::new();
+                // When
+                GridText::new(&grid).append_selected_line(&mut bytes, 0, start, end);
+                // Then
+                assert_eq!(bytes, expected, "range {start}..{end}");
+            }
+        }
+    }
 
     #[test]
     fn reversed_selection_keeps_spaces_on_wrapped_rows() {
         let (_core, mut state) = state::test_support::copy_state(4, 2);
-        let mut grid = Grid::standalone(4, 2, 0);
+        let mut grid = standalone_grid(4, 2, 0);
         for (column, byte) in b"ab  "
             .iter()
             .copied()
@@ -455,8 +427,7 @@ mod tests {
             },
         );
         grid.line_mut(0)
-            .flags
-            .insert(LineFlags::WRAPPED);
+            .insert_flags(LineFlags::WRAPPED);
         state
             .selection_mut()
             .restore_endpoints(
@@ -473,21 +444,21 @@ mod tests {
             .selection_mut()
             .mode_mut()
             .line = CopyLineSelection::RightLeft;
-        assert_eq!(state.selection_bytes(&grid, MODEKEY_EMACS), Some(b"b  ".to_vec()));
-        assert_eq!(state.selection_bytes(&grid, MODEKEY_VI), Some(b"b  c".to_vec()));
+        assert_eq!(state.selection_bytes(&grid, ModeKeys::Emacs), Some(b"b  ".to_vec()));
+        assert_eq!(state.selection_bytes(&grid, ModeKeys::Vi), Some(b"b  c".to_vec()));
     }
 
     #[test]
     fn empty_selection_remains_present_after_emacs_strips_the_newline() {
         let (_core, mut state) = state::test_support::copy_state(4, 1);
-        let grid = Grid::standalone(4, 1, 0);
-        assert_eq!(state.selection_bytes(&grid, MODEKEY_EMACS), None);
+        let grid = standalone_grid(4, 1, 0);
+        assert_eq!(state.selection_bytes(&grid, ModeKeys::Emacs), None);
         state
             .selection_mut()
             .mode_mut()
             .line = CopyLineSelection::LeftRight;
-        assert_eq!(state.selection_bytes(&grid, MODEKEY_EMACS), Some(Vec::new()));
-        assert_eq!(state.selection_bytes(&grid, MODEKEY_VI), Some(b"\n".to_vec()));
+        assert_eq!(state.selection_bytes(&grid, ModeKeys::Emacs), Some(Vec::new()));
+        assert_eq!(state.selection_bytes(&grid, ModeKeys::Vi), Some(b"\n".to_vec()));
     }
 
     #[test]
@@ -503,7 +474,7 @@ mod tests {
             global_options.set_default(&core, definition);
             global_options.set_number(b"buffer-limit", 10);
         }
-        let mut grid = Grid::standalone(4, 1, 0);
+        let mut grid = standalone_grid(4, 1, 0);
         for (column, byte) in [b'a', 0xff, b'b']
             .into_iter()
             .enumerate()
@@ -531,7 +502,7 @@ mod tests {
                 },
             );
         let bytes = state
-            .selection_bytes(&grid, MODEKEY_VI)
+            .selection_bytes(&grid, ModeKeys::Vi)
             .unwrap();
         crate::app::paste::paste_add_bytes(&core, Some(b"copy\0ignored"), bytes);
         let top = paste_get_top(&core).unwrap();
@@ -549,7 +520,7 @@ mod tests {
     #[test]
     fn selection_text_preserves_wrapping_and_inclusive_vi_endpoint() {
         let (_core, mut state) = state::test_support::copy_state(4, 2);
-        let mut grid = Grid::standalone(4, 2, 0);
+        let mut grid = standalone_grid(4, 2, 0);
         for (row, text) in [(0, b"abcd"), (1, b"efgh")] {
             for (column, &byte) in text
                 .iter()
@@ -581,12 +552,11 @@ mod tests {
             .selection_mut()
             .mode_mut()
             .line = CopyLineSelection::LeftRight;
-        assert_eq!(state.selection_bytes(&grid, MODEKEY_EMACS), Some(b"bcd\nef".to_vec()));
-        assert_eq!(state.selection_bytes(&grid, MODEKEY_VI), Some(b"bcd\nefg".to_vec()));
+        assert_eq!(state.selection_bytes(&grid, ModeKeys::Emacs), Some(b"bcd\nef".to_vec()));
+        assert_eq!(state.selection_bytes(&grid, ModeKeys::Vi), Some(b"bcd\nefg".to_vec()));
         grid.line_mut(0)
-            .flags
-            .insert(LineFlags::WRAPPED);
-        assert_eq!(state.selection_bytes(&grid, MODEKEY_VI), Some(b"bcdefg".to_vec()));
+            .insert_flags(LineFlags::WRAPPED);
+        assert_eq!(state.selection_bytes(&grid, ModeKeys::Vi), Some(b"bcdefg".to_vec()));
         state
             .selection_mut()
             .mode_mut()
@@ -599,12 +569,12 @@ mod tests {
             .cursor_mut()
             .position_mut()
             .x = 2;
-        assert_eq!(state.selection_bytes(&grid, MODEKEY_VI), Some(b"bc\nfg".to_vec()));
+        assert_eq!(state.selection_bytes(&grid, ModeKeys::Vi), Some(b"bc\nfg".to_vec()));
     }
 
     #[test]
     fn copy_line_keeps_tabs_acs_and_raw_character_bytes() {
-        let mut grid = Grid::standalone(5, 1, 0);
+        let mut grid = standalone_grid(5, 1, 0);
         for (column, cell) in [
             Cell {
                 character: Utf8Char::from_byte(b' '),
@@ -632,7 +602,7 @@ mod tests {
             grid.set_cell(column as u32, 0, cell);
         }
         let mut bytes = Vec::new();
-        append_copy_line(&grid, &mut bytes, 0, 0, 4);
+        GridText::new(&grid).append_selected_line(&mut bytes, 0, 0, 4);
         assert_eq!(bytes, b"\t\xe2\x94\x80\xff\n");
     }
 }

@@ -4,25 +4,16 @@ use crate::app::server_sessions::ServerSessions;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::CmdCtx;
 pub use crate::format::FormatTree;
-use crate::format::{FormatContext, format_true};
+use crate::format::{FormatContext, FormatFlags, FormatTag, format_true};
 use crate::mux::model::SessionKey;
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
-use bstr::BStr;
-pub const WINDOW_BELL: i32 = 0x1 as i32;
-pub const WINDOW_ACTIVITY: i32 = 0x2 as i32;
-pub const WINDOW_SILENCE: i32 = 0x4 as i32;
-pub const WINDOW_ALERTFLAGS: i32 = WINDOW_BELL | WINDOW_ACTIVITY | WINDOW_SILENCE;
-pub const WINLINK_BELL: i32 = 0x1 as i32;
-pub const WINLINK_ACTIVITY: i32 = 0x2 as i32;
-pub const WINLINK_SILENCE: i32 = 0x4 as i32;
-pub const WINLINK_ALERTFLAGS: i32 = WINLINK_BELL | WINLINK_ACTIVITY | WINLINK_SILENCE;
-pub const FORMAT_NONE: i32 = 0 as i32;
 use crate::command::cmd::CmdEntryFlags;
-pub static cmd_kill_session_entry: CommandEntry = CommandEntry {
+use bstr::BStr;
+pub static CMD_KILL_SESSION_ENTRY: CommandEntry = CommandEntry {
     name: c"kill-session",
     alias: None,
     args: ArgumentParseSpec {
@@ -62,14 +53,14 @@ fn cmd_kill_session_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
                 let link = registry
                     .winlink_mut(key)
                     .expect("session link disappeared");
-                link.flags &= !WINLINK_ALERTFLAGS;
+                link.clear_alerts();
                 let window = link
                     .window_key()
                     .expect("session link has no window");
                 registry
                     .window_mut(window)
                     .expect("linked window disappeared")
-                    .flags &= !WINDOW_ALERTFLAGS;
+                    .clear_alerts();
             }
         });
         ServerActions::new(core).refresh_session(session, ClientFlags::ALL_REDRAW);
@@ -115,8 +106,8 @@ fn cmd_kill_session_filter(ctx: &CmdCtx<'_, '_>, session: SessionKey, filter: Op
         FormatContext::Jobs,
         ctx.client_key(),
         ctx.item_id(),
-        FORMAT_NONE,
-        0,
+        FormatTag::None,
+        FormatFlags::empty(),
     );
     tree.defaults_by_key(None, Some(session), None, None);
     let expanded = tree.expand(filter);

@@ -23,6 +23,13 @@ enum NodeValue {
 }
 
 impl Node {
+    /// Serializes this node as raw JSON bytes with bytewise sorted object keys.
+    pub fn to_bytes(&self) -> BString {
+        let mut output = Vec::new();
+        self.append_to(&mut output);
+        BString::from(output)
+    }
+
     /// Finds a field when this node is an object.
     pub fn find(&self, key: &[u8]) -> Option<&Node> {
         let NodeValue::Object(fields) = &self.value else {
@@ -121,6 +128,52 @@ impl Node {
             return Err(key_error(key, b"not found"));
         };
         Ok(node)
+    }
+
+    fn append_to(&self, output: &mut Vec<u8>) {
+        match &self.value {
+            NodeValue::String(value) => {
+                output.push(b'"');
+                output.extend_from_slice(value);
+                output.push(b'"');
+            }
+            NodeValue::Number(value) => output.extend_from_slice(
+                value
+                    .to_string()
+                    .as_bytes(),
+            ),
+            NodeValue::Boolean(true) => output.extend_from_slice(b"true"),
+            NodeValue::Boolean(false) => output.extend_from_slice(b"false"),
+            NodeValue::Object(fields) => {
+                output.push(b'{');
+                for (index, (key, value)) in fields
+                    .iter()
+                    .enumerate()
+                {
+                    if index != 0 {
+                        output.push(b',');
+                    }
+                    output.push(b'"');
+                    output.extend_from_slice(key);
+                    output.extend_from_slice(b"\":");
+                    value.append_to(output);
+                }
+                output.push(b'}');
+            }
+            NodeValue::Array(members) => {
+                output.push(b'[');
+                for (index, member) in members
+                    .iter()
+                    .enumerate()
+                {
+                    if index != 0 {
+                        output.push(b',');
+                    }
+                    member.append_to(output);
+                }
+                output.push(b']');
+            }
+        }
     }
 }
 
@@ -422,13 +475,6 @@ pub fn parse(input: &[u8]) -> Result<Node, BString> {
     Parser::new(input, tokens).parse()
 }
 
-/// Serializes a parsed node with object keys in bytewise sorted order.
-pub fn to_string(node: &Node) -> BString {
-    let mut output = Vec::new();
-    append_node(&mut output, node);
-    BString::from(output)
-}
-
 fn tokenize(input: &[u8]) -> Result<Vec<Token>, BString> {
     let mut tokens = Vec::new();
     let mut in_string = false;
@@ -497,9 +543,7 @@ fn tokenize_value(tokens: &[Token], input: &[u8], start: usize) -> Option<usize>
             return None;
         }
         length += 1;
-        let Some(byte) = input.get(start + length) else {
-            return None;
-        };
+        let byte = input.get(start + length)?;
         if matches!(byte, b']' | b'}' | b',') || byte.is_ascii_whitespace() {
             return Some(length);
         }
@@ -539,52 +583,6 @@ fn tokenize_string(input: &[u8], start: usize) -> Option<usize> {
     }
 }
 
-fn append_node(output: &mut Vec<u8>, node: &Node) {
-    match &node.value {
-        NodeValue::String(value) => {
-            output.push(b'"');
-            output.extend_from_slice(value);
-            output.push(b'"');
-        }
-        NodeValue::Number(value) => output.extend_from_slice(
-            value
-                .to_string()
-                .as_bytes(),
-        ),
-        NodeValue::Boolean(true) => output.extend_from_slice(b"true"),
-        NodeValue::Boolean(false) => output.extend_from_slice(b"false"),
-        NodeValue::Object(fields) => {
-            output.push(b'{');
-            for (index, (key, value)) in fields
-                .iter()
-                .enumerate()
-            {
-                if index != 0 {
-                    output.push(b',');
-                }
-                output.push(b'"');
-                output.extend_from_slice(key);
-                output.extend_from_slice(b"\":");
-                append_node(output, value);
-            }
-            output.push(b'}');
-        }
-        NodeValue::Array(members) => {
-            output.push(b'[');
-            for (index, member) in members
-                .iter()
-                .enumerate()
-            {
-                if index != 0 {
-                    output.push(b',');
-                }
-                append_node(output, member);
-            }
-            output.push(b']');
-        }
-    }
-}
-
 fn key_error(key: &[u8], reason: &[u8]) -> BString {
     let mut error = Vec::with_capacity(key.len() + reason.len() + 8);
     error.extend_from_slice(b"key \"");
@@ -620,9 +618,43 @@ fn json_error(input: &[u8], reason: &[u8], location: Option<usize>) -> BString {
 mod tests {
     use super::*;
 
+    mod serialization {
+        use super::*;
+
+        /// Given a raw-byte key and nested values, when serialized, then sorting and scalar spelling survive.
+        #[test]
+        fn nested_values_keep_bytewise_keys_and_boolean_spelling() {
+            // Given
+            let node = parse(b"{\"\xff\":false,\"a\":{\"list\":[{}, {\"n\":-1}],\"flag\":true}}").unwrap();
+
+            // When
+            let output = node.to_bytes();
+
+            // Then
+            assert_eq!(output.as_slice(), b"{\"a\":{\"flag\":true,\"list\":[{},{\"n\":-1}]},\"\xff\":false}");
+        }
+    }
+
+    mod truncated_values {
+        use super::*;
+
+        /// Given a number without its delimiter, when parsed, then tokenization rejects the truncated value.
+        #[test]
+        fn missing_delimiters_keep_the_tokenization_error() {
+            // Given
+            let cases: [&[u8]; 3] = [b"{\"a\":1", b"{\"a\":true", b"{\"a\":-12"];
+
+            // When / Then
+            for input in cases {
+                let error = parse(input).unwrap_err();
+                assert!(error.starts_with(b"tokenization error: "), "{input:?}: {error:?}");
+            }
+        }
+    }
+
     fn emit(input: &[u8]) -> BString {
         let node = parse(input).expect("test input parses");
-        to_string(&node)
+        node.to_bytes()
     }
 
     #[test]
@@ -652,9 +684,7 @@ mod tests {
             input.extend_from_slice(b"{\"a\":");
         }
         input.extend_from_slice(b"{}");
-        for _ in 0..200 {
-            input.push(b'}');
-        }
+        input.resize(input.len() + 200, b'}');
         let error = parse(&input).unwrap_err();
         assert!(error.starts_with(b"parse depth exceeded: "));
     }

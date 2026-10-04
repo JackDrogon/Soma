@@ -28,7 +28,9 @@ impl<K, T> Default for GenerationalSlots<K, T> {
 }
 
 impl<K: GenerationalKey, T> GenerationalSlots<K, T> {
-    pub(crate) fn try_insert(&mut self, value: T) -> Result<K, T> {
+    /// Stores `value` under a fresh key. Slot numbers are u32: memory runs out long before four billion values
+    /// are alive at once, so a new slot number always exists.
+    pub(crate) fn insert(&mut self, value: T) -> K {
         if let Some(index) = self.reusable_slot_index() {
             let slot = &mut self.slots[index];
             let generation = slot
@@ -42,29 +44,21 @@ impl<K: GenerationalKey, T> GenerationalSlots<K, T> {
             .expect("slot identities are nonzero");
             slot.generation = generation;
             slot.value = Some(value);
-            return Ok(key);
+            return key;
         }
 
-        let Some(slot) = slot_number(
+        let slot = slot_number(
             self.slots
                 .len(),
-        ) else {
-            return Err(value);
-        };
-        if self
-            .slots
-            .try_reserve(1)
-            .is_err()
-        {
-            return Err(value);
-        }
+        )
+        .expect("live values fit in u32 slot numbers");
         let key = K::from_parts(slot, 1).expect("slot identities are nonzero");
         self.slots
             .push(Slot {
                 generation: 1,
                 value: Some(value),
             });
-        Ok(key)
+        key
     }
 
     pub(crate) fn get(&self, key: K) -> Option<&T> {
@@ -119,16 +113,6 @@ impl<K: GenerationalKey, T> GenerationalSlots<K, T> {
             })
     }
 
-    pub(crate) fn len(&self) -> usize {
-        self.slots
-            .iter()
-            .filter(|slot| {
-                slot.value
-                    .is_some()
-            })
-            .count()
-    }
-
     pub(crate) fn keys(&self) -> impl Iterator<Item = K> + '_ {
         self.slots
             .iter()
@@ -167,22 +151,6 @@ impl<K: GenerationalKey, T> GenerationalSlots<K, T> {
                     && slot.generation != u32::MAX
             })
     }
-
-    #[cfg(test)]
-    pub(crate) fn set_generation_for_test(&mut self, slot: u32, generation: u32) -> bool {
-        let Some(slot) = slot
-            .checked_sub(1)
-            .and_then(|index| usize::try_from(index).ok())
-            .and_then(|index| {
-                self.slots
-                    .get_mut(index)
-            })
-        else {
-            return false;
-        };
-        slot.generation = generation;
-        true
-    }
 }
 
 fn slot_index<K: GenerationalKey>(key: K) -> Option<usize> {
@@ -212,9 +180,9 @@ impl<T> Default for ResourceSlots<T> {
 }
 
 impl<T> ResourceSlots<T> {
-    pub(super) fn try_reserve(&mut self, value: T) -> Result<ResourceId, T> {
+    pub(super) fn reserve(&mut self, value: T) -> ResourceId {
         self.slots
-            .try_insert(value)
+            .insert(value)
     }
 
     pub(super) fn get(&self, id: ResourceId) -> Option<&T> {
@@ -236,12 +204,6 @@ impl<T> ResourceSlots<T> {
         self.slots
             .is_removed(id)
     }
-
-    #[cfg(test)]
-    fn set_generation_for_test(&mut self, slot: u32, generation: u32) -> bool {
-        self.slots
-            .set_generation_for_test(slot, generation)
-    }
 }
 
 impl GenerationalKey for ResourceId {
@@ -262,10 +224,38 @@ impl GenerationalKey for ResourceId {
 mod tests {
     use super::*;
 
+    mod growth {
+        use super::*;
+
+        /// Given many live slots, when one is reused after growth, then every other key retains its value.
+        #[test]
+        fn growing_and_reusing_preserves_other_keys() {
+            // Given
+            let mut slots = GenerationalSlots::<ResourceId, usize>::default();
+            let keys: Vec<_> = (0..128)
+                .map(|value| slots.insert(value))
+                .collect();
+
+            // When
+            assert_eq!(slots.remove(keys[17]), Some(17));
+            let replacement = slots.insert(999);
+
+            // Then
+            assert_eq!(replacement.slot(), keys[17].slot());
+            assert_eq!(slots.get(keys[17]), None);
+            assert_eq!(slots.get(replacement), Some(&999));
+            for (value, key) in keys
+                .into_iter()
+                .enumerate()
+                .filter(|(value, _)| *value != 17)
+            {
+                assert_eq!(slots.get(key), Some(&value));
+            }
+        }
+    }
+
     fn reserve_resource(slots: &mut ResourceSlots<&'static str>, value: &'static str) -> ResourceId {
-        slots
-            .try_reserve(value)
-            .expect("resource reservation failed")
+        slots.reserve(value)
     }
 
     #[test]
@@ -297,7 +287,11 @@ mod tests {
         let mut slots = ResourceSlots::default();
         let first = reserve_resource(&mut slots, "first");
         assert_eq!(slots.take(first), Some("first"));
-        assert!(slots.set_generation_for_test(first.slot(), u32::MAX - 1));
+        let exhausted = &mut slots
+            .slots
+            .slots[usize::try_from(first.slot() - 1).unwrap()];
+        exhausted.generation = u32::MAX - 1;
+        assert_eq!(exhausted.generation, u32::MAX - 1);
 
         let last = reserve_resource(&mut slots, "last");
         assert_eq!(last.slot(), first.slot());
@@ -308,5 +302,6 @@ mod tests {
         assert_eq!(next.slot(), 2);
         assert_eq!(next.generation(), 1);
         assert_eq!(slots.get(last), None);
+        assert_eq!(slots.get(next), Some(&"next"), "retiring an exhausted slot lost its replacement");
     }
 }

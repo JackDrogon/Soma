@@ -4,30 +4,25 @@ use crate::command::arguments::parse_number;
 use crate::events::{Notification, NotificationData};
 use crate::terminal::tty_keys::MouseEvent;
 
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command, cmd_mouse_pane, cmd_mouse_window};
+use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::CmdCtx;
+use crate::command::target_finder::TargetFinder;
 use crate::mux::layout::{
-    layout_fix_offsets, layout_fix_panes, layout_resize_floating_pane, layout_resize_floating_pane_to,
-    layout_resize_layout, layout_resize_pane, layout_resize_pane_to, layout_search_by_border,
+    layout_fix_panes, layout_resize_floating_pane, layout_resize_floating_pane_to, layout_resize_layout,
+    layout_resize_pane,
 };
 use crate::mux::model::{ClientKey, LayoutNodeKey};
-use crate::mux::window::{LayoutCellKind, WinLink};
-use crate::mux::window::{window_redraw_active_switch, window_set_active_pane, window_unzoom, window_zoom};
+use crate::mux::resize::WindowResizes;
+use crate::mux::window::{
+    LayoutCellKind, MAX_PANE_SIZE, MIN_PANE_SIZE, PaneStatus, ScrollbarPosition, WinLink, WindowFlags,
+};
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
-pub use crate::platform::libc_bindings::{INT_MAX, INT_MIN};
-pub const PANE_MINIMUM: i32 = 1 as i32;
-pub const PANE_MAXIMUM: i32 = 10000 as i32;
-pub const WINDOW_ZOOMED: i32 = 0x8 as i32;
-pub const PANE_STATUS_TOP: i32 = 1;
-pub const PANE_STATUS_BOTTOM: i32 = 2;
-pub const PANE_SCROLLBARS_RIGHT: i32 = 0 as i32;
-pub const PANE_SCROLLBARS_LEFT: i32 = 1 as i32;
 use crate::command::cmd::CmdEntryFlags;
-pub static cmd_resize_pane_entry: CommandEntry = CommandEntry {
+pub static CMD_RESIZE_PANE_ENTRY: CommandEntry = CommandEntry {
     name: c"resize-pane",
     alias: Some(c"resizep"),
     args: ArgumentParseSpec {
@@ -66,16 +61,15 @@ fn cmd_resize_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
                 }
                 let cursor_y = pane
                     .base()
-                    .cursor_y;
+                    .cursor_y();
                 let grid = pane
                     .base_mut()
                     .grid_mut();
-                let adjustment = (grid.height - 1 - cursor_y).min(grid.history_size);
+                let adjustment = (grid.height() - 1 - cursor_y).min(grid.history_size());
                 grid.remove_history(adjustment);
                 pane.base_mut()
-                    .cursor_y += adjustment;
-                pane.flags
-                    .insert(crate::mux::window::PaneFlags::REDRAW);
+                    .set_cursor_y(cursor_y + adjustment);
+                pane.insert_flags(crate::mux::window::PaneFlags::REDRAW);
             });
         return Ok(CmdFlow::Normal);
     }
@@ -96,14 +90,15 @@ fn cmd_resize_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
             registry
                 .window(window_key)
                 .expect("resize window is registered")
-                .flags
-                & WINDOW_ZOOMED
-                != 0
+                .flags()
+                .contains(WindowFlags::ZOOMED)
         });
         if zoomed {
-            window_unzoom(core, window_key, true);
+            core.windows()
+                .unzoom(window_key, true);
         } else {
-            window_zoom(core, pane_key);
+            core.windows()
+                .zoom(pane_key);
         }
         ServerActions::new(ctx.core()).redraw_window(
             target
@@ -124,10 +119,11 @@ fn cmd_resize_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
         let window = registry
             .window(window_key)
             .expect("resize window is registered");
-        (pane.layout_cell(), pane.is_floating(&window.layout), window.sx, window.sy)
+        let size = window.size();
+        (pane.layout_cell(), pane.is_floating(window.layout()), size.width, size.height)
     });
     if arguments.flag_count(b'x') != 0 {
-        let width = match arguments.percentage(b'x', 0, PANE_MAXIMUM.into(), window_width.into()) {
+        let width = match arguments.percentage(b'x', 0, MAX_PANE_SIZE.into(), window_width.into()) {
             Ok(value) => value as i32,
             Err(error) => {
                 ctx.error_fmt(|message| {
@@ -151,11 +147,15 @@ fn cmd_resize_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
                 return Err(CmdError);
             }
         } else {
-            layout_resize_pane_to(ctx.core(), pane_key, LayoutCellKind::LAYOUT_LEFTRIGHT, width as u32);
+            WindowResizes::new(ctx.core()).resize_pane_to(
+                pane_key,
+                LayoutCellKind::LAYOUT_LEFTRIGHT,
+                width as u32,
+            );
         }
     }
     if arguments.flag_count(b'y') != 0 {
-        let mut height = match arguments.percentage(b'y', 0, PANE_MAXIMUM.into(), window_height.into()) {
+        let mut height = match arguments.percentage(b'y', 0, MAX_PANE_SIZE.into(), window_height.into()) {
             Ok(value) => value as i32,
             Err(error) => {
                 ctx.error_fmt(|message| {
@@ -165,19 +165,22 @@ fn cmd_resize_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
                 return Err(CmdError);
             }
         };
-        let status: i32 = core
-            .window_pane_status(window_key)
-            .into();
+        let status = core.window_pane_status(window_key);
         let (pane_y, pane_height) = core.with_registry(|registry| {
             let pane = registry
                 .pane(pane_key)
                 .expect("resize pane is registered");
-            (pane.yoff, pane.sy)
+            (
+                pane.position()
+                    .y,
+                pane.size()
+                    .height,
+            )
         });
         match status {
-            PANE_STATUS_TOP if height != INT_MAX && pane_y == 1 => height += 1,
-            PANE_STATUS_BOTTOM
-                if height != INT_MAX && pane_y >= 0 && pane_y as u32 + pane_height == window_height - 1 =>
+            PaneStatus::Top if height != i32::MAX && pane_y == 1 => height += 1,
+            PaneStatus::Bottom
+                if height != i32::MAX && pane_y >= 0 && pane_y as u32 + pane_height == window_height - 1 =>
             {
                 height += 1;
             }
@@ -197,7 +200,11 @@ fn cmd_resize_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
                 return Err(CmdError);
             }
         } else {
-            layout_resize_pane_to(ctx.core(), pane_key, LayoutCellKind::LAYOUT_TOPBOTTOM, height as u32);
+            WindowResizes::new(ctx.core()).resize_pane_to(
+                pane_key,
+                LayoutCellKind::LAYOUT_TOPBOTTOM,
+                height as u32,
+            );
         }
     }
     for flag in *b"UDLR" {
@@ -216,7 +223,7 @@ fn cmd_resize_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
                 }
             }
         };
-        let mut adjustment = match parse_number(argument, INT_MIN.into(), INT_MAX.into()) {
+        let mut adjustment = match parse_number(argument, i32::MIN.into(), i32::MAX.into()) {
             Ok(value) => value as i32,
             Err(error) => {
                 ctx.error_fmt(|message| {
@@ -255,11 +262,11 @@ fn cmd_resize_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
                 .window_mut(window_key)
                 .expect("resize window is registered");
             if window
-                .layout
+                .layout()
                 .parent(cell)
                 .is_some()
             {
-                layout_fix_offsets(window);
+                window.fix_layout_offsets();
             }
         });
     }
@@ -282,7 +289,8 @@ fn cmd_resize_pane_mouse_update(ctx: &CmdCtx<'_, '_>) -> CmdResult {
     let Some(client_key) = ctx.client_key() else {
         return Ok(CmdFlow::Normal);
     };
-    let Some((pane_key, session_key, mouse_winlink)) = cmd_mouse_pane(core, &mouse) else {
+    let target = core.with_registry(|registry| TargetFinder::new(registry).mouse_pane_target(&mouse));
+    let Some((pane_key, session_key, mouse_winlink)) = target else {
         return Ok(CmdFlow::Normal);
     };
     let window_key = ctx
@@ -311,7 +319,7 @@ fn cmd_resize_pane_mouse_update(ctx: &CmdCtx<'_, '_>) -> CmdResult {
         let window = registry
             .window(mouse_window)
             .expect("mouse window is registered");
-        pane.is_floating(&window.layout)
+        pane.is_floating(window.layout())
     });
     let callback = if floating {
         cmd_resize_pane_mouse_resize_move_floating
@@ -319,27 +327,30 @@ fn cmd_resize_pane_mouse_update(ctx: &CmdCtx<'_, '_>) -> CmdResult {
         cmd_resize_pane_mouse_resize_tiled
     };
     if floating {
-        window_redraw_active_switch(core, window_key, pane_key);
-        window_set_active_pane(core, window_key, pane_key, true);
+        core.windows()
+            .redraw_active_switch(window_key, pane_key);
+        core.windows()
+            .set_active_pane(window_key, pane_key, true);
     }
     core.with_registry_mut(|registry| {
         registry
             .client_mut(client_key)
             .expect("resize client is registered")
-            .tty
-            .mouse_drag_update = Some(callback);
+            .tty_mut()
+            .set_drag_update(Some(callback));
     });
     callback(core, client_key, &mouse);
     Ok(CmdFlow::Normal)
 }
 fn cmd_resize_pane_mouse_resize_move_floating(core: &CoreState, client: ClientKey, mouse: &MouseEvent) {
-    let Some((pane_key, _, winlink)) = cmd_mouse_pane(core, mouse) else {
+    let target = core.with_registry(|registry| TargetFinder::new(registry).mouse_pane_target(mouse));
+    let Some((pane_key, _, winlink)) = target else {
         core.with_registry_mut(|registry| {
             registry
                 .client_mut(client)
                 .expect("drag client is registered")
-                .tty
-                .mouse_drag_update = None;
+                .tty_mut()
+                .set_drag_update(None);
         });
         return;
     };
@@ -358,18 +369,28 @@ fn cmd_resize_pane_mouse_resize_move_floating(core: &CoreState, client: ClientKe
         let cell = pane
             .layout_cell()
             .expect("pane must have a layout cell");
-        let mut left = pane.xoff - 1;
-        let mut right = pane.xoff + pane.sx as i32;
+        let position = pane.position();
+        let size = pane.size();
+        let mut left = position.x - 1;
+        let mut right = position.x + size.width as i32;
         if pane.reserves_scrollbar(window, registry) {
             let scrollbar = pane
-                .scrollbar_style
+                .scrollbar_style()
                 .scrollbar_width()
                 + pane
-                    .scrollbar_style
+                    .scrollbar_style()
                     .scrollbar_pad();
-            if window.sb_pos == PANE_SCROLLBARS_LEFT {
+            if window
+                .scrollbar()
+                .1
+                == ScrollbarPosition::Left
+            {
                 left -= scrollbar;
-            } else if window.sb_pos == PANE_SCROLLBARS_RIGHT {
+            } else if window
+                .scrollbar()
+                .1
+                == ScrollbarPosition::Right
+            {
                 right += scrollbar;
             }
         }
@@ -377,10 +398,10 @@ fn cmd_resize_pane_mouse_resize_move_floating(core: &CoreState, client: ClientKe
             window_key,
             cell,
             window
-                .layout
+                .layout()
                 .geometry(cell),
-            pane.yoff,
-            pane.sy as i32,
+            position.y,
+            size.height as i32,
             left,
             right,
         )
@@ -399,30 +420,32 @@ fn cmd_resize_pane_mouse_resize_move_floating(core: &CoreState, client: ClientKe
         .last_x
         .wrapping_add(mouse.offset_x) as i32;
     for row in [&mut y, &mut last_y] {
-        if mouse.status_at == 0 && *row >= mouse.status_lines as i32 {
+        if mouse.status_at == Some(0) && *row >= mouse.status_lines as i32 {
             *row -= mouse.status_lines as i32;
-        } else if mouse.status_at > 0 && *row >= mouse.status_at {
-            *row = mouse.status_at - 1;
+        } else if let Some(status_at) = mouse.bottom_status_row()
+            && *row >= status_at as i32
+        {
+            *row = status_at as i32 - 1;
         }
     }
     let (width, height, offset_x, offset_y) = if (last_x == left || last_x == left + 1) && last_y == pane_y - 1 {
         (
-            (geometry.sx as i32 + (last_x - x)).max(PANE_MINIMUM),
-            (geometry.sy as i32 + (last_y - y)).max(PANE_MINIMUM),
+            (geometry.sx as i32 + (last_x - x)).max(MIN_PANE_SIZE as i32),
+            (geometry.sy as i32 + (last_y - y)).max(MIN_PANE_SIZE as i32),
             x + 1,
             y + 1,
         )
     } else if (last_x == right + 1 || last_x == right) && last_y == pane_y - 1 {
         (
-            (x - geometry.xoff).max(PANE_MINIMUM),
-            (geometry.sy as i32 + (last_y - y)).max(PANE_MINIMUM),
+            (x - geometry.xoff).max(MIN_PANE_SIZE as i32),
+            (geometry.sy as i32 + (last_y - y)).max(MIN_PANE_SIZE as i32),
             geometry.xoff,
             y + 1,
         )
     } else if (last_x == left || last_x == left + 1) && last_y == pane_y + pane_height {
-        ((geometry.sx as i32 + (last_x - x)).max(PANE_MINIMUM), y - geometry.yoff, x + 1, geometry.yoff)
+        ((geometry.sx as i32 + (last_x - x)).max(MIN_PANE_SIZE as i32), y - geometry.yoff, x + 1, geometry.yoff)
     } else if (last_x == right + 1 || last_x == right) && last_y == pane_y + pane_height {
-        ((x - geometry.xoff).max(PANE_MINIMUM), y - geometry.yoff, geometry.xoff, geometry.yoff)
+        ((x - geometry.xoff).max(MIN_PANE_SIZE as i32), y - geometry.yoff, geometry.xoff, geometry.yoff)
     } else if last_x == right {
         (x - geometry.xoff, geometry.sy as i32, geometry.xoff, geometry.yoff)
     } else if last_x == left {
@@ -434,14 +457,14 @@ fn cmd_resize_pane_mouse_resize_move_floating(core: &CoreState, client: ClientKe
     } else {
         return;
     };
-    if width < PANE_MINIMUM || height < PANE_MINIMUM {
+    if width < MIN_PANE_SIZE as i32 || height < MIN_PANE_SIZE as i32 {
         return;
     }
     core.with_registry_mut(|registry| {
         registry
             .window_mut(window_key)
             .expect("resized window is registered")
-            .layout
+            .layout_mut()
             .set_size(cell, width as u32, height as u32, offset_x, offset_y);
     });
     layout_fix_panes(core, window_key, None);
@@ -449,19 +472,19 @@ fn cmd_resize_pane_mouse_resize_move_floating(core: &CoreState, client: ClientKe
     ServerActions::new(core).redraw_window_borders(window_key);
 }
 fn cmd_resize_pane_mouse_resize_tiled(core: &CoreState, client: ClientKey, mouse: &MouseEvent) {
-    let Some(window_key) = cmd_mouse_window(core, mouse).and_then(|(winlink, _)| {
-        core.with_registry(|registry| {
-            registry
-                .winlink(winlink)
-                .and_then(WinLink::window_key)
-        })
-    }) else {
+    let window = core.with_registry(|registry| {
+        let (winlink, _) = TargetFinder::new(registry).mouse_window_target(mouse)?;
+        registry
+            .winlink(winlink)
+            .and_then(WinLink::window_key)
+    });
+    let Some(window_key) = window else {
         core.with_registry_mut(|registry| {
             registry
                 .client_mut(client)
                 .expect("drag client is registered")
-                .tty
-                .mouse_drag_update = None;
+                .tty_mut()
+                .set_drag_update(None);
         });
         return;
     };
@@ -479,10 +502,12 @@ fn cmd_resize_pane_mouse_resize_tiled(core: &CoreState, client: ClientKey, mouse
         .last_x
         .wrapping_add(mouse.offset_x);
     for row in [&mut y, &mut last_y] {
-        if mouse.status_at == 0 && *row >= mouse.status_lines {
+        if mouse.status_at == Some(0) && *row >= mouse.status_lines {
             *row -= mouse.status_lines;
-        } else if mouse.status_at > 0 && *row >= mouse.status_at as u32 {
-            *row = (mouse.status_at - 1) as u32;
+        } else if let Some(status_at) = mouse.bottom_status_row()
+            && *row >= status_at
+        {
+            *row = status_at - 1;
         }
     }
     const OFFSETS: [[i32; 2]; 5] = [[0, 0], [0, 1], [1, 0], [0, -1], [-1, 0]];
@@ -496,7 +521,9 @@ fn cmd_resize_pane_mouse_resize_tiled(core: &CoreState, client: ClientKey, mouse
             let border_x = last_x.wrapping_add_signed(offset[0]);
             let border_y = last_y.wrapping_add_signed(offset[1]);
             let key = match window.layout_root() {
-                Some(root) => layout_search_by_border(&window.layout, root, border_x, border_y),
+                Some(root) => window
+                    .layout()
+                    .search_by_border(root, border_x, border_y),
                 None => None,
             };
             let Some(cell) = key else {
@@ -515,11 +542,11 @@ fn cmd_resize_pane_mouse_resize_tiled(core: &CoreState, client: ClientKey, mouse
                 .window(window_key)
                 .expect("mouse window is registered");
             let parent = window
-                .layout
+                .layout()
                 .parent(cell)
                 .expect("border cell must have a parent");
             window
-                .layout
+                .layout()
                 .kind(parent)
         });
         let adjustment = if y != last_y && kind == LayoutCellKind::LAYOUT_TOPBOTTOM {
@@ -540,7 +567,6 @@ fn cmd_resize_pane_mouse_resize_tiled(core: &CoreState, client: ClientKey, mouse
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::server_client::Client;
 
     mod mouse_targets {
         use super::*;
@@ -549,21 +575,16 @@ mod tests {
         #[test]
         fn invalid_reports_stop_tiled_and_floating_drags() {
             // Given
-            let core = crate::app::core::test_core();
-            let client = core.with_registry_mut(|registry| {
-                registry
-                    .try_insert_client(Box::new(Client::empty()))
-                    .ok()
-                    .unwrap()
-            });
+            let core = crate::app::core::test_support::test_core();
+            let client = crate::app::server_client::test_support::register_test_client(&core, b"resize");
             let mouse = MouseEvent::default();
             for callback in [cmd_resize_pane_mouse_resize_tiled, cmd_resize_pane_mouse_resize_move_floating] {
                 core.with_registry_mut(|registry| {
                     registry
                         .client_mut(client)
                         .unwrap()
-                        .tty
-                        .mouse_drag_update = Some(callback);
+                        .tty_mut()
+                        .set_drag_update(Some(callback));
                 });
                 // When
                 callback(&core, client, &mouse);
@@ -572,8 +593,8 @@ mod tests {
                     core.with_registry(|registry| registry
                         .client(client)
                         .unwrap()
-                        .tty
-                        .mouse_drag_update
+                        .tty()
+                        .drag_update()
                         .is_none()),
                     "invalid report kept a drag callback"
                 );

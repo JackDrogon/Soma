@@ -1,5 +1,5 @@
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
-use crate::format::{FormatContext, FormatTree, format_true};
+use crate::format::{FormatContext, FormatFlags, FormatTag, FormatTree, format_true};
 use crate::ui::sort::{SortCriteria, SortOrder, sort_get_buffers, sort_order_from_string};
 
 pub use crate::command::arguments::ArgumentParseSpec;
@@ -7,9 +7,8 @@ pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::CommandTargetSpec;
 
 use crate::command::cmd::CmdEntryFlags;
-pub const FORMAT_NONE: i32 = 0;
 pub const LIST_BUFFERS_TEMPLATE: &[u8] = b"#{buffer_name}: #{buffer_size} bytes: \"#{buffer_sample}\"";
-pub static cmd_list_buffers_entry: CommandEntry = CommandEntry {
+pub static CMD_LIST_BUFFERS_ENTRY: CommandEntry = CommandEntry {
     name: c"list-buffers",
     alias: Some(c"lsb"),
     args: ArgumentParseSpec {
@@ -39,12 +38,7 @@ fn cmd_list_buffers_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
         reversed: arguments.flag_count(b'r') as i32,
         order_seq: &[],
     };
-    if criteria
-        .order
-        .0
-        == SortOrder::SORT_END.0
-        && arguments.flag_count(b'O') != 0
-    {
+    if criteria.order == SortOrder::SORT_END && arguments.flag_count(b'O') != 0 {
         ctx.error_fmt(|message| message.bytes(b"invalid sort order"));
         return Err(CmdError);
     }
@@ -55,8 +49,8 @@ fn cmd_list_buffers_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
             FormatContext::Jobs,
             ctx.client_key(),
             ctx.item_id(),
-            FORMAT_NONE,
-            0,
+            FormatTag::None,
+            FormatFlags::empty(),
         );
         tree.defaults_paste_buffer(&buffer);
         let visible = if let Some(filter) = filter {

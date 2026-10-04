@@ -35,46 +35,46 @@ impl DefaultCursor {
 /// leaves the empty [`Default`] screen.
 pub struct Screen {
     /// Set by OSC 0 and 2, cleaned as `clean_name` does; empty until then.
-    pub title: Vec<u8>,
+    title: Vec<u8>,
     /// Set by OSC 7, cleaned likewise; `None` until then.
-    pub path: Option<BString>,
+    path: Option<BString>,
     /// Titles saved by `CSI 22 t`, newest last (tmux's `titles` list).
-    pub title_stack: Vec<Vec<u8>>,
+    title_stack: Vec<Vec<u8>>,
     /// Boxed so grid references remain stable when the screen moves.
     grid_owner: Option<Box<Grid>>,
-    pub cursor_x: u32,
-    pub cursor_y: u32,
+    cursor_x: u32,
+    cursor_y: u32,
     /// Set by DECSCUSR; [`CursorStyle::Default`] uses `default_cursor_style`.
-    pub cursor_style: CursorStyle,
+    cursor_style: CursorStyle,
     /// From the `cursor-style` option.
-    pub default_cursor_style: CursorStyle,
+    default_cursor_style: CursorStyle,
     /// Set by OSC 12; [`Colour::Unset`] uses `default_cursor_colour`.
-    pub cursor_colour: Colour,
+    cursor_colour: Colour,
     /// From the `cursor-colour` option.
-    pub default_cursor_colour: Colour,
-    pub scroll_upper: u32,
-    pub scroll_lower: u32,
-    pub mode: ScreenMode,
+    default_cursor_colour: Colour,
+    scroll_upper: u32,
+    scroll_lower: u32,
+    mode: ScreenMode,
     /// Only `CURSOR_BLINKING`, from the cursor style option.
-    pub default_mode: ScreenMode,
-    pub saved_cursor_x: u32,
-    pub saved_cursor_y: u32,
+    default_mode: ScreenMode,
+    saved_cursor_x: u32,
+    saved_cursor_y: u32,
     /// The main screen's lines while the alternate screen is on.
-    pub saved_grid: Option<Box<Grid>>,
-    pub saved_cell: Cell,
+    saved_grid: Option<Box<Grid>>,
+    saved_cell: Cell,
     /// Grid flags saved while the alternate screen is on.
-    pub saved_grid_flags: GridFlags,
-    pub tab_stops: TabStops,
+    saved_grid_flags: GridFlags,
+    tab_stops: TabStops,
     /// Copy mode's selection, drawn over the grid.
-    pub sel: Option<Selection>,
+    sel: Option<Selection>,
     /// What the writers collected for each visible line, flushed when a
     /// writer finishes; empty until the first writer starts.
-    pub write_list: Vec<WriteLine>,
+    write_list: Vec<WriteLine>,
     /// The registry the links of this screen's cells live in, shared with the
     /// copy-mode and popup screens that show those cells. Present from
     /// [`Screen::init`] to [`Screen::free`].
-    pub hyperlinks: Option<Hyperlinks>,
-    pub progress_bar: ProgressBar,
+    hyperlinks: Option<Hyperlinks>,
+    progress_bar: ProgressBar,
 }
 impl Default for Screen {
     /// The released screen [`Screen::free`] leaves, which owns nothing.
@@ -156,20 +156,35 @@ impl TabStops {
     }
 }
 #[derive(Copy, Clone)]
-#[repr(C)]
 pub struct ProgressBar {
     pub state: ProgressBarState,
     pub progress: i32,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct ProgressBarState(pub u32);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProgressBarState(u32);
 impl ProgressBarState {
     pub const PROGRESS_BAR_HIDDEN: Self = Self(0);
     pub const PROGRESS_BAR_NORMAL: Self = Self(1);
     pub const PROGRESS_BAR_ERROR: Self = Self(2);
     pub const PROGRESS_BAR_INDETERMINATE: Self = Self(3);
     pub const PROGRESS_BAR_PAUSED: Self = Self(4);
+
+    /// The OSC 9;4 state parameter passed to the terminal's progress capability.
+    pub fn osc_parameter(self) -> i32 {
+        self.0 as i32
+    }
+}
+
+impl TryFrom<u32> for ProgressBarState {
+    type Error = u32;
+
+    /// Accepts only defined OSC 9;4 states, returning an unknown number unchanged.
+    fn try_from(value: u32) -> Result<Self, Self::Error> {
+        if value > Self::PROGRESS_BAR_PAUSED.0 {
+            return Err(value);
+        }
+        Ok(Self(value))
+    }
 }
 /// The key table copy mode uses (the `mode-keys` option), which decides whether
 /// a selection covers the cell under the cursor.
@@ -182,6 +197,12 @@ impl From<i32> for ModeKeys {
     /// tmux's `MODEKEY_*` value: 0 is emacs and anything else behaves as vi,
     /// as the C selection checks only compare against `MODEKEY_EMACS`.
     fn from(value: i32) -> Self {
+        Self::from(i64::from(value))
+    }
+}
+impl From<i64> for ModeKeys {
+    /// Reads the stored `mode-keys` choice without narrowing through a C integer.
+    fn from(value: i64) -> Self {
         if value == 0 { Self::Emacs } else { Self::Vi }
     }
 }
@@ -326,7 +347,6 @@ pub enum CursorStyle {
 }
 /// How many titles `CSI 22 t` keeps; pushing another drops the oldest.
 const TITLE_STACK_LIMIT: usize = 10;
-pub use crate::platform::libc_bindings::UINT_MAX;
 bitflags::bitflags! {
     /// Terminal modes a screen is in (tmux `MODE_*`), set by escape sequences
     /// in pane output; a tty keeps the same bits for what the outer terminal
@@ -439,6 +459,176 @@ impl From<ScreenMode> for CString {
     }
 }
 impl Screen {
+    pub(crate) fn cursor(&self) -> crate::geometry::Point {
+        crate::geometry::Point {
+            x: self.cursor_x,
+            y: self.cursor_y,
+        }
+    }
+
+    pub(crate) fn cursor_x(&self) -> u32 {
+        self.cursor_x
+    }
+
+    pub(crate) fn cursor_y(&self) -> u32 {
+        self.cursor_y
+    }
+
+    pub(crate) fn set_cursor(&mut self, cursor: crate::geometry::Point) {
+        self.cursor_x = cursor.x;
+        self.cursor_y = cursor.y;
+    }
+
+    pub(crate) fn set_cursor_x(&mut self, x: u32) {
+        self.cursor_x = x;
+    }
+
+    pub(crate) fn set_cursor_y(&mut self, y: u32) {
+        self.cursor_y = y;
+    }
+
+    /// Where `CSI s`/DECSC saved the cursor.
+    pub(crate) fn saved_cursor(&self) -> crate::geometry::Point {
+        crate::geometry::Point {
+            x: self.saved_cursor_x,
+            y: self.saved_cursor_y,
+        }
+    }
+
+    pub(crate) fn mode(&self) -> ScreenMode {
+        self.mode
+    }
+
+    pub(crate) fn insert_mode(&mut self, mode: ScreenMode) {
+        self.mode
+            .insert(mode);
+    }
+
+    pub(crate) fn remove_mode(&mut self, mode: ScreenMode) {
+        self.mode
+            .remove(mode);
+    }
+
+    /// Replaces every mode bit (a preview copying its source, a writer's reset).
+    pub(crate) fn set_mode(&mut self, mode: ScreenMode) {
+        self.mode = mode;
+    }
+
+    /// The `cursor-style` option's blinking bit, the only default mode.
+    pub(crate) fn default_mode(&self) -> ScreenMode {
+        self.default_mode
+    }
+
+    /// The scroll region as `(upper, lower)` rows.
+    pub(crate) fn scroll_region(&self) -> (u32, u32) {
+        (self.scroll_upper, self.scroll_lower)
+    }
+
+    /// The inclusive scroll-region height, or zero for a screen without rows.
+    pub(crate) fn scroll_region_rows(&self) -> u32 {
+        if self
+            .grid()
+            .height()
+            == 0
+        {
+            0
+        } else {
+            self.scroll_lower - self.scroll_upper + 1
+        }
+    }
+
+    pub(crate) fn set_scroll_region(&mut self, upper: u32, lower: u32) {
+        self.scroll_upper = upper;
+        self.scroll_lower = lower;
+    }
+
+    pub(crate) fn selection(&self) -> Option<&Selection> {
+        self.sel
+            .as_ref()
+    }
+
+    pub(crate) fn selection_mut(&mut self) -> Option<&mut Selection> {
+        self.sel
+            .as_mut()
+    }
+
+    pub(crate) fn set_selection(&mut self, selection: Option<Selection>) {
+        self.sel = selection;
+    }
+
+    pub(crate) fn hyperlinks(&self) -> Option<&Hyperlinks> {
+        self.hyperlinks
+            .as_ref()
+    }
+
+    /// Shares another screen's link registry, so copied cells keep resolving their links.
+    pub(crate) fn set_hyperlinks(&mut self, hyperlinks: Option<Hyperlinks>) {
+        self.hyperlinks = hyperlinks;
+    }
+
+    pub(crate) fn cursor_style(&self) -> CursorStyle {
+        self.cursor_style
+    }
+
+    pub(crate) fn set_cursor_style(&mut self, style: CursorStyle) {
+        self.cursor_style = style;
+    }
+
+    pub(crate) fn default_cursor_style(&self) -> CursorStyle {
+        self.default_cursor_style
+    }
+
+    pub(crate) fn cursor_colour(&self) -> Colour {
+        self.cursor_colour
+    }
+
+    pub(crate) fn default_cursor_colour(&self) -> Colour {
+        self.default_cursor_colour
+    }
+
+    /// Installs the cursor defaults the `cursor-style`/`cursor-colour` options resolve to.
+    pub(crate) fn set_cursor_defaults(&mut self, style: CursorStyle, mode: ScreenMode, colour: Colour) {
+        self.default_cursor_style = style;
+        self.default_mode = mode;
+        self.default_cursor_colour = colour;
+    }
+
+    pub(crate) fn title(&self) -> &[u8] {
+        &self.title
+    }
+
+    pub(crate) fn path(&self) -> Option<&bstr::BStr> {
+        self.path
+            .as_ref()
+            .map(|path| bstr::BStr::new(path.as_slice()))
+    }
+
+    pub(crate) fn progress_bar(&self) -> ProgressBar {
+        self.progress_bar
+    }
+
+    /// The main screen's grid while the alternate screen is on.
+    pub(crate) fn saved_grid(&self) -> Option<&Grid> {
+        self.saved_grid
+            .as_deref()
+    }
+
+    pub(crate) fn tab_stops(&self) -> &TabStops {
+        &self.tab_stops
+    }
+
+    pub(crate) fn tab_stops_mut(&mut self) -> &mut TabStops {
+        &mut self.tab_stops
+    }
+
+    pub(crate) fn write_list(&self) -> &[WriteLine] {
+        &self.write_list
+    }
+
+    pub(crate) fn write_list_mut(&mut self) -> &mut [WriteLine] {
+        &mut self.write_list
+    }
+
     /// The initialized screen's grid.
     pub fn grid(&self) -> &Grid {
         self.grid_owner
@@ -471,7 +661,7 @@ impl Screen {
     pub(crate) fn reset_write_lines(&mut self) {
         let lines = self
             .grid()
-            .height as usize;
+            .height() as usize;
         self.write_list = std::iter::repeat_with(WriteLine::default)
             .take(lines)
             .collect();
@@ -500,7 +690,7 @@ impl Screen {
         // Status-off screens have zero rows and keep C's UINT_MAX scroll bound.
         self.scroll_lower = self
             .grid()
-            .height
+            .height()
             .wrapping_sub(1);
         self.mode = ScreenMode::CURSOR | ScreenMode::WRAP | self.mode & ScreenMode::CRLF;
         // `extended-keys always` turns mode 1 on for every new screen.
@@ -519,15 +709,15 @@ impl Screen {
         {
             self.alternate_off(None, false);
         }
-        self.saved_cursor_x = UINT_MAX;
-        self.saved_cursor_y = UINT_MAX;
+        self.saved_cursor_x = u32::MAX;
+        self.saved_cursor_y = u32::MAX;
         self.reset_tabs();
         {
             let grid = self.grid_mut();
             if check_clear {
                 grid.check_is_clear();
             }
-            grid.clear_lines(grid.history_size, grid.height, Colour::Default);
+            grid.clear_lines(grid.history_size(), grid.height(), Colour::Default);
         }
         self.sel = None;
         self.title_stack
@@ -553,7 +743,7 @@ impl Screen {
     pub fn reset_tabs(&mut self) {
         let width = self
             .grid()
-            .width;
+            .width();
         self.tab_stops
             .reset(width);
     }
@@ -592,7 +782,12 @@ impl Screen {
     /// Sets the title as `clean_name` cleans it, with `#(` defused when
     /// `untrusted`; false, keeping the title, when `title` is not valid UTF-8.
     pub fn set_title(&mut self, title: &[u8], untrusted: bool) -> bool {
-        let Some(title) = clean_name(title, untrusted) else {
+        let Some(title) = clean_name(
+            self.grid()
+                .utf8(),
+            title,
+            untrusted,
+        ) else {
             return false;
         };
         self.title = title.into();
@@ -601,7 +796,12 @@ impl Screen {
 
     /// Sets the path as [`Screen::set_title`] sets the title.
     pub fn set_path(&mut self, path: &[u8], untrusted: bool) -> bool {
-        let Some(path) = clean_name(path, untrusted) else {
+        let Some(path) = clean_name(
+            self.grid()
+                .utf8(),
+            path,
+            untrusted,
+        ) else {
             return false;
         };
         self.path = Some(path);
@@ -662,12 +862,11 @@ impl Screen {
     /// left.
     pub fn resize_cursor(&mut self, width: u32, height: u32, reflow: bool, eat_empty: bool, keep_cursor: bool) {
         // The cursor as an absolute position, counting history lines.
-        // TODO(wrap): screen_write can assign wrapped cursor_y directly; resizing
-        // must preserve its modulo-2^32 absolute coordinate until that producer is converted.
+        // A cursor moved above the top row can be UINT_MAX; C adds history modulo u32.
         let mut cursor_x = self.cursor_x;
         let mut cursor_y = self
             .grid()
-            .history_size
+            .history_size()
             .wrapping_add(self.cursor_y);
         // What was collected does not survive a resize; a screen that had line
         // lists gets new ones for its new height.
@@ -678,7 +877,7 @@ impl Screen {
             .clear();
         let (old_width, old_height) = {
             let grid = self.grid();
-            (grid.width, grid.height)
+            (grid.width(), grid.height())
         };
         crate::log_debug!(
             "screen_resize_cursor: new size {}x{}, now {}x{} (cursor {},{} = {},{})",
@@ -698,7 +897,7 @@ impl Screen {
         let mut reflow = reflow;
         if width != old_width {
             self.grid_mut()
-                .width = width;
+                .set_width(width);
             self.tab_stops
                 .reset(width);
         } else {
@@ -706,7 +905,7 @@ impl Screen {
         }
         if height != old_height {
             let deleted_above_cursor = self.resize_y(height, eat_empty);
-            // TODO(wrap): screen_write's wrapped cursor_y may precede the deleted rows.
+            // A wrapped cursor row can precede the rows removed during shrinking.
             cursor_y = cursor_y.wrapping_sub(deleted_above_cursor);
         }
         if reflow {
@@ -716,11 +915,10 @@ impl Screen {
         // A cursor left in history goes to the top left of the view.
         let history_size = self
             .grid()
-            .history_size;
+            .history_size();
         if cursor_y >= history_size {
             self.cursor_x = cursor_x;
-            // TODO(wrap): a wrapped absolute cursor can subtract history modulo 2^32.
-            self.cursor_y = cursor_y.wrapping_sub(history_size);
+            self.cursor_y = cursor_y - history_size;
         } else {
             self.cursor_x = 0;
             self.cursor_y = 0;
@@ -755,7 +953,7 @@ impl Screen {
         }
         let old_height = self
             .grid()
-            .height;
+            .height();
         let mut deleted_above_cursor = 0;
         if height < old_height {
             let mut needed = old_height - height;
@@ -774,12 +972,12 @@ impl Screen {
             let above_cursor = self.cursor_y;
             if self
                 .grid()
-                .flags
+                .grid_flags()
                 .contains(GridFlags::HISTORY)
             {
                 let grid = self.grid_mut();
-                grid.history_scrolled += needed;
-                grid.history_size += needed;
+                grid.set_history_scrolled(grid.history_scrolled() + needed);
+                grid.set_history_size(grid.history_size() + needed);
             } else if needed > 0 && above_cursor > 0 {
                 deleted_above_cursor = above_cursor.min(needed);
                 self.grid_mut()
@@ -788,7 +986,7 @@ impl Screen {
         }
         let line_count = self
             .grid()
-            .history_size
+            .history_size()
             + height;
         self.grid_mut()
             .set_line_count(line_count);
@@ -796,20 +994,20 @@ impl Screen {
             let mut needed = height - old_height;
             if self
                 .grid()
-                .flags
+                .grid_flags()
                 .contains(GridFlags::HISTORY)
             {
                 let grid = self.grid_mut();
                 let restored = grid
-                    .history_scrolled
+                    .history_scrolled()
                     .min(needed);
-                grid.history_scrolled -= restored;
-                grid.history_size -= restored;
+                grid.set_history_scrolled(grid.history_scrolled() - restored);
+                grid.set_history_size(grid.history_size() - restored);
                 needed -= restored;
             }
             let end = self
                 .grid()
-                .history_size
+                .history_size()
                 + height;
             for y in end - needed..end {
                 self.grid_mut()
@@ -817,7 +1015,7 @@ impl Screen {
             }
         }
         self.grid_mut()
-            .height = height;
+            .set_height(height);
         self.scroll_upper = 0;
         // `height` is at least 1: the caller clamps, and zero is fatal above.
         self.scroll_lower = height - 1;
@@ -852,7 +1050,7 @@ impl Screen {
         let grid = self.grid_mut();
         if !keep_cursor {
             grid.reflow(width);
-            return (0, grid.history_size);
+            return (0, grid.history_size());
         }
         // The cursor's place in the unwrapped text survives the rewrap.
         let (wrapped_x, wrapped_y) = grid.wrap_position(cursor_x, cursor_y);
@@ -880,9 +1078,9 @@ impl Screen {
             return false;
         }
         let grid = self.grid();
-        let (width, height) = (grid.width, grid.height);
+        let (width, height) = (grid.width(), grid.height());
         let mut saved_grid = Box::new(Grid::new(Rc::clone(grid.utf8()), width, height, 0));
-        saved_grid.duplicate_lines(0, grid, grid.history_size, height);
+        saved_grid.duplicate_lines(0, grid, grid.history_size(), height);
         self.saved_grid = Some(saved_grid);
         if save_cursor {
             self.saved_cursor_x = self.cursor_x;
@@ -892,9 +1090,8 @@ impl Screen {
         self.saved_grid_flags = {
             let grid = self.grid_mut();
             grid.view_clear(0, 0, width, height, Colour::Default);
-            let flags = grid.flags;
-            grid.flags
-                .remove(GridFlags::HISTORY);
+            let flags = grid.grid_flags();
+            grid.remove_grid_flags(GridFlags::HISTORY);
             flags
         };
         true
@@ -921,13 +1118,13 @@ impl Screen {
     pub fn alternate_off(&mut self, cell: Option<&mut Cell>, save_cursor: bool) -> bool {
         let (width, height) = {
             let grid = self.grid();
-            (grid.width, grid.height)
+            (grid.width(), grid.height())
         };
         if let Some(saved) = &self.saved_grid {
-            let (saved_sx, saved_sy) = (saved.width, saved.height);
+            let (saved_sx, saved_sy) = (saved.width(), saved.height());
             self.resize(saved_sx, saved_sy, false);
         }
-        if save_cursor && self.saved_cursor_x != UINT_MAX && self.saved_cursor_y != UINT_MAX {
+        if save_cursor && self.saved_cursor_x != u32::MAX && self.saved_cursor_y != u32::MAX {
             self.cursor_x = self.saved_cursor_x;
             self.cursor_y = self.saved_cursor_y;
             if let Some(cell) = cell {
@@ -941,23 +1138,22 @@ impl Screen {
             self.clamp_cursor_to_grid(width, height);
             return false;
         };
-        let saved_sy = saved_grid.height;
+        let saved_sy = saved_grid.height();
         {
             let restore_history = self
                 .saved_grid_flags
                 .contains(GridFlags::HISTORY);
             let grid = self.grid_mut();
-            let main_history_size = grid.history_size;
+            let main_history_size = grid.history_size();
             grid.duplicate_lines(main_history_size, &saved_grid, 0, saved_sy);
             if restore_history {
-                grid.flags
-                    .insert(GridFlags::HISTORY);
+                grid.insert_grid_flags(GridFlags::HISTORY);
             }
         }
         self.resize(width, height, true);
         let (width, height) = {
             let grid = self.grid();
-            (grid.width, grid.height)
+            (grid.width(), grid.height())
         };
         self.clamp_cursor_to_grid(width, height);
         true
@@ -966,6 +1162,7 @@ impl Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geometry::Point;
     use crate::terminal::colour::AnsiColour;
     use crate::terminal::grid::CellFlags;
     use crate::terminal::utf8::Utf8Char;
@@ -973,6 +1170,31 @@ mod tests {
 
     const COLUMNS: u32 = 6;
     const ROWS: u32 = 3;
+
+    mod progress_states {
+        use super::*;
+
+        /// Given OSC progress states, when encoded, then the terminal parameter keeps the fixed state numbers.
+        #[test]
+        fn state_numbers_match_osc_9_4() {
+            for (number, state) in [
+                ProgressBarState::PROGRESS_BAR_HIDDEN,
+                ProgressBarState::PROGRESS_BAR_NORMAL,
+                ProgressBarState::PROGRESS_BAR_ERROR,
+                ProgressBarState::PROGRESS_BAR_INDETERMINATE,
+                ProgressBarState::PROGRESS_BAR_PAUSED,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                assert_eq!(state.osc_parameter(), number as i32);
+                assert_eq!(ProgressBarState::try_from(number as u32), Ok(state));
+            }
+            for unknown in [5, 9, 255, u32::MAX] {
+                assert_eq!(ProgressBarState::try_from(unknown), Err(unknown));
+            }
+        }
+    }
 
     /// A screen with the server options [`Screen::reinit`] reads.
     mod lifecycle {
@@ -995,7 +1217,7 @@ mod tests {
             }
 
             fn sized(width: u32, height: u32, history_limit: u32) -> Self {
-                let options = MessageLog::new(1000, 0);
+                let options = MessageLog::new(1000);
                 let definition = OptionDef::find(b"extended-keys").expect("extended-keys is in the schema");
                 let global_options = options
                     .core()
@@ -1042,6 +1264,85 @@ mod tests {
             }
         }
 
+        mod history_resize {
+            use super::*;
+
+            /// Given a cursor on the bottom row, when shrinking then growing, then history and cursor restore.
+            #[test]
+            fn growth_restores_the_row_saved_by_shrinking() {
+                // Given
+                let mut fixture = Fixture::sized(4, 3, 10);
+                let screen = fixture.get();
+                for (row, byte) in b"abc"
+                    .iter()
+                    .enumerate()
+                {
+                    screen
+                        .grid_mut()
+                        .view_set_cells(0, row as u32, &crate::terminal::grid::GRID_DEFAULT_CELL, &[*byte]);
+                }
+                screen.set_cursor(Point {
+                    x: 1,
+                    y: 2,
+                });
+
+                // When / Then
+                screen.resize(4, 2, false);
+                assert_eq!(
+                    screen
+                        .grid()
+                        .history_size(),
+                    1,
+                    "top row did not enter history"
+                );
+                assert_eq!(
+                    screen
+                        .grid()
+                        .history_scrolled(),
+                    1,
+                    "resize lost its scroll count"
+                );
+                assert_eq!(
+                    screen.cursor(),
+                    Point {
+                        x: 1,
+                        y: 1
+                    },
+                    "cursor did not follow the visible row"
+                );
+                screen.resize(4, 3, false);
+                assert_eq!(
+                    screen
+                        .grid()
+                        .history_size(),
+                    0,
+                    "history row was not restored"
+                );
+                assert_eq!(
+                    screen
+                        .grid()
+                        .history_scrolled(),
+                    0,
+                    "restored row stayed counted"
+                );
+                assert_eq!(
+                    screen.cursor(),
+                    Point {
+                        x: 1,
+                        y: 2
+                    },
+                    "cursor did not return to its row"
+                );
+                assert_eq!(
+                    screen
+                        .grid()
+                        .view_string_cells(0, 0, 1),
+                    b"a",
+                    "restored row changed"
+                );
+            }
+        }
+
         /// Given long characters, when the alternate screen and reflow run, then bytes and widths survive.
         #[test]
         fn long_characters_survive_alternate_screen_and_reflow() {
@@ -1052,7 +1353,7 @@ mod tests {
             for (column, text, width) in characters {
                 let cell = Cell {
                     character: Utf8Char::from_parts(text.as_bytes(), width),
-                    ..crate::terminal::grid::grid_default_cell
+                    ..crate::terminal::grid::GRID_DEFAULT_CELL
                 };
                 screen
                     .grid_mut()
@@ -1080,7 +1381,7 @@ mod tests {
 
             // When / Then
             assert_characters(screen);
-            assert!(screen.alternate_on(&crate::terminal::grid::grid_default_cell, true));
+            assert!(screen.alternate_on(&crate::terminal::grid::GRID_DEFAULT_CELL, true));
             assert!(screen.alternate_off(None, true));
             assert_characters(screen);
             screen.reflow(4, 0, 0, false);
@@ -1167,7 +1468,7 @@ mod tests {
                     && s.hyperlinks
                         .is_some()
             );
-            assert!((s.saved_cursor_x, s.saved_cursor_y) == (UINT_MAX, UINT_MAX));
+            assert!((s.saved_cursor_x, s.saved_cursor_y) == (u32::MAX, u32::MAX));
 
             fixture
                 .get()
@@ -1467,7 +1768,7 @@ mod tests {
             let height = fixture
                 .get()
                 .grid()
-                .height;
+                .height();
             (0..height)
                 .flat_map(|y| fixture.character_at(0, y))
                 .collect()
@@ -1612,7 +1913,7 @@ mod tests {
                 fixture
                     .get()
                     .grid()
-                    .history_size,
+                    .history_size(),
                 2
             );
             assert_eq!(
@@ -1635,7 +1936,7 @@ mod tests {
                 fixture
                     .get()
                     .grid()
-                    .history_size,
+                    .history_size(),
                 0
             );
             assert_eq!(

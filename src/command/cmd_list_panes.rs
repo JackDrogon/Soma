@@ -1,7 +1,7 @@
 use crate::command::arguments::Args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::CmdCtx;
-use crate::format::{FormatContext, FormatTree, format_true};
+use crate::format::{FormatContext, FormatFlags, FormatTag, FormatTree, format_true};
 use crate::mux::model::{SessionKey, WinLinkKey};
 use crate::mux::window::WinLink;
 use crate::ui::sort::{SortCriteria, SortOrder, sort_get_panes_window, sort_order_from_string};
@@ -20,7 +20,7 @@ enum ListPanesScope {
     Session,
     Server,
 }
-pub static cmd_list_panes_entry: CommandEntry = CommandEntry {
+pub static CMD_LIST_PANES_ENTRY: CommandEntry = CommandEntry {
     name: c"list-panes",
     alias: Some(c"lsp"),
     args: ArgumentParseSpec {
@@ -46,7 +46,7 @@ fn cmd_list_panes_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult
         Some(value) => sort_order_from_string(value),
         None => sort_order_from_string(b""),
     };
-    if order.0 == SortOrder::SORT_END.0 && arguments.flag_count(b'O') != 0 {
+    if order == SortOrder::SORT_END && arguments.flag_count(b'O') != 0 {
         ctx.error_fmt(|message| message.bytes(b"invalid sort order"));
         return Err(CmdError);
     }
@@ -78,7 +78,7 @@ fn cmd_list_panes_server(ctx: &CmdCtx<'_, '_>, arguments: &Args) {
         cmd_list_panes_session(ctx, arguments, session, ListPanesScope::Server);
         current = core.with_registry(|registry| {
             let found = registry.session(session)?;
-            registry.next_session_key(&found.name)
+            registry.next_session_key(found.name())
         });
     }
 }
@@ -126,8 +126,14 @@ fn cmd_list_panes_window(
     let panes = sort_get_panes_window(core, window, &criteria);
     let count = panes.len();
     for pane in panes {
-        let mut tree =
-            FormatTree::new_for_keys(core, FormatContext::Jobs, ctx.client_key(), ctx.item_id(), 0, 0);
+        let mut tree = FormatTree::new_for_keys(
+            core,
+            FormatContext::Jobs,
+            ctx.client_key(),
+            ctx.item_id(),
+            FormatTag::None,
+            FormatFlags::empty(),
+        );
         tree.add(b"line", |value| write!(value, "{count}"));
         tree.defaults_by_key(ctx.client_key(), Some(session), Some(winlink), Some(pane));
         let visible = if let Some(filter) = filter {

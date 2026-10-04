@@ -4,14 +4,14 @@ use crate::app::server_actions::ServerActions;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::command::cmd_find::find_target_bytes;
 use crate::config::options::{OptionOwner, number as option_number};
-use crate::mux::resize::recalculate_sizes;
+use crate::mux::resize::WindowResizes;
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 use crate::command::cmd::CmdEntryFlags;
-pub static cmd_move_window_entry: CommandEntry = CommandEntry {
+pub static CMD_MOVE_WINDOW_ENTRY: CommandEntry = CommandEntry {
     name: c"move-window",
     alias: Some(c"movew"),
     args: ArgumentParseSpec {
@@ -30,7 +30,7 @@ pub static cmd_move_window_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_move_window_exec,
 };
-pub static cmd_link_window_entry: CommandEntry = CommandEntry {
+pub static CMD_LINK_WINDOW_ENTRY: CommandEntry = CommandEntry {
     name: c"link-window",
     alias: Some(c"linkw"),
     args: ArgumentParseSpec {
@@ -66,7 +66,7 @@ fn cmd_move_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
                     .session_key()
                     .expect("resolved target has a session"),
             );
-        recalculate_sizes(ctx.core());
+        WindowResizes::new(ctx.core()).recalculate_all(false);
         ServerActions::new(ctx.core()).status_session(
             target
                 .session_key()
@@ -81,7 +81,7 @@ fn cmd_move_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
     let destination_session = target
         .session_key()
         .expect("destination session key");
-    let mut index = target.index;
+    let mut index = target.index();
     let before = arguments.flag_count(b'b') != 0;
     if arguments.flag_count(b'a') != 0 || before {
         let link = match target.winlink_key() {
@@ -95,28 +95,17 @@ fn cmd_move_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
                         .current_key()
                 }),
         };
-        index = match link {
-            Some(link) => ctx
-                .core()
+        let link = link.ok_or(CmdError)?;
+        index = Some(
+            ctx.core()
                 .with_registry_mut(|registry| {
                     registry
                         .winlinks_mut()
-                        .shuffle_winlinks_up(
-                            target
-                                .session_key()
-                                .expect("destination session key"),
-                            link,
-                            before,
-                        )
+                        .shuffle_winlinks_up(destination_session, link, before)
                 })
-                .unwrap_or(-1),
-            None => -1,
-        };
-        if index == -1 {
-            return Err(CmdError);
-        }
+                .ok_or(CmdError)?,
+        );
     }
-    let destination_index = (index != -1).then_some(index);
     if let Err(cause) = ServerActions::new(ctx.core()).link_window(
         source
             .session_key()
@@ -127,14 +116,14 @@ fn cmd_move_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
         target
             .session_key()
             .expect("destination session key"),
-        destination_index,
+        index,
         arguments.flag_count(b'k') != 0,
         arguments.flag_count(b'd') == 0,
     ) {
         ctx.error_fmt(|message| message.bytes(&cause));
         return Err(CmdError);
     }
-    if ptr::eq(command.entry(), &cmd_move_window_entry) {
+    if ptr::eq(command.entry(), &CMD_MOVE_WINDOW_ENTRY) {
         ServerActions::new(ctx.core()).unlink_window(
             source
                 .session_key()
@@ -155,6 +144,6 @@ fn cmd_move_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
                     .expect("resolved source has a session"),
             );
     }
-    recalculate_sizes(ctx.core());
+    WindowResizes::new(ctx.core()).recalculate_all(false);
     Ok(CmdFlow::Normal)
 }

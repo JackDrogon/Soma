@@ -1,4 +1,4 @@
-use crate::events::hooks::{hooks_monitor_add, hooks_run};
+use crate::events::hooks::Hooks;
 use std::ffi::CStr;
 use std::ptr;
 
@@ -17,12 +17,13 @@ pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 use crate::command::cmd::CmdEntryFlags;
 use crate::command::cmd_queue::CmdCtx;
 use crate::command::option_target::scope_from_name;
-use crate::config::options::{OptionEntry, OptionError, OptionMatchError, OptionName, OptionScope};
-use crate::events::monitor::monitor_parse;
-use crate::platform::bytes::build_c_string_or_fatal;
+use crate::config::options::{
+    OptionEntry, OptionError, OptionMatchError, OptionName, OptionScope, OptionTextUpdate,
+};
+use crate::events::monitor::{MonitorNotifyFlags, monitor_parse};
+use crate::platform::bytes::build_c_string;
 use bstr::{BStr, BString};
-pub const MONITOR_NOTIFY_TRUE: i32 = 0x2 as i32;
-pub static cmd_set_option_entry: CommandEntry = CommandEntry {
+pub static CMD_SET_OPTION_ENTRY: CommandEntry = CommandEntry {
     name: c"set-option",
     alias: Some(c"set"),
     args: ArgumentParseSpec {
@@ -41,7 +42,7 @@ pub static cmd_set_option_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_set_option_exec,
 };
-pub static cmd_set_window_option_entry: CommandEntry = CommandEntry {
+pub static CMD_SET_WINDOW_OPTION_ENTRY: CommandEntry = CommandEntry {
     name: c"set-window-option",
     alias: Some(c"setw"),
     args: ArgumentParseSpec {
@@ -60,7 +61,7 @@ pub static cmd_set_window_option_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_set_option_exec,
 };
-pub static cmd_set_hook_entry: CommandEntry = CommandEntry {
+pub static CMD_SET_HOOK_ENTRY: CommandEntry = CommandEntry {
     name: c"set-hook",
     alias: None,
     args: ArgumentParseSpec {
@@ -122,9 +123,9 @@ fn cmd_set_hook_event_exec(command: &Command, ctx: &mut crate::command::cmd_queu
     }
     let window_index = core.with_registry(|registry| {
         let winlink = registry.winlink(target.winlink_key()?);
-        winlink.map(|winlink| winlink.idx)
+        winlink.map(|winlink| winlink.index())
     });
-    if let Some(index) = window_index.or((target.index != -1).then_some(target.index)) {
+    if let Some(index) = window_index.or(target.index()) {
         event.set_int(b"window_index", index);
     }
     if let Some(pane) = target.pane_key() {
@@ -203,15 +204,25 @@ fn cmd_set_hook_monitor_exec(ctx: &CmdCtx<'_, '_>, command: &Command, window: bo
                     let global = options.is_global();
                     let session = if global { None } else { target.session_key() };
                     let flags = if arguments.flag_count(b'T') != 0 {
-                        MONITOR_NOTIFY_TRUE
+                        MonitorNotifyFlags::TRUE_ONLY
                     } else {
-                        0
+                        MonitorNotifyFlags::empty()
                     };
                     if changed {
                         OptionChanges::new(core_state).push(&name);
                     }
-                    hooks_monitor_add(
-                        core_state, &name, r#type, id, &format, flags, target, session, scope, global,
+                    Hooks::new(core_state).add_monitor(
+                        crate::events::hooks::HookMonitorSpec {
+                            name: &name,
+                            kind: r#type,
+                            id,
+                            format: &format,
+                            flags,
+                        },
+                        target,
+                        session,
+                        scope,
+                        global,
                     );
                 }
                 return Ok(CmdFlow::Normal);
@@ -221,89 +232,15 @@ fn cmd_set_hook_monitor_exec(ctx: &CmdCtx<'_, '_>, command: &Command, window: bo
     Err(CmdError)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    mod user_options {
-        use super::*;
-        use crate::app::driver::{RoleDriver, run_role};
-        use crate::command::cmd_queue::{cmdq_get_command, cmdq_next};
-
-        /// Given a user option, when appending and then setting only if unset, then the original byte value survives.
-        #[test]
-        fn append_and_only_if_unset_preserve_existing_values() {
-            // Given
-            run_role(|| async {
-                let owner = crate::app::core::test_core();
-                let core = owner.shared_state();
-                let mut driver = RoleDriver::start(owner).expect("test driver");
-                let commands = CmdList::parse(
-                    &core,
-                    b"set-option -g @probe first; set-option -ag @probe second; set-option -oqg @probe ignored",
-                    None,
-                )
-                .unwrap_or_else(|error| panic!("test commands: {:?}", error.message()));
-                core.command_queues()
-                    .append(None, cmdq_get_command(commands, None));
-                // When
-                assert_eq!(cmdq_next(None, &mut driver.io_context()), 3);
-                // Then
-                let value = core
-                    .global_session_options()
-                    .borrow()
-                    .get_only(b"@probe")
-                    .expect("user option")
-                    .to_bytes(core.utf8(), None, false);
-                assert_eq!(value.as_slice(), b"firstsecond", "user value {value:?}");
-                driver
-                    .shutdown()
-                    .await
-                    .expect("test shutdown");
-            })
-            .expect("test runtime");
-        }
-
-        /// Given a global user option, when unset, then the entry is removed instead of receiving a schema default.
-        #[test]
-        fn unset_removes_user_entries() {
-            // Given
-            run_role(|| async {
-                let owner = crate::app::core::test_core();
-                let core = owner.shared_state();
-                let mut driver = RoleDriver::start(owner).expect("test driver");
-                let commands = CmdList::parse(&core, b"set-option -g @probe value; set-option -ug @probe", None)
-                    .unwrap_or_else(|error| panic!("test commands: {:?}", error.message()));
-                core.command_queues()
-                    .append(None, cmdq_get_command(commands, None));
-                // When
-                assert_eq!(cmdq_next(None, &mut driver.io_context()), 2);
-                // Then
-                assert!(
-                    core.global_session_options()
-                        .borrow()
-                        .get_only(b"@probe")
-                        .is_none(),
-                    "unset user option remains"
-                );
-                driver
-                    .shutdown()
-                    .await
-                    .expect("test shutdown");
-            })
-            .expect("test runtime");
-        }
-    }
-}
 fn cmd_set_option_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
     let arguments = command.args();
     let append = arguments.flag_count(b'a') != 0;
     let target = ctx.target();
-    let window = ptr::eq(command.entry(), &cmd_set_window_option_entry) as i32;
-    if ptr::eq(command.entry(), &cmd_set_hook_entry) && arguments.flag_count(b'E') != 0 {
+    let window = ptr::eq(command.entry(), &CMD_SET_WINDOW_OPTION_ENTRY) as i32;
+    if ptr::eq(command.entry(), &CMD_SET_HOOK_ENTRY) && arguments.flag_count(b'E') != 0 {
         return cmd_set_hook_event_exec(command, ctx);
     }
-    if ptr::eq(command.entry(), &cmd_set_hook_entry) && arguments.flag_count(b'B') != 0 {
+    if ptr::eq(command.entry(), &CMD_SET_HOOK_ENTRY) && arguments.flag_count(b'B') != 0 {
         return cmd_set_hook_monitor_exec(ctx, command, window != 0);
     }
     let core = ctx.core();
@@ -318,8 +255,8 @@ fn cmd_set_option_exec(command: &Command, ctx: &mut crate::command::cmd_queue::C
             .string(0)
             .expect("set-option argument exists"),
     );
-    if ptr::eq(command.entry(), &cmd_set_hook_entry) && arguments.flag_count(b'R') != 0 {
-        hooks_run(ctx.core(), ctx.item_id(), &argument);
+    if ptr::eq(command.entry(), &CMD_SET_HOOK_ENTRY) && arguments.flag_count(b'R') != 0 {
+        Hooks::new(ctx.core()).run(ctx.item_id(), &argument);
         return Ok(CmdFlow::Normal);
     }
     let matched = match OptionName::resolve(&argument) {
@@ -340,12 +277,10 @@ fn cmd_set_option_exec(command: &Command, ctx: &mut crate::command::cmd_queue::C
             return if quiet { Ok(CmdFlow::Normal) } else { Err(CmdError) };
         }
     };
-    let option_name = matched.name;
-    let array_key = matched.key;
-    let name_bytes = option_name.as_slice();
-    let array_key_c = array_key
-        .as_ref()
-        .map(|key| build_c_string_or_fatal(|value| value.bytes(key)));
+    let name_bytes = matched.name();
+    let array_key_c = matched
+        .key()
+        .map(|key| build_c_string(|value| value.bytes(key)));
     let array_key = array_key_c.as_deref();
     '_fail: {
         '_out: {
@@ -437,18 +372,17 @@ fn cmd_set_option_exec(command: &Command, ctx: &mut crate::command::cmd_queue::C
                         let pane = registry
                             .pane_mut(pane_key)
                             .expect("window pane is registered");
-                        let pane_options = &mut pane.options;
+                        let pane_options = pane.options_mut();
                         if pane_options
                             .get_only(name_bytes)
                             .is_some()
                         {
-                            if array_key.is_none() {
-                                if let Some(monitor) = pane_options
+                            if array_key.is_none()
+                                && let Some(monitor) = pane_options
                                     .get_only_mut(name_bytes)
                                     .and_then(OptionEntry::take_monitor)
-                                {
-                                    removed_monitors.push(monitor);
-                                }
+                            {
+                                removed_monitors.push(monitor);
                             }
                             return pane_options.unset(core, name_bytes, array_key.map(CStr::to_bytes), None);
                         }
@@ -543,9 +477,11 @@ fn cmd_set_option_exec(command: &Command, ctx: &mut crate::command::cmd_queue::C
                                 definition
                                     .name
                                     .as_bytes(),
-                                value.map(|text| text.as_ref()),
-                                append,
-                                inherited_number,
+                                OptionTextUpdate {
+                                    value: value.map(|text| text.as_ref()),
+                                    append,
+                                    inherited_number,
+                                },
                             )
                         })
                     })
@@ -556,7 +492,7 @@ fn cmd_set_option_exec(command: &Command, ctx: &mut crate::command::cmd_queue::C
                     ctx.error_fmt(|message| message.bytes(b"empty value"));
                     break '_fail;
                 };
-                let value = build_c_string_or_fatal(|output| output.bytes(value));
+                let value = build_c_string(|output| output.bytes(value));
                 let definition = definition.expect("an array option has a definition");
                 oo.set_array(core, definition, array_key, &value, append)
             };
@@ -572,7 +508,7 @@ fn cmd_set_option_exec(command: &Command, ctx: &mut crate::command::cmd_queue::C
                 break '_fail;
             }
             release_monitors(&mut removed_monitors);
-            if name_bytes.first() == Some(&b'@') && ptr::eq(command.entry(), &cmd_set_hook_entry) {
+            if name_bytes.first() == Some(&b'@') && ptr::eq(command.entry(), &CMD_SET_HOOK_ENTRY) {
                 Events::new(core).add_hook(name_bytes);
             }
             OptionChanges::new(core).push(name_bytes);
@@ -580,4 +516,78 @@ fn cmd_set_option_exec(command: &Command, ctx: &mut crate::command::cmd_queue::C
         return Ok(CmdFlow::Normal);
     }
     Err(CmdError)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod user_options {
+        use super::*;
+        use crate::app::driver::{RoleDriver, run_role};
+        use crate::command::cmd_queue::{cmdq_get_command, cmdq_next};
+
+        /// Given a user option, when appending and then setting only if unset, then the original byte value survives.
+        #[test]
+        fn append_and_only_if_unset_preserve_existing_values() {
+            // Given
+            run_role(|| async {
+                let owner = crate::app::core::test_support::test_core();
+                let core = owner.shared_state();
+                let mut driver = RoleDriver::start(owner).expect("test driver");
+                let commands = CmdList::parse(
+                    &core,
+                    b"set-option -g @probe first; set-option -ag @probe second; set-option -oqg @probe ignored",
+                    None,
+                )
+                .unwrap_or_else(|error| panic!("test commands: {:?}", error.message()));
+                core.command_queues()
+                    .append(None, cmdq_get_command(commands, None));
+                // When
+                assert_eq!(cmdq_next(None, &mut driver.io_context()), 3);
+                // Then
+                let value = core
+                    .global_session_options()
+                    .borrow()
+                    .get_only(b"@probe")
+                    .expect("user option")
+                    .to_bytes(core.utf8(), None, false);
+                assert_eq!(value.as_slice(), b"firstsecond", "user value {value:?}");
+                driver
+                    .shutdown()
+                    .await
+                    .expect("test shutdown");
+            })
+            .expect("test runtime");
+        }
+
+        /// Given a global user option, when unset, then the entry is removed instead of receiving a schema default.
+        #[test]
+        fn unset_removes_user_entries() {
+            // Given
+            run_role(|| async {
+                let owner = crate::app::core::test_support::test_core();
+                let core = owner.shared_state();
+                let mut driver = RoleDriver::start(owner).expect("test driver");
+                let commands = CmdList::parse(&core, b"set-option -g @probe value; set-option -ug @probe", None)
+                    .unwrap_or_else(|error| panic!("test commands: {:?}", error.message()));
+                core.command_queues()
+                    .append(None, cmdq_get_command(commands, None));
+                // When
+                assert_eq!(cmdq_next(None, &mut driver.io_context()), 2);
+                // Then
+                assert!(
+                    core.global_session_options()
+                        .borrow()
+                        .get_only(b"@probe")
+                        .is_none(),
+                    "unset user option remains"
+                );
+                driver
+                    .shutdown()
+                    .await
+                    .expect("test shutdown");
+            })
+            .expect("test runtime");
+        }
+    }
 }

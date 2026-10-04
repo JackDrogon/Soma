@@ -4,60 +4,28 @@
 对照基线为 tmux `e880cf63e0a9fe095d7c5d313761520fb1a8653c`（`next-3.9`）；
 当前验收平台为 Linux x86_64 GNU。
 
-## 环境预构造发生 OOM 时的子进程行为
+## 内存耗尽统一走 Rust 默认处理（abort）
 
-**授权日期：2026-09-14。状态：已实现，定向失败注入与正常路径回归通过；合并 WP3 独立门禁已返回
-APPROVE / HIGH、blocker NONE。** 门禁裁定、审计条件与保留限制见
-`_ref/progress/tokio-migration/evidence/wp3-process-gate-review.md`。该门禁不扩大本文件的授权范围，
-也不表示 Tokio 已接入生产或迁移完成。
+**授权日期：2026-09-30（用户决定，计划 D7：“放弃可失败分配”）。状态：已实现。**
+取代 2026-09-14“环境预构造发生 OOM 时的子进程行为”一节（该节原文见 git 历史）。
 
 ### 原行为
 
-固定基线 `environ.c` 的 `environ_push` 在 child 中分配环境指针表，再逐项调用 `setenv`，
-但不检查这些 `setenv` 的返回值。如果某次 `setenv` 因内存不足而失败，child 可能缺少部分
-环境变量，随后仍然执行目标程序。
-
-这不表示原版的所有 OOM 都会继续执行：创建初始环境指针表的 `xcalloc` 失败原本就会终止
-该进程。这里记录的差异仅针对预构造替代逐项 `setenv` 后的环境准备失败。
+tmux 的 `xmalloc`/`xcalloc`/`xvasprintf` 等在分配失败时以 `fatal`/`fatalx` 打印诊断（如
+`xcalloc: ...`、`xvasprintf: ...`）并退出；少数路径（如 child 中 `environ_push` 逐项 `setenv`）不检查
+失败而继续。
 
 ### 新行为
 
-为保证 fork 后不再调用分配器，job/pane 所需的完整 raw 环境在父侧预构造。若实际选中的
-环境准备因 OOM 失败，在 fork 本身成功的情况下，由 child 在环境安装阶段异步 `_exit(1)`，
-不使用不完整的环境继续执行。
+Soma 不再逐处处理分配失败：内存耗尽时走 Rust 标准库的默认处理，打印
+`memory allocation of N bytes failed` 后 abort（`SIGABRT`），不再输出 tmux 风格的 `fatal`
+诊断，也不保留可失败分配接口、故障注入测试及其 C interposer fixture。
 
-- server 不因这项准备失败退出。
-- 不新增父侧同步启动错误，也不新增等待 child exec 结果的 error pipe。
-- socketpair、fork、forkpty 本身失败时仍走原有同步失败路径。
-- 未选中的 cwd/PWD 候选环境准备失败，不影响实际选中且准备成功的候选。
-- 不以改选 cwd、丢弃环境变量或回退到其他环境的方式掩盖选中候选的准备失败。
-
-### 授权范围
-
-用户已明确允许上述资源耗尽时的边界差异，并要求写入本文件。此授权不扩大为任意 OOM
-策略变更，也不覆盖既有 job、pane、bufferevent 等对象的分配失败处理。
-
-正常路径的原始 argv/env 字节、环境过滤与顺序、PATH 搜索、SHELL 覆盖条件、cwd/PWD
-选择及父侧恢复规则仍须保持；tmux 业务算法、调度/消费、水位、超时与测试断言不因此放宽。
-
-### 验证要求
-
-须以失败注入确认：选中环境准备失败时，父侧仍按成功 fork 的原流程继续，child 后续退出 1；
-未选中候选失败时仍正常 exec；父侧 libc `environ` 指针和内容不变；child 不调用 allocator、
-日志或事件后端。还须通过正常路径的 raw bytes、环境顺序、cwd/PWD 及隔离进程回归。
-
-2026-09-14 的负责人验证：`cargo test --workspace --locked --lib process_spawn -- --nocapture
---test-threads=1` 通过。实际 `job_run` 覆盖选中 OOM 后父侧返回 job、child exit 1、EOF/completion，
-以及未选中候选 OOM 仍成功 exec；实际运行前后父 libc 环境指针与内容不变。
-pane 以相同 preparer 的真实失败注入、`fdforkpty` 和生产 trampoline 验证异步 exit 1，正常
-prepared envp 另验证 raw-byte 输出和父环境不变；**没有直接对完整 `spawn_pane` 对象图做 OOM
-注入**，该函数的失败标志转发和原父侧流程由 `process_spawn_pane_source` 守卫覆盖。
-两类 child 均启用带正负控制的 Rust allocator trap；这不等于监测了任意第三方 C allocator。
-
-正常 CLI/PTY/argv/env/cwd 探针在固定 C 与 Rust debug/release 上通过；合并后
-`just verify --full` 为 151/151 PASS。具体身份、命令及原始失败保留于
-`_ref/progress/tokio-migration/evidence/wp3-process-manual-qa.md`。额外 release 完整回归仍有
-已记录的 `prompt-words-history` 失败；本项通过不将其改写为 PASS，也不表示 Tokio 迁移完成。
+- job/pane 的 argv、envp、PATH 候选与环境变体仍在父侧 fork 前一次准备好；fork 后的子进程依旧
+  不调用分配器（由 allocator trap 测试守护）。因为准备不会再失败，原“选中的环境准备 OOM 时 child
+  `_exit(1)`”的分支不再存在。
+- 来自 peer、pane 或文件的长度仍按 C 的协议/大小上限校验，不因此改为按任意长度分配。
+- 正常路径的 raw argv/env 字节、环境过滤与顺序、PATH 搜索、SHELL 覆盖、cwd/PWD 选择不变。
 
 ## `codepoint-widths` 区间终点为 `U+7FFFFFFF`
 
@@ -142,3 +110,90 @@ C2Rust 首次翻译以 wrapping 运算复现了这一死循环。
   空 client 为 `<global>`。
 - 2026-09-28 运行结果：三项定向测试 3/3 通过（`just test -E` 按名字过滤）；同日 `just verify --full`
   （含全部单元测试与固定上游 151 项）PASS。
+
+## server 整理定时器不再调用 `malloc_trim`
+
+**授权日期：2026-09-30（用户："选择M1，感觉没必要了"）。状态：已实现（2026-10-02）。**
+
+固定基线 `server.c` 的 `server_tidy_event` 每小时整理 job 后调用 `malloc_trim(0)`，把 glibc 堆顶的空闲内存
+还给系统。Soma 只整理 job、重新挂定时器，不调用 `malloc_trim`：std 没有对应接口，也不为此更换分配器。
+差异只在长时间运行的 server 的 RSS 回落上可见；命令、输出、格式与 `-v` 日志（`server_tidy_event: took …`）不变。
+
+## `-v` 调试日志写信号名
+
+**授权日期：2026-10-04（用户："这一类src/platform/libc_str.rs的c str的转换也应该清理了啊"；"之后你要将这个文件内化掉，
+不要使用这些函数了，rust native化"）。状态：已实现（2026-10-04）。**
+
+固定基线的 `server_signal`、`client_signal` 用 `strsignal` 写信号描述（`server_signal: User defined signal 1`）。Soma 写
+信号名（`server_signal: SIGUSR1`），不再调用 libc 的文本函数。只影响 `-v` 写出的 `tmux-server-*.log` 与
+`tmux-client-*.log`；信号处理本身、命令输出与错误消息不变（错误原因仍是 C 库在 C locale 下的描述）。
+
+## 正则改用 `regex::bytes`
+
+**授权日期：2026-09-30（决定 D5：`regex::bytes` 取代 `regcomp`/`regexec`，差异经固定 glibc 差分后逐条登记）。
+状态：已实现（2026-10-02）。**
+
+影响 format 的 `m/r` 与 `s///`、copy mode 搜索和 pane 搜索。配置为无 `REG_NEWLINE`（`.` 匹配换行）、按字节匹配、
+`REG_ICASE` 对应大小写不敏感、`REG_NOTBOL` 用前文上下文抑制 `^`，编译大小上限 10 MiB；编译失败时保持 C 的结果
+（`s///` 返回原文，`m` 为 0）。以固定 glibc（C locale）冻结的 20 个模式 × 7 个主串与 28 组标志为对照，差异按类：
+
+| 类 | 例子 | 固定 C | Soma |
+|---|---|---|---|
+| 分支优先级 | `a|aa` 搜 `aa` | 0..2（POSIX 最左最长） | 0..1（最左优先） |
+| 模式内反向引用 | `(a)\1` 搜 `aa` | 匹配 | 编译失败（`m/r` 为 0，`s///` 原样返回） |
+| 方括号扩展 | `[[.a.]]` 搜 `.`；`[[=a=]]` 搜 `=` | 不匹配 | 匹配（按嵌套字符类解释） |
+| 未知字符类 | `[[:unknown:]]` | 编译失败 | 按嵌套字符类接受 |
+| 懒惰量词 | `a+?` 搜 `aa` | 0..2 | 0..1 |
+| 转义 | `\d+` 搜 `d1`；`\xff` 搜字节 FF | 0..1；不匹配 | 1..2；匹配 |
+| 内联标志 | `(?i)a` | 编译失败 | 接受 |
+
+验证：`src/platform/posix_regex.rs` 的 `pattern_subject_matrix_preserves_declared_results` 冻结两列结果；上游
+`format-modifiers`、`copy-mode-commands`、`copy-mode-test-vi`、`copy-mode-test-emacs` 通过。
+
+## `source-file` 通配结果按字节排序
+
+**授权日期：2026-09-30（决定 D6：复用 `platform/fnmatch.rs` 自实现 glob，按字节排序）。状态：已实现（2026-10-02）。**
+
+固定基线用 glibc `glob(3)`（flags 0），结果按 `strcoll` 的 locale 顺序排序。Soma 逐段 `read_dir` 加 `fnmatch` 展开，
+前导 `.` 需显式匹配、不做 `~`/花括号展开、无匹配走 NOMATCH，最终结果按原始路径字节排序。C/POSIX locale 下两者顺序
+相同；非 C locale 中名字含非 ASCII 或大小写混排时，配置文件的执行顺序可能不同。验证：`cmd_source_file.rs`、
+`osdep_linux.rs` 的 glob 测试，以及隔离 server 中 `source-file '<dir>/*.conf'` 依次执行 `a.conf`、`b.conf`、跳过
+`.hidden.conf`。
+
+## 字符宽度改用 Unicode 数据，不再依赖 `LC_CTYPE`
+
+**授权日期：2026-09-30（决定 D4：`unicode-width` 取代 glibc `wcwidth`，去掉 `setlocale`）。状态：已实现（2026-10-02）。**
+
+### 原行为
+
+固定基线在 `main` 里依次尝试 `setlocale(LC_CTYPE, "en_US.UTF-8")`、`"C.UTF-8"`、`""`；都失败时以
+`invalid LC_ALL, LC_CTYPE or LANG` 退出，选中的字符集不是 UTF-8 时以 `need UTF-8 locale (LC_CTYPE) but have …` 退出。
+字符编解码走 `mbtowc`/`wctomb`，显示宽度走 glibc `wcwidth`（tmux 的覆盖表与 `codepoint-widths` 优先）。
+
+### 新行为
+
+不再设置或检查 `LC_CTYPE`，上述两条退出路径消失，tmux 在任何 locale 环境下都按 UTF-8 工作。UTF-8 编解码由
+`src/terminal/utf8.rs` 实现，沿用 glibc 的范围：U+10FFFF 以上直到 U+7FFFFFFF 的 4–6 字节形式照常接受，过长形式、
+代理区、截断与非法字节照常拒绝。宽度仍先查覆盖表与 `codepoint-widths`，否则用 `unicode-width` 0.2.2（Unicode 16.0.0）；
+不是合法 `char` 的码点（U+10FFFF 以上）或 crate 无宽度时按 tmux 规则（C1 控制字符 0，其余 1）。
+
+与 glibc 2.43 相比，95 个已分配字符的宽度不同（按类别，箭头为 glibc → 新值）：
+
+| 类别 | 个数 | 例 |
+|---|---|---|
+| Mc，宽度属性 N，1→0 | 57 | U+09BE |
+| Lo/N，1→0 | 14 | U+0D4E |
+| No/A，2→1 | 8 | U+3248 |
+| Cf/N，1→0 | 5 | U+0605 |
+| Mc/W，2→0 | 4 | U+302E |
+| Lm/H，1→0 | 2 | U+FF9E |
+| Cf/A，1→0；Lo/N，1→2；Po/N，1→3；Mn/N，0→1；Po/N，1→0 | 各 1 | U+00AD、U+17A4、U+17D8、U+2D7F、U+A8FA |
+
+未分配码点也随 Unicode 默认值变化（宽区块默认 2，默认可忽略码点默认 0）。
+
+### 验证
+
+`src/terminal/utf8.rs` 的编解码与宽度测试（含 5/6 字节形式、U+110000 宽度 1、`codepoint-widths` 覆盖）；
+`cmd_parse`、`input` 解析器、`tty_keys`、`input_keys` 的快照与 `mux::names` 的名字测试改为 UTF-8 下的结果——
+旧实现在测试进程中未调用 `setlocale`，记录的是 C locale 的结果；在基点树上让旧实现先选 UTF-8 `LC_CTYPE`
+（与 `main` 相同的顺序）后重跑，6 项结果与新实现逐字节一致。宽度差异清单由 `_ref/script/width-diff.py` 复现。

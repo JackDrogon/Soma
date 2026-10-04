@@ -1,6 +1,6 @@
 use crate::app::server_actions::ServerActions;
 use crate::command::cmd::{CmdFlow, CmdResult, Command};
-use crate::mux::resize::recalculate_sizes;
+use crate::mux::resize::WindowResizes;
 use std::ptr;
 
 pub use crate::command::arguments::ArgumentParseSpec;
@@ -8,7 +8,7 @@ pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 use crate::command::cmd::{CMD_TARGET_CLIENT_USAGE, CMD_TARGET_SESSION_USAGE, CmdEntryFlags};
-pub static cmd_lock_server_entry: CommandEntry = CommandEntry {
+pub static CMD_LOCK_SERVER_ENTRY: CommandEntry = CommandEntry {
     name: c"lock-server",
     alias: Some(c"lock"),
     args: ArgumentParseSpec {
@@ -23,7 +23,7 @@ pub static cmd_lock_server_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_lock_server_exec,
 };
-pub static cmd_lock_session_entry: CommandEntry = CommandEntry {
+pub static CMD_LOCK_SESSION_ENTRY: CommandEntry = CommandEntry {
     name: c"lock-session",
     alias: Some(c"locks"),
     args: ArgumentParseSpec {
@@ -42,7 +42,7 @@ pub static cmd_lock_session_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_lock_server_exec,
 };
-pub static cmd_lock_client_entry: CommandEntry = CommandEntry {
+pub static CMD_LOCK_CLIENT_ENTRY: CommandEntry = CommandEntry {
     name: c"lock-client",
     alias: Some(c"lockc"),
     args: ArgumentParseSpec {
@@ -59,9 +59,9 @@ pub static cmd_lock_client_entry: CommandEntry = CommandEntry {
 };
 fn cmd_lock_server_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
     let target = ctx.target();
-    if ptr::eq(command.entry(), &cmd_lock_server_entry) {
+    if ptr::eq(command.entry(), &CMD_LOCK_SERVER_ENTRY) {
         ServerActions::new(ctx.core()).lock();
-    } else if ptr::eq(command.entry(), &cmd_lock_session_entry) {
+    } else if ptr::eq(command.entry(), &CMD_LOCK_SESSION_ENTRY) {
         ServerActions::new(ctx.core()).lock_session(
             target
                 .session_key()
@@ -75,6 +75,6 @@ fn cmd_lock_server_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
         let (client, _) = queue_item.target_keys();
         ServerActions::new(ctx.core()).lock_client(client.expect("lock client key"));
     }
-    recalculate_sizes(ctx.core());
+    WindowResizes::new(ctx.core()).recalculate_all(false);
     Ok(CmdFlow::Normal)
 }

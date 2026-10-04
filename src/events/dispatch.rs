@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::{EventContext, EventRegistry, EventSinkKey, Notification, SinkRole};
 
-/// Synchronous event dispatch over one role root, without holding a borrow across sinks.
+/// Synchronous event dispatch over one role root, without holding a borrow across callbacks.
 #[derive(Clone, Copy)]
 pub(crate) struct Events<'a> {
     core: &'a CoreState,
@@ -185,7 +185,7 @@ mod tests {
         #[test]
         fn self_removal_and_late_registration_keep_dispatch_order() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let events = Events::new(&core);
             let log = Rc::new(RefCell::new(Vec::new()));
             let own_key = Rc::new(Cell::new(None));

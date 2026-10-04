@@ -1,9 +1,10 @@
 #![allow(unsafe_code)]
 
-use std::os::fd::{FromRawFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
+use std::io;
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream as StdUnixStream;
-use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 
 use bstr::BString;
 use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal};
@@ -11,8 +12,9 @@ use nix::unistd::ForkResult;
 use rustix::net::{AddressFamily, SocketFlags, SocketType};
 use tokio::net::UnixStream;
 
-use crate::app::driver::RoleDriver;
+use crate::app::driver::{IoContext, RoleDriver};
 use crate::app::log::LogBytes;
+use crate::ipc::codec::{MAX_IMSGSIZE, WIRE_HEADER_LEN};
 use crate::ipc::owned::{AcceptedConnection, PeerCredentials, PeerMessage, PeerMessageHeader};
 use crate::ipc::transport::{PeerLink, PeerRead};
 use crate::mux::model::ClientKey;
@@ -23,11 +25,9 @@ use crate::runtime::witness::Descriptor;
 
 use crate::app::log::{log_open, log_toggle};
 use crate::app::tmux::getversion;
-use crate::platform::bytes::build_c_string_or_fatal;
-use crate::platform::libc_bindings::{SIG_SETMASK, setproctitle, sigprocmask, sigset_t};
+use crate::platform::compat::setproctitle::set_process_title;
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct MessageType(pub u32);
+pub struct MessageType(u32);
 impl MessageType {
     pub const MSG_VERSION: Self = Self(12);
     pub const MSG_IDENTIFY_FLAGS: Self = Self(100);
@@ -71,6 +71,23 @@ impl MessageType {
     pub const MSG_READ_CANCEL: Self = Self(307);
     pub const MSG_WRITE_DONE: Self = Self(308);
 }
+
+impl From<MessageType> for u32 {
+    fn from(kind: MessageType) -> Self {
+        kind.0
+    }
+}
+
+impl TryFrom<u32> for MessageType {
+    type Error = u32;
+
+    fn try_from(wire: u32) -> Result<Self, Self::Error> {
+        match wire {
+            12 | 100..=102 | 104..=112 | 200..=218 | 300..=308 => Ok(Self(wire)),
+            _ => Err(wire),
+        }
+    }
+}
 /// Process-local identity for a peer owned by a [`Process`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PeerId(ResourceEpoch);
@@ -79,102 +96,106 @@ pub struct PeerId(ResourceEpoch);
 pub(crate) enum PeerDispatch {
     Client,
     ServerClient(ClientKey),
-    #[cfg(test)]
-    Test(Box<dyn FnMut(Option<&mut PeerMessage>, &mut RoleDriver)>),
 }
 
 impl PeerDispatch {
-    unsafe fn call(&mut self, message: Option<&mut PeerMessage>, driver: &mut RoleDriver) {
+    fn call(&mut self, message: Option<&mut PeerMessage>, driver: &mut RoleDriver) {
         match self {
             Self::Client => crate::app::client::client_dispatch(message, driver),
             Self::ServerClient(client) => {
                 crate::app::server_client::server_client_dispatch(*client, message, driver)
             }
-            #[cfg(test)]
-            Self::Test(dispatch) => dispatch(message, driver),
         }
     }
 }
 
-pub struct Peer {
+pub(crate) struct Peer {
     credentials: PeerCredentials,
     bad: bool,
     dispatch: Option<PeerDispatch>,
     resource: ResourceId,
     source: ResourceEpoch,
     link: PeerLink,
-    /// No more I/O and no more dispatches: the peer ended (and its owner was
-    /// told with a `None` dispatch) or was cancelled by `proc_shutdown`.
+    /// No more I/O or dispatches after ending or shutdown.
     terminal: bool,
-    /// Set by `proc_remove_peer`, which keeps the storage alive until
-    /// `Process::retire_peers`; see there.
-    removed: bool,
-    /// Stamped into every frame header; read once per peer as upstream
-    /// `imsg_init` does, not once per message.
-    process_id: u32,
+    sender: PeerSender,
 }
 
-pub(crate) type SignalCallback = unsafe fn(i32, &mut crate::app::driver::IoContext<'_>);
+pub(crate) type SignalCallback = fn(i32, &mut IoContext<'_>);
 
-pub struct Process {
+pub(crate) struct Process {
     name: BString,
     exit_requested: bool,
     signal_callback: Option<SignalCallback>,
-    original_signal_mask: sigset_t,
-    peers: Vec<Box<Peer>>,
-    removed_peers: Vec<Box<Peer>>,
+    original_signal_mask: SigSet,
+    peers: Vec<Peer>,
+    removed_peers: Vec<Peer>,
     retired_resources: Vec<ResourceId>,
+    outbox_tx: mpsc::Sender<(PeerId, PeerMessage)>,
+    outbox_rx: mpsc::Receiver<(PeerId, PeerMessage)>,
+}
+
+/// A peer's send capability; dispatch can queue output without borrowing the process.
+#[derive(Clone)]
+pub(crate) struct PeerSender {
+    id: PeerId,
+    open: Arc<AtomicBool>,
+    tx: mpsc::Sender<(PeerId, PeerMessage)>,
+    process_id: u32,
 }
 
 // The frozen identify-lifecycle harness (tests/e2e/check-identify-lifecycle.py) parses this exact form.
-pub const PROTOCOL_VERSION: i32 = 8 as i32;
+#[allow(clippy::unnecessary_cast, reason = "the read-only identify-lifecycle harness matches `<n> as`")]
+pub const PROTOCOL_VERSION: u32 = 8 as u32;
 
-impl Peer {
-    fn check_version(&mut self, header: PeerMessageHeader) -> bool {
-        let version = (header.peer_id & 0xff) as i32;
-        if header.message_type != MessageType::MSG_VERSION.0 && version != PROTOCOL_VERSION {
-            crate::log_debug!("peer {:p} bad version {version}", self);
-            let _ = self.send(MessageType::MSG_VERSION, &[], None);
-            self.bad = true;
-            return false;
-        }
-        true
+impl PeerSender {
+    pub(crate) fn id(&self) -> PeerId {
+        self.id
+    }
+
+    pub(crate) fn close(&self) {
+        self.open
+            .store(false, Ordering::Release);
     }
 
     pub(crate) fn send(
-        &mut self,
+        &self,
         message_type: MessageType,
         payload: &[u8],
         descriptor: Option<OwnedFd>,
     ) -> Result<(), Option<OwnedFd>> {
-        if self.bad || self.terminal {
+        if !self
+            .open
+            .load(Ordering::Acquire)
+            || payload.len() > MAX_IMSGSIZE as usize - WIRE_HEADER_LEN
+        {
             return Err(descriptor);
         }
-        crate::log_debug!("sending message {} to peer {:p} ({} bytes)", message_type.0, self, payload.len());
+        let wire = u32::from(message_type);
+        crate::log_debug!("sending message {} to peer {:p} ({} bytes)", wire, self, payload.len());
         let header = PeerMessageHeader {
-            message_type: message_type.0,
+            message_type: wire,
             encoded_len: 0,
-            peer_id: PROTOCOL_VERSION as u32,
+            peer_id: PROTOCOL_VERSION,
             process_id: self.process_id,
         };
         let descriptor = descriptor.map(Descriptor::owned);
-        let message = PeerMessage::try_copy(header, payload, descriptor).map_err(|error| {
-            error
-                .into_descriptor()
-                .map(Descriptor::release_ownership)
-        })?;
-        self.link
-            .queue(message)
+        let message = PeerMessage::new(header, payload, descriptor);
+        self.tx
+            .send((self.id, message))
             .map_err(|error| {
                 error
-                    .into_message()
+                    .0
+                    .1
                     .into_parts()
                     .2
                     .map(Descriptor::release_ownership)
             })
     }
+}
 
-    fn credential_ids(&self) -> (u32, u32) {
+impl Peer {
+    pub(crate) fn credential_ids(&self) -> (u32, u32) {
         match self.credentials {
             PeerCredentials::Known {
                 uid,
@@ -186,7 +207,7 @@ impl Peer {
 }
 
 impl Process {
-    pub(crate) fn original_signal_mask(&self) -> sigset_t {
+    pub(crate) fn original_signal_mask(&self) -> SigSet {
         self.original_signal_mask
     }
 
@@ -202,14 +223,28 @@ impl Process {
         self.peers
             .iter()
             .find(|peer| peer.source == id.0)
-            .map(Box::as_ref)
     }
 
-    pub(crate) fn peer_mut(&mut self, id: PeerId) -> Option<&mut Peer> {
+    fn peer_mut(&mut self, id: PeerId) -> Option<&mut Peer> {
         self.peers
             .iter_mut()
             .find(|peer| peer.source == id.0)
-            .map(Box::as_mut)
+    }
+
+    fn drain_outbox(&mut self) {
+        while let Ok((id, message)) = self
+            .outbox_rx
+            .try_recv()
+        {
+            if let Some(peer) = self.peer_mut(id)
+                && !peer.terminal
+            {
+                // Frames accepted before kill still drain, just as the old peer queue did.
+                let _ = peer
+                    .link
+                    .queue(message);
+            }
+        }
     }
 }
 
@@ -219,13 +254,14 @@ impl Process {
 /// the peers here would count those twice. Peer sockets belong to the
 /// resource table.
 ///
-/// Only the server role owns a peer list the census can reach, so a role
-/// without one leaves the family unreported rather than claiming a zero.
+/// A driver whose role has not installed its process (it has no signal callback) owns no
+/// peer list, so it leaves this family unreported rather than claiming a zero. A role with an
+/// empty peer list does report it: zero peers is then a real count.
 #[cfg(soma_internal_resource_probe)]
-pub(crate) fn census(core: &crate::app::core::CoreState, census: &mut crate::runtime::census::ResourceCensus) {
-    if core
-        .server_state()
-        .process()
+pub(crate) fn census(io: &IoContext<'_>, census: &mut crate::runtime::census::ResourceCensus) {
+    if io
+        .process_state()
+        .signal_callback
         .is_none()
     {
         return;
@@ -233,60 +269,96 @@ pub(crate) fn census(core: &crate::app::core::CoreState, census: &mut crate::run
     census.cover(crate::runtime::census::OwnerFamily::Peer);
 }
 
-unsafe fn proc_dispatch_peer_message(
-    peer: *mut Peer,
-    message: Option<&mut PeerMessage>,
-    driver: &mut RoleDriver,
-) {
-    // Move the handler out so self-removal cannot alias the peer.
-    let mut dispatch = (*peer)
+fn dispatch_peer_message(id: PeerId, message: Option<&mut PeerMessage>, driver: &mut RoleDriver) {
+    let Some(peer) = driver
+        .process_mut()
+        .peer_mut(id)
+    else {
+        return;
+    };
+    let mut dispatch = peer
         .dispatch
         .take()
         .expect("peer dispatch is already active");
     dispatch.call(message, driver);
-    (*peer).dispatch = Some(dispatch);
+    if let Some(peer) = driver
+        .process_mut()
+        .peer_mut(id)
+    {
+        peer.dispatch = Some(dispatch);
+    }
+    remove_if_client_lost(id, &mut driver.io_context());
+}
+
+/// `ClientView::lost` has only the root, so it takes the client's sender instead of removing the
+/// peer; a server-client peer its client no longer holds is removed here, before it is serviced
+/// again, as upstream removes it at once. Returns whether the peer was removed.
+fn remove_if_client_lost(id: PeerId, io: &mut IoContext<'_>) -> bool {
+    let key = match io
+        .process()
+        .peer(id)
+        .and_then(|peer| {
+            peer.dispatch
+                .as_ref()
+        }) {
+        Some(PeerDispatch::ServerClient(key)) => *key,
+        _ => return false,
+    };
+    let lost = io
+        .core()
+        .with_registry(|registry| {
+            registry
+                .client(key)
+                .is_none_or(|client| client.peer_id() != Some(id))
+        });
+    if lost {
+        io.process()
+            .remove_peer(id);
+    }
+    lost
 }
 
 impl Process {
-    pub(crate) unsafe fn start(
+    pub(crate) fn start(
         core: &crate::app::core::CoreState,
         name: &[u8],
-        original_mask: sigset_t,
+        original_mask: SigSet,
         signal_callback: SignalCallback,
-    ) -> Box<Self> {
+    ) -> Self {
         let socket_path = core.socket_path();
-        let socket_path = build_c_string_or_fatal(|value| value.bytes(&socket_path));
-        let process_name = build_c_string_or_fatal(|value| value.bytes(name));
         log_open(name);
-        setproctitle(c"%s (%s)".as_ptr(), process_name.as_ptr(), socket_path.as_ptr());
+        let mut title = Vec::with_capacity(name.len() + socket_path.len() + 3);
+        title.extend_from_slice(name);
+        title.extend_from_slice(b" (");
+        title.extend_from_slice(&socket_path);
+        title.push(b')');
+        set_process_title(&title);
         crate::log_debug!(
             "{} started ({}): version {}, socket {}, protocol {}",
             LogBytes(name),
             std::process::id(),
             LogBytes(getversion()),
-            LogBytes(socket_path.as_bytes()),
+            LogBytes(&socket_path),
             PROTOCOL_VERSION
         );
-        let system = nix::sys::utsname::uname().ok();
-        let (system_name, system_release, system_version) = match &system {
-            Some(system) => (
-                system
-                    .sysname()
-                    .as_bytes(),
-                system
-                    .release()
-                    .as_bytes(),
-                system
-                    .version()
-                    .as_bytes(),
-            ),
-            None => (&b""[..], &b""[..], &b""[..]),
-        };
+        let system = rustix::system::uname();
         crate::log_debug!(
             "on {} {} {}",
-            LogBytes(system_name),
-            LogBytes(system_release),
-            LogBytes(system_version)
+            LogBytes(
+                system
+                    .sysname()
+                    .to_bytes()
+            ),
+            LogBytes(
+                system
+                    .release()
+                    .to_bytes()
+            ),
+            LogBytes(
+                system
+                    .version()
+                    .to_bytes()
+            )
         );
         crate::log_debug!("using Rust terminfo");
         let mut process = Self::prepare(name);
@@ -295,29 +367,40 @@ impl Process {
         process
     }
 
-    fn prepare(name: &[u8]) -> Box<Self> {
-        let mut process = Box::new(Self {
+    fn prepare(name: &[u8]) -> Self {
+        Self {
             name: BString::from(name),
+            ..Self::default()
+        }
+    }
+}
+
+impl Default for Process {
+    fn default() -> Self {
+        let (outbox_tx, outbox_rx) = mpsc::channel();
+        Self {
+            name: BString::default(),
             exit_requested: false,
             signal_callback: None,
-            original_signal_mask: sigset_t {
-                __val: [0; 16],
-            },
+            original_signal_mask: SigSet::empty(),
             peers: Vec::new(),
             removed_peers: Vec::new(),
             retired_resources: Vec::new(),
-        });
-        // SAFETY: a null input only queries the current mask into initialized, live
-        // storage. sigprocmask is async-signal-safe and neither allocates nor locks.
-        unsafe { sigprocmask(SIG_SETMASK, ptr::null(), &raw mut process.original_signal_mask) };
-        process
+            outbox_tx,
+            outbox_rx,
+        }
+    }
+}
+
+impl Drop for Peer {
+    fn drop(&mut self) {
+        self.sender
+            .close();
     }
 }
 
 fn proc_dispatch_signals(signal_callback: SignalCallback, driver: &mut RoleDriver) -> std::io::Result<usize> {
-    // SAFETY: Process::set_signals installed this callback for the current
-    // role, and dispatch supplies its live role-local I/O context.
-    driver.dispatch_signal_turn(|io, signum| unsafe { signal_callback(signum, io) })
+    driver.dispatch_signal_turn(|io, signum| signal_callback(signum, io))
 }
 
 /// Offer one received message to this peer's dispatcher.
@@ -326,27 +409,16 @@ fn proc_dispatch_signals(signal_callback: SignalCallback, driver: &mut RoleDrive
 /// consumer that keeps the descriptor it carried takes the witness out of the
 /// message; whatever is still in the message when this returns belonged to
 /// nobody, so dropping it here is the one real close.
-unsafe fn proc_dispatch_owned_message(peer: *mut Peer, mut message: PeerMessage, driver: &mut RoleDriver) {
+fn dispatch_owned_message(id: PeerId, mut message: PeerMessage, driver: &mut RoleDriver) {
     let header = message.header();
-    crate::log_debug!("peer {peer:p} message {}", header.message_type);
-    if !(*peer).check_version(header) {
+    crate::log_debug!("peer {id:?} message {}", header.message_type);
+    if !driver
+        .process_mut()
+        .check_version(id, header)
+    {
         return;
     }
-    proc_dispatch_peer_message(peer, Some(&mut message), driver);
-}
-
-/// Service the peers whose readiness queued them this turn, then close the
-/// peers removed since the last one.
-unsafe fn proc_dispatch_peers(tp: *mut Process, driver: &mut RoleDriver) {
-    // SAFETY: `tp` remains alive for the role turn. A callback may remove a
-    // peer, so lookup is repeated by epoch instead of retaining a reference.
-    driver.dispatch_peer_turn(|driver, source| unsafe {
-        // A peer removed after it was queued is no longer in the list.
-        if let Some(peer) = (*tp).peer_mut(PeerId(source)) {
-            proc_service_peer(peer, driver);
-        }
-    });
-    (*tp).retire_peers(driver);
+    dispatch_peer_message(id, Some(&mut message), driver);
 }
 
 /// One queued peer's share of a turn, in upstream `proc_event_cb` order: one
@@ -355,33 +427,50 @@ unsafe fn proc_dispatch_peers(tp: *mut Process, driver: &mut RoleDriver) {
 /// ended.
 ///
 /// Any dispatch may remove, kill or end this peer, so each step re-checks.
-/// `peer` itself stays valid for the whole call: see `Process::retire_peers`.
-unsafe fn proc_service_peer(peer: *mut Peer, driver: &mut RoleDriver) {
-    if (*peer).terminal {
+fn service_peer(id: PeerId, driver: &mut RoleDriver) {
+    if remove_if_client_lost(id, &mut driver.io_context()) {
+        return;
+    }
+    let Some(peer) = driver
+        .process_mut()
+        .peer(id)
+    else {
+        return;
+    };
+    if peer.terminal {
         return;
     }
     // Step 1: a bad peer reads nothing more.
-    if !(*peer).bad && !proc_read_peer(peer, driver) {
-        return proc_end_peer(peer, driver);
+    if !peer.bad && !read_peer(id, driver) {
+        return end_peer(id, driver);
     }
-    if (*peer).removed || (*peer).terminal {
+    driver
+        .process_mut()
+        .drain_outbox();
+    let Some(peer) = driver
+        .process_mut()
+        .peer_mut(id)
+    else {
+        return;
+    };
+    if peer.terminal {
         return;
     }
     // Step 2: one write.
-    if (*peer)
+    if peer
         .link
         .write()
         .is_err()
     {
-        return proc_end_peer(peer, driver);
+        return end_peer(id, driver);
     }
     // Step 3: upstream ends a bad peer once its queue is empty.
-    if (*peer).bad
-        && !(*peer)
+    if peer.bad
+        && !peer
             .link
             .has_pending_output()
     {
-        proc_end_peer(peer, driver);
+        end_peer(id, driver);
     }
 }
 
@@ -389,8 +478,14 @@ unsafe fn proc_service_peer(peer: *mut Peer, driver: &mut RoleDriver) {
 /// still takes input. Returns `false` when the peer has to end: EOF, an I/O
 /// failure or a malformed frame, each of which upstream answers with a `NULL`
 /// dispatch.
-unsafe fn proc_read_peer(peer: *mut Peer, driver: &mut RoleDriver) -> bool {
-    match (*peer)
+fn read_peer(id: PeerId, driver: &mut RoleDriver) -> bool {
+    let Some(peer) = driver
+        .process_mut()
+        .peer_mut(id)
+    else {
+        return true;
+    };
+    match peer
         .link
         .read()
     {
@@ -398,12 +493,21 @@ unsafe fn proc_read_peer(peer: *mut Peer, driver: &mut RoleDriver) -> bool {
         Ok(PeerRead::Received) => {}
         Ok(PeerRead::Eof) | Err(_) => return false,
     }
-    while !(*peer).removed && !(*peer).terminal && !(*peer).bad {
-        match (*peer)
+    loop {
+        let Some(peer) = driver
+            .process_mut()
+            .peer_mut(id)
+        else {
+            return true;
+        };
+        if peer.terminal || peer.bad {
+            return true;
+        }
+        match peer
             .link
             .next_message()
         {
-            Ok(Some(message)) => proc_dispatch_owned_message(peer, message, driver),
+            Ok(Some(message)) => dispatch_owned_message(id, message, driver),
             Ok(None) => break,
             Err(_) => return false,
         }
@@ -413,23 +517,43 @@ unsafe fn proc_read_peer(peer: *mut Peer, driver: &mut RoleDriver) -> bool {
 
 /// The peer stops for good; its owner hears about it through a `None`
 /// dispatch.
-unsafe fn proc_end_peer(peer: *mut Peer, driver: &mut RoleDriver) {
-    (*peer).terminal = true;
-    proc_dispatch_peer_message(peer, None, driver);
+fn end_peer(id: PeerId, driver: &mut RoleDriver) {
+    let Some(peer) = driver
+        .process_mut()
+        .peer_mut(id)
+    else {
+        return;
+    };
+    peer.terminal = true;
+    peer.sender
+        .open
+        .store(false, Ordering::Release);
+    dispatch_peer_message(id, None, driver);
 }
 
-/// Close what `proc_remove_peer` left behind: drop each removed peer, which
+/// Close what `remove_peer` left behind: drop each removed peer, which
 /// releases its hold on the socket root, then retire the root.
 ///
-/// This is the only place a peer's storage is freed. It runs after a turn's
-/// dispatches have returned, so a dispatch that removed the very peer being
-/// serviced leaves that service a valid peer to finish with.
+/// Socket roots retire only after the turn's dispatches have returned.
 impl Process {
-    fn retire_peers(&mut self, driver: &mut RoleDriver) {
-        let mut io = driver.io_context();
-        for peer in self
+    fn retire_peers(io: &mut IoContext<'_>) {
+        // Peers whose client was lost outside their own service this turn (`remove_peer`
+        // swap-removes, so a removal re-checks the same index).
+        let mut index = 0;
+        while let Some(id) = io
+            .process()
+            .peers
+            .get(index)
+            .map(|peer| PeerId(peer.source))
+        {
+            if !remove_if_client_lost(id, io) {
+                index += 1;
+            }
+        }
+        while let Some(peer) = io
+            .process()
             .removed_peers
-            .drain(..)
+            .pop()
         {
             let resource = peer.resource;
             drop(peer);
@@ -442,49 +566,110 @@ impl Process {
                     .resources_mut()
                     .begin_quiesce(resource, QuiesceIntent::Close);
             }
-            self.retired_resources
+            io.process()
+                .retired_resources
                 .push(resource);
         }
-        self.retired_resources
-            .retain(|&resource| {
-                !matches!(
-                    io.resources_mut()
-                        .finish_quiesce(resource),
-                    Ok(crate::runtime::io::QuiesceOutcome::Closed)
-                )
-            });
+        let mut retired = std::mem::take(
+            &mut io
+                .process()
+                .retired_resources,
+        );
+        retired.retain(|&resource| {
+            !matches!(
+                io.resources_mut()
+                    .finish_quiesce(resource),
+                Ok(crate::runtime::io::QuiesceOutcome::Closed)
+            )
+        });
+        io.process()
+            .retired_resources = retired;
+    }
+
+    fn check_version(&mut self, id: PeerId, header: PeerMessageHeader) -> bool {
+        let version = header.peer_id & 0xff;
+        if header.message_type == u32::from(MessageType::MSG_VERSION) || version == PROTOCOL_VERSION {
+            return true;
+        }
+        crate::log_debug!("peer {id:?} bad version {version}");
+        self.drain_outbox();
+        if let Some(peer) = self.peer(id) {
+            let _ = peer
+                .sender
+                .send(MessageType::MSG_VERSION, &[], None);
+        }
+        self.drain_outbox();
+        self.kill_peer(id);
+        false
     }
 }
 
 /// One round of waiting for progress and dispatching it.
-async unsafe fn proc_turn(tp: *mut Process, driver: &mut RoleDriver) -> std::io::Result<()> {
+async fn proc_turn(driver: &mut RoleDriver) -> std::io::Result<()> {
+    driver
+        .process_mut()
+        .drain_outbox();
     driver
         .wait_for_progress()
         .await?;
-    let signal_callback = (*tp)
+    if let Some(signal_callback) = driver
+        .process_mut()
         .signal_callback
-        .expect("non-null function pointer");
-    proc_dispatch_signals(signal_callback, driver)?;
-    proc_dispatch_peers(tp, driver);
+    {
+        proc_dispatch_signals(signal_callback, driver)?;
+    }
+    driver.dispatch_peer_turn(|driver, source| service_peer(PeerId(source), driver));
+    Process::retire_peers(&mut driver.io_context());
     driver.dispatch_io_turn()?;
+    Process::retire_peers(&mut driver.io_context());
+    driver
+        .process_mut()
+        .drain_outbox();
     Ok(())
 }
-pub async unsafe fn proc_loop<F>(tp: *mut Process, driver: &mut RoleDriver, mut loopcb: F) -> std::io::Result<()>
-where
-    F: FnMut(&mut RoleDriver) -> i32,
-{
-    crate::log_debug!("{} loop enter", LogBytes(&(*tp).name));
-    loop {
-        if (*tp).exit_requested {
-            break;
+impl Process {
+    pub(crate) async fn run<F>(driver: &mut RoleDriver, mut loopcb: F) -> std::io::Result<()>
+    where
+        F: FnMut(&mut RoleDriver) -> i32,
+    {
+        crate::log_debug!(
+            "{} loop enter",
+            LogBytes(
+                &driver
+                    .process_mut()
+                    .name
+            )
+        );
+        loop {
+            if driver
+                .process_mut()
+                .exit_requested
+            {
+                break;
+            }
+            proc_turn(driver).await?;
+            let exit = driver
+                .process_mut()
+                .exit_requested
+                || loopcb(driver) != 0;
+            Self::retire_peers(&mut driver.io_context());
+            driver
+                .process_mut()
+                .drain_outbox();
+            if exit {
+                break;
+            }
         }
-        proc_turn(tp, driver).await?;
-        if (*tp).exit_requested || loopcb(driver) != 0 {
-            break;
-        }
+        crate::log_debug!(
+            "{} loop exit",
+            LogBytes(
+                &driver
+                    .process_mut()
+                    .name
+            )
+        );
+        Ok(())
     }
-    crate::log_debug!("{} loop exit", LogBytes(&(*tp).name));
-    Ok(())
 }
 
 pub(crate) const PROC_SIGNAL_DEFAULTS_BEFORE_BACKEND: &[Signal] = &[Signal::SIGPIPE, Signal::SIGTSTP];
@@ -527,130 +712,137 @@ pub fn proc_clear_signals(defaults: bool) {
     }
 }
 
-pub unsafe fn proc_add_peer(
-    process: *mut Process,
-    descriptor_fd: i32,
-    dispatch: PeerDispatch,
-    driver: &mut RoleDriver,
-) -> PeerId {
-    let std_stream = StdUnixStream::from_raw_fd(descriptor_fd);
-    if std_stream
-        .set_nonblocking(true)
-        .is_err()
-    {
-        crate::fatal!(nix::errno::Errno::last(), "set peer nonblocking");
+impl Process {
+    pub(crate) fn add_peer_fd(
+        descriptor: OwnedFd,
+        dispatch: PeerDispatch,
+        io: &mut IoContext<'_>,
+    ) -> PeerSender {
+        let std_stream = StdUnixStream::from(descriptor);
+        std_stream
+            .set_nonblocking(true)
+            .unwrap_or_else(|error| crate::fatal!(error, "set peer nonblocking"));
+        let stream = UnixStream::from_std(std_stream)
+            .unwrap_or_else(|error| crate::fatal!(error, "register peer stream"));
+        let connection = AcceptedConnection::new(stream);
+        Self::add_peer(connection, dispatch, io)
     }
-    let stream = UnixStream::from_std(std_stream)
-        .unwrap_or_else(|_| crate::fatal!(nix::errno::Errno::last(), "register peer stream"));
-    let connection = AcceptedConnection::new(stream);
-    proc_add_peer_connection(&mut *process, connection, dispatch, driver)
-}
 
-pub(crate) fn proc_add_peer_connection(
-    process: &mut Process,
-    connection: AcceptedConnection,
-    dispatch: PeerDispatch,
-    driver: &mut RoleDriver,
-) -> PeerId {
-    let (resource, source, link, credentials) = {
-        let mut io = driver.io_context();
-        let resource = io
-            .resources_mut()
-            .try_register(UnregisteredResource::Accepted(connection), ModelLink::Role)
-            .unwrap_or_else(|_| crate::fatal!(nix::errno::Errno::last(), "register peer root"));
-        let source = io
-            .resources()
-            .source(resource)
-            .expect("new peer root has no epoch");
-        let stream = io
-            .resources()
-            .try_borrow_stream(resource)
-            .unwrap_or_else(|_| crate::fatal!(nix::errno::Errno::last(), "borrow peer root"));
-        let credentials = io
-            .resources()
-            .credentials(resource)
-            .ok()
-            .flatten();
-        (resource, source, PeerLink::new(source, stream, io.peer_ready()), credentials)
-    };
-    let credentials = credentials.unwrap_or(PeerCredentials::Unavailable);
-    let peer = Box::new(Peer {
-        credentials,
-        bad: false,
-        dispatch: Some(dispatch),
-        resource,
-        source,
-        link,
-        terminal: false,
-        removed: false,
-        process_id: std::process::id(),
-    });
-    crate::log_debug!("add peer {:p}", &*peer);
-    process
-        .peers
-        .push(peer);
-    PeerId(source)
-}
-
-pub fn proc_remove_peer(process: &mut Process, peer_id: PeerId) {
-    let Some(index) = process
-        .peers
-        .iter()
-        .position(|candidate| candidate.source == peer_id.0)
-    else {
-        return;
-    };
-    let mut removed = process
-        .peers
-        .swap_remove(index);
-    crate::log_debug!("remove peer {:p}", &*removed);
-    removed.removed = true;
-    // Upstream closes the socket right here. The root can only retire from a
-    // turn, so ask for one: the queued service finds the peer gone and the
-    // turn's retire step closes it.
-    removed
-        .link
-        .request_service();
-    process
-        .removed_peers
-        .push(removed);
-}
-
-pub fn proc_kill_peer(process: &mut Process, peer_id: PeerId) {
-    let Some(peer) = process.peer_mut(peer_id) else {
-        return;
-    };
-    peer.bad = true;
-    // A bad peer ends from its own service once its output has drained, and
-    // one with nothing queued may otherwise never be serviced again.
-    peer.link
-        .request_service();
-}
-
-pub async unsafe fn proc_flush_peer(
-    process: *mut Process,
-    peer_id: PeerId,
-    driver: &mut RoleDriver,
-) -> std::io::Result<()> {
-    loop {
-        let Some(peer) = (*process).peer(peer_id) else {
-            return Err(peer_ended_with_output());
+    pub(crate) fn add_peer(
+        connection: AcceptedConnection,
+        dispatch: PeerDispatch,
+        io: &mut IoContext<'_>,
+    ) -> PeerSender {
+        let (resource, source, link, credentials) = {
+            let resource = io
+                .resources_mut()
+                .try_register(UnregisteredResource::Accepted(connection), ModelLink::Role)
+                .unwrap_or_else(|_| crate::fatal!(io::Error::last_os_error(), "register peer root"));
+            let source = io
+                .resources()
+                .source(resource)
+                .expect("new peer root has no epoch");
+            let stream = io
+                .resources()
+                .try_borrow_stream(resource)
+                .unwrap_or_else(|_| crate::fatal!(io::Error::last_os_error(), "borrow peer root"));
+            let credentials = io
+                .resources()
+                .credentials(resource)
+                .ok()
+                .flatten();
+            (resource, source, PeerLink::new(source, stream, io.peer_ready()), credentials)
         };
-        if !peer
-            .link
-            .has_pending_output()
-        {
-            break;
-        }
-        if peer.terminal {
-            return Err(peer_ended_with_output());
-        }
-        if (*process).exit_requested {
-            break;
-        }
-        proc_turn(process, driver).await?;
+        let credentials = credentials.unwrap_or(PeerCredentials::Unavailable);
+        let sender = PeerSender {
+            id: PeerId(source),
+            open: Arc::new(AtomicBool::new(true)),
+            tx: io
+                .process()
+                .outbox_tx
+                .clone(),
+            process_id: std::process::id(),
+        };
+        let peer = Peer {
+            credentials,
+            bad: false,
+            dispatch: Some(dispatch),
+            resource,
+            source,
+            link,
+            terminal: false,
+            sender: sender.clone(),
+        };
+        crate::log_debug!("add peer {:p}", &peer);
+        io.process()
+            .peers
+            .push(peer);
+        sender
     }
-    Ok(())
+
+    pub(crate) fn remove_peer(&mut self, peer_id: PeerId) {
+        let Some(index) = self
+            .peers
+            .iter()
+            .position(|candidate| candidate.source == peer_id.0)
+        else {
+            return;
+        };
+        let removed = self
+            .peers
+            .swap_remove(index);
+        crate::log_debug!("remove peer {:p}", &removed);
+        removed
+            .sender
+            .open
+            .store(false, Ordering::Release);
+        // Upstream closes the socket right here. The root can only retire from a
+        // turn, so ask for one: the queued service finds the peer gone and the
+        // turn's retire step closes it.
+        removed
+            .link
+            .request_service();
+        self.removed_peers
+            .push(removed);
+    }
+
+    pub(crate) fn kill_peer(&mut self, peer_id: PeerId) {
+        let Some(peer) = self.peer_mut(peer_id) else {
+            return;
+        };
+        peer.bad = true;
+        peer.sender
+            .open
+            .store(false, Ordering::Release);
+        // A bad peer ends from its own service once its output has drained, and
+        // one with nothing queued may otherwise never be serviced again.
+        peer.link
+            .request_service();
+    }
+
+    pub(crate) async fn flush_peer(driver: &mut RoleDriver, peer_id: PeerId) -> std::io::Result<()> {
+        loop {
+            let process = driver.process_mut();
+            process.drain_outbox();
+            let Some(peer) = process.peer(peer_id) else {
+                return Err(peer_ended_with_output());
+            };
+            if !peer
+                .link
+                .has_pending_output()
+            {
+                break;
+            }
+            if peer.terminal {
+                return Err(peer_ended_with_output());
+            }
+            if process.exit_requested {
+                break;
+            }
+            proc_turn(driver).await?;
+        }
+        Ok(())
+    }
 }
 
 fn peer_ended_with_output() -> std::io::Error {
@@ -659,49 +851,60 @@ fn peer_ended_with_output() -> std::io::Error {
 
 /// Flush every peer, then half-close each one and stop servicing it without
 /// the `None` dispatch that reports an ended peer.
-pub(crate) async unsafe fn proc_shutdown(tp: *mut Process, driver: &mut RoleDriver) -> std::io::Result<()> {
-    // Step 1: wait for every queued frame to be written. A turn's dispatches
-    // may remove peers, so the list is searched again after each turn rather
-    // than walked through pointers that a retire step may have freed.
-    loop {
-        let peers = &(*tp).peers;
-        let unflushed_ended = peers
-            .iter()
-            .find(|peer| {
-                peer.link
-                    .has_pending_output()
-            })
-            .map(|peer| peer.terminal);
-        match unflushed_ended {
-            None => break,
-            Some(true) => return Err(peer_ended_with_output()),
-            Some(false) => proc_turn(tp, driver).await?,
+impl Process {
+    pub(crate) async fn shutdown(driver: &mut RoleDriver) -> std::io::Result<()> {
+        // Step 1: wait for every queued frame to be written. A turn's dispatches
+        // may remove peers, so the list is searched again after each turn rather
+        // than walked through pointers that a retire step may have freed.
+        loop {
+            let process = driver.process_mut();
+            process.drain_outbox();
+            let peers = &process.peers;
+            let unflushed_ended = peers
+                .iter()
+                .find(|peer| {
+                    peer.link
+                        .has_pending_output()
+                })
+                .map(|peer| peer.terminal);
+            match unflushed_ended {
+                None => break,
+                Some(true) => return Err(peer_ended_with_output()),
+                Some(false) => proc_turn(driver).await?,
+            }
         }
-    }
 
-    // Step 2: half-close. A dispatch may remove another peer, so retain stable
-    // identities and re-resolve each peer before touching it.
-    let peers: Vec<PeerId> = (*tp)
-        .peers
-        .iter()
-        .map(|peer| PeerId(peer.source))
-        .collect();
-    for peer_id in peers {
-        let Some(peer) = (*tp).peer_mut(peer_id) else {
-            continue;
-        };
-        if peer.removed || peer.terminal {
-            continue;
+        // Step 2: half-close. A dispatch may remove another peer, so retain stable
+        // identities and re-resolve each peer before touching it.
+        let peers: Vec<PeerId> = driver
+            .process_mut()
+            .peers
+            .iter()
+            .map(|peer| PeerId(peer.source))
+            .collect();
+        for peer_id in peers {
+            let Some(peer) = driver
+                .process_mut()
+                .peer_mut(peer_id)
+            else {
+                continue;
+            };
+            if peer.terminal {
+                continue;
+            }
+            let half_closed = peer
+                .link
+                .shutdown_write();
+            peer.terminal = true;
+            peer.sender
+                .open
+                .store(false, Ordering::Release);
+            if half_closed.is_err() {
+                dispatch_peer_message(peer_id, None, driver);
+            }
         }
-        let half_closed = peer
-            .link
-            .shutdown_write();
-        peer.terminal = true;
-        if half_closed.is_err() {
-            proc_dispatch_peer_message(peer, None, driver);
-        }
+        Ok(())
     }
-    Ok(())
 }
 
 pub(crate) enum DaemonFork {
@@ -715,11 +918,12 @@ pub(crate) enum DaemonFork {
 pub unsafe fn proc_fork_and_daemon() -> DaemonFork {
     let (parent, child) =
         rustix::net::socketpair(AddressFamily::UNIX, SocketType::STREAM, SocketFlags::empty(), None)
-            .unwrap_or_else(|_| crate::fatal!(nix::errno::Errno::last(), "socketpair failed"));
+            .map_err(io::Error::from)
+            .unwrap_or_else(|error| crate::fatal!(error, "socketpair failed"));
     // SAFETY: the caller has unbound the core before this pre-runtime fork;
     // no other thread or lock can be inherited. Each branch drops only its
     // unused socket owner, closing it exactly once without allocation.
-    match nix::unistd::fork() {
+    match unsafe { nix::unistd::fork() } {
         Err(error) => crate::fatal!(error, "fork failed"),
         Ok(ForkResult::Child) => {
             drop(parent);
@@ -733,22 +937,6 @@ pub unsafe fn proc_fork_and_daemon() -> DaemonFork {
             DaemonFork::Parent(parent)
         }
     }
-}
-
-pub fn proc_get_peer_uid(process: &Process, peer_id: PeerId) -> u32 {
-    let peer = process
-        .peer(peer_id)
-        .expect("live client peer is no longer registered");
-    let (user_id, _) = peer.credential_ids();
-    user_id
-}
-
-pub fn proc_get_peer_gid(process: &Process, peer_id: PeerId) -> u32 {
-    let peer = process
-        .peer(peer_id)
-        .expect("live client peer is no longer registered");
-    let (_, group_id) = peer.credential_ids();
-    group_id
 }
 
 /// What happens to a descriptor a peer message carried, once the dispatch it
@@ -765,6 +953,7 @@ mod received_descriptor_tests {
     use std::time::Duration;
 
     use super::*;
+    #[cfg(soma_internal_resource_probe)]
     use crate::runtime::witness::live_counts;
 
     /// A received message as a dispatch gets it: the role owns both the frame
@@ -774,7 +963,7 @@ mod received_descriptor_tests {
             PeerMessageHeader {
                 message_type: MessageType::MSG_IDENTIFY_STDIN.0,
                 encoded_len: crate::ipc::codec::WIRE_HEADER_LEN as u32,
-                peer_id: PROTOCOL_VERSION as u32,
+                peer_id: PROTOCOL_VERSION,
                 process_id: 0,
             },
             Vec::new(),
@@ -833,11 +1022,13 @@ mod received_descriptor_tests {
     #[test]
     fn a_descriptor_no_consumer_wanted_is_closed_by_its_carrier() {
         let (received, mut peer) = StdUnixStream::pair().expect("failed to create a socket pair");
+        #[cfg(soma_internal_resource_probe)]
         let baseline = live_counts().descriptors;
 
         // Nobody took it out of the message, so the drop is the real close.
         drop(dispatched_message(Descriptor::owned(OwnedFd::from(received))));
 
+        #[cfg(soma_internal_resource_probe)]
         assert_eq!(live_counts().descriptors, baseline, "a closed descriptor is still being counted");
         assert_peer_closed(&mut peer, "a descriptor no consumer wanted was never closed");
     }
@@ -869,14 +1060,17 @@ mod fused_peer_tests {
     use tokio::time::timeout;
 
     use super::*;
+    use crate::app::core::CoreState;
     use crate::app::driver::run_role;
+    use crate::app::server_client::{Client, ClientFlags, ClientView, create_client};
     use crate::ipc::codec::WIRE_HEADER_LEN;
+    #[cfg(soma_internal_resource_probe)]
     use crate::runtime::witness::live_counts;
 
     const CHILD_ENV: &str = "SOMA_FUSED_PEER_CHILD";
     const CHILD_TEST: &str = "process::proc::fused_peer_tests::fused_peer_child";
 
-    fn run_isolated_child(environment: &str, test: &str) {
+    pub(super) fn run_isolated_child(environment: &str, test: &str) {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let executable = std::env::current_exe().expect("missing unit-test executable");
         let status = Command::new("/usr/bin/timeout")
@@ -914,41 +1108,38 @@ mod fused_peer_tests {
         assert!(status.success(), "isolated fused peer child failed: {status}");
     }
 
-    /// What a test dispatcher saw, in order: message types, and `None` for
-    /// the end of the peer.
-    struct Recorder {
-        seen: Vec<Option<u32>>,
-        /// The dispatcher removes `peer` when a message of this type arrives.
-        remove_on: Option<u32>,
-        process: *mut Process,
-        peer: Option<PeerId>,
-    }
-
-    unsafe fn record(recorder: *mut Recorder, message: Option<&mut PeerMessage>) {
-        let message_type = message.map(|message| {
-            message
-                .header()
-                .message_type
-        });
-        (*recorder)
-            .seen
-            .push(message_type);
-        if message_type.is_some() && message_type == (*recorder).remove_on {
-            proc_remove_peer(
-                &mut *(*recorder).process,
-                (*recorder)
-                    .peer
-                    .expect("recorder peer is not installed"),
-            );
-        }
-    }
-
     /// Every role installs a signal callback; these turns deliver no signals.
     fn ignore_signal(_: i32, _: &mut crate::app::driver::IoContext<'_>) {}
 
+    /// Given a local socket, when accepted, then its immutable credentials match the sender.
+    fn credentials_are_captured_at_accept(driver: &mut RoleDriver) {
+        // Given
+        let (stream, _other) = StdUnixStream::pair().expect("credential socket pair");
+        stream
+            .set_nonblocking(true)
+            .expect("nonblocking credential socket");
+        let stream = UnixStream::from_std(stream).expect("register credential socket");
+        // When
+        let peer =
+            Process::add_peer(AcceptedConnection::new(stream), PeerDispatch::Client, &mut driver.io_context());
+        // Then
+        assert_eq!(
+            driver
+                .process_mut()
+                .peer(peer.id())
+                .expect("accepted peer")
+                .credential_ids(),
+            (rustix::process::getuid().as_raw(), rustix::process::getgid().as_raw())
+        );
+        driver
+            .process_mut()
+            .remove_peer(peer.id());
+        Process::retire_peers(&mut driver.io_context());
+    }
+
     fn wire(message_type: u32, process_id: u32, payload: &[u8]) -> Vec<u8> {
         let length = (WIRE_HEADER_LEN + payload.len()) as u32;
-        [message_type, length, PROTOCOL_VERSION as u32, process_id]
+        [message_type, length, PROTOCOL_VERSION, process_id]
             .iter()
             .flat_map(|word| word.to_ne_bytes())
             .chain(
@@ -959,35 +1150,29 @@ mod fused_peer_tests {
             .collect()
     }
 
-    fn sent(message_type: u32, payload: &[u8]) -> Vec<u8> {
+    pub(super) fn sent(message_type: u32, payload: &[u8]) -> Vec<u8> {
         wire(message_type, std::process::id(), payload)
     }
 
-    /// A peer over one end of a new socket pair, dispatching into a new
-    /// recorder, and the other end of the pair.
-    unsafe fn add_peer(tp: *mut Process, driver: &mut RoleDriver) -> (PeerId, *mut Recorder, StdUnixStream) {
+    /// A production server client retained so its state remains observable after peer loss.
+    fn add_peer(core: &CoreState, driver: &mut RoleDriver) -> (PeerSender, ClientKey, StdUnixStream) {
         let (stream, other) = StdUnixStream::pair().expect("failed to create a socket pair");
         stream
             .set_nonblocking(true)
             .expect("failed to make the peer stream nonblocking");
         let stream = UnixStream::from_std(stream).expect("failed to register the peer stream");
-        let recorder = Box::into_raw(Box::new(Recorder {
-            seen: Vec::new(),
-            remove_on: None,
-            process: tp,
-            peer: None,
-        }));
+        #[cfg(soma_internal_resource_probe)]
         let leases = live_counts().leases;
-        let peer_id = proc_add_peer_connection(
-            &mut *tp,
-            AcceptedConnection::new(stream),
-            PeerDispatch::Test(Box::new(move |message, _driver| unsafe { record(recorder, message) })),
-            driver,
-        );
-        (*recorder).peer = Some(peer_id);
+        let key = create_client(core, AcceptedConnection::new(stream), driver);
+        let client = ClientView::new(core, key);
+        client.retain();
+        let peer = client
+            .read(Client::peer_sender)
+            .expect("new client has no peer");
         assert!(
-            (*tp)
-                .peer(peer_id)
+            driver
+                .process_mut()
+                .peer(peer.id())
                 .is_some()
         );
         assert_eq!(
@@ -997,16 +1182,16 @@ mod fused_peer_tests {
                 .tracked_task_count(),
             0
         );
+        #[cfg(soma_internal_resource_probe)]
         assert_eq!(live_counts().leases, leases, "a fused peer holds a lease");
         other
             .set_read_timeout(Some(Duration::from_secs(5)))
             .expect("failed to bound reads of the other end");
-        (peer_id, recorder, other)
+        (peer, key, other)
     }
 
     /// Run role turns until `done`, failing if the role stops making progress.
-    async unsafe fn turn_until(
-        tp: *mut Process,
+    async fn turn_until(
         driver: &mut RoleDriver,
         mut done: impl FnMut(&mut RoleDriver) -> bool,
     ) -> io::Result<()> {
@@ -1014,7 +1199,7 @@ mod fused_peer_tests {
             if done(driver) {
                 return Ok(());
             }
-            timeout(Duration::from_secs(2), proc_turn(tp, driver))
+            timeout(Duration::from_secs(2), proc_turn(driver))
                 .await
                 .expect("the role made no progress")?;
         }
@@ -1033,136 +1218,227 @@ mod fused_peer_tests {
 
     /// Remove `peer` as its owner does outside a dispatch. The removal asks
     /// for a turn of its own, and that turn closes the socket root.
-    async unsafe fn remove(
-        tp: *mut Process,
-        driver: &mut RoleDriver,
-        peer_id: PeerId,
-        recorder: *mut Recorder,
-    ) -> io::Result<()> {
-        let resource = (*tp)
+    async fn remove(driver: &mut RoleDriver, peer_id: PeerId) -> io::Result<()> {
+        let resource = driver
+            .process_mut()
             .peer(peer_id)
             .expect("test peer disappeared before removal")
             .resource;
-        proc_remove_peer(&mut *tp, peer_id);
+        driver
+            .process_mut()
+            .remove_peer(peer_id);
         assert!(
-            (*tp)
+            driver
+                .process_mut()
                 .peer(peer_id)
                 .is_none()
         );
-        drop(Box::from_raw(recorder));
-        turn_until(tp, driver, |driver| closed(driver, resource)).await
+        turn_until(driver, |driver| closed(driver, resource)).await
     }
 
-    async unsafe fn data_is_dispatched_before_the_end_of_the_peer(
-        tp: *mut Process,
+    /// Given queued identify frames, when serviced, then every capability arrives in wire order before EOF.
+    async fn data_is_dispatched_before_the_end_of_the_peer(
+        core: &CoreState,
         driver: &mut RoleDriver,
     ) -> io::Result<()> {
-        let (peer_id, recorder, mut other) = add_peer(tp, driver);
-        other.write_all(&[wire(1, 0, b"first"), wire(2, 0, b"")].concat())?;
-        drop(other);
+        // Given
+        let (peer, key, mut other) = add_peer(core, driver);
+        let client = ClientView::new(core, key);
+        let resource = driver
+            .process_mut()
+            .peer(peer.id())
+            .unwrap()
+            .resource;
+        other.write_all(
+            &[
+                wire(MessageType::MSG_IDENTIFY_TERMINFO.0, 0, b"first\0"),
+                wire(MessageType::MSG_IDENTIFY_TERMINFO.0, 0, b"second\0"),
+            ]
+            .concat(),
+        )?;
 
-        turn_until(tp, driver, |_| unsafe {
-            (*recorder)
-                .seen
-                .last()
-                == Some(&None)
+        // When / Then
+        turn_until(driver, |_| {
+            client.read(|client| {
+                client
+                    .term_caps()
+                    .len()
+                    == 2
+            })
         })
         .await?;
-        assert_eq!((*recorder).seen, [Some(1), Some(2), None]);
+        client.read(|client| {
+            assert_eq!(client.term_caps(), [BString::from("first"), BString::from("second")]);
+            assert!(
+                !client
+                    .flags()
+                    .contains(ClientFlags::DEAD),
+                "data dispatch ended the client"
+            );
+        });
+        other.write_all(&wire(MessageType::MSG_IDENTIFY_CLIENTPID.0, 0, &317_i32.to_ne_bytes()))?;
+        drop(other);
+
+        turn_until(driver, |driver| closed(driver, resource)).await?;
+        client.read(|client| {
+            assert_eq!(
+                client
+                    .pid()
+                    .as_raw(),
+                317,
+                "EOF overtook a buffered identify frame"
+            );
+            assert!(
+                client
+                    .flags()
+                    .contains(ClientFlags::DEAD),
+                "EOF did not notify the client"
+            );
+            assert!(
+                client
+                    .peer_id()
+                    .is_none(),
+                "the ended client kept its peer"
+            );
+        });
         assert!(
-            (*tp)
-                .peer_mut(peer_id)
-                .expect("ended peer disappeared before removal")
-                .send(MessageType(63), &[], None)
+            peer.send(MessageType(63), &[], None)
                 .is_err(),
             "an ended peer took output"
         );
-        remove(tp, driver, peer_id, recorder).await
+        assert!(
+            driver
+                .process_mut()
+                .peer(peer.id())
+                .is_none(),
+            "the lost client's peer was not removed"
+        );
+        client.release();
+        Ok(())
     }
 
-    /// The dispatch removes the peer it is being called for, in the middle of
-    /// a read that holds two more frames. Neither is dispatched, no end is
-    /// reported, and the turn that ran the dispatch closes the socket.
-    async unsafe fn a_dispatch_that_removes_its_own_peer_stops_its_read(
-        tp: *mut Process,
+    /// Given an invalid frame before valid ones, when dispatch kills its peer, then later frames stay unread.
+    async fn an_invalid_message_stops_its_peers_read(
+        core: &CoreState,
         driver: &mut RoleDriver,
     ) -> io::Result<()> {
-        let (peer_id, recorder, mut other) = add_peer(tp, driver);
-        (*recorder).remove_on = Some(1);
-        let resource = (*tp)
-            .peer(peer_id)
+        // Given
+        let (peer, key, mut other) = add_peer(core, driver);
+        let client = ClientView::new(core, key);
+        let resource = driver
+            .process_mut()
+            .peer(peer.id())
             .expect("test peer disappeared during dispatch")
             .resource;
-        other.write_all(&[wire(1, 0, b""), wire(2, 0, b""), wire(3, 0, b"")].concat())?;
+        other.write_all(
+            &[
+                wire(MessageType::MSG_IDENTIFY_CLIENTPID.0, 0, b""),
+                wire(MessageType::MSG_IDENTIFY_CLIENTPID.0, 0, &111_i32.to_ne_bytes()),
+                wire(MessageType::MSG_IDENTIFY_CLIENTPID.0, 0, &222_i32.to_ne_bytes()),
+            ]
+            .concat(),
+        )?;
 
-        turn_until(tp, driver, |_| unsafe {
-            !(*recorder)
-                .seen
-                .is_empty()
-        })
-        .await?;
-        assert_eq!((*recorder).seen, [Some(1)]);
+        // When / Then
+        turn_until(driver, |driver| closed(driver, resource)).await?;
+        client.read(|client| {
+            assert_eq!(
+                client
+                    .pid()
+                    .as_raw(),
+                0,
+                "dispatch continued after the invalid frame"
+            );
+            assert!(
+                client
+                    .flags()
+                    .contains(ClientFlags::DEAD),
+                "the killed peer did not end its client"
+            );
+            assert!(
+                client
+                    .peer_id()
+                    .is_none(),
+                "the lost client kept its peer"
+            );
+        });
         assert!(closed(driver, resource));
         assert_eq!(other.read(&mut [0; 1])?, 0, "the removed peer's socket stayed open");
-        drop(Box::from_raw(recorder));
+        client.release();
         Ok(())
     }
 
     /// Upstream stops reading a bad peer and ends it once its queue drains.
-    async unsafe fn a_killed_peer_ends_once_its_output_drains(
-        tp: *mut Process,
+    async fn a_killed_peer_ends_once_its_output_drains(
+        core: &CoreState,
         driver: &mut RoleDriver,
     ) -> io::Result<()> {
-        let (peer_id, recorder, mut other) = add_peer(tp, driver);
+        let (peer, key, mut other) = add_peer(core, driver);
+        let client = ClientView::new(core, key);
+        let resource = driver
+            .process_mut()
+            .peer(peer.id())
+            .unwrap()
+            .resource;
         assert!(
-            (*tp)
-                .peer_mut(peer_id)
-                .expect("test peer disappeared before send")
-                .send(MessageType(64), b"bye", None)
+            peer.send(MessageType(64), b"bye", None)
                 .is_ok()
         );
-        proc_kill_peer(&mut *tp, peer_id);
+        driver
+            .process_mut()
+            .kill_peer(peer.id());
         assert!(
-            (*tp)
-                .peer_mut(peer_id)
-                .expect("killed peer disappeared before service")
-                .send(MessageType(64), b"late", None)
+            peer.send(MessageType(64), b"late", None)
                 .is_err(),
             "a bad peer took output"
         );
-        other.write_all(&wire(2, 0, b"ignored"))?;
+        other.write_all(&wire(MessageType::MSG_IDENTIFY_CLIENTPID.0, 0, &111_i32.to_ne_bytes()))?;
 
-        turn_until(tp, driver, |_| unsafe {
-            !(*recorder)
-                .seen
-                .is_empty()
-        })
-        .await?;
-        assert_eq!((*recorder).seen, [None]);
+        turn_until(driver, |driver| closed(driver, resource)).await?;
+        client.read(|client| {
+            assert_eq!(
+                client
+                    .pid()
+                    .as_raw(),
+                0,
+                "a killed peer dispatched input"
+            );
+            assert!(
+                client
+                    .flags()
+                    .contains(ClientFlags::DEAD),
+                "the drained peer did not end its client"
+            );
+        });
         let mut received = vec![0; WIRE_HEADER_LEN + 3];
         other.read_exact(&mut received)?;
         assert_eq!(received, sent(64, b"bye"));
-        remove(tp, driver, peer_id, recorder).await
+        // Closing with unread input may reset the socket after its queued output was delivered.
+        match other.read(&mut [0; 1]) {
+            Ok(0) => {}
+            Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {}
+            result => panic!("the drained peer's socket did not close: {result:?}"),
+        }
+        client.release();
+        Ok(())
     }
 
     /// Shutdown writes everything queued, then half-closes: the other side
     /// reads every frame and then the end of the stream. The peer is cancelled,
     /// not ended, so its owner is never told, and nothing it sends is read.
-    async unsafe fn shutdown_flushes_half_closes_and_reports_no_end(
-        tp: *mut Process,
+    async fn shutdown_flushes_half_closes_and_reports_no_end(
+        core: &CoreState,
         driver: &mut RoleDriver,
     ) -> io::Result<()> {
-        let (peer_id, recorder, mut other) = add_peer(tp, driver);
+        let (peer, key, mut other) = add_peer(core, driver);
+        let client = ClientView::new(core, key);
         for payload in [&b"one"[..], b"two"] {
             assert!(
-                (*tp)
-                    .peer_mut(peer_id)
-                    .expect("shutdown peer disappeared before send")
-                    .send(MessageType(65), payload, None)
+                peer.send(MessageType(65), payload, None)
                     .is_ok()
             );
         }
-        timeout(Duration::from_secs(5), proc_shutdown(tp, driver))
+        timeout(Duration::from_secs(5), Process::shutdown(driver))
             .await
             .expect("shutdown did not finish")?;
 
@@ -1170,20 +1446,33 @@ mod fused_peer_tests {
         other.read_to_end(&mut received)?;
         assert_eq!(received, [sent(65, b"one"), sent(65, b"two")].concat());
 
-        other.write_all(&wire(2, 0, b"after shutdown"))?;
+        other.write_all(&wire(MessageType::MSG_IDENTIFY_CLIENTPID.0, 0, &111_i32.to_ne_bytes()))?;
         for _ in 0..4 {
-            match timeout(Duration::from_millis(50), proc_turn(tp, driver)).await {
+            match timeout(Duration::from_millis(50), proc_turn(driver)).await {
                 Ok(turn) => turn?,
                 Err(_) => break,
             }
         }
-        assert!(
-            (*recorder)
-                .seen
-                .is_empty(),
-            "a cancelled peer was dispatched to"
-        );
-        remove(tp, driver, peer_id, recorder).await
+        client.read(|client| {
+            assert_eq!(
+                client
+                    .pid()
+                    .as_raw(),
+                0,
+                "a cancelled peer dispatched input"
+            );
+            assert!(
+                !client
+                    .flags()
+                    .contains(ClientFlags::DEAD),
+                "shutdown reported peer end"
+            );
+            assert_eq!(client.peer_id(), Some(peer.id()), "shutdown detached the client's peer");
+        });
+        remove(driver, peer.id()).await?;
+        client.lost();
+        client.release();
+        Ok(())
     }
 
     #[test]
@@ -1198,27 +1487,336 @@ mod fused_peer_tests {
         }
 
         run_role(|| async {
-            let mut driver = RoleDriver::start(crate::app::core::test_core())?;
+            let owner = crate::app::core::test_support::test_core();
+            let core = owner.shared_state();
+            let definition = crate::config::options::OptionDef::find(b"extended-keys").unwrap();
+            core.global_options()
+                .borrow_mut()
+                .set_default(&core, definition);
+            let mut driver = RoleDriver::start(owner)?;
+            #[cfg(soma_internal_resource_probe)]
             let baseline = live_counts();
-            unsafe {
-                let mut process = Process::prepare(b"fused-peer-test");
-                process.signal_callback = Some(ignore_signal);
-                let tp = process.as_mut() as *mut Process;
-                data_is_dispatched_before_the_end_of_the_peer(tp, &mut driver).await?;
-                a_dispatch_that_removes_its_own_peer_stops_its_read(tp, &mut driver).await?;
-                a_killed_peer_ends_once_its_output_drains(tp, &mut driver).await?;
-                shutdown_flushes_half_closes_and_reports_no_end(tp, &mut driver).await?;
-                drop(process);
+            credentials_are_captured_at_accept(&mut driver);
+            *driver.process_mut() = Process::prepare(b"fused-peer-test");
+            driver
+                .process_mut()
+                .signal_callback = Some(ignore_signal);
+            eprintln!("TRACE fused peer: ordered identify frames and EOF");
+            data_is_dispatched_before_the_end_of_the_peer(&core, &mut driver).await?;
+            driver.dispatch_deferred_frees();
+            eprintln!("TRACE fused peer: invalid message stops the read");
+            an_invalid_message_stops_its_peers_read(&core, &mut driver).await?;
+            driver.dispatch_deferred_frees();
+            eprintln!("TRACE fused peer: killed peer drains output");
+            a_killed_peer_ends_once_its_output_drains(&core, &mut driver).await?;
+            driver.dispatch_deferred_frees();
+            eprintln!("TRACE fused peer: shutdown half-closes without dispatch");
+            shutdown_flushes_half_closes_and_reports_no_end(&core, &mut driver).await?;
+            driver.dispatch_deferred_frees();
+            *driver.process_mut() = Process::default();
+            #[cfg(soma_internal_resource_probe)]
+            {
+                let counts = live_counts();
+                assert_eq!(
+                    [counts.roots, counts.leases, counts.descriptors, counts.registrations],
+                    [baseline.roots, baseline.leases, baseline.descriptors, baseline.registrations],
+                    "a fused peer kept a root, lease, descriptor or registration"
+                );
             }
-            let counts = live_counts();
-            assert_eq!(
-                [counts.roots, counts.leases, counts.descriptors, counts.registrations],
-                [baseline.roots, baseline.leases, baseline.descriptors, baseline.registrations],
-                "a fused peer kept a root, lease, descriptor or registration"
-            );
             driver
                 .shutdown()
                 .await
         })?
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    /// A closed socket peer of the test's own role, for role-state tests that do not perform I/O.
+    /// Taking the caller's `IoContext` keeps one role root per thread.
+    pub(crate) fn closed_sender(io: &mut IoContext<'_>) -> PeerSender {
+        let (stream, _other) = StdUnixStream::pair().unwrap();
+        let sender = Process::add_peer_fd(OwnedFd::from(stream), PeerDispatch::Client, io);
+        sender.close();
+        sender
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod message_types {
+        use super::*;
+
+        /// Given all protocol constants, when written to a header, then each retains its fixed wire number.
+        #[test]
+        fn protocol_constants_keep_their_wire_numbers() {
+            // Given
+            let cases = [
+                (MessageType::MSG_VERSION, 12),
+                (MessageType::MSG_IDENTIFY_FLAGS, 100),
+                (MessageType::MSG_IDENTIFY_TERM, 101),
+                (MessageType::MSG_IDENTIFY_TTYNAME, 102),
+                (MessageType::MSG_IDENTIFY_STDIN, 104),
+                (MessageType::MSG_IDENTIFY_ENVIRON, 105),
+                (MessageType::MSG_IDENTIFY_DONE, 106),
+                (MessageType::MSG_IDENTIFY_CLIENTPID, 107),
+                (MessageType::MSG_IDENTIFY_CWD, 108),
+                (MessageType::MSG_IDENTIFY_FEATURES, 109),
+                (MessageType::MSG_IDENTIFY_STDOUT, 110),
+                (MessageType::MSG_IDENTIFY_LONGFLAGS, 111),
+                (MessageType::MSG_IDENTIFY_TERMINFO, 112),
+                (MessageType::MSG_COMMAND, 200),
+                (MessageType::MSG_DETACH, 201),
+                (MessageType::MSG_DETACHKILL, 202),
+                (MessageType::MSG_EXIT, 203),
+                (MessageType::MSG_EXITED, 204),
+                (MessageType::MSG_EXITING, 205),
+                (MessageType::MSG_LOCK, 206),
+                (MessageType::MSG_READY, 207),
+                (MessageType::MSG_RESIZE, 208),
+                (MessageType::MSG_SHELL, 209),
+                (MessageType::MSG_SHUTDOWN, 210),
+                (MessageType::MSG_OLDSTDERR, 211),
+                (MessageType::MSG_OLDSTDIN, 212),
+                (MessageType::MSG_OLDSTDOUT, 213),
+                (MessageType::MSG_SUSPEND, 214),
+                (MessageType::MSG_UNLOCK, 215),
+                (MessageType::MSG_WAKEUP, 216),
+                (MessageType::MSG_EXEC, 217),
+                (MessageType::MSG_FLAGS, 218),
+                (MessageType::MSG_READ_OPEN, 300),
+                (MessageType::MSG_READ, 301),
+                (MessageType::MSG_READ_DONE, 302),
+                (MessageType::MSG_WRITE_OPEN, 303),
+                (MessageType::MSG_WRITE, 304),
+                (MessageType::MSG_WRITE_READY, 305),
+                (MessageType::MSG_WRITE_CLOSE, 306),
+                (MessageType::MSG_READ_CANCEL, 307),
+                (MessageType::MSG_WRITE_DONE, 308),
+            ];
+            // When / Then
+            for (kind, wire) in cases {
+                assert_eq!(u32::from(kind), wire);
+                assert!(MessageType::try_from(wire) == Ok(kind), "wire type {wire}");
+            }
+            for wire in 0..=309 {
+                let expected = cases
+                    .iter()
+                    .find(|(_, number)| *number == wire)
+                    .map(|(kind, _)| *kind);
+                assert!(MessageType::try_from(wire).ok() == expected, "wire type {wire}");
+            }
+            for wire in [0, 103, 113, 199, 219, 299, 309, u32::MAX] {
+                assert!(MessageType::try_from(wire) == Err(wire), "unknown wire type {wire}");
+            }
+        }
+    }
+
+    mod outbox {
+        use std::io::{Read, Write};
+        use std::os::fd::AsRawFd;
+        use std::time::Duration;
+
+        use super::*;
+        use crate::app::driver::run_role;
+        use crate::ipc::codec::{MAX_IMSGSIZE, WIRE_HEADER_LEN};
+
+        /// Given a live peer, when a frame is sent and versions are checked, then wire version eight uses its low byte.
+        #[test]
+        fn protocol_eight_is_sent_and_checked_in_the_low_byte() {
+            run_case("protocol_eight_is_sent_and_checked_in_the_low_byte", |driver, sender, other| {
+                // Given
+                let header = PeerMessageHeader {
+                    message_type: MessageType::MSG_IDENTIFY_DONE.0,
+                    encoded_len: 0,
+                    peer_id: 0x0108,
+                    process_id: 0,
+                };
+                // When / Then
+                assert!(
+                    driver
+                        .process_mut()
+                        .check_version(sender.id(), header),
+                    "high version bits were checked"
+                );
+                assert!(
+                    sender
+                        .send(MessageType::MSG_IDENTIFY_DONE, &[], None)
+                        .is_ok()
+                );
+                let process = driver.process_mut();
+                process.drain_outbox();
+                let peer = process
+                    .peer_mut(sender.id())
+                    .unwrap();
+                peer.link
+                    .write()
+                    .unwrap();
+                let mut wire = [0; WIRE_HEADER_LEN];
+                other
+                    .read_exact(&mut wire)
+                    .unwrap();
+                assert_eq!(&wire[8..12], &8u32.to_ne_bytes(), "wire protocol version changed");
+
+                let mismatch = PeerMessageHeader {
+                    peer_id: 7,
+                    ..header
+                };
+                assert!(
+                    driver
+                        .process_mut()
+                        .check_version(
+                            sender.id(),
+                            PeerMessageHeader {
+                                message_type: MessageType::MSG_VERSION.0,
+                                ..mismatch
+                            },
+                        ),
+                    "mismatch responses must be accepted"
+                );
+                assert!(
+                    !driver
+                        .process_mut()
+                        .check_version(sender.id(), mismatch),
+                    "old version was accepted"
+                );
+                assert!(
+                    sender
+                        .send(MessageType::MSG_IDENTIFY_DONE, &[], None)
+                        .is_err(),
+                    "bad peer stayed open"
+                );
+            });
+        }
+
+        /// Given a live peer, when killed, then a rejected send returns its descriptor unchanged.
+        #[test]
+        fn killed_peer_returns_the_descriptor() {
+            run_case("killed_peer_returns_the_descriptor", |driver, peer, _| {
+                let (descriptor, mut other) = StdUnixStream::pair().unwrap();
+                let descriptor = OwnedFd::from(descriptor);
+                let raw = descriptor.as_raw_fd();
+                driver
+                    .process_mut()
+                    .kill_peer(peer.id());
+                let returned = peer
+                    .send(MessageType(64), b"late", Some(descriptor))
+                    .unwrap_err()
+                    .unwrap();
+                assert_eq!(returned.as_raw_fd(), raw, "rejection replaced the descriptor");
+                let mut stream = StdUnixStream::from(returned);
+                stream
+                    .write_all(b"kept")
+                    .unwrap();
+                let mut bytes = [0; 4];
+                other
+                    .read_exact(&mut bytes)
+                    .unwrap();
+                assert_eq!(&bytes, b"kept", "rejection closed the descriptor");
+            });
+        }
+
+        /// Given a live peer, when a frame exceeds the wire limit, then its descriptor stays with the caller.
+        #[test]
+        fn oversized_frame_returns_the_descriptor() {
+            run_case("oversized_frame_returns_the_descriptor", |_, peer, _| {
+                let (descriptor, _other) = StdUnixStream::pair().unwrap();
+                let descriptor = OwnedFd::from(descriptor);
+                let raw = descriptor.as_raw_fd();
+                let payload = vec![0; MAX_IMSGSIZE as usize - WIRE_HEADER_LEN + 1];
+                let returned = peer
+                    .send(MessageType(64), &payload, Some(descriptor))
+                    .unwrap_err()
+                    .unwrap();
+                assert_eq!(returned.as_raw_fd(), raw, "oversized send consumed the descriptor");
+            });
+        }
+
+        /// Given two callers, when their sends alternate, then complete frames keep FIFO order on the wire.
+        #[test]
+        fn two_senders_keep_fifo_order_on_the_wire() {
+            run_case("two_senders_keep_fifo_order_on_the_wire", |driver, first, other| {
+                let second = first.clone();
+                for (sender, kind, payload) in
+                    [(&first, 64, b"one"), (&second, 65, b"two"), (&first, 64, b"end")]
+                {
+                    assert!(
+                        sender
+                            .send(MessageType(kind), payload, None)
+                            .is_ok()
+                    );
+                }
+                let process = driver.process_mut();
+                process.drain_outbox();
+                let peer = process
+                    .peer_mut(first.id())
+                    .unwrap();
+                peer.link
+                    .write()
+                    .unwrap();
+                assert!(
+                    !peer
+                        .link
+                        .has_pending_output(),
+                    "small frames did not drain"
+                );
+                let expected = [
+                    fused_peer_tests::sent(64, b"one"),
+                    fused_peer_tests::sent(65, b"two"),
+                    fused_peer_tests::sent(64, b"end"),
+                ]
+                .concat();
+                let mut received = vec![0; expected.len()];
+                other
+                    .read_exact(&mut received)
+                    .unwrap();
+                assert_eq!(received, expected, "senders reordered the wire frames");
+            });
+        }
+
+        /// Real socket inputs in the existing isolated role harness, without production test hooks.
+        fn run_case(name: &str, check: impl FnOnce(&mut RoleDriver, PeerSender, &mut StdUnixStream)) {
+            const ENV: &str = "SOMA_OUTBOX_CHILD";
+            if std::env::var_os(ENV).is_none() {
+                fused_peer_tests::run_isolated_child(ENV, &format!("process::proc::tests::outbox::{name}"));
+                return;
+            }
+            run_role(|| async {
+                let mut driver = RoleDriver::start(crate::app::core::test_support::test_core()).unwrap();
+                *driver.process_mut() = Process::prepare(b"outbox-test");
+                let (stream, mut other) = StdUnixStream::pair().unwrap();
+                stream
+                    .set_nonblocking(true)
+                    .unwrap();
+                other
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let stream = UnixStream::from_std(stream).unwrap();
+                stream
+                    .writable()
+                    .await
+                    .unwrap();
+                let peer = Process::add_peer(
+                    AcceptedConnection::new(stream),
+                    PeerDispatch::Client,
+                    &mut driver.io_context(),
+                );
+                let id = peer.id();
+                check(&mut driver, peer, &mut other);
+                driver
+                    .process_mut()
+                    .remove_peer(id);
+                Process::retire_peers(&mut driver.io_context());
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
     }
 }

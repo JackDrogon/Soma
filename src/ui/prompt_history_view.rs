@@ -1,10 +1,11 @@
-use super::prompt_history::{PROMPT_NTYPES, prompt_find_history_file, typed_history};
+use super::prompt_history::typed_history;
 use crate::app::core::CoreState;
 use crate::app::log::LogBytes;
 use crate::config::options::OptionOwner;
-use crate::platform::bytes::c_string_bytes;
+use crate::platform::bytes::{build_c_string, c_string_bytes};
 use crate::ui::prompt::PromptKind;
-use std::ffi::OsStr;
+use bstr::BString;
+use std::ffi::{CString, OsStr};
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -33,9 +34,44 @@ impl<'a> PromptHistoryView<'a> {
             .with_prompt_history(|history| history.add(history_type, line, limit));
     }
 
+    /// Copies one kind's entries without keeping history storage borrowed.
+    pub(crate) fn entries(&self, kind: PromptKind) -> Vec<BString> {
+        self.core
+            .with_prompt_history(|history| history.snapshot(kind))
+    }
+
+    /// Clears only the selected history kind.
+    pub(crate) fn clear(&self, kind: PromptKind) {
+        self.core
+            .with_prompt_history(|history| history.clear(kind));
+    }
+
+    fn history_file(&self) -> Option<CString> {
+        let history_file = self
+            .core
+            .options(OptionOwner::Global)
+            .string(b"history-file");
+        if history_file.is_empty() {
+            return None;
+        }
+        if history_file.starts_with(b"/") {
+            return Some(build_c_string(|path| path.bytes(&history_file)));
+        }
+        if !history_file.starts_with(b"~/") {
+            return None;
+        }
+        let home = self
+            .core
+            .home()?;
+        Some(build_c_string(|path| {
+            path.bytes(&home);
+            path.bytes(&history_file[1..]);
+        }))
+    }
+
     /// Loads byte lines through the same insertion limit as an accepted prompt.
     pub(crate) fn load(&self) {
-        let Some(history_file) = prompt_find_history_file(self.core) else {
+        let Some(history_file) = self.history_file() else {
             return;
         };
         crate::log_debug!("loading history from {}", LogBytes(history_file.to_bytes()));
@@ -69,7 +105,7 @@ impl<'a> PromptHistoryView<'a> {
 
     /// Saves history in type order, preserving raw bytes and the first-NUL boundary.
     pub(crate) fn save(&self) {
-        let Some(history_file) = prompt_find_history_file(self.core) else {
+        let Some(history_file) = self.history_file() else {
             return;
         };
         crate::log_debug!("saving history to {}", LogBytes(history_file.to_bytes()));
@@ -82,11 +118,8 @@ impl<'a> PromptHistoryView<'a> {
         };
         let mut writer = BufWriter::new(file);
         let saved = (|| -> std::io::Result<()> {
-            for history_type in 0..PROMPT_NTYPES {
-                let kind = PromptKind(history_type);
-                let entries = self
-                    .core
-                    .with_prompt_history(|history| history.snapshot(kind));
+            for kind in PromptKind::HISTORY_KINDS {
+                let entries = self.entries(kind);
                 for entry in entries {
                     writer.write_all(
                         kind.name()
@@ -101,6 +134,33 @@ impl<'a> PromptHistoryView<'a> {
         })();
         if let Err(error) = saved {
             crate::log_debug!("{}: {}", LogBytes(history_file.to_bytes()), error);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    mod paths {
+        /// Given an unset or relative history path, when resolved, then persistence remains disabled.
+        #[test]
+        fn unset_and_relative_paths_do_not_enable_persistence() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            core.global_options()
+                .borrow_mut()
+                .set_default(&core, crate::config::options::OptionDef::find(b"history-file").unwrap());
+            for path in [b"".as_slice(), b"relative/history"] {
+                core.global_options()
+                    .borrow_mut()
+                    .set_string(b"history-file", path, false);
+                // When / Then
+                assert!(
+                    core.prompt_history()
+                        .history_file()
+                        .is_none(),
+                    "path {path:?}"
+                );
+            }
         }
     }
 }

@@ -77,8 +77,7 @@ pub(crate) const SPAWN_PIPE_PANE: u8 = 3;
 mod tests {
     use std::cell::Cell;
     use std::future::{Future, poll_fn};
-    use std::sync::Arc;
-    use std::task::{Context, Poll, Wake, Waker};
+    use std::task::{Context, Poll, Waker};
 
     use super::{SPAWN_JOB, poll_transport, probes};
     use crate::runtime::flow::ResourceEpoch;
@@ -110,12 +109,6 @@ mod tests {
         assert_eq!(evaluations.get(), 0);
     }
 
-    struct TestWake;
-
-    impl Wake for TestWake {
-        fn wake(self: Arc<Self>) {}
-    }
-
     #[test]
     fn transport_poll_wrapper_forwards_waker_and_poll_result() {
         let source = ResourceEpoch::new(
@@ -123,7 +116,7 @@ mod tests {
             IoEpoch::new(7).expect("valid I/O epoch"),
         );
         let polls = Cell::new(0);
-        let waker = Waker::from(Arc::new(TestWake));
+        let waker = Waker::noop().clone();
         let expected_waker = waker.clone();
         let future = poll_fn(|context| {
             assert!(

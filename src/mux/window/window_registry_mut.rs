@@ -13,21 +13,17 @@ impl<'a> WindowRegistryMut<'a> {
         }
     }
 
-    pub(crate) fn create_window(&mut self, mut window: Box<Window>) -> WindowKey {
-        window.id = self
+    pub(crate) fn create_window(&mut self, window: Box<Window>) -> WindowKey {
+        let id = self
             .registry
             .allocate_window_id();
-        let key = match self
+        let key = self
             .registry
-            .try_insert_window(window)
-        {
-            Ok(key) => key,
-            Err(_) => crate::fatalx!("failed to register window"),
-        };
+            .insert_window(window);
         self.registry
             .window_mut(key)
             .expect("new window disappeared")
-            .key = Some(key);
+            .bind(id, key);
         let _ = self
             .registry
             .index_window(key);
@@ -44,8 +40,8 @@ impl<'a> WindowRegistryMut<'a> {
             .registry
             .window_mut(window_key)
             .expect("selected window disappeared");
-        window.active = Some(pane_key);
-        window.last_panes = history;
+        window.set_active_key(Some(pane_key));
+        *window.last_panes_mut() = history;
         let active_point = self
             .registry
             .allocate_active_point();
@@ -53,9 +49,8 @@ impl<'a> WindowRegistryMut<'a> {
             .registry
             .pane_mut(pane_key)
             .expect("selected pane disappeared");
-        pane.active_point = active_point;
-        pane.flags
-            .insert(PaneFlags::CHANGED);
+        pane.set_active_point(active_point);
+        pane.insert_flags(PaneFlags::CHANGED);
     }
 
     pub(super) fn remove_pane_from_history(&mut self, history: &mut Vec<PaneKey>, key: PaneKey) {
@@ -64,7 +59,7 @@ impl<'a> WindowRegistryMut<'a> {
             .pane(key)
             .expect("history pane disappeared");
         if !pane
-            .flags
+            .flags()
             .contains(PaneFlags::VISITED)
         {
             return;
@@ -82,15 +77,15 @@ impl<'a> WindowRegistryMut<'a> {
                     .window_mut(window_key)
                     .expect("indexed window disappeared");
                 if window
-                    .last_panes
+                    .last_panes()
                     .contains(&key)
                 {
                     window
-                        .last_panes
+                        .last_panes_mut()
                         .retain(|&candidate| candidate != key);
                     break;
                 }
-                let id = window.id;
+                let id = window.id();
                 next = self
                     .registry
                     .next_window_key(id);
@@ -99,8 +94,7 @@ impl<'a> WindowRegistryMut<'a> {
         self.registry
             .pane_mut(key)
             .expect("history pane disappeared")
-            .flags
-            .remove(PaneFlags::VISITED);
+            .remove_flags(PaneFlags::VISITED);
     }
 
     pub(super) fn push_pane_history(&mut self, history: &mut Vec<PaneKey>, key: PaneKey) {
@@ -109,8 +103,7 @@ impl<'a> WindowRegistryMut<'a> {
         self.registry
             .pane_mut(key)
             .expect("history pane disappeared")
-            .flags
-            .insert(PaneFlags::VISITED);
+            .insert_flags(PaneFlags::VISITED);
     }
 
     pub(crate) fn remove_pane_history(&mut self, window: WindowKey, pane: PaneKey) {
@@ -118,12 +111,13 @@ impl<'a> WindowRegistryMut<'a> {
             .registry
             .window_mut(window)
             .expect("history window disappeared");
-        let mut history = mem::take(&mut owner.last_panes);
+        let mut history = mem::take(owner.last_panes_mut());
         self.remove_pane_from_history(&mut history, pane);
-        self.registry
+        *self
+            .registry
             .window_mut(window)
             .expect("history window disappeared")
-            .last_panes = history;
+            .last_panes_mut() = history;
     }
 
     pub(crate) fn move_floating_pane_back(&mut self, window: WindowKey, pane: PaneKey) {
@@ -155,6 +149,47 @@ impl<'a> WindowRegistryMut<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mux::window::test_support::window_empty;
+
+    mod registration {
+        use super::*;
+
+        /// Given two windows and their panes, when registered, then keys bind to increasing public IDs.
+        #[test]
+        fn registration_binds_and_indexes_window_and_pane_identities() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let size = crate::geometry::Size {
+                width: 80,
+                height: 24,
+            };
+            for id in 0..2 {
+                let window = Box::new(test_support::window(&core, size));
+
+                // When
+                core.with_registry_mut(|registry| {
+                    let window = WindowRegistryMut::new(registry).create_window(window);
+                    let pane = Box::new(Pane::new(&core, window, size.width, size.height));
+                    let pane = PaneRecordsMut::new(registry).create_pane(pane);
+
+                    // Then
+                    let owner = registry
+                        .window(window)
+                        .unwrap();
+                    assert_eq!(owner.key(), Some(window), "window key for ID {id}");
+                    assert_eq!(owner.id(), WindowId::new(id), "window ID allocation");
+                    assert_eq!(registry.window_key_by_id(WindowId::new(id)), Some(window));
+                    let owner = registry
+                        .pane(pane)
+                        .unwrap();
+                    assert_eq!(owner.key(), Some(pane), "pane key for ID {id}");
+                    assert_eq!(owner.id(), PaneId::new(id), "pane ID allocation");
+                    assert_eq!(owner.window_key(), Some(window), "pane parent");
+                    assert_eq!(registry.pane_key_by_id(PaneId::new(id)), Some(pane));
+                });
+            }
+        }
+    }
 
     mod history {
         use super::*;
@@ -169,12 +204,12 @@ mod tests {
             registry
                 .window_mut(old_window)
                 .unwrap()
-                .last_panes
+                .last_panes_mut()
                 .push(pane);
             registry
                 .pane_mut(pane)
                 .unwrap()
-                .flags = PaneFlags::VISITED | PaneFlags::INPUTOFF;
+                .insert_flags(PaneFlags::VISITED | PaneFlags::INPUTOFF);
             let mut new_history = Vec::new();
 
             // When
@@ -186,7 +221,7 @@ mod tests {
                 registry
                     .window(old_window)
                     .unwrap()
-                    .last_panes
+                    .last_panes()
                     .is_empty(),
                 "old history was cleared"
             );
@@ -194,7 +229,7 @@ mod tests {
                 registry
                     .pane(pane)
                     .unwrap()
-                    .flags,
+                    .flags(),
                 PaneFlags::VISITED | PaneFlags::INPUTOFF
             );
         }
@@ -208,7 +243,7 @@ mod tests {
             registry
                 .pane_mut(pane)
                 .unwrap()
-                .flags = PaneFlags::VISITED | PaneFlags::INPUTOFF;
+                .insert_flags(PaneFlags::VISITED | PaneFlags::INPUTOFF);
             let mut history = vec![pane];
 
             // When / Then
@@ -220,7 +255,7 @@ mod tests {
                 registry
                     .pane(pane)
                     .unwrap()
-                    .flags,
+                    .flags(),
                 PaneFlags::INPUTOFF,
                 "unrelated flags survive"
             );

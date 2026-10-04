@@ -1,21 +1,22 @@
 use super::*;
-use crate::platform::time::{self as platform_time, Calendar};
+use crate::platform::time::{self as platform_time, Calendar, TimeLocale};
 
-/// A local calendar kept behind the byte-oriented libc formatting boundary.
+/// A local calendar kept behind the byte-oriented formatting boundary.
 #[derive(Clone, Copy)]
-pub(super) struct LocalTime(Calendar);
+pub(super) struct LocalTime(Calendar, TimeLocale);
 
 impl LocalTime {
-    pub(super) fn new(timestamp: i64) -> Self {
-        Self(platform_time::localtime(timestamp))
+    pub(super) fn new(timestamp: i64, locale: TimeLocale) -> Self {
+        Self(platform_time::localtime(timestamp), locale)
     }
 
     pub(super) fn write(&self, output: &mut [u8], format: &CStr) -> usize {
-        platform_time::strftime_into(format, &self.0, output)
+        self.0
+            .format_into(format.to_bytes(), self.1, output)
     }
 }
 
-/// ctime is locale-independent, unlike strftime; keep its distinct libc contract.
+/// ctime is locale-independent, unlike strftime; keep its distinct English layout.
 pub(super) fn clock_string(timestamp: i64) -> BString {
     let mut output = platform_time::ctime(timestamp);
     if output.last() == Some(&b'\n') {
@@ -39,14 +40,14 @@ impl PrettyTime {
     }
 
     /// Formats owned locale bytes, including seconds only for dates less than a day old.
-    pub fn format(&self) -> BString {
+    pub(crate) fn format(&self, locale: TimeLocale) -> BString {
         let mut buffer = [0u8; 9];
-        let now = rustix::time::clock_gettime(rustix::time::ClockId::Realtime)
-            .tv_sec
+        let now = jiff::Timestamp::now()
+            .as_second()
             .max(self.timestamp);
         let age = now - self.timestamp;
-        let current = LocalTime::new(now);
-        let calendar = LocalTime::new(self.timestamp);
+        let current = LocalTime::new(now, locale);
+        let calendar = LocalTime::new(self.timestamp, locale);
         let format = if age < 86400 {
             if self.seconds { c"%H:%M:%S" } else { c"%H:%M" }
         } else if calendar
@@ -151,7 +152,7 @@ mod tests {
         fn signed_timestamps_and_non_utf8_formats_survive() {
             // Given
             for timestamp in [-2208988800, -1, 0, 951782400, 2147483648] {
-                let calendar = LocalTime::new(timestamp);
+                let calendar = LocalTime::new(timestamp, TimeLocale::POSIX);
                 let mut output = [0u8; 64];
                 let format = CString::new(b"%s-%%-\xff".as_slice()).unwrap();
                 // When
@@ -169,7 +170,7 @@ mod tests {
         #[test]
         fn empty_formats_and_exact_buffer_bounds_are_preserved() {
             // Given
-            let calendar = LocalTime::new(0);
+            let calendar = LocalTime::new(0, TimeLocale::POSIX);
             let mut output = [0u8; 5];
             // When / Then
             assert_eq!(calendar.write(&mut [], c"x"), 0);
@@ -241,12 +242,12 @@ mod tests {
         #[test]
         fn future_dates_use_their_clock_without_an_age_label() {
             // Given
-            let timestamp = rustix::time::clock_gettime(rustix::time::ClockId::Realtime).tv_sec + 86400;
+            let timestamp = jiff::Timestamp::now().as_second() + 86400;
             for (seconds, format) in [(false, "%H:%M"), (true, "%H:%M:%S")] {
                 let expected = date_bytes(timestamp, format);
 
                 // When
-                let actual = Some(PrettyTime::new(timestamp, seconds).format());
+                let actual = Some(PrettyTime::new(timestamp, seconds).format(TimeLocale::POSIX));
 
                 // Then
                 assert_eq!(actual, Some(expected), "seconds={seconds}");
@@ -261,7 +262,8 @@ mod tests {
             let expected = date_bytes(timestamp, "%h%y");
 
             // When
-            let actual = Some(PrettyTime::new(timestamp, true).format());
+            let core = crate::app::core::test_support::test_core();
+            let actual = Some(PrettyTime::new(timestamp, true).format(core.time_locale()));
 
             // Then
             assert_eq!(actual, Some(expected));

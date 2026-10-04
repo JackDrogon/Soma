@@ -4,7 +4,7 @@ use super::*;
 pub(super) struct FormatExpandState {
     depth: u32,
     pub(super) start_time: u64,
-    pub(super) flags: i32,
+    pub(super) flags: ExpandFlags,
     time: i64,
     calendar: Option<LocalTime>,
 }
@@ -13,185 +13,6 @@ pub(super) struct FormatExpandState {
 pub(crate) struct Expander<'tree, 'core> {
     tree: &'tree mut FormatTree<'core>,
     state: FormatExpandState,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::app::server::tests::message::global_options_guard;
-    use crate::format::test_support::tree;
-
-    mod single_expansion {
-        use super::*;
-
-        /// Given a targetless root, when single expansion reads its environment, then raw bytes and NUL limits survive.
-        #[test]
-        fn targetless_single_expansion_keeps_root_bytes_and_missing_targets() {
-            // Given
-            let core = crate::app::core::test_core();
-            core.global_environment()
-                .borrow_mut()
-                .set(b"RAW", b"value-\xff", false);
-
-            // When
-            let expanded = FormatTree::expand_single(
-                &core,
-                None,
-                b"#{RAW}:#{pane_id}:tail\0ignored",
-                None,
-                None,
-                None,
-                None,
-            );
-
-            // Then
-            assert_eq!(expanded, b"value-\xff::tail", "single expansion must preserve byte boundaries");
-        }
-    }
-
-    mod calendar_expansion {
-        use super::*;
-
-        /// Given escaped percent and raw variable bytes, when time-expanded, then strftime precedes variables.
-        #[test]
-        fn calendar_expansion_preserves_raw_bytes_and_the_buffer_limit() {
-            // Given
-            let core = crate::app::core::test_core();
-            let mut tree = tree(&core);
-            tree.add(b"raw", |message| message.bytes(b"\xfe"));
-            // When / Then
-            assert_eq!(tree.expand_time(b"%%-\xff-#{raw}"), b"%-\xff-\xfe");
-            let mut too_long = vec![b'x'; 8192];
-            too_long.extend_from_slice(b"%%");
-            assert!(
-                tree.expand_time(&too_long)
-                    .is_empty(),
-                "strftime must retain its fixed output bound"
-            );
-        }
-    }
-
-    #[test]
-    fn expansion_methods_keep_raw_bytes_and_c_string_boundaries() {
-        let core = crate::app::core::test_core();
-        let _guard = global_options_guard();
-        let mut format_tree = tree(&core);
-        format_tree.add(b"raw", |message| message.bytes(b"caf\xe9 \xff"));
-        assert_eq!(
-            format_tree
-                .expand(b"")
-                .as_slice(),
-            b""
-        );
-        assert_eq!(
-            format_tree
-                .expand(b"#{raw}")
-                .as_slice(),
-            b"caf\xe9 \xff"
-        );
-        assert_eq!(
-            format_tree
-                .expand(b"#{q:raw}")
-                .as_slice(),
-            b"caf\xe9\\ \xff"
-        );
-        assert_eq!(
-            format_tree
-                .expand(b"#{?raw,yes,no}")
-                .as_slice(),
-            b"yes"
-        );
-        assert_eq!(
-            format_tree
-                .expand(b"head\0#{raw}tail")
-                .as_slice(),
-            b"head"
-        );
-        assert_eq!(
-            format_tree
-                .expand(b"#{missing}")
-                .as_slice(),
-            b""
-        );
-        // A key named like a modifier that takes arguments ends the text right after it.
-        format_tree.add(b"V", |message| message.bytes(b"#0"));
-        assert_eq!(
-            format_tree
-                .expand(b"#{V} #{w:V}")
-                .as_slice(),
-            b"#0 2"
-        );
-        assert_eq!(
-            format_tree
-                .expand_time(b"")
-                .as_slice(),
-            b""
-        );
-        assert_eq!(
-            format_tree
-                .expand_time(b"\xff")
-                .as_slice(),
-            b"\xff"
-        );
-        assert_eq!(
-            format_tree
-                .expand_time(b"head\0tail")
-                .as_slice(),
-            b"head"
-        );
-        assert_eq!(
-            format_tree
-                .expand_time(b"#{missing}")
-                .as_slice(),
-            b""
-        );
-    }
-
-    #[test]
-    fn borrowed_expander_keeps_limits_partial_output_and_short_circuiting() {
-        let core = crate::app::core::test_core();
-        let _guard = global_options_guard();
-        let mut tree = tree(&core);
-        tree.add(b"nested", |message| message.bytes(b"#{E:nested}"));
-        assert_eq!(tree.expand(b"prefix#{E:nested}suffix"), b"prefixsuffix");
-        assert_eq!(tree.expand(b"prefix#{W:missing}suffix"), b"prefix");
-        assert_eq!(tree.expand(b"prefix#{unfinished"), b"prefix");
-        assert_eq!(tree.expand(b"#{&&:0,#(printf should-not-run)}"), b"0");
-        assert_eq!(tree.expand(b"#{||:1,#(printf should-not-run)}"), b"1");
-        assert_eq!(
-            tree.core()
-                .with_registry(|registry| registry
-                    .format_job_keys_all()
-                    .count()),
-            0
-        );
-        let mut expander = Expander::new(&mut tree, 0);
-        expander
-            .state
-            .depth = FORMAT_LOOP_LIMIT as u32;
-        assert!(
-            expander
-                .expand_bytes(b"nonempty")
-                .is_empty()
-        );
-        expander
-            .state
-            .depth = 0;
-        expander
-            .state
-            .start_time -= FORMAT_TIME_LIMIT as u64;
-        assert!(
-            expander
-                .expand_bytes(b"nonempty")
-                .is_empty()
-        );
-        assert_eq!(
-            expander
-                .state
-                .depth,
-            0
-        );
-    }
 }
 
 fn format_alias(byte: u8) -> Option<&'static [u8]> {
@@ -236,11 +57,13 @@ impl<'tree, 'core> Expander<'tree, 'core> {
         if !tree.is_logging() {
             return;
         }
-        let message_bytes = build_c_string_or_fatal(build);
+        let message_bytes = build_c_string(build);
         crate::log_debug!("{}: {}", LogBytes(from), LogBytes(message_bytes.as_bytes()));
         if matches!(tree.context(), FormatContext::Jobs)
             && let Some(item) = tree.queue_item()
-            && tree.flags() & FORMAT_VERBOSE != 0
+            && tree
+                .flags()
+                .contains(FormatFlags::VERBOSE)
         {
             tree.core()
                 .command_queues()
@@ -261,7 +84,7 @@ impl<'tree, 'core> Expander<'tree, 'core> {
     pub(super) fn check_time(&mut self, check: Option<&mut u32>) -> bool {
         if let Some(check) = check {
             *check += 1;
-            if *check % FORMAT_TIME_LOOP_CHECK as u32 != 0 {
+            if *check % FORMAT_TIME_LOOP_CHECK != 0 {
                 return true;
             }
         }
@@ -269,7 +92,7 @@ impl<'tree, 'core> Expander<'tree, 'core> {
             - self
                 .state
                 .start_time;
-        if elapsed < FORMAT_TIME_LIMIT as u64 {
+        if elapsed < FORMAT_TIME_LIMIT {
             return true;
         }
         self.log(b"format_check_time", |message| write!(message, "reached time limit ({elapsed})"));
@@ -370,7 +193,7 @@ impl<'tree, 'core> Expander<'tree, 'core> {
         bool_value(result)
     }
 
-    pub(super) fn new(tree: &'tree mut FormatTree<'core>, flags: i32) -> Self {
+    pub(super) fn new(tree: &'tree mut FormatTree<'core>, flags: ExpandFlags) -> Self {
         Self {
             tree,
             state: FormatExpandState {
@@ -391,10 +214,10 @@ impl<'tree, 'core> Expander<'tree, 'core> {
         if self
             .state
             .depth
-            == FORMAT_LOOP_LIMIT as u32
+            == FORMAT_LOOP_LIMIT
         {
             self.log(b"format_expand1", |message| {
-                write!(message, "reached loop limit ({})", FORMAT_LOOP_LIMIT as u32);
+                write!(message, "reached loop limit ({FORMAT_LOOP_LIMIT})");
             });
             return BString::default();
         }
@@ -406,26 +229,26 @@ impl<'tree, 'core> Expander<'tree, 'core> {
             message.bytes(input);
         });
 
-        let mut time_expanded = [0u8; 8192];
-        let input = if self
+        let flags = self
             .state
-            .flags
-            & FORMAT_EXPAND_TIME
-            != 0
-            && input.contains(&b'%')
-        {
-            let format = build_c_string_or_fatal(|message| message.bytes(input));
+            .flags;
+        let mut time_expanded = [0u8; 8192];
+        let input = if flags.contains(ExpandFlags::TIME) && input.contains(&b'%') {
+            let format = build_c_string(|message| message.bytes(input));
             if self
                 .state
                 .time
                 == 0
             {
                 self.state
-                    .time = rustix::time::clock_gettime(rustix::time::ClockId::Realtime).tv_sec;
+                    .time = jiff::Timestamp::now().as_second();
                 self.state
                     .calendar = Some(LocalTime::new(
                     self.state
                         .time,
+                    self.tree
+                        .core()
+                        .time_locale(),
                 ));
             }
             let written = self
@@ -492,16 +315,11 @@ impl<'tree, 'core> Expander<'tree, 'core> {
                         message.bytes(b"found #(): ");
                         message.bytes(command);
                     });
-                    if self
+                    if !self
                         .tree
                         .flags()
-                        & FORMAT_NOJOBS
-                        == 0
-                        && self
-                            .state
-                            .flags
-                            & FORMAT_EXPAND_NOJOBS
-                            == 0
+                        .contains(FormatFlags::NO_JOBS)
+                        && !flags.contains(ExpandFlags::NO_JOBS)
                     {
                         let output = jobs::JobExpander::new(self).output(command);
                         buffer.extend_from_slice(&output);
@@ -592,4 +410,183 @@ pub(crate) fn format_single_from_target(
     format: &[u8],
 ) -> BString {
     FormatTree::from_target(core, item).expand(format)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::server::tests::message::global_options_guard;
+    use crate::format::test_support::tree;
+
+    mod single_expansion {
+        use super::*;
+
+        /// Given a targetless root, when single expansion reads its environment, then raw bytes and NUL limits survive.
+        #[test]
+        fn targetless_single_expansion_keeps_root_bytes_and_missing_targets() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            core.global_environment()
+                .borrow_mut()
+                .set(b"RAW", b"value-\xff", false);
+
+            // When
+            let expanded = FormatTree::expand_single(
+                &core,
+                None,
+                b"#{RAW}:#{pane_id}:tail\0ignored",
+                None,
+                None,
+                None,
+                None,
+            );
+
+            // Then
+            assert_eq!(expanded, b"value-\xff::tail", "single expansion must preserve byte boundaries");
+        }
+    }
+
+    mod calendar_expansion {
+        use super::*;
+
+        /// Given escaped percent and raw variable bytes, when time-expanded, then strftime precedes variables.
+        #[test]
+        fn calendar_expansion_preserves_raw_bytes_and_the_buffer_limit() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let mut tree = tree(&core);
+            tree.add(b"raw", |message| message.bytes(b"\xfe"));
+            // When / Then
+            assert_eq!(tree.expand_time(b"%%-\xff-#{raw}"), b"%-\xff-\xfe");
+            let mut too_long = vec![b'x'; 8192];
+            too_long.extend_from_slice(b"%%");
+            assert!(
+                tree.expand_time(&too_long)
+                    .is_empty(),
+                "strftime must retain its fixed output bound"
+            );
+        }
+    }
+
+    #[test]
+    fn expansion_methods_keep_raw_bytes_and_c_string_boundaries() {
+        let core = crate::app::core::test_support::test_core();
+        let _guard = global_options_guard();
+        let mut format_tree = tree(&core);
+        format_tree.add(b"raw", |message| message.bytes(b"caf\xe9 \xff"));
+        assert_eq!(
+            format_tree
+                .expand(b"")
+                .as_slice(),
+            b""
+        );
+        assert_eq!(
+            format_tree
+                .expand(b"#{raw}")
+                .as_slice(),
+            b"caf\xe9 \xff"
+        );
+        assert_eq!(
+            format_tree
+                .expand(b"#{q:raw}")
+                .as_slice(),
+            b"caf\xe9\\ \xff"
+        );
+        assert_eq!(
+            format_tree
+                .expand(b"#{?raw,yes,no}")
+                .as_slice(),
+            b"yes"
+        );
+        assert_eq!(
+            format_tree
+                .expand(b"head\0#{raw}tail")
+                .as_slice(),
+            b"head"
+        );
+        assert_eq!(
+            format_tree
+                .expand(b"#{missing}")
+                .as_slice(),
+            b""
+        );
+        // A key named like a modifier that takes arguments ends the text right after it.
+        format_tree.add(b"V", |message| message.bytes(b"#0"));
+        assert_eq!(
+            format_tree
+                .expand(b"#{V} #{w:V}")
+                .as_slice(),
+            b"#0 2"
+        );
+        assert_eq!(
+            format_tree
+                .expand_time(b"")
+                .as_slice(),
+            b""
+        );
+        assert_eq!(
+            format_tree
+                .expand_time(b"\xff")
+                .as_slice(),
+            b"\xff"
+        );
+        assert_eq!(
+            format_tree
+                .expand_time(b"head\0tail")
+                .as_slice(),
+            b"head"
+        );
+        assert_eq!(
+            format_tree
+                .expand_time(b"#{missing}")
+                .as_slice(),
+            b""
+        );
+    }
+
+    #[test]
+    fn borrowed_expander_keeps_limits_partial_output_and_short_circuiting() {
+        let core = crate::app::core::test_support::test_core();
+        let _guard = global_options_guard();
+        let mut tree = tree(&core);
+        tree.add(b"nested", |message| message.bytes(b"#{E:nested}"));
+        assert_eq!(tree.expand(b"prefix#{E:nested}suffix"), b"prefixsuffix");
+        assert_eq!(tree.expand(b"prefix#{W:missing}suffix"), b"prefix");
+        assert_eq!(tree.expand(b"prefix#{unfinished"), b"prefix");
+        assert_eq!(tree.expand(b"#{&&:0,#(printf should-not-run)}"), b"0");
+        assert_eq!(tree.expand(b"#{||:1,#(printf should-not-run)}"), b"1");
+        assert_eq!(
+            tree.core()
+                .with_registry(|registry| registry
+                    .format_job_keys_all()
+                    .count()),
+            0
+        );
+        let mut expander = Expander::new(&mut tree, ExpandFlags::empty());
+        expander
+            .state
+            .depth = FORMAT_LOOP_LIMIT;
+        assert!(
+            expander
+                .expand_bytes(b"nonempty")
+                .is_empty()
+        );
+        expander
+            .state
+            .depth = 0;
+        expander
+            .state
+            .start_time -= FORMAT_TIME_LIMIT;
+        assert!(
+            expander
+                .expand_bytes(b"nonempty")
+                .is_empty()
+        );
+        assert_eq!(
+            expander
+                .state
+                .depth,
+            0
+        );
+    }
 }

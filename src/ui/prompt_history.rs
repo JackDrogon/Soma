@@ -1,12 +1,8 @@
-use crate::app::core::CoreState;
-use crate::app::tmux::find_home_for_core;
-use crate::platform::bytes::build_c_string_or_fatal;
 pub use crate::ui::prompt::PromptKind;
 use bstr::BString;
 use std::cell::RefCell;
-use std::ffi::CString;
 
-pub const PROMPT_NTYPES: u32 = 2;
+pub const PROMPT_NTYPES: u32 = PromptKind::HISTORY_KINDS.len() as u32;
 
 /// Prompt histories owned by one role root.
 pub(crate) struct PromptHistory {
@@ -21,13 +17,10 @@ impl PromptHistory {
     }
 
     pub(super) fn add(&self, history_type: PromptKind, line: &[u8], limit: usize) {
-        let Some(entries) = self
-            .entries
-            .get(history_type.0 as usize)
-        else {
+        let Some(index) = history_type.history_index() else {
             return;
         };
-        add_history(&mut entries.borrow_mut(), line, limit);
+        add_history(&mut self.entries[index].borrow_mut(), line, limit);
     }
 
     pub(crate) fn up(
@@ -35,12 +28,10 @@ impl PromptHistory {
         indices: &mut [u32; PROMPT_NTYPES as usize],
         history_type: PromptKind,
     ) -> Option<BString> {
-        let entries = self
-            .entries
-            .get(history_type.0 as usize)?
-            .borrow();
+        let history_index = history_type.history_index()?;
+        let entries = self.entries[history_index].borrow();
         let size = entries.len() as u32;
-        let index = &mut indices[history_type.0 as usize];
+        let index = &mut indices[history_index];
         if size == 0 || *index == size {
             return None;
         }
@@ -49,15 +40,12 @@ impl PromptHistory {
     }
 
     pub(crate) fn down(&self, indices: &mut [u32; PROMPT_NTYPES as usize], history_type: PromptKind) -> BString {
-        let Some(entries) = self
-            .entries
-            .get(history_type.0 as usize)
-        else {
+        let Some(history_index) = history_type.history_index() else {
             return BString::default();
         };
-        let entries = entries.borrow();
+        let entries = self.entries[history_index].borrow();
         let size = entries.len() as u32;
-        let index = &mut indices[history_type.0 as usize];
+        let index = &mut indices[history_index];
         if size == 0 || *index == 0 {
             return BString::default();
         }
@@ -69,23 +57,17 @@ impl PromptHistory {
     }
 
     pub(super) fn snapshot(&self, history_type: PromptKind) -> Vec<BString> {
-        let Some(entries) = self
-            .entries
-            .get(history_type.0 as usize)
-        else {
+        let Some(index) = history_type.history_index() else {
             return Vec::new();
         };
-        entries
+        self.entries[index]
             .borrow()
             .clone()
     }
 
-    fn clear(&self, history_type: PromptKind) {
-        if let Some(entries) = self
-            .entries
-            .get(history_type.0 as usize)
-        {
-            entries
+    pub(super) fn clear(&self, history_type: PromptKind) {
+        if let Some(index) = history_type.history_index() {
+            self.entries[index]
                 .borrow_mut()
                 .clear();
         }
@@ -114,25 +96,6 @@ fn add_history(entries: &mut Vec<BString>, line: &[u8], limit: usize) {
     }
 }
 
-pub(super) fn prompt_find_history_file(core: &CoreState) -> Option<CString> {
-    let history_file = core
-        .options(crate::config::options::OptionOwner::Global)
-        .string(b"history-file");
-    if history_file.is_empty() {
-        return None;
-    }
-    if history_file.starts_with(b"/") {
-        return Some(build_c_string_or_fatal(|path| path.bytes(&history_file)));
-    }
-    if !history_file.starts_with(b"~/") {
-        return None;
-    }
-    let home = find_home_for_core(core)?;
-    Some(build_c_string_or_fatal(|path| {
-        path.bytes(&home);
-        path.bytes(&history_file[1..]);
-    }))
-}
 pub(super) fn typed_history(line: &[u8]) -> (PromptKind, &[u8]) {
     if let Some(colon) = line
         .iter()
@@ -146,18 +109,73 @@ pub(super) fn typed_history(line: &[u8]) -> (PromptKind, &[u8]) {
     // Old untyped files, including unknown prefixes, belong to command history.
     (PromptKind::PROMPT_TYPE_COMMAND, line)
 }
-pub fn prompt_history_entries(core: &CoreState, history_type: PromptKind) -> Vec<BString> {
-    core.with_prompt_history(|history| history.snapshot(history_type))
-}
-pub fn prompt_history_clear(core: &CoreState, history_type: PromptKind) {
-    core.with_prompt_history(|history| history.clear(history_type));
-}
 
 #[cfg(test)]
 mod tests {
     use bstr::BString;
 
     use super::{PromptHistory, PromptKind, add_history, typed_history};
+
+    mod invalid_kind {
+        use super::*;
+
+        /// Given an invalid history kind, when used, then it neither reads nor mutates either real history.
+        #[test]
+        fn invalid_kinds_leave_histories_and_navigation_unchanged() {
+            // Given
+            let history = PromptHistory::new();
+            history.add(PromptKind::PROMPT_TYPE_COMMAND, b"command", 10);
+            history.add(PromptKind::PROMPT_TYPE_SEARCH, b"search", 10);
+            let kind = PromptKind::from_name(b"unknown");
+            let mut indices = [1, 1];
+            // When / Then
+            history.add(kind, b"ignored", 10);
+            history.clear(kind);
+            assert!(
+                history
+                    .snapshot(kind)
+                    .is_empty()
+            );
+            assert_eq!(history.up(&mut indices, kind), None);
+            assert_eq!(history.down(&mut indices, kind), BString::default());
+            assert_eq!(indices, [1, 1]);
+            assert_eq!(history.snapshot(PromptKind::PROMPT_TYPE_COMMAND), [BString::from("command")]);
+            assert_eq!(history.snapshot(PromptKind::PROMPT_TYPE_SEARCH), [BString::from("search")]);
+        }
+    }
+
+    mod view_operations {
+        use super::*;
+
+        /// Given both history kinds, when one is cleared, then snapshots retain their bytes and the other kind.
+        #[test]
+        fn clearing_one_kind_preserves_the_other_and_existing_snapshots() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            core.with_prompt_history(|history| {
+                history.add(PromptKind::PROMPT_TYPE_COMMAND, b"command-\xff", 10);
+                history.add(PromptKind::PROMPT_TYPE_SEARCH, b"search-\xfe", 10);
+            });
+            let snapshot = core
+                .prompt_history()
+                .entries(PromptKind::PROMPT_TYPE_COMMAND);
+            // When
+            core.prompt_history()
+                .clear(PromptKind::PROMPT_TYPE_COMMAND);
+            // Then
+            assert_eq!(snapshot, [BString::from(b"command-\xff".as_slice())]);
+            assert!(
+                core.prompt_history()
+                    .entries(PromptKind::PROMPT_TYPE_COMMAND)
+                    .is_empty()
+            );
+            assert_eq!(
+                core.prompt_history()
+                    .entries(PromptKind::PROMPT_TYPE_SEARCH),
+                [BString::from(b"search-\xfe".as_slice())]
+            );
+        }
+    }
 
     mod file_format {
         use std::os::unix::ffi::OsStrExt;
@@ -166,7 +184,7 @@ mod tests {
         #[test]
         fn nul_and_final_line_boundaries_keep_their_c_string_semantics() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join(format!("_ref/tmp/prompt-history-boundaries-{}", std::process::id()));
             {
@@ -200,7 +218,7 @@ mod tests {
         #[test]
         fn load_save_preserves_non_utf8_and_normalizes_type_prefixes() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join(format!("_ref/tmp/prompt-history-format-{}", std::process::id()));
             {

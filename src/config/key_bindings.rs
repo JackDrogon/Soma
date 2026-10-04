@@ -1,8 +1,8 @@
 use crate::app::core::CoreState;
 use crate::app::log::LogBytes;
+use crate::app::server_client::ClientView;
 pub use crate::app::server_client::KeyEvent;
-use crate::app::server_client::server_client_set_key_table;
-use crate::command::cmd::{CmdEntryFlags, CmdError, CmdFlow, CmdList, CmdResult};
+use crate::command::cmd::{CmdEntryFlags, CmdError, CmdFlow, CmdList, CmdListPrint, CmdResult};
 pub use crate::command::cmd_find::FindState;
 use crate::command::cmd_queue::{QueueItemBatch, QueueItemId, QueueState, QueueStateFlags, cmdq_get_command};
 pub use crate::config::key_string::Key;
@@ -15,7 +15,7 @@ use std::ffi::CStr;
 use std::fmt;
 use std::rc::Rc;
 
-pub use crate::platform::libc_bindings::timeval;
+use jiff::Timestamp;
 /// Every named key table owned by one role root.
 pub(crate) struct KeyBindings {
     tables: RefCell<BTreeMap<BString, Rc<KeyTable>>>,
@@ -73,9 +73,8 @@ impl KeyBindings {
 /// removal from the name map.
 pub struct KeyTable {
     name: BString,
-    /// When a client last switched to this table; `prefix-timeout` counts from
-    /// it. Stays a `timeval` while client activity times are `timeval`.
-    activity_time: Cell<timeval>,
+    /// When a client last switched to this table; `prefix-timeout` counts from it.
+    activity_time: Cell<Timestamp>,
     /// Keyed by the whole key code, the order C's tree compared bindings in.
     /// Boxed so a binding keeps its address while the map changes.
     bindings: RefCell<BTreeMap<Key, Box<KeyBinding>>>,
@@ -86,10 +85,7 @@ impl KeyTable {
     fn new(name: &[u8]) -> Self {
         KeyTable {
             name: BString::from(name),
-            activity_time: Cell::new(timeval {
-                tv_sec: 0,
-                tv_usec: 0,
-            }),
+            activity_time: Cell::new(Timestamp::UNIX_EPOCH),
             bindings: RefCell::new(BTreeMap::new()),
             default_bindings: RefCell::new(BTreeMap::new()),
         }
@@ -105,13 +101,13 @@ impl KeyTable {
 
     #[inline]
     #[must_use]
-    pub fn activity_time(&self) -> timeval {
+    pub fn activity_time(&self) -> Timestamp {
         self.activity_time
             .get()
     }
 
     #[inline]
-    pub fn set_activity_time(&self, activity_time: timeval) {
+    pub fn set_activity_time(&self, activity_time: Timestamp) {
         self.activity_time
             .set(activity_time);
     }
@@ -140,16 +136,6 @@ impl KeyTable {
                 .entry(*key)
                 .or_insert_with(|| binding.clone());
         }
-    }
-
-    /// Finds the current binding for `key` while preserving its stable address.
-    #[cfg(test)]
-    pub fn binding(&self, key: Key) -> *mut KeyBinding {
-        binding_pointer(
-            self.bindings
-                .borrow_mut()
-                .get_mut(&key),
-        )
     }
 
     /// Clones the current binding so no table borrow or binding pointer crosses a callback.
@@ -212,12 +198,6 @@ impl KeyTableRef {
     pub fn ptr_eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.table, &other.table)
     }
-
-    /// The table's address, which tests use to check identity across lookups.
-    #[cfg(test)]
-    pub fn as_ptr(&self) -> *mut KeyTable {
-        Rc::as_ptr(&self.table).cast_mut()
-    }
 }
 
 /// One key bound to a command list in a table. A clone shares the list.
@@ -277,13 +257,6 @@ impl KeyBinding {
     }
 }
 
-/// The address callers hold a looked-up binding by; null when there is none.
-#[cfg(test)]
-fn binding_pointer(binding: Option<&mut Box<KeyBinding>>) -> *mut KeyBinding {
-    use std::ptr;
-    binding.map_or(ptr::null_mut(), |binding| &raw mut **binding)
-}
-
 /// A key code as C's `%#llx` logged it: `0x`-prefixed hex, except plain `0`.
 struct AlternateHex(u64);
 
@@ -331,7 +304,7 @@ impl KeyBindings {
             return;
         };
 
-        let commands = command_list.print(0);
+        let commands = command_list.print(CmdListPrint::empty());
         let binding = KeyBinding {
             key,
             command_list,
@@ -408,26 +381,25 @@ impl KeyBindings {
             .get_mut(&key)
             .expect("binding was checked above") = default;
     }
-}
-/// Takes table `name` off the list; clients using it go back to their default
-/// table.
-pub fn key_bindings_remove_table(core: &CoreState, name: &[u8]) {
-    let Some(table) = core.with_key_bindings(|bindings| bindings.remove(name)) else {
-        return;
-    };
-    let table = KeyTableRef {
-        table,
-    };
-    let clients = core.with_registry(|registry| registry.client_keys());
-    for key in clients {
-        let uses_table = core.with_registry(|registry| {
-            registry
-                .client(key)
-                .and_then(|client| client.key_table_ref())
-                .is_some_and(|client_table| client_table.ptr_eq(&table))
-        });
-        if uses_table {
-            server_client_set_key_table(core, key, None);
+    /// Takes table `name` off the list; clients using it go back to their default table.
+    pub(crate) fn remove_table(&self, core: &CoreState, name: &[u8]) {
+        let Some(table) = self.remove(name) else {
+            return;
+        };
+        let table = KeyTableRef {
+            table,
+        };
+        let clients = core.with_registry(|registry| registry.client_keys());
+        for key in clients {
+            let uses_table = core.with_registry(|registry| {
+                registry
+                    .client(key)
+                    .and_then(|client| client.key_table_ref())
+                    .is_some_and(|client_table| client_table.ptr_eq(&table))
+            });
+            if uses_table {
+                ClientView::new(core, key).set_key_table(None);
+            }
         }
     }
 }
@@ -801,7 +773,7 @@ pub(crate) fn key_bindings_dispatch(
             .and_then(|client| registry.client(client))
             .is_some_and(|client| {
                 client
-                    .flags
+                    .flags()
                     .contains(crate::app::server_client::ClientFlags::READ_ONLY)
             })
     });
@@ -843,7 +815,7 @@ mod tests {
         #[test]
         fn recreation_does_not_change_a_retained_byte_table() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let name = b"retained-\xff\0ignored";
             let key = Key::from_char('r');
             let commands = Rc::new(CmdList::new(&core));
@@ -852,7 +824,8 @@ mod tests {
             let retained = KeyTableRef::lookup(&core, name, false).expect("bound table exists");
 
             // When
-            key_bindings_remove_table(&core, b"retained-\xff");
+            core.key_bindings()
+                .remove_table(&core, b"retained-\xff");
             let recreated = KeyTableRef::lookup(&core, name, true).expect("recreated table exists");
 
             // Then
@@ -928,7 +901,7 @@ mod tests {
 
     #[test]
     fn add_lookup_replace_and_remove() {
-        let _core = crate::app::core::test_core();
+        let _core = crate::app::core::test_support::test_core();
         {
             let name = c"kbt-lookup";
             let key = Key::from_char('a') | KeyModifiers::CTRL;
@@ -938,12 +911,15 @@ mod tests {
             let table = table_reference.table();
             assert!(
                 table
-                    .binding(key | KeyModifiers::SENT)
-                    .is_null(),
+                    .binding_cloned(key | KeyModifiers::SENT)
+                    .is_none(),
                 "bindings are stored without flag bits"
             );
-            let binding = table.binding(key);
-            assert!(!binding.is_null());
+            assert!(
+                table
+                    .binding_cloned(key)
+                    .is_some()
+            );
             read_binding(table, key, |binding| {
                 assert_eq!(binding.key(), key);
                 assert!(Rc::ptr_eq(binding.command_list(), &first));
@@ -957,7 +933,11 @@ mod tests {
             _core
                 .key_bindings()
                 .add(_core.utf8(), name.to_bytes(), key, Some(b"second note"), false, None);
-            assert_eq!(table.binding(key), binding);
+            assert!(
+                table
+                    .binding_cloned(key)
+                    .is_some()
+            );
             read_binding(table, key, |binding| {
                 assert_eq!(binding.note(), Some(BStr::new(b"second note")));
                 assert!(binding.repeat());
@@ -985,7 +965,7 @@ mod tests {
 
     #[test]
     fn tables_list_in_strcmp_order() {
-        let _core = crate::app::core::test_core();
+        let _core = crate::app::core::test_support::test_core();
         let names: [&CStr; 5] =
             [c"kbt-order-b", c"kbt-order-\xc3", c"kbt-order-B", c"kbt-order-ab", c"kbt-order-a"];
         let lists: Vec<_> = names
@@ -1006,7 +986,9 @@ mod tests {
             .iter()
             .zip(lists)
         {
-            key_bindings_remove_table(&_core, name.to_bytes());
+            _core
+                .key_bindings()
+                .remove_table(&_core, name.to_bytes());
             assert_eq!(Rc::strong_count(&list), 1);
         }
         assert!(listed_tables(&_core, b"kbt-order-").is_empty());
@@ -1014,7 +996,7 @@ mod tests {
 
     #[test]
     fn bindings_iterate_by_whole_key_code() {
-        let _core = crate::app::core::test_core();
+        let _core = crate::app::core::test_support::test_core();
         let name = c"kbt-keys";
         let keys = [
             Key::MOUSEDOWN1_PANE,
@@ -1053,7 +1035,9 @@ mod tests {
         );
 
         drop(table);
-        key_bindings_remove_table(&_core, name.to_bytes());
+        _core
+            .key_bindings()
+            .remove_table(&_core, name.to_bytes());
         for list in lists {
             assert_eq!(Rc::strong_count(&list), 1);
         }
@@ -1061,7 +1045,7 @@ mod tests {
 
     #[test]
     fn reset_returns_bindings_to_their_defaults() {
-        let _core = crate::app::core::test_core();
+        let _core = crate::app::core::test_support::test_core();
         {
             let name = c"kbt-reset";
             let kept = Key::from_char('k');
@@ -1076,12 +1060,16 @@ mod tests {
 
             let user_list = bind(&_core, name, changed, None, true);
             let added_list = bind(&_core, name, added, None, false);
-            let binding = table.binding(changed);
 
             _core
                 .key_bindings()
                 .reset_binding(_core.utf8(), name.to_bytes(), changed);
-            assert_eq!(table.binding(changed), binding, "reset keeps the address");
+            assert!(
+                table
+                    .binding_cloned(changed)
+                    .is_some(),
+                "reset keeps the binding"
+            );
             read_binding(table, changed, |binding| {
                 assert!(Rc::ptr_eq(binding.command_list(), &default_list));
                 assert_eq!(binding.note(), Some(BStr::new(b"default")));
@@ -1095,8 +1083,8 @@ mod tests {
                 .reset_binding(_core.utf8(), name.to_bytes(), added);
             assert!(
                 table
-                    .binding(added)
-                    .is_null(),
+                    .binding_cloned(added)
+                    .is_none(),
                 "no default: reset unbinds"
             );
             assert_eq!(Rc::strong_count(&added_list), 1);
@@ -1108,11 +1096,10 @@ mod tests {
                 .key_bindings()
                 .remove_binding(_core.utf8(), name.to_bytes(), changed);
             assert_eq!(bound_keys(table), Vec::<Key>::new());
-            assert_eq!(
+            assert!(
                 self::table(&_core, name)
                     .expect("defaults keep the table listed")
-                    .as_ptr(),
-                table_reference.as_ptr()
+                    .ptr_eq(&table_reference)
             );
 
             let rebound_list = bind(&_core, name, kept, None, false);
@@ -1126,7 +1113,9 @@ mod tests {
             });
 
             drop(table_reference);
-            key_bindings_remove_table(&_core, name.to_bytes());
+            _core
+                .key_bindings()
+                .remove_table(&_core, name.to_bytes());
             for list in [kept_list, default_list, user_list, added_list, rebound_list] {
                 assert_eq!(Rc::strong_count(&list), 1);
             }
@@ -1143,7 +1132,7 @@ mod tests {
 
     #[test]
     fn has_repeat_looks_at_every_binding() {
-        let _core = crate::app::core::test_core();
+        let _core = crate::app::core::test_support::test_core();
         {
             let name = c"kbt-has-repeat";
             let lists = [
@@ -1172,7 +1161,9 @@ mod tests {
 
             drop(bindings);
             drop(table);
-            key_bindings_remove_table(&_core, name.to_bytes());
+            _core
+                .key_bindings()
+                .remove_table(&_core, name.to_bytes());
             for list in lists {
                 assert_eq!(Rc::strong_count(&list), 1);
             }
@@ -1181,50 +1172,52 @@ mod tests {
 
     #[test]
     fn referenced_table_outlives_its_removal() {
-        let _core = crate::app::core::test_core();
+        let _core = crate::app::core::test_support::test_core();
         {
             let name = c"kbt-refs";
             let reference = KeyTableRef::lookup(&_core, name.to_bytes(), true).expect("table should be created");
-            let created = reference.as_ptr();
             assert_eq!(Rc::strong_count(&reference.table), 2, "the list and handle each own a reference");
             assert!(
                 reference
                     .table()
                     .is_empty()
             );
-            assert_eq!(
+            assert!(
                 KeyTableRef::lookup(&_core, name.to_bytes(), true)
                     .expect("table exists")
-                    .as_ptr(),
-                created
+                    .ptr_eq(&reference)
             );
 
             let list = bind(&_core, name, Key::from_char('r'), None, false);
-            key_bindings_remove_table(&_core, name.to_bytes());
+            _core
+                .key_bindings()
+                .remove_table(&_core, name.to_bytes());
             assert!(table(&_core, name).is_none(), "the table left the list");
             assert_eq!(Rc::strong_count(&reference.table), 1);
             assert!(
-                !reference
+                reference
                     .table()
-                    .binding(Key::from_char('r'))
-                    .is_null(),
+                    .binding_cloned(Key::from_char('r'))
+                    .is_some(),
                 "a user still sees the bindings"
             );
             assert_eq!(Rc::strong_count(&list), 2);
 
             let recreated = KeyTableRef::lookup(&_core, name.to_bytes(), true).expect("table recreated");
-            assert!(recreated.as_ptr() != created, "the name is free for a new table");
+            assert!(!recreated.ptr_eq(&reference), "the name is free for a new table");
 
             drop(reference);
             assert_eq!(Rc::strong_count(&list), 1, "the last reference freed the bindings");
-            key_bindings_remove_table(&_core, name.to_bytes());
+            _core
+                .key_bindings()
+                .remove_table(&_core, name.to_bytes());
             assert!(table(&_core, name).is_none());
         }
     }
 
     #[test]
     fn byte_table_and_binding_accessors_preserve_raw_names() {
-        let _core = crate::app::core::test_core();
+        let _core = crate::app::core::test_support::test_core();
         {
             let full_name = b"kbt-bytes-\xff\0ignored";
             let visible_name = b"kbt-bytes-\xff";
@@ -1238,11 +1231,10 @@ mod tests {
                     .name(),
                 BStr::new(visible_name)
             );
-            assert_eq!(
+            assert!(
                 KeyTableRef::lookup(&_core, visible_name, false)
                     .expect("table exists")
-                    .as_ptr(),
-                table.as_ptr()
+                    .ptr_eq(&table)
             );
 
             let name = c"kbt-bytes-\xff";
@@ -1265,7 +1257,9 @@ mod tests {
             }
 
             drop(table);
-            key_bindings_remove_table(&_core, name.to_bytes());
+            _core
+                .key_bindings()
+                .remove_table(&_core, name.to_bytes());
             assert_eq!(Rc::strong_count(&list), 1);
         }
     }

@@ -6,40 +6,19 @@ use crate::command::cmd_find::FindFlags;
 pub use crate::command::cmd_find::FindState;
 use crate::config::options::{OptionOwner, number as option_number, string as option_string};
 use crate::events::{Events, Notification, NotificationData};
-use crate::mux::layout::layout_resize;
-use crate::mux::model::{ClientKey, SessionKey, WindowKey};
-use crate::mux::window::{window_unzoom, window_zoom, window_zoomed_pane};
+use crate::geometry::Size;
+use crate::mux::layout::{
+    LayoutResizeRules, layout_clamp_floating_panes, layout_fix_panes, layout_resize_pane, size_delta,
+};
+use crate::mux::model::{ClientKey, PaneKey, SessionKey, WindowKey};
+use crate::mux::window::LayoutCellKind;
 use crate::platform::bytes::c_string_bytes;
 use crate::platform::is_c_space;
 use crate::terminal::tty_keys::scan_unsigned_prefix;
-use crate::ui::status::status_update_cache;
 use smallvec::SmallVec;
-pub const PANE_MINIMUM: i32 = 1;
-pub const WINDOW_MINIMUM: i32 = PANE_MINIMUM;
-pub const WINDOW_MAXIMUM: i32 = 10000;
-pub const WINDOW_RESIZE: i32 = 0x20;
-pub const WINDOW_SIZE_LARGEST: i32 = 0;
-pub const WINDOW_SIZE_MANUAL: i32 = 2;
-pub const WINDOW_SIZE_LATEST: i32 = 3;
+pub const WINDOW_MINIMUM: u32 = 1;
+pub const WINDOW_MAXIMUM: u32 = 10000;
 
-fn resize_fire_window_resized(core: &CoreState, window_key: WindowKey, old_width: u32, old_height: u32) {
-    let mut target = FindState::default();
-    let mut payload = NotificationData::new();
-    target.fill_from_window(core, window_key, FindFlags::empty());
-    payload.set_target_keys(core, &target);
-    payload.set_window_key(core, b"window", window_key);
-    let (width, height) = core.with_registry(|registry| {
-        let window = registry
-            .window(window_key)
-            .expect("resized window must be live");
-        (window.sx, window.sy)
-    });
-    payload.set_uint(b"width", width);
-    payload.set_uint(b"height", height);
-    payload.set_uint(b"old_width", old_width);
-    payload.set_uint(b"old_height", old_height);
-    crate::events::Events::new(core).fire(Notification::WindowResized(payload));
-}
 /// Window size policy and layout application over short root borrows.
 pub(crate) struct WindowResizes<'a> {
     core: &'a CoreState,
@@ -52,25 +31,112 @@ impl<'a> WindowResizes<'a> {
         }
     }
 
-    pub(crate) fn resize(&self, window_key: WindowKey, size: crate::geometry::Size, xpixel: i32, ypixel: i32) {
+    /// Applies layout geometry before projecting it onto panes, without retaining a model borrow across resize.
+    pub(crate) fn resize_layout(&self, window_key: WindowKey, width: u32, height: u32) {
         let core = self.core;
-        let (old_width, old_height) = core.with_registry(|registry| {
+        let floating_root = core.with_registry(|registry| {
+            let window = registry
+                .window(window_key)
+                .expect("layout window must be live");
+            let root = window
+                .layout_root()
+                .expect("layout window must have a root");
+            window
+                .layout()
+                .kind(root)
+                == LayoutCellKind::LAYOUT_WINDOWPANE
+                && window
+                    .layout()
+                    .is_floating(root)
+        });
+        if !floating_root {
+            let rules = LayoutResizeRules::for_window_key(core, window_key);
+            core.with_registry_mut(|registry| {
+                let window = registry
+                    .window_mut(window_key)
+                    .expect("layout window must be live");
+                window
+                    .layout_mut()
+                    .resize_window(width, height, rules);
+                window.fix_layout_offsets();
+            });
+        }
+        layout_clamp_floating_panes(core, window_key, width, height);
+        layout_fix_panes(core, window_key, None);
+    }
+
+    /// Resizes the nearest split on the requested axis to an absolute pane size.
+    pub(crate) fn resize_pane_to(&self, pane_key: PaneKey, kind: LayoutCellKind, new_size: u32) {
+        let core = self.core;
+        let change = core.with_registry(|registry| {
+            let pane = registry
+                .pane(pane_key)
+                .expect("layout pane must be live");
+            let window_key = pane
+                .window_key()
+                .expect("layout pane window key");
+            let window = registry
+                .window_storage(window_key)
+                .expect("layout window must be live");
+            let tree = window.layout();
+            let mut cell = pane
+                .layout_cell()
+                .expect("pane must have a layout cell");
+            let mut parent = tree.parent(cell);
+            while let Some(parent_cell) = parent {
+                if tree.kind(parent_cell) == kind {
+                    break;
+                }
+                cell = parent_cell;
+                parent = tree.parent(cell);
+            }
+            parent?;
+            let geometry = tree.geometry(cell);
+            let size = if kind == LayoutCellKind::LAYOUT_LEFTRIGHT {
+                geometry.sx
+            } else {
+                geometry.sy
+            };
+            let change = if tree.is_last_tiled(cell) {
+                size_delta(size, new_size)
+            } else {
+                size_delta(new_size, size)
+            };
+            Some(change)
+        });
+        if let Some(change) = change {
+            layout_resize_pane(core, pane_key, kind, change, true);
+        }
+    }
+
+    pub(crate) fn resize(
+        &self,
+        window_key: WindowKey,
+        size: crate::geometry::Size,
+        xpixel: Option<u32>,
+        ypixel: Option<u32>,
+    ) {
+        let core = self.core;
+        let old_size = core.with_registry(|registry| {
             let window = registry
                 .window(window_key)
                 .expect("resized window disappeared");
-            (window.sx, window.sy)
+            window.size()
         });
         let crate::geometry::Size {
             mut width,
             mut height,
         } = size;
-        width = width.clamp(WINDOW_MINIMUM as u32, WINDOW_MAXIMUM as u32);
-        height = height.clamp(WINDOW_MINIMUM as u32, WINDOW_MAXIMUM as u32);
-        let zoomed_pane = window_zoomed_pane(core, window_key);
+        width = width.clamp(WINDOW_MINIMUM, WINDOW_MAXIMUM);
+        height = height.clamp(WINDOW_MINIMUM, WINDOW_MAXIMUM);
+        let zoomed_pane = core
+            .windows()
+            .zoomed_pane(window_key);
         if zoomed_pane.is_some() {
-            window_unzoom(core, window_key, true);
+            core.windows()
+                .unzoom(window_key, true);
         }
-        layout_resize(core, window_key, width, height);
+        self.resize_layout(window_key, width, height);
         let (id, root_geometry) = core.with_registry(|registry| {
             let window = registry
                 .window(window_key)
@@ -79,9 +145,9 @@ impl<'a> WindowResizes<'a> {
                 .layout_root()
                 .expect("layout window must have a root");
             (
-                window.id,
+                window.id(),
                 window
-                    .layout
+                    .layout()
                     .geometry(root),
             )
         });
@@ -116,35 +182,52 @@ impl<'a> WindowResizes<'a> {
             zoomed_pane.filter(|key| window.has_pane(*key))
         });
         if let Some(pane) = pane {
-            window_zoom(core, pane);
+            core.windows()
+                .zoom(pane);
         }
         core.windows()
             .update_offset(window_key);
         ServerActions::new(core).redraw_window(window_key);
         Events::new(core)
             .fire(Notification::WindowLayoutChanged(NotificationData::for_window(core, window_key)));
-        resize_fire_window_resized(core, window_key, old_width, old_height);
+        // Deliver the resize event after layout notification, using the committed window dimensions.
+        let mut target = FindState::default();
+        let mut payload = NotificationData::new();
+        target.fill_from_window(core, window_key, FindFlags::empty());
+        payload.set_target_keys(core, &target);
+        payload.set_window_key(core, b"window", window_key);
+        let size = core.with_registry(|registry| {
+            registry
+                .window(window_key)
+                .expect("resized window must be live")
+                .size()
+        });
+        payload.set_uint(b"width", size.width);
+        payload.set_uint(b"height", size.height);
+        payload.set_uint(b"old_width", old_size.width);
+        payload.set_uint(b"old_height", old_size.height);
+        Events::new(core).fire(Notification::WindowResized(payload));
         core.with_registry_mut(|registry| {
             if let Some(window) = registry.window_mut(window_key) {
-                window.flags &= !WINDOW_RESIZE;
+                window.finish_resize();
             }
         });
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WindowSizePolicy {
-    Largest,
-    Smallest,
-    Manual,
-    Latest,
+pub(crate) enum WindowSizePolicy {
+    Largest = 0,
+    Smallest = 1,
+    Manual = 2,
+    Latest = 3,
 }
 
-impl From<i32> for WindowSizePolicy {
-    fn from(value: i32) -> Self {
+impl From<i64> for WindowSizePolicy {
+    fn from(value: i64) -> Self {
         match value {
-            WINDOW_SIZE_LARGEST => Self::Largest,
-            WINDOW_SIZE_MANUAL => Self::Manual,
-            WINDOW_SIZE_LATEST => Self::Latest,
+            0 => Self::Largest,
+            2 => Self::Manual,
+            3 => Self::Latest,
             _ => Self::Smallest,
         }
     }
@@ -227,7 +310,7 @@ impl ClientSizes {
                         .session_records()
                         .has_window(
                             session
-                                .key
+                                .key()
                                 .expect("attached session is registered"),
                             window,
                         ),
@@ -236,7 +319,7 @@ impl ClientSizes {
                 let is_eligible = match window_key {
                     Some(window) if current_only => registry
                         .client_current_window(key)
-                        .is_some_and(|current| current.key == Some(window)),
+                        .is_some_and(|current| current.key() == Some(window)),
                     Some(_) if session_key.is_none() => {
                         has_window
                             && session.is_some_and(|session| {
@@ -249,39 +332,38 @@ impl ClientSizes {
                     None => client.session_key() == session_key,
                 };
                 let status_lines = if client
-                    .flags
+                    .flags()
                     .intersects(ClientFlags::STATUS_OFF | ClientFlags::CONTROL)
                 {
                     0
                 } else {
-                    session.map_or(default_status_lines, |session| session.statuslines)
+                    session.map_or(default_status_lines, |session| session.status_lines())
                 };
                 let window_size = match (window, client.control_state()) {
                     (Some(window), Some(control)) => control
-                        .window_size(window.id)
+                        .window_size(window.id())
                         .map(|size| (size.width, size.height)),
                     _ => None,
                 };
+                let size = client
+                    .tty()
+                    .size();
+                let cell_pixels = client
+                    .tty()
+                    .cell_pixels();
                 self.clients
                     .push(ClientSize {
                         key,
                         size: WindowSize {
-                            width: client
-                                .tty
-                                .width,
+                            width: size.width,
                             // A terminal size reply can be shorter than its status lines.
-                            height: client
-                                .tty
+                            height: size
                                 .height
                                 .wrapping_sub(status_lines),
-                            xpixel: client
-                                .tty
-                                .xpixel,
-                            ypixel: client
-                                .tty
-                                .ypixel,
+                            xpixel: cell_pixels.width,
+                            ypixel: cell_pixels.height,
                         },
-                        flags: client.flags,
+                        flags: client.flags(),
                         is_attached: session.is_some(),
                         has_window,
                         is_eligible,
@@ -431,17 +513,18 @@ pub(crate) fn default_window_size(
     client_key: Option<ClientKey>,
     session_key: SessionKey,
     window_key: Option<WindowKey>,
-    size_type: i32,
+    policy: Option<WindowSizePolicy>,
 ) -> WindowSize {
     let (latest, manual) =
         core.with_registry(|registry| match window_key.and_then(|key| registry.window(key)) {
-            Some(window) => (window.latest, Some((window.manual_sx, window.manual_sy))),
+            Some(window) => {
+                let manual = window.manual_size();
+                (window.latest_client(), Some((manual.width, manual.height)))
+            }
             None => (None, None),
         });
-    let policy = WindowSizePolicy::from(if size_type == -1 {
-        option_number(core, OptionOwner::GlobalWindow, b"window-size") as i32
-    } else {
-        size_type
+    let policy = policy.unwrap_or_else(|| {
+        WindowSizePolicy::from(option_number(core, OptionOwner::GlobalWindow, b"window-size"))
     });
     let mut clients = ClientSizes::default();
     clients.capture(core, Some(session_key), window_key, false);
@@ -481,10 +564,10 @@ pub(crate) fn default_window_size(
     }
     size.width = size
         .width
-        .clamp(WINDOW_MINIMUM as u32, WINDOW_MAXIMUM as u32);
+        .clamp(WINDOW_MINIMUM, WINDOW_MAXIMUM);
     size.height = size
         .height
-        .clamp(WINDOW_MINIMUM as u32, WINDOW_MAXIMUM as u32);
+        .clamp(WINDOW_MINIMUM, WINDOW_MAXIMUM);
     crate::log_debug!("default_window_size: resulting size is {}x{}", size.width, size.height);
     size
 }
@@ -498,30 +581,37 @@ impl WindowResizes<'_> {
         let snapshot = core.with_registry(|registry| {
             let window = registry.window(key)?;
             window.active_key()?;
+            let size = window.size();
             crate::log_debug!(
                 "recalculate_size: @{} is {}x{}",
                 window
-                    .id
+                    .id()
                     .get(),
-                window.sx,
-                window.sy
+                size.width,
+                size.height
             );
-            let previous = if window.flags & WINDOW_RESIZE != 0 {
-                (window.new_sx, window.new_sy)
-            } else {
-                (window.sx, window.sy)
-            };
-            Some((window.id, window.latest, (window.manual_sx, window.manual_sy), previous))
+            let previous = window
+                .pending_resize()
+                .map_or(size, |(size, _)| size);
+            let manual = window.manual_size();
+            Some((window.id(), window.latest_client(), (manual.width, manual.height), previous))
         });
         let Some((id, latest, manual, previous_size)) = snapshot else {
             return;
         };
         let owner = OptionOwner::Window(key);
-        let policy = WindowSizePolicy::from(option_number(core, owner, b"window-size") as i32);
+        let policy = WindowSizePolicy::from(option_number(core, owner, b"window-size"));
         let current_only = option_number(core, owner, b"aggressive-resize") != 0;
         clients.capture(core, None, Some(key), current_only);
         let (size, found) = clients.calculate(policy, None, latest, Some(manual));
-        if !found || (!now && previous_size == (size.width, size.height)) {
+        if !found
+            || (!now
+                && previous_size
+                    == (Size {
+                        width: size.width,
+                        height: size.height,
+                    }))
+        {
             crate::log_debug!("recalculate_size: @{} no size change", id.get(),);
             core.windows()
                 .update_offset(key);
@@ -535,27 +625,29 @@ impl WindowResizes<'_> {
                     width: size.width,
                     height: size.height,
                 },
-                size.xpixel as i32,
-                size.ypixel as i32,
+                Some(size.xpixel),
+                Some(size.ypixel),
             );
         } else {
             core.with_registry_mut(|registry| {
                 let window = registry
                     .window_mut(key)
                     .expect("resized window disappeared");
-                window.new_sx = size.width;
-                window.new_sy = size.height;
-                window.new_xpixel = size.xpixel;
-                window.new_ypixel = size.ypixel;
-                window.flags |= WINDOW_RESIZE;
+                window.request_resize(
+                    Size {
+                        width: size.width,
+                        height: size.height,
+                    },
+                    Size {
+                        width: size.xpixel,
+                        height: size.ypixel,
+                    },
+                );
             });
             core.windows()
                 .update_offset(key);
         };
     }
-}
-pub fn recalculate_sizes(core: &CoreState) {
-    WindowResizes::new(core).recalculate_all(false);
 }
 impl WindowResizes<'_> {
     pub(crate) fn recalculate_all(&self, now: bool) {
@@ -566,9 +658,10 @@ impl WindowResizes<'_> {
                 let session = registry
                     .session_mut(key)
                     .expect("resize session must be live");
-                session.attached = 0;
+                session.reset_attached();
             });
-            status_update_cache(core, key);
+            core.status_line()
+                .update_cache(key);
         }
         let clients: SmallVec<[_; 4]> = core.with_registry(|registry| {
             let mut clients = SmallVec::new();
@@ -579,9 +672,10 @@ impl WindowResizes<'_> {
                 clients.push((
                     key,
                     client.session_key(),
-                    client.flags,
+                    client.flags(),
                     client
-                        .tty
+                        .tty()
+                        .size()
                         .height,
                 ));
             }
@@ -601,9 +695,9 @@ impl WindowResizes<'_> {
                     .session_mut(session_key)
                     .expect("attached resize session must be live");
                 if !flags.contains(ClientFlags::UNATTACHED) {
-                    session.attached += 1;
+                    session.note_attached_client();
                 }
-                session.statuslines
+                session.status_lines()
             });
             let snapshot = ClientSize {
                 key,
@@ -619,11 +713,7 @@ impl WindowResizes<'_> {
                     registry
                         .client_mut(key)
                         .expect("resize client must be live")
-                        .flags
-                        .set(
-                            ClientFlags::STATUS_OFF,
-                            height <= status_lines || flags.contains(ClientFlags::CONTROL),
-                        );
+                        .set_status_off(height <= status_lines || flags.contains(ClientFlags::CONTROL));
                 });
             }
         }
@@ -642,6 +732,220 @@ mod tests {
     use super::*;
     use crate::runtime::slots::GenerationalKey;
 
+    mod layout_application {
+        use super::*;
+
+        /// Given a horizontal split, when its layout grows, then pane widths and offsets fill the new root.
+        #[test]
+        fn resizing_layout_preserves_pane_identity_and_fills_the_root() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let (window, left, right) = crate::mux::layout::test_support::split_window(&core, 81, 24);
+
+            // When
+            WindowResizes::new(&core).resize_layout(window, 101, 30);
+
+            // Then
+            core.with_registry(|registry| {
+                let owner = registry
+                    .window(window)
+                    .unwrap();
+                let tree = owner.layout();
+                let root = tree.geometry(
+                    owner
+                        .layout_root()
+                        .unwrap(),
+                );
+                let left_cell = registry
+                    .pane(left)
+                    .unwrap()
+                    .layout_cell()
+                    .unwrap();
+                let right_cell = registry
+                    .pane(right)
+                    .unwrap()
+                    .layout_cell()
+                    .unwrap();
+                let first = tree.geometry(left_cell);
+                let second = tree.geometry(right_cell);
+                assert_eq!((root.sx, root.sy), (101, 30));
+                assert_eq!(first.sx + second.sx + 1, 101);
+                assert_eq!(second.xoff, (first.sx + 1) as i32);
+                assert_eq!(tree.pane_key(left_cell), Some(left));
+                assert_eq!(tree.pane_key(right_cell), Some(right));
+            });
+        }
+
+        /// Given an attached client, when sizes are recalculated twice, then attachment counts do not accumulate.
+        #[test]
+        fn recalculation_replaces_attachment_counts() {
+            // Given
+            let fixture = crate::terminal::input::test_support::PaneFixture::new(1);
+            let core = fixture.core();
+
+            // When / Then
+            for _ in 0..2 {
+                WindowResizes::new(core).recalculate_all(false);
+                core.with_registry(|registry| {
+                    let session = registry
+                        .client_session(registry.client_keys()[0])
+                        .unwrap();
+                    assert_eq!(session.attached(), 1, "recalculation accumulated clients");
+                });
+            }
+        }
+    }
+
+    mod client_snapshot {
+        use super::*;
+        use crate::app::server_client::test_support::register_test_client_with_flags_and_session;
+
+        /// Given a terminal shorter than its status, when captured twice, then C's wrap and zero pixels survive.
+        #[test]
+        fn short_terminal_height_wraps_without_retaining_a_previous_snapshot() {
+            // Given
+            let fixture = crate::mux::session::tests::RegisteredSession::new(0);
+            let core = fixture.core();
+            let definition = crate::config::options::OptionDef::find(b"status").unwrap();
+            core.global_session_options()
+                .borrow_mut()
+                .set_default(core, definition);
+            core.with_registry_mut(|registry| {
+                registry
+                    .session_mut(fixture.key())
+                    .unwrap()
+                    .set_status_geometry(2, 0);
+            });
+            let key = register_test_client_with_flags_and_session(
+                core,
+                b"short",
+                ClientFlags::empty(),
+                Some(fixture.key()),
+            );
+            core.with_registry_mut(|registry| {
+                registry
+                    .client_mut(key)
+                    .unwrap()
+                    .tty_mut()
+                    .set_size(
+                        crate::geometry::Size {
+                            width: 80,
+                            height: 1,
+                        },
+                        crate::geometry::Size::default(),
+                    );
+            });
+
+            // When
+            let mut sizes = ClientSizes::default();
+            for _ in 0..2 {
+                sizes.capture(core, Some(fixture.key()), None, false);
+
+                // Then
+                assert_eq!(
+                    sizes
+                        .clients
+                        .len(),
+                    1,
+                    "capture retained an old snapshot"
+                );
+                assert_eq!(
+                    sizes.clients[0].size,
+                    WindowSize {
+                        width: 80,
+                        height: u32::MAX,
+                        xpixel: 0,
+                        ypixel: 0
+                    },
+                    "short terminal snapshot"
+                );
+            }
+        }
+
+        /// Given normal and control clients, when captured, then only the normal height loses status lines.
+        #[test]
+        fn status_geometry_and_pixels_survive_capture() {
+            // Given
+            let fixture = crate::mux::session::tests::RegisteredSession::new(0);
+            let core = fixture.core();
+            let definition = crate::config::options::OptionDef::find(b"status").unwrap();
+            core.global_session_options()
+                .borrow_mut()
+                .set_default(core, definition);
+            core.with_registry_mut(|registry| {
+                registry
+                    .session_mut(fixture.key())
+                    .unwrap()
+                    .set_status_geometry(2, 0);
+            });
+            let normal = register_test_client_with_flags_and_session(
+                core,
+                b"normal",
+                ClientFlags::empty(),
+                Some(fixture.key()),
+            );
+            let control = register_test_client_with_flags_and_session(
+                core,
+                b"control",
+                ClientFlags::CONTROL,
+                Some(fixture.key()),
+            );
+            core.with_registry_mut(|registry| {
+                for key in [normal, control] {
+                    let tty = registry
+                        .client_mut(key)
+                        .unwrap()
+                        .tty_mut();
+                    tty.set_size(
+                        crate::geometry::Size {
+                            width: 120,
+                            height: 40,
+                        },
+                        crate::geometry::Size {
+                            width: 9,
+                            height: 18,
+                        },
+                    );
+                }
+            });
+
+            // When
+            let mut sizes = ClientSizes::default();
+            sizes.capture(core, Some(fixture.key()), None, false);
+
+            // Then
+            assert_eq!(
+                sizes
+                    .clients
+                    .len(),
+                2,
+                "both clients must be captured"
+            );
+            for (client, key, height) in [(sizes.clients[0], normal, 38), (sizes.clients[1], control, 40)] {
+                assert_eq!(client.key, key, "accept order must survive");
+                assert_eq!(
+                    (
+                        client
+                            .size
+                            .width,
+                        client
+                            .size
+                            .height,
+                        client
+                            .size
+                            .xpixel,
+                        client
+                            .size
+                            .ypixel
+                    ),
+                    (120, height, 9, 18),
+                    "client {key:?}"
+                );
+                assert!(client.is_attached && client.is_eligible, "client {key:?} must remain eligible");
+            }
+        }
+    }
+
     mod inactive_window {
         use super::*;
 
@@ -649,19 +953,25 @@ mod tests {
         #[test]
         fn recalculation_preserves_pending_geometry_without_an_active_pane() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let key = core.with_registry_mut(|registry| {
-                let mut window = Box::new(crate::mux::window::window_empty());
-                window.model = Some(core.handle());
-                window.sx = 80;
-                window.sy = 24;
-                window.new_sx = 120;
-                window.new_sy = 40;
-                window.flags |= WINDOW_RESIZE;
-                let key = registry
+                let mut window = Box::new(crate::mux::window::test_support::window(
+                    &core,
+                    Size {
+                        width: 80,
+                        height: 24,
+                    },
+                ));
+                window.request_resize(
+                    Size {
+                        width: 120,
+                        height: 40,
+                    },
+                    Size::default(),
+                );
+                registry
                     .window_registry_mut()
-                    .create_window(window);
-                key
+                    .create_window(window)
             });
 
             // When
@@ -672,9 +982,30 @@ mod tests {
                 let window = registry
                     .window(key)
                     .unwrap();
-                assert_eq!((window.sx, window.sy), (80, 24), "live size must stay unchanged");
-                assert_eq!((window.new_sx, window.new_sy), (120, 40), "pending size must stay unchanged");
-                assert_ne!(window.flags & WINDOW_RESIZE, 0, "pending resize must remain queued");
+                assert_eq!(
+                    window.size(),
+                    Size {
+                        width: 80,
+                        height: 24
+                    },
+                    "live size must stay unchanged"
+                );
+                assert_eq!(
+                    window
+                        .pending_resize()
+                        .map(|(size, _)| size),
+                    Some(Size {
+                        width: 120,
+                        height: 40
+                    }),
+                    "pending size must stay unchanged"
+                );
+                assert!(
+                    window
+                        .flags()
+                        .contains(crate::mux::window::WindowFlags::RESIZE),
+                    "pending resize must remain queued"
+                );
             });
         }
     }
@@ -688,7 +1019,7 @@ mod tests {
         fn fallback_keeps_scan_boundaries_and_clamps() {
             // Given
             let fixture = crate::mux::session::tests::RegisteredSession::new(0);
-            let core = &fixture._core;
+            let core = fixture.core();
             let definition = crate::config::options::OptionDef::find(b"status").unwrap();
             core.global_session_options()
                 .borrow_mut()
@@ -725,14 +1056,15 @@ mod tests {
             for &(text, width, height) in cases {
                 core.with_registry_mut(|registry| {
                     registry
-                        .session_mut(fixture.key)
+                        .session_mut(fixture.key())
                         .unwrap()
-                        .options
+                        .options_mut()
                         .set_string(b"default-size", text, false);
                 });
 
                 // When
-                let size = default_window_size(core, None, fixture.key, None, 1);
+                let size =
+                    default_window_size(core, None, fixture.key(), None, Some(WindowSizePolicy::Smallest));
 
                 // Then
                 assert_eq!(

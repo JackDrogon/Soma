@@ -1,6 +1,5 @@
 use crate::app::core::CoreState;
 use crate::app::server_actions::ServerActions;
-use crate::app::server_client::server_client_remove_pane;
 pub use crate::command::cmd_find::FindState;
 use crate::terminal::tty_keys::MouseEvent;
 use std::ffi::CStr;
@@ -11,9 +10,9 @@ use crate::config::options::{OptionDef, OptionOwner};
 use crate::format::{FormatTree, format_single_from_target};
 use crate::mux::PaneId;
 use crate::mux::layout::{layout_close_pane, layout_fix_panes, layout_get_floating_cell, layout_get_tiled_cell};
-use crate::mux::spawn::{SpawnContext, spawn_pane};
+use crate::mux::spawn::{SpawnContext, SpawnFlags, spawn_pane};
 use crate::mux::window::PaneInputRequest;
-use crate::mux::window::{PaneBorderLines, window_pop_zoom, window_remove_pane, window_unzoom};
+use crate::mux::window::{MIN_PANE_SIZE, PaneBorderLines, WindowFlags};
 
 use crate::events::{Events, Notification, NotificationData};
 
@@ -21,27 +20,15 @@ pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
-pub const PANE_MINIMUM: i32 = 1 as i32;
-pub const WINDOW_ZOOMED: i32 = 0x8 as i32;
-pub const SPAWN_DETACHED: i32 = 0x2 as i32;
-pub const SPAWN_BEFORE: i32 = 0x8 as i32;
-pub const SPAWN_FULLSIZE: i32 = 0x20 as i32;
-pub const SPAWN_EMPTY: i32 = 0x40 as i32;
-pub const SPAWN_ZOOM: i32 = 0x80 as i32;
-pub const SPAWN_FLOATING: i32 = 0x100 as i32;
-pub const SPAWN_HORIZONTAL: i32 = 0x200 as i32;
-pub const SPAWN_SPLIT: i32 = 0x400 as i32;
-pub const SPAWN_MODAL: i32 = 0x800 as i32;
-pub const SPAWN_FLOATOVERZOOM: i32 = 0x1000 as i32;
 pub const SPLIT_WINDOW_TEMPLATE: &CStr = c"#{session_name}:#{window_index}.#{pane_index}";
 use crate::command::cmd::CmdEntryFlags;
-pub static cmd_new_pane_entry: CommandEntry = CommandEntry {
+pub static CMD_NEW_PANE_ENTRY: CommandEntry = CommandEntry {
     name: c"new-pane",
     alias: Some(c"newp"),
     args: ArgumentParseSpec {
         template: c"AbB:Cc:Dde:EfF:hIkl:KLMm:Op:PR:s:S:t:T:vWx:X:y:Y:Z",
         lower: 0,
-        upper: -1,
+        upper: u32::MAX,
         cb: None,
     },
     usage: c"[-AbCDefhIkKLMOPvWZ] [-B border-lines] [-c start-directory] [-e environment] [-F format] [-l size] [-m message] [-p percentage] [-s style] [-S active-border-style] [-R inactive-border-style] [-T title] [-x width] [-y height] [-X x-position] [-Y y-position] [-t target-pane] [shell-command [argument ...]]",
@@ -54,13 +41,13 @@ pub static cmd_new_pane_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_split_window_exec,
 };
-pub static cmd_split_window_entry: CommandEntry = CommandEntry {
+pub static CMD_SPLIT_WINDOW_ENTRY: CommandEntry = CommandEntry {
     name: c"split-window",
     alias: Some(c"splitw"),
     args: ArgumentParseSpec {
         template: c"bB:c:de:EfF:hIkl:m:p:PR:s:S:t:T:vWZ",
         lower: 0,
-        upper: -1,
+        upper: u32::MAX,
         cb: None,
     },
     usage: c"[-bdefhIklPvWZ] [-B border-lines] [-c start-directory] [-e environment] [-F format] [-l size] [-m message] [-p percentage] [-s style] [-S active-border-style] [-R inactive-border-style] [-T title] [-t target-pane] [shell-command [argument ...]]",
@@ -77,7 +64,6 @@ fn cmd_split_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
     let arguments = command.args();
     let mut current = ctx.current_target();
     let target = ctx.target();
-    let mut spawn = SpawnContext::default();
     let target_window_key = target
         .window_key()
         .expect("split window key");
@@ -95,24 +81,29 @@ fn cmd_split_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
                 .expect("split pane is live");
             (
                 pane.is_visible(window),
-                pane.is_floating(&window.layout),
+                pane.is_floating(window.layout()),
                 window.modal_key(),
-                window.flags,
+                window.flags(),
                 window.active_pane_is_over_zoom(registry),
             )
         });
     let mut new_pane_key = None;
     let mut new_target = FindState::default();
     let event = ctx.key_event();
-    let mut flags = 0;
+    let mut flags = SpawnFlags::empty();
     let count = arguments.count();
-    if ptr::eq(command.entry(), &cmd_new_pane_entry) {
+    if ptr::eq(command.entry(), &CMD_NEW_PANE_ENTRY) {
         is_floating = arguments.flag_count(b'L') == 0;
     } else {
         if !is_visible {
             restore_zoom = false;
         }
-        if !restore_zoom && window_unzoom(ctx.core(), target_window_key, true) {
+        if !restore_zoom
+            && ctx
+                .core()
+                .windows()
+                .unzoom(target_window_key, true)
+        {
             // Unzoom restores pane cells, so placement must read the restored layout.
             (is_floating, modal, window_flags) = ctx
                 .core()
@@ -123,10 +114,10 @@ fn cmd_split_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
                     let pane = target
                         .pane_in(registry)
                         .expect("split pane is live");
-                    (pane.is_floating(&window.layout), window.modal_key(), window.flags)
+                    (pane.is_floating(window.layout()), window.modal_key(), window.flags())
                 });
         }
-        flags |= SPAWN_SPLIT;
+        flags.insert(SpawnFlags::SPLIT);
     }
     if arguments.flag_count(b'O') != 0 {
         if !is_floating {
@@ -150,30 +141,30 @@ fn cmd_split_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
         return Ok(CmdFlow::Normal);
     }
     if is_floating {
-        flags |= SPAWN_FLOATING;
+        flags.insert(SpawnFlags::FLOATING);
     }
     if arguments.flag_count(b'h') != 0 {
-        flags |= SPAWN_HORIZONTAL;
+        flags.insert(SpawnFlags::HORIZONTAL);
     }
     if arguments.flag_count(b'b') != 0 {
-        flags |= SPAWN_BEFORE;
+        flags.insert(SpawnFlags::BEFORE);
     }
     if arguments.flag_count(b'f') != 0 {
-        flags |= SPAWN_FULLSIZE;
+        flags.insert(SpawnFlags::FULLSIZE);
     }
     if arguments.flag_count(b'd') != 0 {
-        flags |= SPAWN_DETACHED;
+        flags.insert(SpawnFlags::DETACHED);
     }
     if arguments.flag_count(b'Z') != 0 {
-        flags |= SPAWN_ZOOM;
+        flags.insert(SpawnFlags::ZOOM);
     }
     if arguments.flag_count(b'O') != 0 {
-        flags |= SPAWN_MODAL | SPAWN_FLOATOVERZOOM;
+        flags.insert(SpawnFlags::MODAL | SpawnFlags::FLOATOVERZOOM);
     }
     if is_floating && arguments.flag_count(b'A') != 0 {
-        flags |= SPAWN_FLOATOVERZOOM;
+        flags.insert(SpawnFlags::FLOATOVERZOOM);
     }
-    if window_flags & WINDOW_ZOOMED != 0 && flags & SPAWN_FLOATOVERZOOM != 0 {
+    if window_flags.contains(WindowFlags::ZOOMED) && flags.contains(SpawnFlags::FLOATOVERZOOM) {
         restore_zoom = true;
     }
     let mut input = arguments.flag_count(b'I') != 0;
@@ -184,12 +175,12 @@ fn cmd_split_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
         return Err(CmdError);
     }
     if empty {
-        flags |= SPAWN_EMPTY;
+        flags.insert(SpawnFlags::EMPTY);
     }
     let lines = if let Some(border_lines) = arguments.get(b'B') {
         let definition = OptionDef::find(b"pane-border-lines").expect("pane-border-lines is in the schema");
         match definition.choice_index(border_lines) {
-            Ok(choice) => PaneBorderLines(choice as u32),
+            Ok(choice) => PaneBorderLines::from_option(choice as i64),
             Err(error) => {
                 ctx.error_fmt(|message| {
                     message.bytes(b"pane-border-lines ");
@@ -203,13 +194,13 @@ fn cmd_split_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
             }
         }
     } else {
-        PaneBorderLines(
+        PaneBorderLines::from_option(
             ctx.core()
                 .options(OptionOwner::Window(target_window_key))
-                .number(b"pane-border-lines") as u32,
+                .number(b"pane-border-lines"),
         )
     };
-    let selected_cell = if flags & SPAWN_FLOATING != 0 {
+    let selected_cell = if flags.contains(SpawnFlags::FLOATING) {
         layout_get_floating_cell(
             ctx.core(),
             ctx.item_id(),
@@ -227,33 +218,31 @@ fn cmd_split_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
         Err(error) => {
             ctx.error_fmt(|message| message.bytes(&error));
             if restore_zoom {
-                window_pop_zoom(ctx.core(), target_window_key);
+                ctx.core()
+                    .windows()
+                    .pop_zoom(target_window_key);
             }
             return Err(CmdError);
         }
     };
-    ctx.core()
+    let mut spawn = ctx
+        .core()
         .with_registry(|registry| {
-            spawn.set_session(target.session_in(registry));
+            let mut spawn = SpawnContext::new(target.session_in(registry));
             spawn.set_winlink(target.winlink_in(registry));
             spawn.set_pane(target.pane_in(registry));
+            spawn
         });
-    spawn.layout_cell = layout_cell;
+    spawn.set_layout_cell(layout_cell);
     spawn.set_arguments(arguments);
-    let environment = &mut spawn.environment;
-    for value in arguments.flag_values(b'e') {
-        environment.put(
-            value
-                .string()
-                .expect("environment flag must be a string"),
-            false,
-        );
-    }
-    spawn.index = -1;
-    spawn.cwd = arguments
-        .get(b'c')
-        .map(|cwd| cwd.to_owned());
-    spawn.flags = flags;
+    spawn.add_environment(arguments);
+    spawn.set_index(None);
+    spawn.set_cwd(
+        arguments
+            .get(b'c')
+            .map(|cwd| cwd.to_owned()),
+    );
+    spawn.set_flags(flags);
     '_fail: {
         match spawn_pane(ctx.core(), &mut spawn, Some(ctx.item_id()), ctx.target_client_key()) {
             Err(cause) => {
@@ -270,42 +259,38 @@ fn cmd_split_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
                             .pane_mut(pane_key)
                             .expect("new split pane is live");
                         if arguments.flag_count(b'K') != 0 && arguments.flag_count(b'O') != 0 {
-                            pane.flags
-                                .insert(crate::mux::window::PaneFlags::CAPTUREALLKEYS);
+                            pane.insert_flags(crate::mux::window::PaneFlags::CAPTUREALLKEYS);
                         }
                         if arguments.flag_count(b'C') != 0 && arguments.flag_count(b'O') != 0 {
-                            pane.flags
-                                .insert(crate::mux::window::PaneFlags::CLOSEONCLICK);
+                            pane.insert_flags(crate::mux::window::PaneFlags::CLOSEONCLICK);
                         }
                         if arguments.flag_count(b'D') != 0 && arguments.flag_count(b'O') != 0 {
-                            pane.flags
-                                .insert(crate::mux::window::PaneFlags::CLOSEONCANCEL);
+                            pane.insert_flags(crate::mux::window::PaneFlags::CLOSEONCANCEL);
                         }
                         if let Some(style) = arguments.get(b's') {
-                            let options = &mut pane.options;
+                            let options = pane.options_mut();
                             options.set_string(b"window-style", style, false);
                             options.set_string(b"window-active-style", style, false);
-                            pane.flags
-                                .insert(
-                                    crate::mux::window::PaneFlags::REDRAW
-                                        | crate::mux::window::PaneFlags::STYLECHANGED
-                                        | crate::mux::window::PaneFlags::THEMECHANGED,
-                                );
+                            pane.insert_flags(
+                                crate::mux::window::PaneFlags::REDRAW
+                                    | crate::mux::window::PaneFlags::STYLECHANGED
+                                    | crate::mux::window::PaneFlags::THEMECHANGED,
+                            );
                         }
                         if let Some(style) = arguments.get(b'S') {
-                            let options = &mut pane.options;
+                            let options = pane.options_mut();
                             options.set_string(b"pane-active-border-style", style, false);
                         }
                         if let Some(style) = arguments.get(b'R') {
-                            let options = &mut pane.options;
+                            let options = pane.options_mut();
                             options.set_string(b"pane-border-style", style, false);
                         }
                         if arguments.flag_count(b'B') != 0 {
-                            let options = &mut pane.options;
-                            options.set_number(b"pane-border-lines", lines.0 as i64);
+                            let options = pane.options_mut();
+                            options.set_number(b"pane-border-lines", lines.choice());
                         }
                         if arguments.flag_count(b'k') != 0 || arguments.flag_count(b'm') != 0 {
-                            let options = &mut pane.options;
+                            let options = pane.options_mut();
                             options.set_number(b"remain-on-exit", 3);
                             if let Some(format) = arguments.get(b'm') {
                                 options.set_string(b"remain-on-exit-format", format, false);
@@ -343,7 +328,7 @@ fn cmd_split_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
                         Ok(true) => {}
                     }
                 }
-                if flags & SPAWN_DETACHED == 0 {
+                if !flags.contains(SpawnFlags::DETACHED) {
                     current.fill_from_winlink_pane(
                         ctx.core(),
                         target
@@ -354,7 +339,7 @@ fn cmd_split_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
                     );
                     ctx.set_current_target(current);
                 }
-                if restore_zoom || flags & SPAWN_FLOATING == 0 && arguments.flag_count(b'O') == 0 {
+                if restore_zoom || !flags.contains(SpawnFlags::FLOATING) && arguments.flag_count(b'O') == 0 {
                     let pane_window_key = ctx
                         .core()
                         .with_registry(|registry| {
@@ -364,7 +349,9 @@ fn cmd_split_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
                             pane.window_key()
                                 .expect("split window key")
                         });
-                    window_pop_zoom(ctx.core(), pane_window_key);
+                    ctx.core()
+                        .windows()
+                        .pop_zoom(pane_window_key);
                     ServerActions::new(ctx.core()).redraw_window(target_window_key);
                 }
                 ServerActions::new(ctx.core()).redraw_session(
@@ -378,7 +365,7 @@ fn cmd_split_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
                             let pane_id = registry
                                 .pane(pane_key)
                                 .expect("new split pane is live")
-                                .id
+                                .id()
                                 .get();
                             let client = registry
                                 .client_mut(
@@ -387,11 +374,11 @@ fn cmd_split_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
                                 )
                                 .expect("drag client is live");
                             client
-                                .tty
-                                .mouse_last_pane = pane_id as i32;
+                                .tty_mut()
+                                .set_last_mouse_pane(pane_id);
                             client
-                                .tty
-                                .mouse_drag_update = Some(cmd_split_window_mouse_resize);
+                                .tty_mut()
+                                .set_drag_update(Some(cmd_split_window_mouse_resize));
                         });
                     cmd_split_window_mouse_resize(
                         ctx.core(),
@@ -434,7 +421,7 @@ fn cmd_split_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
                             registry
                                 .pane_mut(pane_key)
                                 .expect("new split pane is live")
-                                .wait_item = Some(ctx.item_id());
+                                .set_wait_item(Some(ctx.item_id()));
                         });
                     return Ok(CmdFlow::Wait);
                 }
@@ -449,9 +436,9 @@ fn cmd_split_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
                 registry
                     .pane(pane_key)
                     .expect("new split pane is live")
-                    .id
+                    .id()
             });
-        server_client_remove_pane(ctx.core(), pane_id);
+        ServerActions::new(ctx.core()).remove_pane(pane_id);
         if !is_floating {
             layout_close_pane(ctx.core(), pane_key);
         }
@@ -464,9 +451,11 @@ fn cmd_split_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
                 pane.window_key()
                     .expect("split window key")
             });
-        window_remove_pane(ctx.core(), pane_window_key, pane_key);
+        ctx.core()
+            .windows()
+            .remove_pane(pane_window_key, pane_key);
     }
-    if restore_zoom || flags & SPAWN_FLOATING == 0 {
+    if restore_zoom || !flags.contains(SpawnFlags::FLOATING) {
         let pane_window_key = ctx
             .core()
             .with_registry(|registry| {
@@ -476,23 +465,24 @@ fn cmd_split_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
                 pane.window_key()
                     .expect("split window key")
             });
-        window_pop_zoom(ctx.core(), pane_window_key);
+        ctx.core()
+            .windows()
+            .pop_zoom(pane_window_key);
     }
     Err(CmdError)
 }
 fn cmd_split_window_mouse_resize(core: &CoreState, client: crate::mux::model::ClientKey, mouse: &MouseEvent) {
-    let (last_pane, drag_x, drag_y) = core.with_registry(|registry| {
-        let tty = &registry
+    let (last_pane, origin) = core.with_registry(|registry| {
+        let tty = registry
             .client(client)
             .expect("drag client is registered")
-            .tty;
-        (tty.mouse_last_pane, tty.mouse_drag_x, tty.mouse_drag_y)
+            .tty();
+        (tty.last_mouse_pane(), tty.drag_origin())
     });
-    if last_pane == -1 {
-        return;
-    }
+    let Some(last_pane) = last_pane else { return };
+    let (drag_x, drag_y) = (origin.x, origin.y);
     let target = core.with_registry(|registry| {
-        let pane_key = registry.pane_key_by_id(PaneId::new(last_pane as u32))?;
+        let pane_key = registry.pane_key_by_id(PaneId::new(last_pane))?;
         let pane = registry.pane(pane_key)?;
         let window_key = pane
             .window_key()
@@ -500,7 +490,7 @@ fn cmd_split_window_mouse_resize(core: &CoreState, client: crate::mux::model::Cl
         let window = registry
             .window(window_key)
             .expect("drag window is registered");
-        pane.is_floating(&window.layout)
+        pane.is_floating(window.layout())
             .then_some((pane_key, window_key, pane.layout_cell()))
     });
     let Some((pane_key, window_key, layout_cell)) = target else {
@@ -508,15 +498,16 @@ fn cmd_split_window_mouse_resize(core: &CoreState, client: crate::mux::model::Cl
             registry
                 .client_mut(client)
                 .expect("drag client is registered")
-                .tty
-                .mouse_drag_update = None;
+                .tty_mut()
+                .set_drag_update(None);
         });
         return;
     };
-    let lines = core
-        .options(crate::config::options::OptionOwner::Pane(pane_key))
-        .number(b"pane-border-lines");
-    let border = u32::from(lines != i64::from(PaneBorderLines::PANE_LINES_NONE.0));
+    let lines = PaneBorderLines::from_option(
+        core.options(crate::config::options::OptionOwner::Pane(pane_key))
+            .number(b"pane-border-lines"),
+    );
+    let border = u32::from(lines != PaneBorderLines::PANE_LINES_NONE);
     // External mouse coordinates can wrap before the signed drag comparison.
     let x = mouse
         .x
@@ -524,10 +515,12 @@ fn cmd_split_window_mouse_resize(core: &CoreState, client: crate::mux::model::Cl
     let mut y = mouse
         .y
         .wrapping_add(mouse.offset_y) as i32;
-    if mouse.status_at == 0 && y >= mouse.status_lines as i32 {
+    if mouse.status_at == Some(0) && y >= mouse.status_lines as i32 {
         y -= mouse.status_lines as i32;
-    } else if mouse.status_at > 0 && y >= mouse.status_at {
-        y = mouse.status_at - 1;
+    } else if let Some(status_at) = mouse.bottom_status_row()
+        && y >= status_at as i32
+    {
+        y = status_at as i32 - 1;
     }
     let (mut width, offset_x) = if x >= drag_x as i32 {
         (
@@ -562,18 +555,18 @@ fn cmd_split_window_mouse_resize(core: &CoreState, client: crate::mux::model::Cl
         (height, offset + border as i32)
     };
     if border != 0 {
-        width = if width <= 2 { PANE_MINIMUM as u32 } else { width - 2 };
-        height = if height <= 2 { PANE_MINIMUM as u32 } else { height - 2 };
+        width = if width <= 2 { MIN_PANE_SIZE } else { width - 2 };
+        height = if height <= 2 { MIN_PANE_SIZE } else { height - 2 };
     }
     core.with_registry_mut(|registry| {
         registry
             .window_mut(window_key)
             .expect("drag window is registered")
-            .layout
+            .layout_mut()
             .set_size(
                 layout_cell.expect("pane must have a layout cell"),
-                width.max(PANE_MINIMUM as u32),
-                height.max(PANE_MINIMUM as u32),
+                width.max(MIN_PANE_SIZE),
+                height.max(MIN_PANE_SIZE),
                 offset_x,
                 offset_y,
             );
@@ -586,7 +579,6 @@ fn cmd_split_window_mouse_resize(core: &CoreState, client: crate::mux::model::Cl
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::server_client::Client;
 
     mod spawn_targets {
         use super::*;
@@ -595,12 +587,12 @@ mod tests {
         #[test]
         fn registry_targets_preserve_and_clear_spawn_keys() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let (window, pane, _) = crate::mux::layout::test_support::split_window(&core, 81, 24);
             let session = crate::app::server_client::test_support::session(&core, b"split");
             let winlink = core.with_registry_mut(|registry| {
                 crate::mux::window::WinLinksMut::new(registry)
-                    .add_winlink(session, 0, core.handle())
+                    .add_winlink(session, 0)
                     .unwrap()
             });
             let mut target = FindState::default();
@@ -639,23 +631,100 @@ mod tests {
     mod mouse_targets {
         use super::*;
 
+        /// Given no drag pane, when a split drag continues, then the installed handler is left unchanged.
+        #[test]
+        fn an_unset_pane_keeps_the_drag_handler() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let client = crate::app::server_client::test_support::register_test_client(&core, b"split");
+            core.with_registry_mut(|registry| {
+                registry
+                    .client_mut(client)
+                    .unwrap()
+                    .tty_mut()
+                    .set_drag_update(Some(cmd_split_window_mouse_resize));
+            });
+
+            // When
+            cmd_split_window_mouse_resize(&core, client, &MouseEvent::default());
+
+            // Then
+            core.with_registry(|registry| {
+                let tty = registry
+                    .client(client)
+                    .unwrap()
+                    .tty();
+                assert_eq!(tty.last_mouse_pane(), None, "unset drag pane acquired an ID");
+                assert!(
+                    tty.drag_update()
+                        .is_some(),
+                    "unset pane cleared the drag handler"
+                );
+            });
+        }
+
+        /// Given a tiled pane, when a floating split drag reaches it, then the callback stops without resizing it.
+        #[test]
+        fn tiled_panes_stop_floating_drags_without_changing_geometry() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let (_, pane, _) = crate::mux::layout::test_support::split_window(&core, 81, 24);
+            let client = crate::app::server_client::test_support::register_test_client(&core, b"split");
+            let (id, size, position) = core.with_registry(|registry| {
+                let pane = registry
+                    .pane(pane)
+                    .unwrap();
+                (
+                    pane.id()
+                        .get(),
+                    pane.size(),
+                    pane.position(),
+                )
+            });
+            core.with_registry_mut(|registry| {
+                let _ = registry.index_pane(pane);
+                let tty = registry
+                    .client_mut(client)
+                    .unwrap()
+                    .tty_mut();
+                tty.set_last_mouse_pane(id);
+                tty.set_drag_update(Some(cmd_split_window_mouse_resize));
+            });
+
+            // When
+            cmd_split_window_mouse_resize(&core, client, &MouseEvent::default());
+
+            // Then
+            core.with_registry(|registry| {
+                let pane = registry
+                    .pane(pane)
+                    .unwrap();
+                assert_eq!((pane.size(), pane.position()), (size, position), "tiled pane was resized");
+                assert!(
+                    registry
+                        .client(client)
+                        .unwrap()
+                        .tty()
+                        .drag_update()
+                        .is_none(),
+                    "tiled drag stayed active"
+                );
+            });
+        }
+
         /// Given a deleted drag pane, when the drag continues, then the callback is cleared.
         #[test]
         fn missing_panes_stop_floating_drags() {
             // Given
-            let core = crate::app::core::test_core();
-            let mut client = Client::empty();
-            client
-                .tty
-                .mouse_last_pane = 42;
-            client
-                .tty
-                .mouse_drag_update = Some(cmd_split_window_mouse_resize);
-            let client = core.with_registry_mut(|registry| {
-                registry
-                    .try_insert_client(Box::new(client))
-                    .ok()
+            let core = crate::app::core::test_support::test_core();
+            let client = crate::app::server_client::test_support::register_test_client(&core, b"split");
+            core.with_registry_mut(|registry| {
+                let tty = registry
+                    .client_mut(client)
                     .unwrap()
+                    .tty_mut();
+                tty.set_last_mouse_pane(42);
+                tty.set_drag_update(Some(cmd_split_window_mouse_resize));
             });
             let mouse = MouseEvent::default();
             // When
@@ -665,8 +734,8 @@ mod tests {
                 core.with_registry(|registry| registry
                     .client(client)
                     .unwrap()
-                    .tty
-                    .mouse_drag_update
+                    .tty()
+                    .drag_update()
                     .is_none()),
                 "missing pane kept a drag callback"
             );

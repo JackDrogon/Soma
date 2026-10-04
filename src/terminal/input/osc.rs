@@ -74,23 +74,18 @@ impl<'a> OscDispatch<'a> {
             7 => {
                 if pane.is_some()
                     && writer
-                        .screen
+                        .screen_mut()
                         .set_path(argument, true)
                 {
                     let window = self
                         .parser
-                        .window_key()
+                        .window_key(writer.core())
                         .expect("OSC pane window key");
-                    ServerActions::new(
-                        self.parser
-                            .core(),
-                    )
-                    .redraw_window_borders(window);
-                    ServerActions::new(
-                        self.parser
-                            .core(),
-                    )
-                    .status_window(window);
+                    let core = writer.core();
+                    writer.released(|| {
+                        ServerActions::new(core).redraw_window_borders(window);
+                        ServerActions::new(core).status_window(window);
+                    });
                 }
             }
             8 => self.osc_8(writer, argument),
@@ -98,7 +93,10 @@ impl<'a> OscDispatch<'a> {
             10 => ColourRequests::new(self.parser).osc_10(writer, argument),
             11 => ColourRequests::new(self.parser).osc_11(writer, argument),
             12 => ColourRequests::new(self.parser).osc_12(writer, argument),
-            52 => ClipboardRequests::new(self.parser).osc_52(argument),
+            52 => {
+                let core = writer.core();
+                writer.released(|| ClipboardRequests::new(core, self.parser).osc_52(argument));
+            }
             104 => ColourRequests::new(self.parser).osc_104(writer, argument),
             110 => ColourRequests::new(self.parser).osc_110(writer, argument),
             111 => ColourRequests::new(self.parser).osc_111(writer, argument),
@@ -115,32 +113,22 @@ impl<'a> OscDispatch<'a> {
             .pane_key()
             && self
                 .parser
-                .option_number(b"allow-set-title")
+                .option_number(writer.core(), b"allow-set-title")
                 != 0
             && writer
-                .screen
+                .screen_mut()
                 .set_title(title, true)
         {
-            input_fire_pane_title_changed(
-                self.parser
-                    .core(),
-                pane,
-                title,
-            );
-            let window = self
-                .parser
-                .window_key()
-                .expect("titled pane window key");
-            ServerActions::new(
-                self.parser
-                    .core(),
-            )
-            .redraw_window_borders(window);
-            ServerActions::new(
-                self.parser
-                    .core(),
-            )
-            .status_window(window);
+            let core = writer.core();
+            writer.released(|| {
+                input_fire_pane_title_changed(core, pane, title);
+                let window = self
+                    .parser
+                    .window_key(core)
+                    .expect("titled pane window key");
+                ServerActions::new(core).redraw_window_borders(window);
+                ServerActions::new(core).status_window(window);
+            });
         }
     }
 
@@ -164,10 +152,9 @@ impl<'a> OscDispatch<'a> {
                 uri,
             }) => (id, uri),
         };
-        let screen = &mut *writer.screen;
+        let screen = writer.screen();
         let hyperlinks = screen
-            .hyperlinks
-            .as_ref()
+            .hyperlinks()
             .expect("a live screen has a hyperlink registry");
         cell.link = hyperlinks.put(uri, id);
         // tmux logs "no link" as 0.
@@ -180,40 +167,28 @@ impl<'a> OscDispatch<'a> {
         }
     }
 
-    pub(in crate::terminal::input) fn set_progress_bar(
-        &mut self,
-        writer: &mut ScreenWriter<'_>,
-        state: ProgressBarState,
-        progress: i32,
-    ) {
+    /// OSC 9;4: the progress bar.
+    pub(in crate::terminal::input) fn osc_9(&mut self, writer: &mut ScreenWriter<'_>, payload: &[u8]) {
+        let (state, progress) = match parse_osc_9(payload) {
+            ProgressRequest::Set(state, progress) => (state, progress),
+            ProgressRequest::Ignored => return,
+            ProgressRequest::Malformed => {
+                crate::log_debug!("bad OSC 9;4 {}", LogBytes(payload));
+                return;
+            }
+        };
         writer
-            .screen
+            .screen_mut()
             .set_progress_bar(state, progress);
         if let Some(window) = self
             .parser
-            .window_key()
+            .window_key(writer.core())
         {
-            ServerActions::new(
-                self.parser
-                    .core(),
-            )
-            .redraw_window_borders(window);
-            ServerActions::new(
-                self.parser
-                    .core(),
-            )
-            .status_window(window);
-        }
-    }
-
-    /// OSC 9;4: the progress bar.
-    pub(in crate::terminal::input) fn osc_9(&mut self, writer: &mut ScreenWriter<'_>, payload: &[u8]) {
-        match parse_osc_9(payload) {
-            ProgressRequest::Ignored => {}
-            ProgressRequest::Malformed => crate::log_debug!("bad OSC 9;4 {}", LogBytes(payload)),
-            ProgressRequest::Set(state, progress) => {
-                self.set_progress_bar(writer, ProgressBarState(state), progress);
-            }
+            let core = writer.core();
+            writer.released(|| {
+                ServerActions::new(core).redraw_window_borders(window);
+                ServerActions::new(core).status_window(window);
+            });
         }
     }
 
@@ -223,127 +198,99 @@ impl<'a> OscDispatch<'a> {
         let pane = self
             .parser
             .pane_key();
-        let screen = &mut *writer.screen;
-        let line_index = screen.cursor_y
+        let screen = writer.screen();
+        let cursor = screen.cursor();
+        let line_index = cursor.y
             + screen
                 .grid()
-                .history_size;
+                .history_size();
         let line_exists = {
             let grid = screen.grid();
-            line_index < grid.history_size + grid.height
+            line_index < grid.history_size() + grid.height()
         };
         // Marks keep the column in 16 bits, as tmux does.
-        let column = screen.cursor_x as u16;
+        let column = cursor.x as u16;
         match payload.first() {
             Some(b'A' | b'N') => {
                 if line_exists {
-                    let line = screen
+                    let line = writer
+                        .screen_mut()
                         .grid_mut()
                         .line_mut(line_index);
-                    line.marks = Osc133Marks::default();
-                    line.marks
-                        .prompt_column = column;
-                    line.flags
-                        .insert(LineFlags::START_PROMPT);
+                    line.start_prompt(column);
                 }
                 if let Some(pane) = pane {
                     let now = wall_clock_seconds();
-                    let core = self
-                        .parser
-                        .core();
+                    let core = writer.core();
                     core.with_registry_mut(|registry| {
                         registry
                             .pane_mut(pane)
                             .expect("prompt pane is registered")
-                            .last_prompt_time = now;
+                            .mark_prompt(now);
                     });
-                    core.events()
-                        .fire(Notification::PaneShellPrompt(NotificationData::for_pane_key(core, pane)));
+                    writer.released(|| {
+                        core.events()
+                            .fire(Notification::PaneShellPrompt(NotificationData::for_pane_key(core, pane)));
+                    });
                 }
             }
             Some(b'P') => {
                 if line_exists {
-                    let line = screen
+                    let line = writer
+                        .screen_mut()
                         .grid_mut()
                         .line_mut(line_index);
-                    if osc_133_is_secondary_prompt(payload) {
-                        line.flags
-                            .insert(LineFlags::SECOND_PROMPT);
-                    } else {
-                        line.flags
-                            .insert(LineFlags::START_PROMPT);
-                    }
-                    line.marks
-                        .prompt_column = column;
+                    line.mark_prompt(column, osc_133_is_secondary_prompt(payload));
                 }
             }
             Some(b'B' | b'I') => {
                 if line_exists {
-                    let line = screen
+                    let line = writer
+                        .screen_mut()
                         .grid_mut()
                         .line_mut(line_index);
-                    line.flags
-                        .insert(LineFlags::START_COMMAND);
-                    line.marks
-                        .command_column = column;
+                    line.start_command(column);
                 }
             }
             Some(b'C') => {
                 if line_exists {
-                    let line = screen
+                    let line = writer
+                        .screen_mut()
                         .grid_mut()
                         .line_mut(line_index);
-                    line.flags
-                        .insert(LineFlags::START_OUTPUT);
-                    line.marks
-                        .output_start_column = column;
+                    line.start_output(column);
                 }
                 if let Some(pane) = pane {
                     let now = wall_clock_seconds();
-                    let core = self
-                        .parser
-                        .core();
+                    let core = writer.core();
                     core.with_registry_mut(|registry| {
                         let pane = registry
                             .pane_mut(pane)
                             .expect("command pane is registered");
-                        pane.cmd_start_time = now;
-                        pane.cmd_end_time = 0;
-                        pane.flags
-                            .insert(PaneFlags::CMDRUNNING);
-                        pane.cmd_status = -1;
+                        pane.start_command(now);
                     });
-                    input_fire_command_event(core, pane, PaneCommandNotification::Started);
+                    writer.released(|| input_fire_command_event(core, pane, PaneCommandNotification::Started));
                 }
             }
             Some(b'D') => {
                 let status = osc_133_exit_status(payload);
                 if let Some(pane) = pane {
                     let now = wall_clock_seconds();
-                    let core = self
-                        .parser
-                        .core();
+                    let core = writer.core();
                     core.with_registry_mut(|registry| {
                         let pane = registry
                             .pane_mut(pane)
                             .expect("command pane is registered");
-                        pane.cmd_end_time = now;
-                        pane.flags
-                            .remove(PaneFlags::CMDRUNNING);
-                        pane.cmd_status = status;
+                        pane.finish_command(now, status);
                     });
-                    input_fire_command_event(core, pane, PaneCommandNotification::Finished);
+                    writer.released(|| input_fire_command_event(core, pane, PaneCommandNotification::Finished));
                 }
                 if line_exists {
-                    let line = screen
+                    let line = writer
+                        .screen_mut()
                         .grid_mut()
                         .line_mut(line_index);
-                    line.flags
-                        .insert(LineFlags::END_OUTPUT);
-                    line.marks
-                        .output_end_column = column;
-                    line.marks
-                        .exit_status = status as u8;
+                    line.end_output(column, status);
                 }
             }
             _ => {}
@@ -416,7 +363,7 @@ pub(in crate::terminal::input) enum ProgressRequest {
     Ignored,
     Malformed,
     /// A state with its percentage, -1 when it gave none.
-    Set(u32, i32),
+    Set(ProgressBarState, i32),
 }
 
 /// Reads an OSC 9 payload: `4;state[;percentage]`, state 0 to 4 and the
@@ -433,11 +380,13 @@ pub(in crate::terminal::input) fn parse_osc_9(payload: &[u8]) -> ProgressRequest
     };
     let Some((&state, rest)) = rest
         .split_first()
-        .filter(|(state, _)| (b'0'..=b'4').contains(state))
+        .filter(|(state, _)| state.is_ascii_digit())
     else {
         return ProgressRequest::Malformed;
     };
-    let state = u32::from(state - b'0');
+    let Ok(state) = ProgressBarState::try_from(u32::from(state - b'0')) else {
+        return ProgressRequest::Malformed;
+    };
     if rest.is_empty() || rest == b";" {
         return ProgressRequest::Set(state, -1);
     }
@@ -465,7 +414,7 @@ pub(in crate::terminal::input) fn parse_osc_9(payload: &[u8]) -> ProgressRequest
 /// The exit status an OSC 133;D mark (`D;status[;key=value...]`) carries: 0
 /// when there is none or the first field is a `key=value`, 255 when it is
 /// not a number up to 255.
-pub(in crate::terminal::input) fn osc_133_exit_status(payload: &[u8]) -> i32 {
+pub(in crate::terminal::input) fn osc_133_exit_status(payload: &[u8]) -> u8 {
     let Some(rest) = payload
         .get(1..)
         .and_then(|rest| rest.strip_prefix(b";"))
@@ -480,7 +429,7 @@ pub(in crate::terminal::input) fn osc_133_exit_status(payload: &[u8]) -> i32 {
         return 0;
     }
     match strtonum(field, 0, 255) {
-        Ok(status) => status as i32,
+        Ok(status) => status as u8,
         Err(_) => 255,
     }
 }
@@ -512,10 +461,10 @@ pub(in crate::terminal::input) fn input_fire_command_event(
         (
             pane.window_key()
                 .expect("command pane has a window"),
-            pane.cmd_start_time,
-            pane.cmd_end_time,
-            pane.cmd_status,
-            pane.flags
+            pane.command_start_time(),
+            pane.command_end_time(),
+            pane.command_status(),
+            pane.flags()
                 .contains(PaneFlags::CMDRUNNING),
         )
     });
@@ -530,15 +479,15 @@ pub(in crate::terminal::input) fn input_fire_command_event(
         target
             .winlink_key()
             .and_then(|key| registry.winlink(key))
-            .map(|winlink| winlink.idx)
+            .map(|winlink| winlink.index())
     });
     if let Some(index) = window_index {
         payload.set_int(b"window_index", index);
     }
     payload.set_window_key(core, b"window", window);
     payload.set_pane_key(core, b"pane", pane);
-    if status != -1 {
-        payload.set_int(b"command_status", status);
+    if let Some(status) = status {
+        payload.set_int(b"command_status", i32::from(status));
     }
     if start_time != 0 {
         payload.set_time(b"command_start_time", start_time);
@@ -568,6 +517,144 @@ fn wall_clock_seconds() -> i64 {
         Err(before_epoch) => {
             let elapsed = before_epoch.duration();
             -(elapsed.as_secs() as i64) - i64::from(elapsed.subsec_nanos() != 0)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::terminal::input::test_support::PaneFixture;
+
+    mod exit_status {
+        use super::*;
+
+        /// Given absent, keyed and numeric completion fields, when decoded, then missing means zero and invalid means 255.
+        #[test]
+        fn completion_fields_keep_default_and_byte_limits() {
+            // Given
+            for (payload, status) in [
+                (b"D".as_slice(), 0),
+                (b"D;", 0),
+                (b"D;key=value", 0),
+                (b"D;0", 0),
+                (b"D;42;key=value", 42),
+                (b"D;255", 255),
+                (b"D;256", 255),
+                (b"D;-1", 255),
+                (b"D;no", 255),
+            ] {
+                // When / Then
+                assert_eq!(osc_133_exit_status(payload), status, "{payload:?}");
+            }
+        }
+    }
+
+    mod shell_integration {
+        use super::*;
+
+        /// Given a finished command, when output starts again, then its end time and status are reset.
+        #[test]
+        fn starting_again_forgets_the_previous_result() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().expect("test runtime");
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(0);
+            fixture.parse(b"\x1b]133;C\x07\x1b]133;D;42\x07");
+            fixture
+                .core()
+                .with_registry(|registry| {
+                    let pane = registry
+                        .pane(fixture.pane())
+                        .unwrap();
+                    assert_eq!(pane.command_status(), Some(42), "finished status");
+                    assert!(pane.command_end_time() > 0, "finished timestamp");
+                    assert!(
+                        !pane
+                            .flags()
+                            .contains(PaneFlags::CMDRUNNING),
+                        "finished flag"
+                    );
+                });
+
+            // When
+            fixture.parse(b"\x1b]133;C\x07");
+
+            // Then
+            fixture
+                .core()
+                .with_registry(|registry| {
+                    let pane = registry
+                        .pane(fixture.pane())
+                        .unwrap();
+                    assert!(pane.command_start_time() > 0, "started timestamp");
+                    assert_eq!(pane.command_end_time(), 0, "previous end time");
+                    assert_eq!(pane.command_status(), None, "previous status");
+                    assert!(
+                        pane.flags()
+                            .contains(PaneFlags::CMDRUNNING),
+                        "running flag"
+                    );
+                });
+        }
+
+        /// Given a running command, when an invalid status arrives, then it finishes with status 255.
+        #[test]
+        fn malformed_exit_status_finishes_the_command() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().expect("test runtime");
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(0);
+            fixture.parse(b"\x1b]133;C\x07");
+
+            // When
+            fixture.parse(b"\x1b]133;D;256\x07");
+
+            // Then
+            fixture
+                .core()
+                .with_registry(|registry| {
+                    let pane = registry
+                        .pane(fixture.pane())
+                        .unwrap();
+                    assert_eq!(pane.command_status(), Some(255), "malformed status");
+                    assert!(pane.command_end_time() > 0, "finished timestamp");
+                    assert!(
+                        !pane
+                            .flags()
+                            .contains(PaneFlags::CMDRUNNING),
+                        "finished flag"
+                    );
+                });
+        }
+
+        /// Given a new pane, when a prompt mark arrives, then only its prompt timestamp changes.
+        #[test]
+        fn prompt_mark_does_not_start_a_command() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().expect("test runtime");
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(0);
+
+            // When
+            fixture.parse(b"\x1b]133;A\x07");
+
+            // Then
+            fixture
+                .core()
+                .with_registry(|registry| {
+                    let pane = registry
+                        .pane(fixture.pane())
+                        .unwrap();
+                    assert!(pane.last_prompt_time() > 0, "prompt timestamp");
+                    assert_eq!(pane.command_start_time(), 0, "command timestamp");
+                    assert!(
+                        !pane
+                            .flags()
+                            .contains(PaneFlags::CMDRUNNING),
+                        "command flag"
+                    );
+                });
         }
     }
 }

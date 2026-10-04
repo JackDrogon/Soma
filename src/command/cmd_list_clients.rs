@@ -1,6 +1,6 @@
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 pub use crate::format::FormatTree;
-use crate::format::{FormatContext, format_true};
+use crate::format::{FormatContext, FormatFlags, FormatTag, format_true};
 use crate::ui::sort::{SortCriteria, SortOrder, sort_get_clients, sort_order_from_string};
 
 pub use crate::command::arguments::ArgumentParseSpec;
@@ -8,9 +8,8 @@ pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 use crate::command::cmd::CmdEntryFlags;
-pub const FORMAT_NONE: i32 = 0;
 pub const LIST_CLIENTS_TEMPLATE: &[u8] = b"#{client_name}: #{session_name} [#{client_width}x#{client_height} #{client_termname}] #{?#{!=:#{client_uid},#{uid}},[user #{?client_user,#{client_user},#{client_uid},}] ,}#{?client_flags,(,}#{client_flags}#{?client_flags,),}";
-pub static cmd_list_clients_entry: CommandEntry = CommandEntry {
+pub static CMD_LIST_CLIENTS_ENTRY: CommandEntry = CommandEntry {
     name: c"list-clients",
     alias: Some(c"lsc"),
     args: ArgumentParseSpec {
@@ -50,12 +49,7 @@ fn cmd_list_clients_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
         None => LIST_CLIENTS_TEMPLATE,
     };
     let filter = arguments.get(b'f');
-    if criteria
-        .order
-        .0
-        == SortOrder::SORT_END.0
-        && arguments.flag_count(b'O') != 0
-    {
+    if criteria.order == SortOrder::SORT_END && arguments.flag_count(b'O') != 0 {
         ctx.error_fmt(|message| message.bytes(b"invalid sort order"));
         return Err(CmdError);
     }
@@ -77,8 +71,8 @@ fn cmd_list_clients_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
                 FormatContext::Jobs,
                 ctx.client_key(),
                 ctx.item_id(),
-                FORMAT_NONE,
-                0,
+                FormatTag::None,
+                FormatFlags::empty(),
             );
             tree.add(b"line", |value| write!(value, "{line_number}"));
             tree.defaults_by_key(Some(key), None, None, None);

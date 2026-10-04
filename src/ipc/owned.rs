@@ -48,13 +48,6 @@ impl AcceptedConnection {
     pub(crate) fn into_parts(self) -> (Descriptor<UnixStream>, PeerCredentials) {
         (self.stream, self.credentials)
     }
-
-    pub(crate) const fn from_parts(stream: Descriptor<UnixStream>, credentials: PeerCredentials) -> Self {
-        Self {
-            stream,
-            credentials,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -72,19 +65,6 @@ pub(crate) struct PeerMessage {
     descriptor: Option<Descriptor<OwnedFd>>,
 }
 
-#[derive(Debug)]
-pub(crate) struct PeerMessageAllocationError {
-    descriptor: Option<Descriptor<OwnedFd>>,
-}
-
-impl PeerMessageAllocationError {
-    /// Hand the descriptor back still counted, so a caller that retries keeps
-    /// the same witness rather than restarting the accounting.
-    pub(crate) fn into_descriptor(self) -> Option<Descriptor<OwnedFd>> {
-        self.descriptor
-    }
-}
-
 impl PeerMessage {
     pub(crate) const fn from_parts(
         header: PeerMessageHeader,
@@ -98,36 +78,17 @@ impl PeerMessage {
         }
     }
 
-    pub(crate) fn try_copy(
+    /// Copies the payload and takes ownership of the descriptor, preserving its witness.
+    pub(crate) fn new(
         header: PeerMessageHeader,
         payload: &[u8],
         descriptor: Option<Descriptor<OwnedFd>>,
-    ) -> Result<Self, PeerMessageAllocationError> {
-        Self::try_copy_with(header, payload, descriptor, |bytes, length| {
-            bytes
-                .try_reserve_exact(length)
-                .map_err(|_| ())
-        })
-    }
-
-    fn try_copy_with(
-        header: PeerMessageHeader,
-        payload: &[u8],
-        descriptor: Option<Descriptor<OwnedFd>>,
-        reserve: impl FnOnce(&mut Vec<u8>, usize) -> Result<(), ()>,
-    ) -> Result<Self, PeerMessageAllocationError> {
-        let mut bytes = Vec::new();
-        if reserve(&mut bytes, payload.len()).is_err() {
-            return Err(PeerMessageAllocationError {
-                descriptor,
-            });
-        }
-        bytes.extend_from_slice(payload);
-        Ok(Self {
+    ) -> Self {
+        Self {
             header,
-            payload: bytes,
+            payload: payload.to_vec(),
             descriptor,
-        })
+        }
     }
 
     pub(crate) const fn header(&self) -> PeerMessageHeader {
@@ -136,14 +97,6 @@ impl PeerMessage {
 
     pub(crate) fn payload(&self) -> &[u8] {
         &self.payload
-    }
-
-    /// The payload as the dispatch consumers see it: still the role's own
-    /// bytes, writable in place, so a consumer that has to terminate a string
-    /// or reinterpret the frame works on the message instead of casting a
-    /// shared borrow back to a mutable pointer.
-    pub(crate) fn payload_mut(&mut self) -> &mut [u8] {
-        &mut self.payload
     }
 
     /// Hand the carried descriptor, witness intact, to a consumer that keeps
@@ -165,6 +118,25 @@ mod tests {
 
     use super::*;
     use crate::runtime::build_current_thread;
+
+    mod payload_copy {
+        use super::*;
+
+        /// Given borrowed binary bytes, when copied into a message, then later source changes cannot alter it.
+        #[test]
+        fn copied_binary_payload_is_independently_owned() {
+            // Given
+            let mut payload = [0xff, 0, 0x80, b'\n'];
+            let message = PeerMessage::new(header(), &payload, None);
+
+            // When
+            payload.fill(0);
+
+            // Then
+            assert_eq!(message.payload(), &[0xff, 0, 0x80, b'\n']);
+            assert_eq!(message.header(), header());
+        }
+    }
 
     fn header() -> PeerMessageHeader {
         PeerMessageHeader {
@@ -194,8 +166,7 @@ mod tests {
     fn resource_ownership_peer_message_groups_header_payload_and_owned_fd() {
         let (descriptor, _peer) = StdUnixStream::pair().expect("failed to create socket pair");
         let descriptor = Some(Descriptor::owned(OwnedFd::from(descriptor)));
-        let message =
-            PeerMessage::try_copy(header(), b"data", descriptor).expect("owned message allocation failed");
+        let message = PeerMessage::new(header(), b"data", descriptor);
 
         assert_eq!(message.header(), header());
         assert_eq!(message.payload(), b"data");
@@ -203,19 +174,5 @@ mod tests {
         assert_eq!(actual_header, header());
         assert_eq!(payload, b"data");
         assert!(descriptor.is_some());
-    }
-
-    #[test]
-    fn resource_ownership_message_allocation_failure_returns_owned_fd() {
-        let (descriptor, _peer) = StdUnixStream::pair().expect("failed to create socket pair");
-        let descriptor = Some(Descriptor::owned(OwnedFd::from(descriptor)));
-        let error = PeerMessage::try_copy_with(header(), b"data", descriptor, |_, _| Err(()))
-            .expect_err("injected allocation failure was ignored");
-
-        assert!(
-            error
-                .into_descriptor()
-                .is_some()
-        );
     }
 }

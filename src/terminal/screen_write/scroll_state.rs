@@ -23,7 +23,7 @@ impl CollectedScroll {
     pub(super) fn limit(&mut self, screen: &Screen) {
         self.lines = self
             .lines
-            .min(region_rows(screen));
+            .min(screen.scroll_region_rows());
     }
     pub(super) fn reset(&mut self) {
         self.lines = 0;
@@ -36,30 +36,21 @@ impl CollectedScroll {
 pub(super) struct ScrollRegion {
     upper: u32,
     lower: u32,
-    height: u32,
+    rows: u32,
 }
 
 impl ScrollRegion {
     pub(super) fn read(screen: &Screen) -> Self {
+        let (upper, lower) = screen.scroll_region();
         Self {
-            upper: screen.scroll_upper,
-            lower: screen.scroll_lower,
-            height: screen
-                .grid()
-                .height,
-        }
-    }
-
-    pub(super) fn rows(self) -> u32 {
-        if self.height == 0 {
-            0
-        } else {
-            self.lower - self.upper + 1
+            upper,
+            lower,
+            rows: screen.scroll_region_rows(),
         }
     }
 
     pub(super) fn count(self, count: u32) -> u32 {
-        if count == 0 { 1 } else { count.min(self.rows()) }
+        if count == 0 { 1 } else { count.min(self.rows) }
     }
 
     pub(super) fn cursor_outside(self, row: u32) -> bool {
@@ -67,6 +58,32 @@ impl ScrollRegion {
     }
 }
 
-pub(super) fn region_rows(screen: &Screen) -> u32 {
-    ScrollRegion::read(screen).rows()
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::terminal::screen_write::test_support::ScreenOptions;
+
+    mod scroll_limits {
+        use super::*;
+
+        /// Given a scroll region, when a collected scroll is limited, then it cannot exceed the inclusive rows.
+        #[test]
+        fn collected_scroll_uses_the_screens_region() {
+            // Given
+            let options = ScreenOptions::install();
+            let mut screen = Screen::default();
+            screen.init(options.core(), 8, 5, 0);
+            screen.set_scroll_region(1, 3);
+            let mut scroll = CollectedScroll::default();
+            scroll.add(7);
+
+            // When
+            scroll.limit(&screen);
+
+            // Then
+            assert_eq!(scroll.lines(), 3, "scroll exceeded the region");
+            assert_eq!(screen.scroll_region_rows(), 3, "inclusive region height changed");
+            screen.free();
+        }
+    }
 }

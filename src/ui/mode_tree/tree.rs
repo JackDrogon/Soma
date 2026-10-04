@@ -29,59 +29,6 @@ pub(crate) use search::literal_matches;
 #[derive(Clone)]
 pub struct ModeTree(Rc<RefCell<ModeTreeState>>, Rc<StdCell<Option<ModeId>>>, TreeModeCallbacks);
 
-#[cfg(test)]
-pub(crate) mod test_support {
-    use super::*;
-
-    /// An empty standalone tree with a two-row viewport and no live mode.
-    pub(crate) fn tree() -> ModeTree {
-        ModeTree(
-            Rc::new(RefCell::new(ModeTreeState {
-                zoomed: 0,
-                pane: ModePane::default(),
-                menu: &[],
-                sort_crit: SortCriteria {
-                    order: crate::ui::sort::SortOrder::SORT_END,
-                    reversed: 0,
-                    order_seq: &[],
-                },
-                view_name: None,
-                items: TreeItems::default(),
-                cursor: TreeCursor::default(),
-                width: 0,
-                height: 2,
-                screen: Rc::default(),
-                prompt: None,
-                prompt_client: None,
-                prompt_cx: 0,
-                prompt_top: 0,
-                preview: ModeTreePreviewMode::Off,
-                search: TreeSearch::new(None),
-                help: 0,
-            })),
-            Rc::new(StdCell::new(None)),
-            TreeModeCallbacks::new::<crate::ui::window_customize::CustomizeModeState>(),
-        )
-    }
-
-    pub(crate) fn row_names(tree: &ModeTree) -> Vec<BString> {
-        let state = tree
-            .0
-            .borrow();
-        state
-            .items
-            .snapshot_nodes()
-            .into_iter()
-            .map(|id| {
-                state
-                    .item(id)
-                    .name
-                    .clone()
-            })
-            .collect()
-    }
-}
-
 #[derive(Clone)]
 struct WeakModeTree(Weak<RefCell<ModeTreeState>>, Weak<StdCell<Option<ModeId>>>, TreeModeCallbacks);
 
@@ -119,7 +66,7 @@ impl ModeTree {
             .pane
     }
 
-    pub fn new<T: TreeMode>(
+    pub(crate) fn new<T: TreeMode>(
         core: &CoreState,
         mode: ModeId,
         pane: &Pane,
@@ -144,7 +91,7 @@ impl ModeTree {
             }
         };
         let state = ModeTreeState {
-            zoomed: 0,
+            zoomed: Some(false),
             pane: ModePane::new(pane),
             menu,
             sort_crit: SortCriteria {
@@ -157,7 +104,7 @@ impl ModeTree {
             cursor: TreeCursor::default(),
             width: 0,
             height: 0,
-            screen: Rc::default(),
+            screen: Rc::new(RefCell::new(Some(Box::default()))),
             prompt: None,
             prompt_client: None,
             prompt_cx: 0,
@@ -170,23 +117,24 @@ impl ModeTree {
             let mut screen = state
                 .screen
                 .borrow_mut();
+            let screen = screen
+                .as_deref_mut()
+                .expect("mode screen is with its writer");
             let grid = pane
                 .base()
                 .grid();
-            screen.init(core, grid.width, grid.height, 0);
-            screen
-                .mode
-                .remove(ScreenMode::CURSOR);
+            screen.init(core, grid.width(), grid.height(), 0);
+            screen.remove_mode(ScreenMode::CURSOR);
         }
         Self(Rc::new(RefCell::new(state)), Rc::new(StdCell::new(Some(mode))), callbacks)
     }
 }
 impl ModeTree {
-    pub fn zoom(&self, core: &CoreState, arguments: Option<&Args>) {
+    pub(crate) fn zoom(&self, core: &CoreState, arguments: Option<&Args>) {
         if !arguments.is_some_and(|arguments| arguments.flag_count(b'Z') != 0) {
             self.0
                 .borrow_mut()
-                .zoomed = -1;
+                .zoomed = None;
             return;
         }
         let pane_key = self
@@ -203,12 +151,21 @@ impl ModeTree {
             let window = registry
                 .window(window_key)
                 .expect("mode window");
-            (window_key, window.flags & WINDOW_ZOOMED)
+            (
+                window_key,
+                window
+                    .flags()
+                    .contains(crate::mux::window::WindowFlags::ZOOMED),
+            )
         });
         self.0
             .borrow_mut()
-            .zoomed = zoomed;
-        if zoomed == 0 && window_zoom(core, pane_key) {
+            .zoomed = Some(zoomed);
+        if !zoomed
+            && core
+                .windows()
+                .zoom(pane_key)
+        {
             crate::app::server_actions::ServerActions::new(core).redraw_window(window_key);
         }
     }
@@ -219,7 +176,7 @@ impl ModeTree {
                 .borrow_mut();
             self.1
                 .set(None);
-            (state.pane, state.zoomed == 0)
+            (state.pane, state.zoomed == Some(false))
         };
         if unzoom {
             let window = core.with_registry(|registry| {
@@ -243,15 +200,11 @@ impl ModeTree {
                 .items,
         );
         drop(items);
-        self.screen()
-            .borrow_mut()
-            .free();
+        self.with_screen_mut(Screen::free);
     }
 
     pub fn resize(&self, core: &CoreState, width: u32, height: u32) {
-        self.screen()
-            .borrow_mut()
-            .resize(width, height, false);
+        self.with_screen_mut(|screen| screen.resize(width, height, false));
         self.rebuild(core);
         self.draw(core);
         self.mark_redraw(core);
@@ -295,8 +248,7 @@ impl ModeTree {
                 .core()
                 .with_registry_mut(|registry| {
                     if let Some(pane) = registry.pane_mut(key) {
-                        pane.flags
-                            .insert(crate::mux::window::PaneFlags::REDRAW);
+                        pane.insert_flags(crate::mux::window::PaneFlags::REDRAW);
                     }
                 });
         });
@@ -305,17 +257,32 @@ impl ModeTree {
     /// The callback must not re-enter the registry, options, modes, formatting or I/O.
     pub(crate) fn with_screen<R>(&self, read: impl FnOnce(&Screen) -> R) -> R {
         let screen = self.screen();
-        read(&screen.borrow())
+        read(
+            screen
+                .borrow()
+                .as_deref()
+                .expect("mode screen is with its writer"),
+        )
     }
 
     /// Mutably lends the screen under the same callback contract as `with_screen`.
     pub(crate) fn with_screen_mut<R>(&self, write: impl FnOnce(&mut Screen) -> R) -> R {
         let screen = self.screen();
-        write(&mut screen.borrow_mut())
+        write(
+            screen
+                .borrow_mut()
+                .as_deref_mut()
+                .expect("mode screen is with its writer"),
+        )
+    }
+
+    pub(crate) fn with_screen_slot<R>(&self, access: impl FnOnce(&mut Option<Box<Screen>>) -> R) -> R {
+        let screen = self.screen();
+        access(&mut screen.borrow_mut())
     }
 
     /// The screen has its own borrow so preview callbacks can read the tree's state.
-    pub(super) fn screen(&self) -> Rc<RefCell<Screen>> {
+    pub(super) fn screen(&self) -> Rc<RefCell<Option<Box<Screen>>>> {
         Rc::clone(
             &self
                 .0
@@ -341,14 +308,14 @@ impl ModeTree {
             .with_mode(mode, |context| callback(context, self.2))
     }
 
-    pub fn add(
+    pub(crate) fn add(
         &self,
         parent: Option<TreeNodeId>,
         itemdata: TreeItem,
         tag: u64,
         name: &[u8],
         text: Option<&[u8]>,
-        expanded: i32,
+        expanded: bool,
     ) -> TreeNodeId {
         self.0
             .borrow_mut()
@@ -366,17 +333,17 @@ impl ModeTree {
         self.0
             .borrow_mut()
             .item_mut(item)
-            .draw_as_parent = 1;
+            .draw_as_parent = true;
     }
 
     pub fn disable_tag(&self, item: TreeNodeId) {
         self.0
             .borrow_mut()
             .item_mut(item)
-            .no_tag = 1;
+            .no_tag = true;
     }
 
-    pub fn align(&self, item: TreeNodeId, align: i32) {
+    pub(crate) fn align(&self, item: TreeNodeId, align: Align) {
         self.0
             .borrow_mut()
             .item_mut(item)
@@ -418,7 +385,7 @@ impl ModeTree {
             .down(count, height, wrap)
     }
 
-    fn swap(&self, core: &CoreState, direction: i32) {
+    fn swap(&self, core: &CoreState, direction: SwapDirection) {
         let (swap_with, current, other, mut sort) = {
             let state = self
                 .0
@@ -440,22 +407,19 @@ impl ModeTree {
                 .cursor
                 .current();
             let swap_depth = loop {
-                if direction < 0 && swap_with < (-direction) as u32 {
-                    return;
-                }
-                if direction > 0
-                    && swap_with + direction as u32
-                        >= state
-                            .items
-                            .lines()
-                            .len() as u32
-                {
-                    return;
-                }
-                swap_with = if direction >= 0 {
-                    swap_with + direction as u32
-                } else {
-                    swap_with - (-direction) as u32
+                swap_with = match direction {
+                    SwapDirection::Up if swap_with == 0 => return,
+                    SwapDirection::Up => swap_with - 1,
+                    SwapDirection::Down
+                        if swap_with + 1
+                            >= state
+                                .items
+                                .lines()
+                                .len() as u32 =>
+                    {
+                        return;
+                    }
+                    SwapDirection::Down => swap_with + 1,
                 };
                 let depth = state
                     .line(swap_with)
@@ -572,8 +536,8 @@ impl ModeTree {
                 )
                 .item;
             let node = state.item_mut(id);
-            let changed = node.expanded == 0;
-            node.expanded = 1;
+            let changed = !node.expanded;
+            node.expanded = true;
             changed
         };
         if changed {
@@ -600,8 +564,8 @@ impl ModeTree {
                 .line(line)
                 .item;
             let node = state.item_mut(id);
-            let changed = node.expanded == 0;
-            node.expanded = 1;
+            let changed = !node.expanded;
+            node.expanded = true;
             changed
         };
         if changed {
@@ -677,11 +641,11 @@ impl ModeTree {
     }
 
     fn set_height(&self, core: &CoreState) {
-        let screen = self.screen();
-        let screen_y = screen
-            .borrow()
-            .grid()
-            .height;
+        let screen_y = self.with_screen(|screen| {
+            screen
+                .grid()
+                .height()
+        });
         let height = self
             .with_mode(core, |context, callbacks| (callbacks.height)(context, self, screen_y))
             .flatten();
@@ -832,8 +796,11 @@ impl ModeTree {
                 let screen = state
                     .screen
                     .borrow();
+                let screen = screen
+                    .as_deref()
+                    .expect("mode screen is with its writer");
                 let grid = screen.grid();
-                (grid.width, grid.height)
+                (grid.width(), grid.height())
             };
             state.width = width;
             if state.preview == ModeTreePreviewMode::Off {
@@ -859,32 +826,32 @@ impl ModeTree {
         });
     }
 
+    /// Draws the waiting box while an editor runs. An editor handle exists only after its pane has spawned, so
+    /// C's pid-less "WAITING FOR EDITOR" variant is never shown.
     pub(crate) fn draw_waiting(&self, core: &CoreState, editor_pid: Option<i32>) {
         let Some(pid) = editor_pid else { return };
-        let waiting;
-        let text: &[u8] = if pid == -1 {
-            b"WAITING FOR EDITOR"
-        } else {
-            waiting = format!("WAITING FOR EDITOR (PID {pid})");
-            waiting.as_bytes()
-        };
+        let waiting = format!("WAITING FOR EDITOR (PID {pid})");
+        let text = waiting.as_bytes();
         let box_width = (text.len() + 4) as u32;
         let box_height = 3;
         // This writer has no pane target or callbacks, so screen mutation cannot re-enter the tree.
         let screen = self.screen();
         let mut screen = screen.borrow_mut();
+        let screen = screen
+            .as_deref_mut()
+            .expect("mode screen is with its writer");
         let grid = screen.grid();
-        let (width, height) = (grid.width, grid.height);
+        let (width, height) = (grid.width(), grid.height());
         if width < box_width || height < box_height {
             return;
         }
         let x = (width - box_width) / 2;
         let y = (height - box_height) / 2;
         let text_x = x + (box_width - text.len() as u32) / 2;
-        let cell = grid_default_cell;
-        let mut writer = ScreenWriter::start(core, &mut screen);
+        let cell = GRID_DEFAULT_CELL;
+        let mut writer = ScreenWriter::start(core, screen);
         writer.cursor_move(Some(x), Some(y), false);
-        screen_write_box(&mut writer, box_width, box_height, BoxLines::BOX_LINES_DEFAULT, Some(&cell), None);
+        writer.draw_box(box_width, box_height, BoxLines::BOX_LINES_DEFAULT, Some(&cell), None);
         writer.cursor_move(Some(x + 1), Some(y + 1), false);
         writer.clear_character(box_width - 2, cell.background);
         writer.cursor_move(Some(text_x), Some(y + 1), false);
@@ -924,26 +891,15 @@ impl ModeTree {
             .is_some_and(|current| prompt.ptr_eq(&Rc::downgrade(current)))
     }
 
-    pub fn set_prompt(
+    pub(crate) fn set_prompt(
         &self,
         core: &CoreState,
         client: Option<crate::mux::model::ClientKey>,
-        prompt: &[u8],
-        input: &[u8],
-        prompt_type: PromptKind,
-        flags: i32,
+        spec: TreePromptSpec<'_>,
         input_callback: ModeTreePromptCallback,
     ) {
         self.with_mode(core, |context, _| {
-            TreePrompt::new(self).set_prompt(
-                context.core(),
-                client,
-                prompt,
-                input,
-                prompt_type,
-                flags,
-                input_callback,
-            );
+            TreePrompt::new(self).set_prompt(context.core(), client, spec, input_callback);
         });
     }
 
@@ -964,15 +920,285 @@ impl ModeTree {
                 if let Some(first) = error.first_mut() {
                     first.make_ascii_uppercase();
                 }
-                status_message_set(core, client, -1, 1, 0, 0, |message| message.bytes(&error));
+                status_message_plain(core, client, |message| message.bytes(&error));
             }
         }
     }
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    /// An empty standalone tree with a two-row viewport and no live mode.
+    pub(crate) fn tree() -> ModeTree {
+        ModeTree(
+            Rc::new(RefCell::new(ModeTreeState {
+                zoomed: Some(false),
+                pane: ModePane::default(),
+                menu: &[],
+                sort_crit: SortCriteria {
+                    order: crate::ui::sort::SortOrder::SORT_END,
+                    reversed: 0,
+                    order_seq: &[],
+                },
+                view_name: None,
+                items: TreeItems::default(),
+                cursor: TreeCursor::default(),
+                width: 0,
+                height: 2,
+                screen: Rc::new(RefCell::new(Some(Box::default()))),
+                prompt: None,
+                prompt_client: None,
+                prompt_cx: 0,
+                prompt_top: 0,
+                preview: ModeTreePreviewMode::Off,
+                search: TreeSearch::new(None),
+                help: 0,
+            })),
+            Rc::new(StdCell::new(None)),
+            TreeModeCallbacks::new::<crate::ui::window_customize::CustomizeModeState>(),
+        )
+    }
+
+    pub(crate) fn row_names(tree: &ModeTree) -> Vec<BString> {
+        let state = tree
+            .0
+            .borrow();
+        state
+            .items
+            .snapshot_nodes()
+            .into_iter()
+            .map(|id| {
+                state
+                    .item(id)
+                    .name
+                    .clone()
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    mod rendering_state {
+        use super::*;
+        use crate::runtime::slots::GenerationalKey;
+        use crate::terminal::grid::GridStringFlags;
+
+        /// Given open and closed parents, when rendered, then numeric expansion formats keep the +/- glyphs.
+        #[test]
+        fn expansion_formats_keep_their_branch_glyphs_and_visible_children() {
+            // Given
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap();
+            let _entered = runtime.enter();
+            let fixture = crate::terminal::input::test_support::PaneFixture::new(0);
+            let core = fixture.core();
+            for expanded in [false, true] {
+                let tree = test_support::tree();
+                let parent = tree.add(None, TreeItem::None, 1, b"root", None, expanded);
+                tree.add(Some(parent), TreeItem::None, 2, b"child", None, true);
+                tree.build_lines(core, &[parent], 0);
+                tree.with_screen_mut(|screen| screen.init(core, 30, 2, 0));
+                tree.0
+                    .borrow_mut()
+                    .width = 30;
+                // When
+                TreeDraw::new(&tree).draw(core, PaneKey::from_parts(1, 1).unwrap(), OptionOwner::GlobalWindow);
+                // Then
+                let row = tree.with_screen_mut(|screen| {
+                    screen
+                        .grid()
+                        .string_cells(0, 0, 30, None, GridStringFlags::empty(), None)
+                });
+                let branch = if expanded { b"- root" } else { b"+ root" };
+                assert!(
+                    row.windows(6)
+                        .any(|bytes| bytes == branch),
+                    "expanded={expanded}, row={row:?}"
+                );
+                assert_eq!(tree.set_current(2), expanded, "hidden children must not be selectable");
+            }
+        }
+
+        /// Given unequal window names, when aligned or left unaligned, then their ending columns match only when aligned.
+        #[test]
+        fn aligned_names_share_the_same_ending_column() {
+            // Given
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap();
+            let _entered = runtime.enter();
+            let fixture = crate::terminal::input::test_support::PaneFixture::new(0);
+            let core = fixture.core();
+            for align in [Align::Default, Align::Right] {
+                let tree = test_support::tree();
+                let short = tree.add(None, TreeItem::None, 1, b"a", None, true);
+                let long = tree.add(None, TreeItem::None, 2, b"longer", None, true);
+                tree.align(short, align);
+                tree.align(long, align);
+                tree.build_lines(core, &[short, long], 0);
+                tree.with_screen_mut(|screen| screen.init(core, 30, 2, 0));
+                tree.0
+                    .borrow_mut()
+                    .width = 30;
+                // When
+                TreeDraw::new(&tree).draw(core, PaneKey::from_parts(1, 1).unwrap(), OptionOwner::GlobalWindow);
+                // Then
+                let rows = tree.with_screen_mut(|screen| {
+                    [0, 1].map(|row| {
+                        screen
+                            .grid()
+                            .string_cells(0, row, 30, None, GridStringFlags::empty(), None)
+                    })
+                });
+                let short_end = rows[0]
+                    .iter()
+                    .position(|byte| *byte == b'a')
+                    .unwrap()
+                    + 1;
+                let long_end = rows[1]
+                    .windows(6)
+                    .position(|bytes| bytes == b"longer")
+                    .unwrap()
+                    + 6;
+                assert_eq!(long_end - short_end, if align == Align::Default { 5 } else { 0 }, "rows={rows:?}");
+            }
+        }
+
+        /// Given a child preview row, when marked to draw as its parent, then the preview title uses the parent's name.
+        #[test]
+        fn child_preview_uses_its_parent_title() {
+            // Given
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap();
+            let _entered = runtime.enter();
+            let fixture = crate::terminal::input::test_support::PaneFixture::new(0);
+            let core = fixture.core();
+            let tree = test_support::tree();
+            let parent = tree.add(None, TreeItem::None, 1, b"parent", None, true);
+            let child = tree.add(Some(parent), TreeItem::None, 2, b"child", None, true);
+            tree.draw_as_parent(child);
+            tree.build_lines(core, &[parent], 0);
+            tree.set_current(2);
+            tree.with_screen_mut(|screen| screen.init(core, 40, 12, 0));
+            {
+                let mut state = tree
+                    .0
+                    .borrow_mut();
+                state.width = 40;
+                state.preview = ModeTreePreviewMode::Normal;
+            }
+            // When
+            TreeDraw::new(&tree).draw(core, PaneKey::from_parts(1, 1).unwrap(), OptionOwner::GlobalWindow);
+            // Then
+            let title = tree.with_screen_mut(|screen| {
+                screen
+                    .grid()
+                    .string_cells(0, 2, 40, None, GridStringFlags::empty(), None)
+            });
+            assert!(
+                title
+                    .windows(8)
+                    .any(|bytes| bytes == b" parent "),
+                "title={title:?}"
+            );
+            assert!(
+                !title
+                    .windows(5)
+                    .any(|bytes| bytes == b"child"),
+                "title={title:?}"
+            );
+        }
+    }
+
+    mod zoom_lifecycle {
+        use super::*;
+        use crate::mux::window::WindowFlags;
+
+        /// Given requested or pre-existing zoom, when the tree exits, then only tree-owned zoom is undone.
+        #[test]
+        fn exiting_preserves_only_preexisting_zoom() {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap();
+            let _entered = runtime.enter();
+            for (requested, already_zoomed) in [(false, false), (false, true), (true, false), (true, true)] {
+                // Given
+                let fixture = crate::terminal::input::test_support::PaneFixture::new(0);
+                let core = fixture.core();
+                let pane = fixture.pane();
+                let window = core.with_registry(|registry| {
+                    registry
+                        .pane(pane)
+                        .unwrap()
+                        .window_key()
+                        .unwrap()
+                });
+                core.panes()
+                    .add(window, Some(pane), 0, Default::default());
+                if already_zoomed {
+                    assert!(
+                        core.windows()
+                            .zoom(pane)
+                    );
+                }
+                let mode = ModeId {
+                    pane,
+                    instance: core.new_mode_instance(),
+                };
+                let tree = core.with_registry(|registry| {
+                    ModeTree::new::<crate::ui::window_customize::CustomizeModeState>(
+                        core,
+                        mode,
+                        registry
+                            .pane(pane)
+                            .unwrap(),
+                        None,
+                        &[],
+                    )
+                });
+                let mut arguments = Args::default();
+                if requested {
+                    arguments.set(b'Z', None, false);
+                }
+                // When
+                tree.zoom(core, Some(&arguments));
+                assert_eq!(
+                    core.with_registry(|registry| {
+                        registry
+                            .window(window)
+                            .unwrap()
+                            .flags()
+                            .contains(WindowFlags::ZOOMED)
+                    }),
+                    requested || already_zoomed
+                );
+                tree.close(core);
+                // Then
+                assert_eq!(
+                    core.with_registry(|registry| {
+                        registry
+                            .window(window)
+                            .unwrap()
+                            .flags()
+                            .contains(WindowFlags::ZOOMED)
+                    }),
+                    already_zoomed,
+                    "requested={requested}, already={already_zoomed}"
+                );
+            }
+        }
+    }
 
     mod routing {
         use super::*;
@@ -984,7 +1210,7 @@ mod tests {
         #[test]
         fn expired_modes_do_not_borrow_screen_storage() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let tree = test_support::tree();
             tree.1
                 .set(Some(ModeId {
@@ -1008,7 +1234,7 @@ mod tests {
         #[test]
         fn closing_invalidates_all_completion_handles() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let tree = test_support::tree();
             tree.1
                 .set(Some(ModeId {
@@ -1017,7 +1243,7 @@ mod tests {
                 }));
             tree.0
                 .borrow_mut()
-                .zoomed = -1;
+                .zoomed = None;
             let completion = tree.downgrade();
 
             // When

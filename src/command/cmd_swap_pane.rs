@@ -1,22 +1,18 @@
 use crate::app::core::CoreState;
 use crate::app::server_actions::ServerActions;
-use crate::app::server_client::server_client_remove_pane;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::events::{Events, Notification, NotificationData};
 use crate::mux::layout::layout_fix_panes;
 use crate::mux::model::{PaneKey, WindowKey};
 
-use crate::mux::window::{
-    window_fire_pane_moved, window_pane_resize, window_pop_zoom, window_push_zoom, window_set_active_pane,
-};
-use crate::ui::screen_redraw::redraw_invalidate_scene;
+use crate::mux::window::{window_fire_pane_moved, window_pane_resize};
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 use crate::command::cmd::CmdEntryFlags;
-pub static cmd_swap_pane_entry: CommandEntry = CommandEntry {
+pub static CMD_SWAP_PANE_ENTRY: CommandEntry = CommandEntry {
     name: c"swap-pane",
     alias: Some(c"swapp"),
     args: ArgumentParseSpec {
@@ -45,10 +41,10 @@ fn tiled_neighbor(core: &CoreState, window_key: WindowKey, pane_key: PaneKey, fo
             .window(window_key)
             .expect("target window is registered");
         let count = window
-            .panes
+            .panes()
             .len();
         let start = window
-            .panes
+            .panes()
             .iter()
             .position(|&key| key == pane_key)
             .expect("target pane is in window");
@@ -58,7 +54,7 @@ fn tiled_neighbor(core: &CoreState, window_key: WindowKey, pane_key: PaneKey, fo
             } else {
                 (start + count - distance) % count
             };
-            let key = window.panes[index];
+            let key = window.panes()[index];
             let pane = registry
                 .pane(key)
                 .expect("window pane is registered");
@@ -66,7 +62,7 @@ fn tiled_neighbor(core: &CoreState, window_key: WindowKey, pane_key: PaneKey, fo
                 .layout_cell()
                 .expect("pane must have a layout cell");
             if window
-                .layout
+                .layout()
                 .is_tiled(cell)
             {
                 return key;
@@ -107,7 +103,7 @@ fn cmd_swap_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
                         .expect("source winlink"),
                 )
                 .expect("source winlink")
-                .idx,
+                .index(),
             registry
                 .winlink(
                     target
@@ -115,7 +111,7 @@ fn cmd_swap_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
                         .expect("destination winlink"),
                 )
                 .expect("destination winlink")
-                .idx,
+                .index(),
             source_window.modal_key() == Some(source_pane)
                 || destination_window.modal_key() == Some(destination_pane),
         )
@@ -125,7 +121,10 @@ fn cmd_swap_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
         return Err(CmdError);
     }
     let actions = ServerActions::new(core);
-    if window_push_zoom(core, destination_window, false, arguments.flag_count(b'Z') != 0) {
+    if core
+        .windows()
+        .push_zoom(destination_window, false, arguments.flag_count(b'Z') != 0)
+    {
         actions.redraw_window(destination_window);
     }
     if arguments.flag_count(b'D') != 0 || arguments.flag_count(b'U') != 0 {
@@ -137,7 +136,7 @@ fn cmd_swap_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
             let window = registry
                 .window(destination_window)
                 .expect("destination window");
-            pane.is_floating(&window.layout)
+            pane.is_floating(window.layout())
         });
         if floating {
             ctx.error_fmt(|message| {
@@ -153,7 +152,9 @@ fn cmd_swap_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
         source_pane = tiled_neighbor(core, destination_window, destination_pane, forward);
     }
     if source_window != destination_window
-        && window_push_zoom(core, source_window, false, arguments.flag_count(b'Z') != 0)
+        && core
+            .windows()
+            .push_zoom(source_window, false, arguments.flag_count(b'Z') != 0)
     {
         actions.redraw_window(source_window);
     }
@@ -163,15 +164,15 @@ fn cmd_swap_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
                 registry
                     .pane(source_pane)
                     .expect("source pane")
-                    .id,
+                    .id(),
                 registry
                     .pane(destination_pane)
                     .expect("destination pane")
-                    .id,
+                    .id(),
             )
         });
-        server_client_remove_pane(core, source_id);
-        server_client_remove_pane(core, destination_id);
+        actions.remove_pane(source_id);
+        actions.remove_pane(destination_id);
 
         // Commit membership and layout cells before resize and focus callbacks.
         let (source_size, destination_size, source_position) = core.with_registry_mut(|registry| {
@@ -179,20 +180,14 @@ fn cmd_swap_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
                 .pane(source_pane)
                 .expect("source pane");
             let source_cell = source.layout_cell();
-            let source_position = (source.xoff, source.yoff);
-            let source_size = crate::geometry::Size {
-                width: source.sx,
-                height: source.sy,
-            };
+            let source_position = source.position();
+            let source_size = source.size();
             let destination = registry
                 .pane(destination_pane)
                 .expect("destination pane");
             let destination_cell = destination.layout_cell();
-            let destination_position = (destination.xoff, destination.yoff);
-            let destination_size = crate::geometry::Size {
-                width: destination.sx,
-                height: destination.sy,
-            };
+            let destination_position = destination.position();
+            let destination_size = destination.size();
 
             for (window_key, from, to) in [
                 (source_window, source_pane, destination_pane),
@@ -201,21 +196,7 @@ fn cmd_swap_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
                 let window = registry
                     .window_mut(window_key)
                     .expect("swap window");
-                for order in [&mut window.panes, &mut window.z_order] {
-                    let index = order
-                        .iter()
-                        .position(|&key| key == from)
-                        .expect("ordered swap pane");
-                    if source_window == destination_window {
-                        let other = order
-                            .iter()
-                            .position(|&key| key == to)
-                            .expect("ordered swap pane");
-                        order.swap(index, other);
-                    } else {
-                        order[index] = to;
-                    }
-                }
+                window.swap_panes(from, to);
                 if source_window == destination_window {
                     break;
                 }
@@ -225,32 +206,28 @@ fn cmd_swap_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
             let source = registry
                 .pane_mut(source_pane)
                 .expect("source pane");
-            source.window = Some(destination_window);
-            source
-                .flags
-                .insert(changed);
+            source.move_to_window(destination_window);
+            source.insert_flags(changed);
             source.set_layout_cell(destination_cell);
-            (source.xoff, source.yoff) = destination_position;
+            source.set_position(destination_position);
             let destination = registry
                 .pane_mut(destination_pane)
                 .expect("destination pane");
-            destination.window = Some(source_window);
-            destination
-                .flags
-                .insert(changed);
+            destination.move_to_window(source_window);
+            destination.insert_flags(changed);
             destination.set_layout_cell(source_cell);
             if let Some(cell) = source_cell {
                 registry
                     .window_mut(source_window)
                     .expect("source window")
-                    .layout
+                    .layout_mut()
                     .set_pane(cell, Some(destination_pane));
             }
             if let Some(cell) = destination_cell {
                 registry
                     .window_mut(destination_window)
                     .expect("destination window")
-                    .layout
+                    .layout_mut()
                     .set_pane(cell, Some(source_pane));
             }
             (source_size, destination_size, source_position)
@@ -260,13 +237,15 @@ fn cmd_swap_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
             let destination = registry
                 .pane_mut(destination_pane)
                 .expect("destination pane");
-            (destination.xoff, destination.yoff) = source_position;
+            destination.set_position(source_position);
         });
         window_pane_resize(core, destination_pane, source_size);
         if arguments.flag_count(b'd') == 0 {
-            window_set_active_pane(core, source_window, destination_pane, true);
+            core.windows()
+                .set_active_pane(source_window, destination_pane, true);
             if source_window != destination_window {
-                window_set_active_pane(core, destination_window, source_pane, true);
+                core.windows()
+                    .set_active_pane(destination_window, source_pane, true);
             }
         } else {
             // The second check observes the first selection, including a same-window swap.
@@ -281,7 +260,8 @@ fn cmd_swap_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
                         .active_key()
                 });
                 if active == Some(previous) {
-                    window_set_active_pane(core, window, replacement, true);
+                    core.windows()
+                        .set_active_pane(window, replacement, true);
                 }
             }
         }
@@ -295,37 +275,35 @@ fn cmd_swap_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
             for pane in [source_pane, destination_pane] {
                 let mut palette = core.with_registry_mut(|registry| {
                     std::mem::take(
-                        &mut registry
+                        registry
                             .pane_mut(pane)
                             .expect("moved pane")
-                            .palette,
+                            .colour_palette_mut(),
                     )
                 });
                 palette.update_from_options(core, crate::config::options::OptionOwner::Pane(pane));
                 core.with_registry_mut(|registry| {
-                    registry
+                    *registry
                         .pane_mut(pane)
                         .expect("moved pane")
-                        .palette = palette
+                        .colour_palette_mut() = palette
                 });
             }
             layout_fix_panes(core, source_window, None);
             core.with_registry_mut(|registry| {
-                redraw_invalidate_scene(
-                    registry
-                        .window_mut(source_window)
-                        .expect("source window"),
-                )
+                registry
+                    .window_mut(source_window)
+                    .expect("source window")
+                    .bump_redraw_scene_generation()
             });
             actions.redraw_window(source_window);
         }
         layout_fix_panes(core, destination_window, None);
         core.with_registry_mut(|registry| {
-            redraw_invalidate_scene(
-                registry
-                    .window_mut(destination_window)
-                    .expect("destination window"),
-            )
+            registry
+                .window_mut(destination_window)
+                .expect("destination window")
+                .bump_redraw_scene_generation()
         });
         actions.redraw_window(destination_window);
         if source_window != destination_window {
@@ -353,10 +331,17 @@ fn cmd_swap_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
                 .fire(Notification::WindowLayoutChanged(NotificationData::for_window(core, destination_window)));
         }
     }
-    if window_pop_zoom(core, source_window) {
+    if core
+        .windows()
+        .pop_zoom(source_window)
+    {
         actions.redraw_window(source_window);
     }
-    if source_window != destination_window && window_pop_zoom(core, destination_window) {
+    if source_window != destination_window
+        && core
+            .windows()
+            .pop_zoom(destination_window)
+    {
         actions.redraw_window(destination_window);
     }
     Ok(CmdFlow::Normal)

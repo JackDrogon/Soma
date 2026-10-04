@@ -1,5 +1,5 @@
 use crate::app::server_actions::ServerActions;
-use crate::app::server_client::{ClientFlags, server_client_exec};
+use crate::app::server_client::{ClientFlags, ClientView};
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 pub use crate::process::proc::MessageType;
 use std::ptr;
@@ -10,7 +10,7 @@ pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 use crate::command::cmd::{CMD_TARGET_CLIENT_USAGE, CmdEntryFlags};
 
-pub static cmd_detach_client_entry: CommandEntry = CommandEntry {
+pub static CMD_DETACH_CLIENT_ENTRY: CommandEntry = CommandEntry {
     name: c"detach-client",
     alias: Some(c"detach"),
     args: ArgumentParseSpec {
@@ -29,7 +29,7 @@ pub static cmd_detach_client_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::READ_ONLY.union(CmdEntryFlags::CLIENT_T_FLAG),
     exec: cmd_detach_client_exec,
 };
-pub static cmd_suspend_client_entry: CommandEntry = CommandEntry {
+pub static CMD_SUSPEND_CLIENT_ENTRY: CommandEntry = CommandEntry {
     name: c"suspend-client",
     alias: Some(c"suspendc"),
     args: ArgumentParseSpec {
@@ -50,7 +50,7 @@ fn cmd_detach_client_exec(command: &Command, ctx: &mut crate::command::cmd_queue
     let target = ctx
         .target_client_key()
         .expect("detach target has a client");
-    if ptr::eq(command.entry(), &cmd_suspend_client_entry) {
+    if ptr::eq(command.entry(), &CMD_SUSPEND_CLIENT_ENTRY) {
         ServerActions::new(core).suspend_client(target);
         return Ok(CmdFlow::Normal);
     }
@@ -61,7 +61,7 @@ fn cmd_detach_client_exec(command: &Command, ctx: &mut crate::command::cmd_queue
                     .expect("detach command has a client"),
             )
             .expect("detach client is live")
-            .flags
+            .flags()
             .contains(ClientFlags::READ_ONLY)
     });
     if read_only
@@ -79,8 +79,7 @@ fn cmd_detach_client_exec(command: &Command, ctx: &mut crate::command::cmd_queue
     };
     let detach = |client| {
         if let Some(shell_command) = arguments.get(b'E') {
-            core.server_state()
-                .with_process(|process| server_client_exec(core, client, process, shell_command));
+            ClientView::new(core, client).exec(shell_command);
         } else {
             ServerActions::new(core).detach_client(client, message_type);
         }

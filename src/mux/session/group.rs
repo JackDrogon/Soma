@@ -2,10 +2,10 @@ use crate::app::core::CoreState;
 use crate::command::cmd_find::{FindFlags, FindState};
 use crate::events::{Events, Notification, NotificationData};
 use crate::mux::model::{SessionGroupKey, SessionKey};
-use crate::mux::window::{winlink_remove, winlink_set_window};
 use crate::platform::bytes::c_string_bytes;
+use bstr::BString;
 
-use super::{SessionRecords, SessionRecordsMut, Sessions, WINLINK_ALERTFLAGS, WINLINK_VISITED};
+use super::{SessionRecords, SessionRecordsMut, Sessions, WindowSelection};
 
 /// Group membership and synchronization over the role root.
 #[derive(Clone, Copy)]
@@ -58,12 +58,7 @@ impl<'a> SessionGroups<'a> {
                 let group = registry
                     .group(group)
                     .expect("registered group disappeared");
-                (
-                    group
-                        .name
-                        .clone(),
-                    group.len(),
-                )
+                (BString::from(group.name()), group.len())
             });
         let mut payload = NotificationData::new();
         if is_alive {
@@ -124,7 +119,7 @@ impl<'a> SessionGroups<'a> {
                 registry
                     .session(target)
                     .expect("source session disappeared")
-                    .windows
+                    .windows()
                     .is_empty()
             })
         {
@@ -136,7 +131,7 @@ impl<'a> SessionGroups<'a> {
                 registry
                     .session_records()
                     .current(key)
-                    .map(|winlink| winlink.idx)
+                    .map(|winlink| winlink.index())
             });
         let current_missing = match current_index {
             Some(index) => self
@@ -151,17 +146,20 @@ impl<'a> SessionGroups<'a> {
             None => false,
         };
         let sessions = Sessions::new(self.core);
-        if current_missing && sessions.last(key) != 0 && sessions.previous(key, false) != 0 {
+        if current_missing
+            && sessions.last(key) != WindowSelection::Changed
+            && sessions.previous(key, false) != WindowSelection::Changed
+        {
             sessions.next(key, false);
         }
         let mut old_windows = self
             .core
             .with_registry_mut(|registry| {
                 std::mem::take(
-                    &mut registry
+                    registry
                         .session_mut(key)
                         .expect("group member disappeared")
-                        .windows,
+                        .windows_mut(),
                 )
             });
         let target_links = self
@@ -182,7 +180,7 @@ impl<'a> SessionGroups<'a> {
                         winlink
                             .window_key()
                             .expect("source link has a window"),
-                        winlink.idx,
+                        winlink.index(),
                     )
                 });
             let new_key = self
@@ -190,15 +188,12 @@ impl<'a> SessionGroups<'a> {
                 .with_registry_mut(|registry| {
                     registry
                         .winlinks_mut()
-                        .add_winlink(
-                            key,
-                            index,
-                            self.core
-                                .handle(),
-                        )
+                        .add_winlink(key, index)
                 })
                 .expect("synchronized link index is free");
-            winlink_set_window(self.core, new_key, window);
+            self.core
+                .windows()
+                .set_link_window(new_key, window);
             // Linked notifications intentionally precede copying alert flags.
             Events::new(self.core)
                 .fire(Notification::WindowLinked(NotificationData::for_winlink_key(self.core, new_key)));
@@ -207,11 +202,11 @@ impl<'a> SessionGroups<'a> {
                     let flags = registry
                         .winlink(target_link)
                         .expect("source link disappeared")
-                        .flags;
+                        .flags();
                     registry
                         .winlink_mut(new_key)
                         .expect("synchronized link disappeared")
-                        .flags |= flags & WINLINK_ALERTFLAGS;
+                        .add_alerts(flags);
                 });
         }
         self.core
@@ -230,27 +225,27 @@ impl<'a> SessionGroups<'a> {
                     registry
                         .winlink(link)
                         .expect("current link disappeared")
-                        .idx
+                        .index()
                 });
                 let session = registry
                     .session_mut(key)
                     .expect("group member disappeared");
-                session.curw = index.and_then(|index| session.winlink_at_index(index));
+                session.set_current_key(index.and_then(|index| session.winlink_at_index(index)));
                 if session
-                    .curw
+                    .current_key()
                     .is_none()
                 {
                     let first = session
                         .winlink_keys()
                         .next();
-                    session.curw = first;
+                    session.set_current_key(first);
                 }
-                let old_history = std::mem::take(&mut session.lastw);
+                let old_history = std::mem::take(session.last_windows_mut());
                 for old_key in old_history {
                     let index = registry
                         .winlink(old_key)
                         .expect("history link disappeared")
-                        .idx;
+                        .index();
                     let replacement = registry
                         .session(key)
                         .expect("group member disappeared")
@@ -259,12 +254,12 @@ impl<'a> SessionGroups<'a> {
                         registry
                             .session_mut(key)
                             .expect("group member disappeared")
-                            .lastw
+                            .last_windows_mut()
                             .push(replacement);
                         registry
                             .winlink_mut(replacement)
                             .expect("replacement link disappeared")
-                            .flags |= WINLINK_VISITED;
+                            .mark_visited();
                     }
                 }
             });
@@ -284,7 +279,7 @@ impl<'a> SessionGroups<'a> {
                                 .expect("old link has a window"),
                         )
                         .expect("old window disappeared");
-                    window.id
+                    window.id()
                 });
             let matching = self
                 .core
@@ -294,13 +289,15 @@ impl<'a> SessionGroups<'a> {
                         .expect("group member disappeared");
                     registry
                         .winlinks()
-                        .winlink_by_window_id(&session.windows, window_id)
+                        .winlink_by_window_id(session.windows(), window_id)
                 });
             if matching.is_none() {
                 Events::new(self.core)
                     .fire(Notification::WindowUnlinked(NotificationData::for_winlink_key(self.core, old_key)));
             }
-            winlink_remove(self.core, old_key, Some(&mut old_windows));
+            self.core
+                .windows()
+                .remove_link(old_key, Some(&mut old_windows));
         }
     }
 }
@@ -313,7 +310,7 @@ enum SessionGroupNotification {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mux::session::{Session, SessionGroup};
+    use crate::mux::session::SessionGroup;
 
     mod membership {
         use super::*;
@@ -324,8 +321,8 @@ mod tests {
         fn duplicate_join_is_ignored_and_last_leave_removes_the_group() {
             // Given
             let fixture = crate::mux::session::tests::RegisteredSession::new(0);
-            let core = &fixture._core;
-            let session = fixture.key;
+            let core = fixture.core();
+            let session = fixture.key();
             core.with_registry_mut(|registry| {
                 let group = SessionRecordsMut::new(registry).ensure_group(b"\xff-group");
                 assert!(
@@ -356,21 +353,9 @@ mod tests {
 
     #[test]
     fn group_queries_keep_insertion_order_and_sum_attached_clients() {
-        let core = crate::app::core::test_core();
+        let core = crate::app::core::test_support::test_core();
+        let members = [2, 3].map(|attached| super::super::tests::insert_session(&core, attached));
         core.with_registry_mut(|registry| {
-            let mut members = Vec::new();
-            for attached in [2, 3] {
-                let mut session = Box::new(Session::new(Box::default()));
-                session.attached = attached;
-                let key = registry
-                    .try_insert_session(session)
-                    .unwrap_or_else(|_| panic!("session fixture"));
-                registry
-                    .session_mut(key)
-                    .unwrap()
-                    .key = Some(key);
-                members.push(key);
-            }
             let mut owner = SessionGroup::new(b"group");
             for &member in &members {
                 owner.add_member(member);
@@ -398,9 +383,7 @@ mod tests {
                     .group_attached_count(group),
                 5
             );
-            let window = registry
-                .try_insert_window(Box::new(crate::mux::window::window_empty()))
-                .unwrap_or_else(|_| panic!("window fixture"));
+            let window = registry.insert_window(Box::new(crate::mux::window::test_support::window_empty()));
             registry
                 .retain_window_link(window)
                 .unwrap();

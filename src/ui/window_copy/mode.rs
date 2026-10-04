@@ -6,12 +6,12 @@ pub(super) fn window_copy_arm_deadline_ctx(context: &mut ModeCtx<'_>, kind: Dead
         let data = state.borrow();
         match kind {
             DeadlineKind::CopyDrag => (
-                data.drag_deadline_order
+                data.drag_deadline_order()
                     .expect("copy mode has no drag deadline order"),
                 WINDOW_COPY_DRAG_REPEAT_TIME,
             ),
             DeadlineKind::CopyRefresh => (
-                data.refresh_deadline_order
+                data.refresh_deadline_order()
                     .expect("copy mode has no refresh deadline order"),
                 WINDOW_COPY_REFRESH_INTERVAL,
             ),
@@ -22,35 +22,32 @@ pub(super) fn window_copy_arm_deadline_ctx(context: &mut ModeCtx<'_>, kind: Dead
     let owner = context
         .id()
         .deadline_owner();
-    if core
-        .try_arm(owner, kind, order, Instant::now() + Duration::from_micros(interval as u64))
-        .is_err()
-    {
-        crate::fatalx!("out of memory");
-    }
+    core.arm(owner, kind, order, Instant::now() + interval);
 }
 impl CopyModeState {
     fn initialize_copy_cursor(&mut self, grid: &Grid, (column, absolute_row): (u32, u32), visible_column: u32) {
         self.cursor_mut()
             .position_mut()
             .x = column;
-        if absolute_row < grid.history_size {
+        if absolute_row < grid.history_size() {
             self.cursor_mut()
                 .position_mut()
                 .y = 0;
-            self.scroll_to_offset(grid.history_size - absolute_row);
+            self.scroll_to_offset(grid.history_size() - absolute_row);
         } else {
             self.cursor_mut()
                 .position_mut()
-                .y = absolute_row - grid.history_size;
+                .y = absolute_row - grid.history_size();
             self.scroll_to_offset(0);
         }
-        self.screen
-            .cursor_x = visible_column;
-        self.screen
-            .cursor_y = self
-            .position()
-            .y;
+        let cursor = Point {
+            x: visible_column,
+            y: self
+                .position()
+                .y,
+        };
+        self.screen_mut()
+            .set_cursor(cursor);
         self.jump_mut()
             .initialize_mark(Point {
                 x: column,
@@ -59,12 +56,12 @@ impl CopyModeState {
     }
 
     fn resize_backing(&mut self, width: u32, height: u32) {
-        self.screen
+        self.screen_mut()
             .resize(width, height, false);
         let absolute_row = self
-            .backing
+            .backing()
             .grid()
-            .history_size
+            .history_size()
             + self
                 .position()
                 .y;
@@ -78,18 +75,18 @@ impl CopyModeState {
             absolute_row - self.history_offset(),
         );
         let grid = self
-            .backing
+            .backing()
             .grid();
-        let wrapped = if grid.width != width {
+        let wrapped = if grid.width() != width {
             Some(grid.wrap_position(cursor.0, cursor.1))
         } else {
             None
         };
-        self.backing
+        self.backing_mut()
             .resize_cursor(width, height, true, false, false);
         if let Some((x, y)) = wrapped {
             cursor = self
-                .backing
+                .backing()
                 .grid()
                 .unwrap_position(x, y);
         }
@@ -97,9 +94,9 @@ impl CopyModeState {
             .position_mut()
             .x = cursor.0;
         let history_size = self
-            .backing
+            .backing()
             .grid()
-            .history_size;
+            .history_size();
         if cursor.1 < history_size {
             self.cursor_mut()
                 .position_mut()
@@ -118,7 +115,7 @@ pub(super) fn window_copy_sync_backing_ctx(context: &mut ModeCtx<'_>) -> bool {
     let pane = context.pane_key();
     let state = context.state::<CopyModeState>();
     let mut data = state.borrow_mut();
-    if data.viewmode != 0 || source != Some(pane) {
+    if data.is_view_mode() || source != Some(pane) {
         return false;
     }
     context
@@ -131,7 +128,7 @@ pub(super) fn window_copy_sync_backing_ctx(context: &mut ModeCtx<'_>) -> bool {
         })
 }
 
-fn window_copy_init_ctx_cb(
+pub(super) fn window_copy_init_ctx_cb(
     _core: &CoreState,
     target: crate::terminal::screen_write::WriterTarget,
     context: &mut TtyCommandContext,
@@ -160,76 +157,10 @@ pub(crate) fn window_copy_add(core: &CoreState, pane: PaneKey, parse: i32, build
         })
         .expect("view mode pane has no current mode");
     core.modes()
-        .with_mode(mode, |context| window_copy_add_ctx(context, parse != 0, build))
+        .with_mode(mode, |context| CopyCtx::new(context).append_line(parse != 0, build))
         .expect("view mode pane has no current mode");
 }
 
-fn window_copy_add_ctx(context: &mut ModeCtx<'_>, parse: bool, build: impl FnOnce(&mut ByteWriter)) {
-    let message =
-        try_build_bytes(build).unwrap_or_else(|_| crate::fatal!(nix::errno::Errno::ENOMEM, "xvasprintf"));
-    let message = c_string_bytes(&message);
-    let core = context.core();
-    let id = context.id();
-    let state = context.state::<CopyModeState>();
-    let (old_cursor_y, history_size, cursor_y) = {
-        let mut data = state.borrow_mut();
-        let CopyModeState {
-            backing,
-            backing_written,
-            ictx,
-            ..
-        } = &mut *data;
-        let old_history_size = backing
-            .grid()
-            .history_size;
-        let old_cursor_y = backing.cursor_y;
-        {
-            let mut writer = ScreenWriter::start(core, backing);
-            if *backing_written != 0 {
-                writer.carriage_return();
-                writer.linefeed(false, Colour::Default);
-            } else {
-                *backing_written = 1;
-            }
-            writer.finish();
-        }
-        // This paneless parser has no palette or client owner. Its initializer only clears
-        // TTY callbacks, so backing writes cannot re-enter the borrowed mode state.
-        if parse {
-            let parser = ictx
-                .as_deref_mut()
-                .expect("view mode has no input parser");
-            input_parse_screen(
-                core,
-                parser,
-                backing,
-                Some(window_copy_init_ctx_cb),
-                crate::terminal::screen_write::WriterTarget::Mode(id.pane, id.instance),
-                message,
-            );
-        } else {
-            let mut writer = ScreenWriter::start(core, backing);
-            writer.nputs_bytes(0, &grid_default_cell, message);
-            writer.finish();
-        }
-
-        // View-mode output can trim history past the old size while the view is open.
-        let history_size = backing
-            .grid()
-            .history_size;
-        let cursor_y = backing.cursor_y;
-        let history_offset = data
-            .history_offset()
-            .wrapping_add(history_size.wrapping_sub(old_history_size));
-        data.scroll_to_offset(history_offset);
-        (old_cursor_y, history_size, cursor_y)
-    };
-    if history_size != 0 {
-        window_copy_redraw_lines_ctx(context, 0, 1);
-    }
-    // Parsed view-mode output can move the cursor above old_cy with an escape sequence.
-    window_copy_redraw_lines_ctx(context, old_cursor_y, (cursor_y + 1).wrapping_sub(old_cursor_y));
-}
 pub(crate) fn window_copy_handle_deadline(core: &CoreState, id: ModeId, due: DueDeadline) {
     if due.owner != id.deadline_owner() {
         return;
@@ -242,19 +173,14 @@ pub(crate) fn window_copy_handle_deadline(core: &CoreState, id: ModeId, due: Due
         });
 }
 
-impl ModeStateScreen for CopyModeState {
-    fn lend_screen(&self, read: &mut dyn FnMut(&Screen)) {
-        read(&self.screen);
-    }
-
-    fn lend_screen_mut(&mut self, write: &mut dyn FnMut(&mut Screen)) {
-        write(&mut self.screen);
-    }
-}
-
-pub static window_copy_mode: WindowModeDescriptor = {
-    let mut descriptor =
-        WindowModeDescriptor::native(c"copy-mode", None, 0, window_copy_init, window_copy_mode_teardown);
+pub static WINDOW_COPY_MODE: WindowModeDescriptor = {
+    let mut descriptor = WindowModeDescriptor::native(
+        c"copy-mode",
+        None,
+        crate::ui::window_panes::WindowPanesFlags::empty(),
+        window_copy_init,
+        window_copy_mode_teardown,
+    );
     descriptor.resize = Some(window_copy_mode_resize);
     descriptor.style_changed = Some(window_copy_mode_style_changed);
     descriptor.key_table = Some(window_copy_mode_key_table);
@@ -263,9 +189,14 @@ pub static window_copy_mode: WindowModeDescriptor = {
     descriptor.screen = Some(window_copy_mode_screen);
     descriptor
 };
-pub static window_view_mode: WindowModeDescriptor = {
-    let mut descriptor =
-        WindowModeDescriptor::native(c"view-mode", None, 0, window_copy_view_init, window_copy_mode_teardown);
+pub static WINDOW_VIEW_MODE: WindowModeDescriptor = {
+    let mut descriptor = WindowModeDescriptor::native(
+        c"view-mode",
+        None,
+        crate::ui::window_panes::WindowPanesFlags::empty(),
+        window_copy_view_init,
+        window_copy_mode_teardown,
+    );
     descriptor.resize = Some(window_copy_mode_resize);
     descriptor.style_changed = Some(window_copy_mode_style_changed);
     descriptor.key_table = Some(window_copy_mode_key_table);
@@ -299,24 +230,10 @@ pub(super) fn window_copy_mode_is_current(context: &ModeCtx<'_>) -> bool {
         })
 }
 
-pub(super) fn window_copy_mode_id(pane: &Pane) -> Option<ModeId> {
-    let descriptor = pane.current_mode_descriptor()?;
-    if !ptr::eq(descriptor, &window_copy_mode) && !ptr::eq(descriptor, &window_view_mode) {
-        return None;
-    }
-    pane.current_mode_id()
-}
-
-fn window_copy_common_init(context: &ModeCtx<'_>) -> Rc<RefCell<CopyModeState>> {
+fn window_copy_common_init(context: &ModeCtx<'_>, viewmode: bool) -> Rc<RefCell<CopyModeState>> {
     let core = context.core();
-    let drag_deadline_order = match core.allocate_deadline_order() {
-        Ok(order) => order,
-        Err(_) => crate::fatalx!("out of memory"),
-    };
-    let refresh_deadline_order = match core.allocate_deadline_order() {
-        Ok(order) => order,
-        Err(_) => crate::fatalx!("out of memory"),
-    };
+    let drag_deadline_order = core.new_deadline_order();
+    let refresh_deadline_order = core.new_deadline_order();
     let (width, height, searchtype, searchregex, searchstr) = core.with_registry(|registry| {
         let pane = registry
             .pane(context.pane_key())
@@ -324,26 +241,30 @@ fn window_copy_common_init(context: &ModeCtx<'_>) -> Rc<RefCell<CopyModeState>> 
         let grid = pane
             .base()
             .grid();
-        let (kind, regex, search) = match &pane.searchstr {
-            Some(search) => (CopySearchOrJump::SearchUp, pane.searchregex, Some(search.clone())),
-            None => (CopySearchOrJump::Off, 0, None),
+        let (text, regex) = pane.search();
+        let (kind, regex, search) = match text {
+            Some(search) => (CopySearchOrJump::SearchUp, regex, Some(search.to_owned())),
+            None => (CopySearchOrJump::Off, false, None),
         };
-        (grid.width, grid.height, kind, regex, search)
+        (grid.width(), grid.height(), kind, regex, search)
     });
     let mut screen = Screen::default();
     screen.init(core, width, height, 0);
     screen.apply_default_cursor(crate::terminal::screen::DefaultCursor::read(
         core.options(OptionOwner::GlobalWindow),
     ));
-    let modekeys = option_number(core, context.window_owner(), b"mode-keys") as i32;
-    let mut state = CopyModeState::new(screen, modekeys, [drag_deadline_order, refresh_deadline_order]);
-    state.searchtype = searchtype;
-    state.searchregex = searchregex;
-    state.searchstr = searchstr;
+    let modekeys = ModeKeys::from(option_number(core, context.window_owner(), b"mode-keys"));
+    let mut state =
+        CopyModeState::new(screen, modekeys, [drag_deadline_order, refresh_deadline_order], viewmode);
+    if let Some(search) = searchstr {
+        state
+            .search_mut()
+            .remember_search(search, searchtype, SearchDirection::Backward, searchregex);
+    }
     context.install_state(state, true)
 }
 fn window_copy_init(context: &mut ModeCtx<'_>, arguments: ModeInitArgs<'_>) -> bool {
-    let state = window_copy_common_init(context);
+    let state = window_copy_common_init(context, false);
     let core = context.core();
     let source = context
         .source_pane_key()
@@ -363,11 +284,13 @@ fn window_copy_init(context: &mut ModeCtx<'_>, arguments: ModeInitArgs<'_>) -> b
                 .base()
                 .grid(),
         );
-        data.screen
-            .hyperlinks = source
-            .base()
-            .hyperlinks
-            .clone();
+        data.screen_mut()
+            .set_hyperlinks(
+                source
+                    .base()
+                    .hyperlinks()
+                    .cloned(),
+            );
         (
             backing,
             cursor,
@@ -383,37 +306,37 @@ fn window_copy_init(context: &mut ModeCtx<'_>, arguments: ModeInitArgs<'_>) -> b
             core,
             OptionOwner::Window(source_window),
             backing_cursor.0,
-            data.screen
+            data.screen()
                 .grid()
-                .width,
+                .width(),
         );
         data.initialize_copy_cursor(backing.grid(), backing_cursor, cursor_x);
-        data.backing = backing;
-        data.scroll_exit = arguments.flag_count(b'e') != 0;
-        data.hide_position = arguments.flag_count(b'H') as i32;
+        data.replace_backing(backing);
+        data.set_scroll_exit(arguments.flag_count(b'e') != 0);
+        data.set_hide_position(arguments.flag_count(b'H') != 0);
         (
             cursor_x,
             data.position()
                 .y,
-            data.screen
+            data.screen()
                 .grid()
-                .height,
+                .height(),
         )
     };
 
     let mut writer_state = {
         let mut data = state.borrow_mut();
-        ScreenWriter::start(core, &mut data.screen).into_state()
+        ScreenWriter::start(core, data.screen_mut()).into_state()
     };
     for row in 0..screen_height {
         writer_state = window_copy_write_mode_line_ctx(context, writer_state, row);
     }
     let mut data = state.borrow_mut();
-    let mut writer = ScreenWriter::resume(core, &mut data.screen, writer_state);
+    let mut writer = ScreenWriter::resume(core, data.screen_mut(), writer_state);
     writer.cursor_move(Some(cursor_x), Some(cursor_y), false);
     writer.finish();
-    data.recentre_state = CopyRecentreState::Middle;
-    data.recentre_line = 0;
+    drop(writer);
+    data.set_recentre(CopyRecentreState::Middle, 0);
     true
 }
 fn window_copy_view_init(context: &mut ModeCtx<'_>, _arguments: ModeInitArgs<'_>) -> bool {
@@ -425,20 +348,19 @@ fn window_copy_view_init(context: &mut ModeCtx<'_>, _arguments: ModeInitArgs<'_>
         let grid = pane
             .base()
             .grid();
-        (grid.width, grid.height)
+        (grid.width(), grid.height())
     });
-    let state = window_copy_common_init(context);
+    let state = window_copy_common_init(context, true);
     let mut backing = CopyBacking::default();
-    backing.init(core, width, height, UINT_MAX);
+    backing.init(core, width, height, u32::MAX);
     let history_size = backing
         .grid()
-        .history_size;
-    let parser = InputParser::new(core, InputOwner::default());
+        .history_size();
+    let parser = crate::terminal::input::InputParserHandle::new(core, InputOwner::default());
     let mut data = state.borrow_mut();
-    data.viewmode = 1;
-    data.line_numbers = CopyLineNumberOverride::Off;
-    data.backing = backing;
-    data.ictx = Some(parser);
+    data.set_line_numbers(CopyLineNumberOverride::Off);
+    data.replace_backing(backing);
+    data.install_input_parser(Some(parser));
     let position = data.position();
     let mark = Point {
         x: position.x,
@@ -455,28 +377,14 @@ fn window_copy_mode_teardown(context: &mut ModeCtx<'_>, _args: ()) {
         .remove_deadline_owner(owner);
     let state = context.state::<CopyModeState>();
     let mut state = state.borrow_mut();
-    state.clear_search_marks();
-    state
-        .jump_mut()
-        .clear_target();
-    let parser = state
-        .ictx
-        .take();
-    drop(parser);
-    state.searchstr = None;
-    state
-        .backing
-        .free();
-    state
-        .screen
-        .free();
+    state.clear_resources();
 }
 
 fn window_copy_mode_screen(context: &mut ModeCtx<'_>, _args: ()) -> Rc<Screen> {
     let state = context.state::<CopyModeState>();
     state
         .borrow()
-        .backing
+        .backing()
         .snapshot()
 }
 pub(super) fn window_copy_size_changed_ctx(context: &mut ModeCtx<'_>) {
@@ -484,45 +392,49 @@ pub(super) fn window_copy_size_changed_ctx(context: &mut ModeCtx<'_>) {
     let state = context.state::<CopyModeState>();
     let search = state
         .borrow()
-        .searchmark
-        .is_some();
+        .search()
+        .has_marks();
     window_copy_clear_selection_ctx(context);
     window_copy_clear_marks_ctx(context);
     let height = state
         .borrow()
-        .screen
+        .screen()
         .grid()
-        .height;
+        .height();
     let mut writer_state = {
         let mut data = state.borrow_mut();
-        ScreenWriter::start(context.core(), &mut data.screen).into_state()
+        ScreenWriter::start(context.core(), data.screen_mut()).into_state()
     };
     for row in 0..height {
         writer_state = window_copy_write_mode_line_ctx(context, writer_state, row);
     }
     {
         let mut data = state.borrow_mut();
-        let mut writer = ScreenWriter::resume(context.core(), &mut data.screen, writer_state);
+        let mut writer = ScreenWriter::resume(context.core(), data.screen_mut(), writer_state);
         writer.finish();
     }
     let search_regex = {
         let data = state.borrow();
-        (search && data.timeout == 0).then_some(data.searchregex)
+        (search
+            && !data
+                .search()
+                .timed_out())
+        .then_some(
+            data.search()
+                .regex(),
+        )
     };
     if let Some(search_regex) = search_regex {
-        window_copy_search_marks_ctx(context, None, search_regex, 0);
+        window_copy_search_marks_ctx(context, None, search_regex, false);
         if !window_copy_mode_is_current(context) {
             return;
         }
     }
     let mut data = state.borrow_mut();
-    data.searchx = data
-        .position()
-        .x as i32;
-    data.searchy = data
-        .position()
-        .y as i32;
-    data.searcho = data.history_offset() as i32;
+    let position = data.position();
+    let offset = data.history_offset();
+    data.search_mut()
+        .set_origin(position, offset);
 }
 fn window_copy_mode_resize(context: &mut ModeCtx<'_>, (width, height): (u32, u32)) {
     let state = context.state::<CopyModeState>();
@@ -533,8 +445,8 @@ fn window_copy_mode_resize(context: &mut ModeCtx<'_>, (width, height): (u32, u32
     window_copy_redraw_screen_ctx(context);
 }
 fn window_copy_mode_key_table(context: &mut ModeCtx<'_>, _args: ()) -> &'static CStr {
-    let vi_mode: i64 = MODEKEY_VI.into();
-    if option_number(context.core(), context.window_owner(), b"mode-keys") == vi_mode {
+    let keys = ModeKeys::from(option_number(context.core(), context.window_owner(), b"mode-keys"));
+    if keys == ModeKeys::Vi {
         return c"copy-mode-vi";
     }
     c"copy-mode"
@@ -543,12 +455,98 @@ fn window_copy_mode_key_table(context: &mut ModeCtx<'_>, _args: ()) -> &'static 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::grid::test_support::standalone_grid;
+
+    mod deadlines {
+        use super::*;
+        use crate::terminal::input::test_support::PaneFixture;
+
+        /// Given a new view mode, when both copy timers are armed and the mode resets, then their ranks differ and both end.
+        #[test]
+        fn initialization_registers_independent_timers_and_reset_cancels_them() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(0);
+            let core = fixture.core();
+            let pane = fixture.pane();
+            assert!(
+                core.modes()
+                    .set_pane(pane, None, &WINDOW_VIEW_MODE, None, None, None)
+            );
+
+            // When
+            let owner = window_copy_with_current_mode(core, pane, |context| {
+                let state = context.state::<CopyModeState>();
+                {
+                    let data = state.borrow();
+                    let drag = data
+                        .drag_deadline_order()
+                        .expect("drag rank not allocated");
+                    let refresh = data
+                        .refresh_deadline_order()
+                        .expect("refresh rank not allocated");
+                    assert_ne!(drag, refresh, "copy timers share a rank");
+                }
+                window_copy_arm_deadline_ctx(context, DeadlineKind::CopyDrag);
+                window_copy_arm_deadline_ctx(context, DeadlineKind::CopyRefresh);
+                context
+                    .id()
+                    .deadline_owner()
+            })
+            .expect("copy mode remains live");
+
+            // Then
+            assert!(core.is_armed(owner, DeadlineKind::CopyDrag), "drag timer not registered");
+            assert!(core.is_armed(owner, DeadlineKind::CopyRefresh), "refresh timer not registered");
+            core.modes()
+                .reset_pane(pane);
+            assert!(!core.is_armed(owner, DeadlineKind::CopyDrag), "drag timer survived reset");
+            assert!(!core.is_armed(owner, DeadlineKind::CopyRefresh), "refresh timer survived reset");
+        }
+    }
 
     mod view_add {
         use super::*;
-        use crate::mux::window::window_pane_set_mode;
         use crate::terminal::colour::AnsiColour;
         use crate::terminal::input::test_support::PaneFixture;
+
+        /// Given literal view output containing NUL, when appended, then only the prefix reaches the backing screen.
+        #[test]
+        fn literal_output_stops_at_the_first_nul() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(0);
+            let core = fixture.core();
+            let pane = fixture.pane();
+            assert!(
+                core.modes()
+                    .set_pane(pane, None, &WINDOW_VIEW_MODE, None, None, None)
+            );
+            // When
+            window_copy_add(core, pane, 0, |out| out.bytes(b"word\0ignored"));
+            // Then
+            assert_eq!(
+                window_copy_get_line(core, pane, 0)
+                    .unwrap()
+                    .to_bytes(),
+                b"word"
+            );
+            let mode = window_copy_with_current_mode(core, pane, |context| context.id()).unwrap();
+            assert_eq!(
+                core.modes()
+                    .with_mode(mode, |context| {
+                        let state = context.state::<CopyModeState>();
+                        state
+                            .borrow()
+                            .current_offset()
+                    }),
+                Some((0, 0))
+            );
+            core.modes()
+                .reset_pane(pane);
+        }
 
         /// Given a view backing, when escaped red text is appended twice, then both lines retain its colour.
         #[test]
@@ -559,7 +557,10 @@ mod tests {
             let fixture = PaneFixture::new(0);
             let core = fixture.core();
             let pane = fixture.pane();
-            assert_eq!(window_pane_set_mode(core, pane, None, &window_view_mode, None, None, None), 0);
+            assert!(
+                core.modes()
+                    .set_pane(pane, None, &WINDOW_VIEW_MODE, None, None, None)
+            );
 
             // When
             for _ in 0..2 {
@@ -571,7 +572,7 @@ mod tests {
                 let state = context.state::<CopyModeState>();
                 let data = state.borrow();
                 let grid = data
-                    .backing
+                    .backing()
                     .grid();
                 for row in 0..2 {
                     for (column, byte) in b"red"
@@ -595,7 +596,8 @@ mod tests {
                 }
             })
             .expect("view mode remains live");
-            window_pane_reset_mode(core, pane);
+            core.modes()
+                .reset_pane(pane);
         }
     }
 
@@ -619,8 +621,10 @@ mod tests {
                         ..Cell::default()
                     },
                 );
-            source.cursor_x = 3;
-            source.cursor_y = 2;
+            source.set_cursor(Point {
+                x: 3,
+                y: 2,
+            });
             // When
             let (backing, cursor) = state.clone_backing(&core, &source, false, false);
             // Then
@@ -640,9 +644,9 @@ mod tests {
     #[test]
     fn initializing_copy_cursor_preserves_history_and_visible_positions() {
         let (_core, mut state) = state::test_support::copy_state(8, 4);
-        let mut grid = Grid::standalone(8, 8, 0);
-        grid.history_size = 4;
-        grid.height = 4;
+        let mut grid = standalone_grid(8, 8, 0);
+        grid.set_history_size(4);
+        grid.set_height(4);
         state.initialize_copy_cursor(&grid, (2, 1), 6);
         assert_eq!(
             (
@@ -678,15 +682,13 @@ mod tests {
             )
         );
         assert_eq!(
-            (
-                state
-                    .screen
-                    .cursor_x,
-                state
-                    .screen
-                    .cursor_y
-            ),
-            (6, 0)
+            state
+                .screen()
+                .cursor(),
+            Point {
+                x: 6,
+                y: 0
+            }
         );
         state.initialize_copy_cursor(&grid, (3, 6), 7);
         assert_eq!(
@@ -715,15 +717,13 @@ mod tests {
             }
         );
         assert_eq!(
-            (
-                state
-                    .screen
-                    .cursor_x,
-                state
-                    .screen
-                    .cursor_y
-            ),
-            (7, 2)
+            state
+                .screen()
+                .cursor(),
+            Point {
+                x: 7,
+                y: 2
+            }
         );
     }
 
@@ -742,8 +742,10 @@ mod tests {
                     ..Cell::default()
                 },
             );
-        source.cursor_x = 2;
-        source.cursor_y = 2;
+        source.set_cursor(Point {
+            x: 2,
+            y: 2,
+        });
         let (backing, cursor) = state.clone_backing(&_core, &source, true, true);
         assert_eq!(cursor, (0, 0));
         let cell = backing
@@ -782,9 +784,9 @@ mod tests {
             .cursor_mut()
             .position_mut()
             .x = 3;
-        *state.backing = source;
+        **state.backing_mut() = source;
         state.resize_backing(2, 2);
-        let source = &state.backing;
+        let source = state.backing();
         let row = state.visible_row(
             source.grid(),
             state
@@ -806,9 +808,9 @@ mod tests {
         );
         assert_eq!(
             state
-                .screen
+                .screen()
                 .grid()
-                .width,
+                .width(),
             2
         );
     }

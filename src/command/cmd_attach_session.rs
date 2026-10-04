@@ -1,6 +1,6 @@
-use crate::app::server::active_client_keys;
+use crate::app::server_actions::ServerActions;
 pub use crate::app::server_client::Client;
-use crate::app::server_client::{ClientFlags, ClientView, server_client_open, server_client_set_key_table};
+use crate::app::server_client::{ClientFlags, ClientView};
 
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::events::{Events, Notification, NotificationData};
@@ -16,13 +16,10 @@ use crate::command::cmd_find::find_target_bytes;
 use crate::command::cmd_queue::{CmdCtx, QueueStateFlags};
 use crate::config::cfg::{ConfigState, cfg_show_causes};
 use crate::config::options::OptionOwner;
-use crate::mux::window::window_set_active_pane;
 use crate::platform::bytes::c_string_bytes;
 use bstr::BString;
 
-use crate::process::proc::proc_get_peer_uid;
-
-pub static cmd_attach_session_entry: CommandEntry = CommandEntry {
+pub static CMD_ATTACH_SESSION_ENTRY: CommandEntry = CommandEntry {
     name: c"attach-session",
     alias: Some(c"attach"),
     args: ArgumentParseSpec {
@@ -98,7 +95,7 @@ pub(crate) fn cmd_attach_session(ctx: &CmdCtx<'_, '_>, request: AttachRequest<'_
             .expect("attach target session is registered");
         let winlink = target
             .winlink_in(registry)
-            .and_then(|winlink| winlink.key);
+            .and_then(|winlink| winlink.key());
         let pane = target
             .pane_in(registry)
             .map(|pane| {
@@ -110,7 +107,7 @@ pub(crate) fn cmd_attach_session(ctx: &CmdCtx<'_, '_>, request: AttachRequest<'_
             });
         (
             session
-                .key
+                .key()
                 .expect("attach target session key"),
             winlink,
             pane,
@@ -118,7 +115,8 @@ pub(crate) fn cmd_attach_session(ctx: &CmdCtx<'_, '_>, request: AttachRequest<'_
     });
     if let Some(winlink) = winlink_key {
         if let Some((window, pane)) = pane_keys {
-            window_set_active_pane(core, window, pane, true);
+            core.windows()
+                .set_active_pane(window, pane, true);
         }
         core.sessions()
             .set_current(session_key, Some(winlink));
@@ -143,35 +141,27 @@ pub(crate) fn cmd_attach_session(ctx: &CmdCtx<'_, '_>, request: AttachRequest<'_
             registry
                 .session_mut(session_key)
                 .expect("attach session is live")
-                .cwd = Some(BString::from(c_string_bytes(&cwd)));
+                .set_cwd(BString::from(c_string_bytes(&cwd)));
         });
     }
     if let Some(flags) = request.flags {
         client.set_flags(c_string_bytes(flags));
     }
     if request.read_only {
-        let (read_only, peer) = client.read(|client| {
+        let (read_only, uid) = client.read(|client| {
             (
                 client
-                    .flags
+                    .flags()
                     .contains(ClientFlags::READ_ONLY),
-                client.peer_id(),
+                client.peer_uid(),
             )
         });
-        if read_only {
-            let peer = peer.expect("live client is missing its peer");
-            let uid = core
-                .server_state()
-                .with_process(|process| proc_get_peer_uid(process, peer));
-            if uid != nix::unistd::getuid().as_raw() {
-                ctx.error_fmt(|message| message.bytes(b"client is read-only"));
-                return Err(CmdError);
-            }
+        if read_only && uid != rustix::process::getuid().as_raw() {
+            ctx.error_fmt(|message| message.bytes(b"client is read-only"));
+            return Err(CmdError);
         }
         client.update(|client| {
-            client
-                .flags
-                .insert(ClientFlags::READ_ONLY | ClientFlags::IGNORE_SIZE)
+            client.apply_flags(ClientFlags::READ_ONLY | ClientFlags::IGNORE_SIZE, ClientFlags::empty())
         });
     }
     let detach_other_clients = || {
@@ -183,7 +173,7 @@ pub(crate) fn cmd_attach_session(ctx: &CmdCtx<'_, '_>, request: AttachRequest<'_
         } else {
             MessageType::MSG_DETACH
         };
-        for key in active_client_keys(core) {
+        for key in ServerActions::new(core).active_clients() {
             let same_session = core.with_registry(|registry| {
                 registry
                     .client(key)
@@ -204,7 +194,7 @@ pub(crate) fn cmd_attach_session(ctx: &CmdCtx<'_, '_>, request: AttachRequest<'_
     });
     client.update(|client| client.set_last_session_key(previous_session));
     let was_attached = previous_session.is_some();
-    if !was_attached && let Err(cause) = server_client_open(core, client_key) {
+    if !was_attached && let Err(cause) = client.open() {
         ctx.error_fmt(|message| {
             message.bytes(b"open terminal failed: ");
             message.bytes(&cause);
@@ -222,11 +212,13 @@ pub(crate) fn cmd_attach_session(ctx: &CmdCtx<'_, '_>, request: AttachRequest<'_
                 .client(client_key)
                 .expect("attach client is live");
             (
-                session
-                    .environ
-                    .clone(),
+                Box::new(
+                    session
+                        .environ()
+                        .clone(),
+                ),
                 client
-                    .environ
+                    .environ()
                     .clone(),
             )
         });
@@ -235,7 +227,7 @@ pub(crate) fn cmd_attach_session(ctx: &CmdCtx<'_, '_>, request: AttachRequest<'_
             registry
                 .session_mut(session_key)
                 .expect("attach session is live")
-                .environ = environment;
+                .replace_environ(environment);
         });
     }
     client.set_session(Some(session_key));
@@ -244,22 +236,18 @@ pub(crate) fn cmd_attach_session(ctx: &CmdCtx<'_, '_>, request: AttachRequest<'_
             .flags()
             .contains(QueueStateFlags::REPEAT)
     {
-        server_client_set_key_table(core, client_key, None);
+        client.set_key_table(None);
     }
     if !was_attached {
         if !client.read(|client| {
             client
-                .flags
+                .flags()
                 .contains(ClientFlags::CONTROL)
         }) {
             let _ = client.send(MessageType::MSG_READY, &[]);
         }
         Events::new(core).fire(Notification::ClientAttached(NotificationData::for_client(core, client_key)));
-        client.update(|client| {
-            client
-                .flags
-                .insert(ClientFlags::ATTACHED)
-        });
+        client.update(|client| client.mark_attached(true));
     }
     if core.with_config_state(ConfigState::is_finished) {
         cfg_show_causes(core, Some(session_key));

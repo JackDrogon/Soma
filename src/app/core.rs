@@ -1,12 +1,10 @@
-#![allow(unsafe_code)]
-
 use std::cell::{Cell, OnceCell, RefCell, RefMut};
-use std::collections::{TryReserveError, VecDeque};
+use std::collections::VecDeque;
 use std::fs::File;
-use std::marker::PhantomData;
 use std::num::NonZeroU64;
-use std::ptr::NonNull;
+use std::os::unix::ffi::OsStringExt;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::task::{Context, Poll, Waker};
 
@@ -20,14 +18,14 @@ use crate::environment::Environment;
 use crate::mux::model::{
     ClientFileKey, ClientKey, FormatJobKey, ModelRegistry, PaneKey, SessionKey, WinLinkKey,
 };
-use crate::platform::libc_bindings::timeval;
+use crate::platform::time::TimeLocale;
 use crate::process::job::JobRequest;
 use crate::runtime::deadline::{
-    DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DeadlineRegistrationError, DeadlineRevision, Deadlines,
-    InputDeadlineOwner,
+    DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DeadlineRevision, Deadlines, InputDeadlineOwner,
 };
 use crate::terminal::input::{INPUT_BUF_DEFAULT_SIZE, InputContexts, InputParser};
-use crate::terminal::tty_term::TermCaps;
+use crate::terminal::terminfo::tparm::Variables;
+use jiff::Timestamp;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DeferredFree {
@@ -58,7 +56,6 @@ pub(crate) struct FormatStartRequest {
 pub(crate) enum PendingEnqueueError {
     IdentifierExhausted,
     ShuttingDown,
-    StorageUnavailable,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -68,31 +65,20 @@ pub(crate) enum FileStreamAllocationError {
 
 struct TurnQueue<T> {
     entries: VecDeque<T>,
-    #[cfg(test)]
-    fail_next_push: bool,
 }
 
 impl<T> Default for TurnQueue<T> {
     fn default() -> Self {
         Self {
             entries: VecDeque::new(),
-            #[cfg(test)]
-            fail_next_push: false,
         }
     }
 }
 
 impl<T> TurnQueue<T> {
-    fn try_push(&mut self, entry: T) -> Result<(), TryReserveError> {
-        #[cfg(test)]
-        if std::mem::take(&mut self.fail_next_push) {
-            return Err(allocation_failure_for_test());
-        }
-        self.entries
-            .try_reserve(1)?;
+    fn push(&mut self, entry: T) {
         self.entries
             .push_back(entry);
-        Ok(())
     }
 
     fn turn_cutoff(&self, budget: usize) -> usize {
@@ -117,11 +103,6 @@ impl<T> TurnQueue<T> {
             .entries
             .is_empty()
     }
-
-    #[cfg(test)]
-    fn fail_next_push_for_test(&mut self) {
-        self.fail_next_push = true;
-    }
 }
 
 type DeferredFreeQueue = TurnQueue<DeferredFree>;
@@ -129,8 +110,13 @@ type FileDoneQueue = TurnQueue<ClientFileKey>;
 type FormatStartQueue = TurnQueue<FormatStartRequest>;
 type JobRequestQueue = TurnQueue<JobRequest>;
 
+/// A terminal's entry in its role's `show-messages -T` list.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct TermId(u64);
+
 struct TerminalState {
-    terms: RefCell<Vec<NonNull<TermCaps>>>,
+    terms: RefCell<Vec<TermId>>,
+    next_term: Cell<u64>,
     tty_log: RefCell<Option<File>>,
     input_buffer_size: Cell<usize>,
 }
@@ -139,89 +125,15 @@ impl TerminalState {
     fn new() -> Self {
         Self {
             terms: RefCell::new(Vec::new()),
+            next_term: Cell::new(0),
             tty_log: RefCell::new(None),
             input_buffer_size: Cell::new(INPUT_BUF_DEFAULT_SIZE),
         }
     }
 }
 
-thread_local! {
-    static CURRENT_CORE: Cell<Option<CoreHandle>> = const { Cell::new(None) };
-}
-
-/// Returns the core bound to the current role thread.
-///
-/// Callers with an `IoContext`, `CoreHandle`, or model handle must use that
-/// explicit context instead. Reaching this adapter without a bound role root is
-/// a lifecycle wiring error.
-pub(crate) fn current_core() -> CoreHandle {
-    CURRENT_CORE.with(|current| {
-        current
-            .get()
-            .expect("current role core is not installed on this thread")
-    })
-}
-
-struct CurrentCoreBinding {
-    handle: CoreHandle,
-    bound: bool,
-    not_send_sync: PhantomData<Rc<()>>,
-}
-
-impl CurrentCoreBinding {
-    fn install(handle: CoreHandle) -> Self {
-        CURRENT_CORE.with(|current| {
-            assert!(
-                current
-                    .get()
-                    .is_none(),
-                "current role core is already installed on this thread"
-            );
-            current.set(Some(handle));
-        });
-        Self {
-            handle,
-            bound: true,
-            not_send_sync: PhantomData,
-        }
-    }
-
-    fn unbind(&mut self) {
-        assert!(self.bound, "current role core is already unbound");
-        CURRENT_CORE.with(|current| {
-            assert_eq!(current.get(), Some(self.handle), "current role core binding does not match its owner");
-            current.set(None);
-        });
-        self.bound = false;
-    }
-
-    fn rebind(&mut self) {
-        assert!(!self.bound, "current role core is already bound");
-        CURRENT_CORE.with(|current| {
-            assert!(
-                current
-                    .get()
-                    .is_none(),
-                "current role core is already installed on this thread"
-            );
-            current.set(Some(self.handle));
-        });
-        self.bound = true;
-    }
-}
-
-impl Drop for CurrentCoreBinding {
-    fn drop(&mut self) {
-        if self.bound {
-            self.unbind();
-        }
-    }
-}
-
-/// Owns one stable role root together with its current-thread binding.
+/// Owns one stable role root and performs its orderly shutdown.
 pub(crate) struct CoreOwner {
-    // Fields drop in declaration order: unbind before destroying the root.
-    binding: CurrentCoreBinding,
     state: Arc<CoreState>,
 }
 
@@ -230,28 +142,15 @@ impl CoreOwner {
     // raw handles and the ownership shape survives the planned move to threads;
     // until its interior cells are thread-safe it stays on its role thread.
     #[allow(clippy::arc_with_non_send_sync)]
-    pub(super) fn new() -> Self {
-        let state = CoreState::shared();
-        let binding = CurrentCoreBinding::install(state.handle());
+    pub(super) fn new(time_locale: TimeLocale) -> Self {
         Self {
-            binding,
-            state,
+            state: CoreState::shared_with_time_locale(time_locale),
         }
     }
 
     /// Keeps the root alive for a role future that also mutably drives its owner.
     pub(crate) fn shared_state(&self) -> Arc<CoreState> {
         Arc::clone(&self.state)
-    }
-
-    pub(super) fn unbind_for_fork(&mut self) {
-        self.binding
-            .unbind();
-    }
-
-    pub(super) fn rebind_after_fork(&mut self) {
-        self.binding
-            .rebind();
     }
 }
 
@@ -271,17 +170,12 @@ impl Drop for CoreOwner {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn test_core() -> CoreOwner {
-    CoreOwner::new()
-}
-
 pub(crate) struct CoreState {
+    handle: CoreHandle,
+    time_locale: TimeLocale,
     cleanup: Weak<CoreState>,
     hook_monitor_cleanups: crate::events::hooks::HookMonitorCleanups,
     registry: RefCell<ModelRegistry>,
-    #[cfg(test)]
-    registry_accesses: Cell<u64>,
     deadlines: RefCell<Deadlines>,
     input_contexts: RefCell<InputContexts>,
     deferred_free: RefCell<DeferredFreeQueue>,
@@ -289,7 +183,7 @@ pub(crate) struct CoreState {
     format_start: RefCell<FormatStartQueue>,
     job_requests: RefCell<JobRequestQueue>,
     pending_work_waker: RefCell<Option<Waker>>,
-    next_deadline_order: Cell<u32>,
+    next_deadline_order: Cell<u64>,
     next_input_owner: Cell<u64>,
     next_mode_instance: Cell<u64>,
     next_file_stream: Cell<Option<i32>>,
@@ -302,7 +196,7 @@ pub(crate) struct CoreState {
     global_session_options: RefCell<Box<OptionStore>>,
     global_window_options: RefCell<Box<OptionStore>>,
     global_environment: RefCell<Environment>,
-    start_time: Cell<timeval>,
+    start_time: Cell<Timestamp>,
     socket_path: RefCell<BString>,
     home: OnceCell<BString>,
     client_role: OnceCell<ClientRole>,
@@ -311,6 +205,7 @@ pub(crate) struct CoreState {
     key_bindings: crate::config::key_bindings::KeyBindings,
     alerts: crate::mux::alerts::AlertState,
     terminal: TerminalState,
+    tparm_variables: Variables,
     event_registry: RefCell<crate::events::EventRegistry>,
     wait_for: RefCell<crate::command::cmd_wait_for::WaitForState>,
     utf8_state: Rc<crate::terminal::utf8::Utf8State>,
@@ -322,15 +217,17 @@ pub(crate) struct CoreState {
 
 impl CoreState {
     pub(crate) fn new() -> Self {
-        let hyperlink_store = Rc::new(RefCell::new(crate::terminal::hyperlinks::HyperlinkStore::new()));
+        let utf8_state = Rc::default();
+        let hyperlink_store =
+            Rc::new(RefCell::new(crate::terminal::hyperlinks::HyperlinkStore::new(Rc::clone(&utf8_state))));
         let style_hyperlinks =
             crate::terminal::style::StyleHyperlinkStore::with_store(Rc::clone(&hyperlink_store));
         Self {
+            handle: CoreHandle::allocate(),
             cleanup: Weak::new(),
+            time_locale: TimeLocale::POSIX,
             hook_monitor_cleanups: crate::events::hooks::HookMonitorCleanups::default(),
             registry: RefCell::new(ModelRegistry::new()),
-            #[cfg(test)]
-            registry_accesses: Cell::new(0),
             deadlines: RefCell::new(Deadlines::default()),
             input_contexts: RefCell::new(InputContexts::default()),
             deferred_free: RefCell::new(DeferredFreeQueue::default()),
@@ -351,10 +248,7 @@ impl CoreState {
             global_session_options: RefCell::new(Box::new(OptionStore::new_global())),
             global_window_options: RefCell::new(Box::new(OptionStore::new_global())),
             global_environment: RefCell::new(Environment::default()),
-            start_time: Cell::new(timeval {
-                tv_sec: 0,
-                tv_usec: 0,
-            }),
+            start_time: Cell::new(Timestamp::UNIX_EPOCH),
             socket_path: RefCell::new(BString::default()),
             home: OnceCell::new(),
             client_role: OnceCell::new(),
@@ -363,9 +257,10 @@ impl CoreState {
             key_bindings: crate::config::key_bindings::KeyBindings::new(),
             alerts: crate::mux::alerts::AlertState::default(),
             terminal: TerminalState::new(),
+            tparm_variables: Variables::default(),
             event_registry: RefCell::new(crate::events::EventRegistry::default()),
             wait_for: RefCell::new(crate::command::cmd_wait_for::WaitForState::default()),
-            utf8_state: Rc::default(),
+            utf8_state,
             style_hyperlinks,
             hyperlink_store,
             command_state: crate::command::cmd_queue::CommandState::new(),
@@ -373,14 +268,19 @@ impl CoreState {
         }
     }
 
-    /// Owns a stable root whose independent cleanup tokens can detect its final release.
+    // Locale and cleanup identity are fixed before the root is shared with role tasks.
     #[allow(clippy::arc_with_non_send_sync)]
-    pub(crate) fn shared() -> Arc<Self> {
+    fn shared_with_time_locale(time_locale: TimeLocale) -> Arc<Self> {
         Arc::new_cyclic(|cleanup| {
             let mut state = Self::new();
+            state.time_locale = time_locale;
             state.cleanup = cleanup.clone();
             state
         })
+    }
+
+    pub(crate) fn time_locale(&self) -> TimeLocale {
+        self.time_locale
     }
 
     /// A non-owning token for destructors, never a substitute for a borrowed root.
@@ -402,10 +302,7 @@ impl CoreState {
     }
 
     pub(crate) fn handle(&self) -> CoreHandle {
-        CoreHandle {
-            state: NonNull::from(self),
-            not_send_sync: PhantomData,
-        }
+        self.handle
     }
 
     /// Installs the client-process state after connection selects the client role.
@@ -436,12 +333,12 @@ impl CoreState {
 }
 
 impl CoreState {
-    pub(crate) fn start_time(&self) -> timeval {
+    pub(crate) fn start_time(&self) -> Timestamp {
         self.start_time
             .get()
     }
 
-    pub(crate) fn set_start_time(&self, start_time: timeval) {
+    pub(crate) fn set_start_time(&self, start_time: Timestamp) {
         self.start_time
             .set(start_time);
     }
@@ -458,15 +355,22 @@ impl CoreState {
             .borrow_mut() = socket_path;
     }
 
-    pub(crate) fn cached_home(&self) -> Option<BString> {
-        self.home
+    /// Resolves the process home once per root, retaining its original Unix path bytes.
+    pub(crate) fn home(&self) -> Option<BString> {
+        if let Some(home) = self
+            .home
             .get()
-            .cloned()
-    }
-
-    pub(crate) fn cache_home(&self, home: BString) {
+        {
+            return Some(home.clone());
+        }
+        let home = if let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {
+            BString::from(home.into_vec())
+        } else {
+            crate::platform::account::user_home(rustix::process::getuid())?
+        };
         self.home
-            .get_or_init(|| home);
+            .get_or_init(|| home.clone());
+        Some(home)
     }
 
     pub(crate) fn with_client_role<R>(&self, use_role: impl FnOnce(&ClientRole) -> R) -> R {
@@ -554,21 +458,27 @@ impl CoreState {
         &self.key_bindings
     }
 
-    pub(crate) fn register_term(&self, term: NonNull<TermCaps>) {
+    pub(crate) fn register_term(&self) -> TermId {
+        let next = &self
+            .terminal
+            .next_term;
+        let term = TermId(next.get());
+        next.set(term.0 + 1);
         self.terminal
             .terms
             .borrow_mut()
             .push(term);
+        term
     }
 
-    pub(crate) fn deregister_term(&self, term: NonNull<TermCaps>) {
+    pub(crate) fn deregister_term(&self, term: TermId) {
         self.terminal
             .terms
             .borrow_mut()
             .retain(|registered| *registered != term);
     }
 
-    pub(crate) fn terms_newest_first(&self) -> Vec<NonNull<TermCaps>> {
+    pub(crate) fn terms_newest_first(&self) -> Vec<TermId> {
         self.terminal
             .terms
             .borrow()
@@ -591,6 +501,10 @@ impl CoreState {
         &self
             .terminal
             .tty_log
+    }
+
+    pub(crate) fn tparm_variables(&self) -> &Variables {
+        &self.tparm_variables
     }
 
     pub(crate) fn input_buffer_size(&self) -> usize {
@@ -641,13 +555,6 @@ impl CoreState {
 
     /// Runs one short shared registry operation.
     pub(crate) fn with_registry<R>(&self, use_registry: impl FnOnce(&ModelRegistry) -> R) -> R {
-        #[cfg(test)]
-        self.registry_accesses
-            .set(
-                self.registry_accesses
-                    .get()
-                    + 1,
-            );
         // A nested read hides a lookup that can later become a write.
         debug_assert!(
             self.registry
@@ -663,23 +570,10 @@ impl CoreState {
 
     /// Runs one short exclusive registry operation.
     pub(crate) fn with_registry_mut<R>(&self, use_registry: impl FnOnce(&mut ModelRegistry) -> R) -> R {
-        #[cfg(test)]
-        self.registry_accesses
-            .set(
-                self.registry_accesses
-                    .get()
-                    + 1,
-            );
         let mut registry = self
             .registry
             .borrow_mut();
         use_registry(&mut registry)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn registry_accesses(&self) -> u64 {
-        self.registry_accesses
-            .get()
     }
 
     pub(crate) fn sessions(&self) -> crate::mux::session::Sessions<'_> {
@@ -759,93 +653,84 @@ impl CoreState {
         Ok(stream)
     }
 
+    // Mode instances, deadline ranks and input owners below are u64 sequences starting at 1: they cannot run out
+    // or reach zero within a process lifetime, so minting one cannot fail.
+
     /// Allocates a mode identity which is never reused within this role.
-    pub(crate) fn allocate_mode_instance(
-        &self,
-    ) -> Result<crate::runtime::deadline::ModeInstance, DeadlineRegistrationError> {
+    pub(crate) fn new_mode_instance(&self) -> crate::runtime::deadline::ModeInstance {
         let value = self
             .next_mode_instance
             .get();
-        let next = value
-            .checked_add(1)
-            .ok_or(DeadlineRegistrationError::RevisionExhausted)?;
-        let instance = crate::runtime::deadline::ModeInstance::new(value)
-            .ok_or(DeadlineRegistrationError::RevisionExhausted)?;
         self.next_mode_instance
-            .set(next);
-        Ok(instance)
+            .set(value + 1);
+        crate::runtime::deadline::ModeInstance::new(value).expect("mode instances start at 1")
     }
 
     /// Returns the role owner's persistent rank for one of its three deadlines.
-    pub(crate) fn role_deadline_order(
-        &self,
-        kind: DeadlineKind,
-    ) -> Result<DeadlineDispatchOrder, DeadlineRegistrationError> {
+    pub(crate) fn role_deadline_order(&self, kind: DeadlineKind) -> DeadlineDispatchOrder {
         let index = match kind {
             DeadlineKind::ServerTidy => 0,
             DeadlineKind::Redraw => 1,
             DeadlineKind::AlertsDispatch => 2,
-            _ => return Err(DeadlineRegistrationError::InvalidOwner),
+            _ => panic!("{kind:?} is not a role deadline"),
         };
         if let Some(order) = self.role_deadline_orders[index].get() {
-            return Ok(order);
+            return order;
         }
-        let order = self.allocate_deadline_order()?;
+        let order = self.new_deadline_order();
         self.role_deadline_orders[index].set(Some(order));
-        Ok(order)
+        order
     }
 
     /// Allocates a stable tie-break rank retained across disarm and rearm.
-    pub(crate) fn allocate_deadline_order(&self) -> Result<DeadlineDispatchOrder, DeadlineRegistrationError> {
+    pub(crate) fn new_deadline_order(&self) -> DeadlineDispatchOrder {
         let rank = self
             .next_deadline_order
             .get();
-        let next = rank
-            .checked_add(1)
-            .ok_or(DeadlineRegistrationError::RevisionExhausted)?;
-        let order = DeadlineDispatchOrder::new(rank).ok_or(DeadlineRegistrationError::RevisionExhausted)?;
         self.next_deadline_order
-            .set(next);
-        Ok(order)
+            .set(rank + 1);
+        DeadlineDispatchOrder::new(rank).expect("deadline ranks start at 1")
     }
 
     /// Registers one live parser and allocates its stable deadline identity.
-    pub(crate) fn try_register_input_context(
+    pub(crate) fn register_input_context(
         &self,
-        context: NonNull<InputParser>,
-    ) -> Result<(InputDeadlineOwner, [DeadlineDispatchOrder; 2]), DeadlineRegistrationError> {
+        context: Box<InputParser>,
+    ) -> (InputDeadlineOwner, [DeadlineDispatchOrder; 2]) {
         let value = self
             .next_input_owner
             .get();
-        let next = value
-            .checked_add(1)
-            .ok_or(DeadlineRegistrationError::RevisionExhausted)?;
-        let owner = InputDeadlineOwner::new(value).ok_or(DeadlineRegistrationError::RevisionExhausted)?;
-        let orders = [self.allocate_deadline_order()?, self.allocate_deadline_order()?];
+        let owner = InputDeadlineOwner::new(value).expect("input owners start at 1");
+        let orders = [self.new_deadline_order(), self.new_deadline_order()];
         self.input_contexts
             .borrow_mut()
-            .try_register(owner, context)?;
+            .register(owner, context);
         self.next_input_owner
-            .set(next);
-        Ok((owner, orders))
+            .set(value + 1);
+        (owner, orders)
     }
 
-    /// Borrows one live parser exclusively without retaining the input registry borrow.
+    /// Moves one live parser into dispatch without retaining the input registry borrow.
     pub(crate) fn with_input_parser<R>(
         &self,
         owner: InputDeadlineOwner,
         access: impl FnOnce(&mut InputParser) -> R,
     ) -> Option<R> {
-        let context = self
+        let parser = self
             .input_contexts
-            .borrow()
-            .context(owner)?;
-        let mut context = context
-            .try_borrow_mut()
-            .expect("input parser already borrowed");
-        // SAFETY: registration pins the parser's address until removal, which rejects an active
-        // access. The per-parser borrow excludes nested dispatch and the reference cannot escape.
-        Some(access(unsafe { context.as_mut() }))
+            .borrow_mut()
+            .take(owner)?;
+        let mut lease = InputParserLease {
+            core: self,
+            owner,
+            parser: Some(parser),
+        };
+        Some(access(
+            lease
+                .parser
+                .as_deref_mut()
+                .unwrap(),
+        ))
     }
 
     /// Disarms and unregisters a parser before its allocation is freed.
@@ -853,32 +738,32 @@ impl CoreState {
         self.deadlines
             .borrow_mut()
             .remove_owner(DeadlineOwner::Input(owner));
-        self.input_contexts
+        let parser = self
+            .input_contexts
             .borrow_mut()
-            .remove(owner)
+            .remove(owner);
+        let removed = parser.is_some();
+        // Parser teardown may remove client requests, so no input registry borrow may remain.
+        drop(parser);
+        removed
     }
 
-    #[cfg(test)]
-    pub(crate) fn input_context_count(&self) -> usize {
-        self.input_contexts
-            .borrow()
-            .len()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn deadline_count(&self) -> usize {
+    /// Freezes the set of revisions eligible for one bounded driver turn.
+    pub(crate) fn deadline_revision_cutoff(&self) -> DeadlineRevision {
         self.deadlines
             .borrow()
-            .len()
+            .revision_cutoff()
     }
 
-    #[cfg(test)]
-    pub(crate) fn pop_due_for_test(&self, now: Instant) -> Option<crate::runtime::deadline::DueDeadline> {
-        let mut deadlines = self
-            .deadlines
-            .borrow_mut();
-        let cutoff = deadlines.revision_cutoff();
-        deadlines.pop_due(now, cutoff)
+    /// Removes one eligible deadline without carrying the table borrow into dispatch.
+    pub(crate) fn pop_due(
+        &self,
+        now: Instant,
+        cutoff: DeadlineRevision,
+    ) -> Option<crate::runtime::deadline::DueDeadline> {
+        self.deadlines
+            .borrow_mut()
+            .pop_due(now, cutoff)
     }
 
     pub(super) fn deadlines_mut(&self) -> RefMut<'_, Deadlines> {
@@ -886,12 +771,12 @@ impl CoreState {
             .borrow_mut()
     }
 
-    pub(crate) fn try_defer_free(&self, deferred: DeferredFree) -> Result<(), TryReserveError> {
+    /// Queues `deferred` for the next safe point and wakes the role to reach it.
+    pub(crate) fn defer_free(&self, deferred: DeferredFree) {
         self.deferred_free
             .borrow_mut()
-            .try_push(deferred)?;
+            .push(deferred);
         self.wake_pending_work();
-        Ok(())
     }
 
     pub(super) fn deferred_free_turn_cutoff(&self, budget: usize) -> usize {
@@ -961,13 +846,11 @@ impl CoreState {
     }
 
     /// Queues exactly one terminal file completion by stable model identity.
-    pub(crate) fn try_enqueue_file_done(&self, file: ClientFileKey) -> Result<(), PendingEnqueueError> {
+    pub(crate) fn enqueue_file_done(&self, file: ClientFileKey) {
         self.file_done
             .borrow_mut()
-            .try_push(file)
-            .map_err(|_| PendingEnqueueError::StorageUnavailable)?;
+            .push(file);
         self.wake_pending_work();
-        Ok(())
     }
 
     /// Queues one format start with a role-local, monotonic request identity.
@@ -987,11 +870,10 @@ impl CoreState {
             .ok_or(PendingEnqueueError::IdentifierExhausted)?;
         self.format_start
             .borrow_mut()
-            .try_push(FormatStartRequest {
+            .push(FormatStartRequest {
                 id,
                 job,
-            })
-            .map_err(|_| PendingEnqueueError::StorageUnavailable)?;
+            });
         self.next_format_start_request
             .set(
                 id.get()
@@ -1002,13 +884,11 @@ impl CoreState {
         Ok(id)
     }
 
-    pub(crate) fn try_enqueue_job_request(&self, request: JobRequest) -> Result<(), PendingEnqueueError> {
+    pub(crate) fn enqueue_job_request(&self, request: JobRequest) {
         self.job_requests
             .borrow_mut()
-            .try_push(request)
-            .map_err(|_| PendingEnqueueError::StorageUnavailable)?;
+            .push(request);
         self.wake_pending_work();
-        Ok(())
     }
 
     pub(crate) fn begin_shutdown(&self) {
@@ -1023,16 +903,16 @@ impl CoreState {
     }
 
     /// Arms or resets one deadline immediately.
-    pub(crate) fn try_arm(
+    pub(crate) fn arm(
         &self,
         owner: DeadlineOwner,
         kind: DeadlineKind,
         order: DeadlineDispatchOrder,
         at: Instant,
-    ) -> Result<DeadlineRevision, DeadlineRegistrationError> {
+    ) -> DeadlineRevision {
         self.deadlines
             .borrow_mut()
-            .try_register(owner, kind, order, at)
+            .register(owner, kind, order, at)
     }
 
     /// Disarms one deadline immediately.
@@ -1087,28 +967,41 @@ impl CoreState {
     }
 }
 
-/// Opaque, non-owning access to the role-owned core state.
-///
-/// The pointed-to `CoreState` stays in one stable allocation while its role
-/// owner is alive, including while its driver performs orderly shutdown.
-/// The marker keeps handles local to the role thread.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(transparent)]
-pub(crate) struct CoreHandle {
-    state: NonNull<CoreState>,
-    not_send_sync: PhantomData<Rc<()>>,
+/// Returns a dispatched parser even when its callback unwinds.
+struct InputParserLease<'a> {
+    core: &'a CoreState,
+    owner: InputDeadlineOwner,
+    parser: Option<Box<InputParser>>,
 }
 
+impl Drop for InputParserLease<'_> {
+    fn drop(&mut self) {
+        self.core
+            .input_contexts
+            .borrow_mut()
+            .restore(
+                self.owner,
+                self.parser
+                    .take()
+                    .unwrap(),
+            );
+    }
+}
+
+/// Identity of one role root, unique within the process. It names the root
+/// that armed a deadline or owns a client; it never resolves to the root.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct CoreHandle(NonZeroU64);
+
 impl CoreHandle {
-    /// Borrows the role root behind this non-owning handle.
-    ///
-    /// # Safety
-    /// The originating role must remain alive on the current thread for the
-    /// returned borrow, and callers must preserve each domain's aliasing rules.
-    pub(crate) unsafe fn state<'a>(self) -> &'a CoreState {
-        // SAFETY: the caller upholds this handle's liveness contract.
-        self.state
-            .as_ref()
+    fn allocate() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+
+        let raw = NEXT.fetch_add(1, Ordering::Relaxed);
+        let Some(id) = NonZeroU64::new(raw) else {
+            crate::fatalx!("role root identity exhausted");
+        };
+        Self(id)
     }
 }
 
@@ -1122,10 +1015,18 @@ impl StartRequestId {
 }
 
 #[cfg(test)]
-fn allocation_failure_for_test() -> TryReserveError {
-    Vec::<u8>::new()
-        .try_reserve(usize::MAX)
-        .expect_err("capacity overflow must fail")
+pub(crate) mod test_support {
+    use super::*;
+
+    /// A shared production root without a role owner's orderly-shutdown guard.
+    pub(crate) fn shared_core() -> Arc<CoreState> {
+        CoreState::shared_with_time_locale(TimeLocale::POSIX)
+    }
+
+    /// A role owner with the POSIX time locale, as a test's root.
+    pub(crate) fn test_core() -> CoreOwner {
+        CoreOwner::new(TimeLocale::POSIX)
+    }
 }
 
 #[cfg(test)]
@@ -1138,6 +1039,7 @@ mod tests {
 
     use crate::runtime::slots::GenerationalKey;
 
+    use super::test_support::test_core;
     use super::*;
 
     fn client(slot: u32) -> ClientKey {
@@ -1160,8 +1062,21 @@ mod tests {
         FormatJobKey::from_parts(slot, 1).expect("test format job key is nonzero")
     }
 
-    fn order(rank: u32) -> DeadlineDispatchOrder {
+    fn order(rank: u64) -> DeadlineDispatchOrder {
         DeadlineDispatchOrder::new(rank).expect("test dispatch rank is nonzero")
+    }
+
+    /// Given one live role root, when another is created on its thread, then their handles differ.
+    #[test]
+    fn two_role_roots_coexist_on_one_thread() {
+        // Given
+        let first = test_core();
+
+        // When
+        let second = test_core();
+
+        // Then
+        assert_ne!(first.handle(), second.handle());
     }
 
     mod cleanup_tokens {
@@ -1196,23 +1111,23 @@ mod tests {
             );
         }
 
-        /// Given a role root, when fork unbinds it, then cleanup still upgrades until owner release.
+        /// Given a shared role root, cleanup upgrades until its last owner is released.
         #[test]
-        fn fork_unbinding_does_not_invalidate_cleanup_tokens() {
+        fn sharing_a_root_does_not_invalidate_cleanup_tokens() {
             // Given
-            let mut owner = test_core();
+            let owner = test_core();
             let token = owner.cleanup_token();
 
             // When
-            owner.unbind_for_fork();
+            let shared = owner.shared_state();
 
             // Then
             let root = token
                 .upgrade()
-                .expect("fork unbinding invalidated the root");
+                .expect("sharing invalidated the root");
             assert_eq!(root.handle(), owner.handle());
             drop(root);
-            owner.rebind_after_fork();
+            drop(shared);
             drop(owner);
             assert!(
                 token
@@ -1220,6 +1135,62 @@ mod tests {
                     .is_none(),
                 "token kept the root alive"
             );
+        }
+    }
+
+    mod time_locale {
+        use super::*;
+        use crate::platform::time::gmtime;
+        use std::process::Command;
+
+        /// Given isolated locale environments, when roots are constructed, then startup captures LC_TIME
+        /// precedence while test roots remain POSIX even under a non-English host locale.
+        #[test]
+        fn startup_selection_is_fixed_and_test_roots_stay_posix() {
+            let Ok(expected) = std::env::var("SOMA_TIME_ROOT_MONTH") else {
+                for (all, time, lang, expected) in [
+                    ("en_US.UTF-8", "zh_CN.UTF-8", "ru_RU.UTF-8", "January"),
+                    ("", "zh_CN.UTF-8", "en_US.UTF-8", "一月"),
+                    ("", "", "ru_RU.UTF-8", "января"),
+                    ("C.UTF-8", "zh_CN.UTF-8", "ru_RU.UTF-8", "January"),
+                    ("", "", "unknown-locale", "January"),
+                    ("", "", "", "January"),
+                ] {
+                    let output = Command::new("/usr/bin/timeout")
+                        .arg("20")
+                        .arg(std::env::current_exe().unwrap())
+                        .args(["--exact", "app::core::tests::time_locale::startup_selection_is_fixed_and_test_roots_stay_posix", "--nocapture"])
+                        .env("SOMA_TIME_ROOT_MONTH", expected)
+                        .env("LC_ALL", all)
+                        .env("LC_TIME", time)
+                        .env("LANG", lang)
+                        .output()
+                        .expect("isolated time-locale test starts");
+                    assert!(
+                        output
+                            .status
+                            .success(),
+                        "LC_ALL={all} LC_TIME={time} LANG={lang}: {output:?}"
+                    );
+                    assert!(String::from_utf8_lossy(&output.stdout).contains("running 1 test"));
+                }
+                return;
+            };
+
+            // Given
+            let owner = CoreOwner::new(TimeLocale::from_environment());
+            let tests = test_core();
+            let calendar = gmtime(0);
+
+            // When: the role's environment changes, but the startup category does not.
+            owner
+                .global_environment()
+                .borrow_mut()
+                .set(b"LC_ALL", b"C", false);
+
+            // Then
+            assert_eq!(calendar.format_clock(b"%B", owner.time_locale()), expected.as_bytes());
+            assert_eq!(calendar.format_clock(b"%B", tests.time_locale()), b"January");
         }
     }
 
@@ -1302,36 +1273,25 @@ mod tests {
         assert_eq!(replacement_root.handle(), replacement.handle());
     }
 
+    /// Given a role owner, when its root is shared, then both views keep its stable handle.
     #[test]
-    fn installing_a_second_owner_is_a_wiring_error() {
-        let _owner = test_core();
-        let panic = catch_unwind(test_core);
-
-        assert!(panic.is_err());
-    }
-
-    #[test]
-    fn fork_handoff_unbinds_and_rebinds_the_same_owner() {
-        let mut owner = test_core();
+    fn shared_root_keeps_the_same_owner_handle() {
+        // Given
+        let owner = test_core();
         let expected = owner.handle();
 
-        owner.unbind_for_fork();
-        assert_eq!(
-            owner
-                .cleanup_token()
-                .upgrade()
-                .unwrap()
-                .handle(),
-            expected
-        );
-        owner.rebind_after_fork();
+        // When
+        let root = owner.shared_state();
+
+        // Then
+        assert_eq!(root.handle(), expected);
 
         assert_eq!(owner.handle(), expected);
     }
 
     #[test]
     fn handle_is_copy_non_owning_and_stable_when_core_box_moves() {
-        assert_eq!(size_of::<CoreHandle>(), size_of::<*mut CoreState>());
+        assert_eq!(size_of::<Option<CoreHandle>>(), size_of::<u64>());
         assert!(!needs_drop::<CoreHandle>());
 
         let owner = Box::new(CoreState::new());
@@ -1374,6 +1334,122 @@ mod tests {
         assert!(panic.is_err());
     }
 
+    mod input_registration {
+        use super::*;
+        use crate::terminal::input::InputParserHandle;
+
+        fn registered_parser_count(core: &CoreState) -> usize {
+            (1..core
+                .next_input_owner
+                .get())
+                .filter(|&id| {
+                    core.with_input_parser(InputDeadlineOwner::new(id).unwrap(), |_| ())
+                        .is_some()
+                })
+                .count()
+        }
+
+        /// Given two parsers, when one dispatch accesses the other, then both remain registered.
+        #[test]
+        fn different_parsers_allow_nested_access() {
+            // Given
+            let core = test_core();
+            let first = InputParserHandle::new(&core, crate::terminal::input::InputOwner::default());
+            let second = InputParserHandle::new(&core, crate::terminal::input::InputOwner::default());
+            let first_owner = InputDeadlineOwner::new(1).unwrap();
+            let second_owner = InputDeadlineOwner::new(2).unwrap();
+
+            // When / Then
+            assert_eq!(
+                core.with_input_parser(first_owner, |_| core.with_input_parser(second_owner, |_| 42)),
+                Some(Some(42))
+            );
+            assert_eq!(core.with_input_parser(first_owner, |_| ()), Some(()));
+            assert_eq!(core.with_input_parser(second_owner, |_| ()), Some(()));
+            drop((first, second));
+        }
+
+        /// Given a live parser, when dispatch unwinds, then subsequent access still succeeds.
+        #[test]
+        fn dispatch_unwind_restores_parser_access() {
+            // Given
+            let core = test_core();
+            let parser = InputParserHandle::new(&core, crate::terminal::input::InputOwner::default());
+            let owner = InputDeadlineOwner::new(1).unwrap();
+
+            // When
+            let panic = catch_unwind(AssertUnwindSafe(|| {
+                core.with_input_parser(owner, |_| panic!("dispatch failed"));
+            }));
+
+            // Then
+            assert!(panic.is_err());
+            assert_eq!(core.with_input_parser(owner, |_| 42), Some(42));
+            drop(parser);
+            assert_eq!(core.with_input_parser(owner, |_| ()), None);
+        }
+
+        /// Given an active dispatch, when removal is attempted, then it panics without losing the parser.
+        #[test]
+        fn removal_during_dispatch_rejects_the_borrowed_parser() {
+            // Given
+            let core = test_core();
+            let parser = InputParserHandle::new(&core, crate::terminal::input::InputOwner::default());
+            let owner = InputDeadlineOwner::new(1).unwrap();
+
+            // When
+            let panic = catch_unwind(AssertUnwindSafe(|| {
+                core.with_input_parser(owner, |_| core.remove_input_context(owner));
+            }));
+
+            // Then
+            let message = panic.expect_err("removal during dispatch must panic");
+            let message = message
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| {
+                    message
+                        .downcast_ref::<&str>()
+                        .copied()
+                });
+            assert_eq!(message, Some("input parser already borrowed"));
+            assert_eq!(core.with_input_parser(owner, |_| ()), Some(()));
+            drop(parser);
+            assert_eq!(core.with_input_parser(owner, |_| ()), None);
+        }
+
+        /// Given a live parser, when it drops, then its registration and both deadlines disappear.
+        #[test]
+        fn parser_drop_retires_its_driver_state() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let core = test_core();
+            let parser = InputParserHandle::new(&core, crate::terminal::input::InputOwner::default());
+            core.with_input_parser(parser.owner(), |_| ())
+                .expect("first parser is registered");
+            let input = InputDeadlineOwner::new(1).unwrap();
+            let deadline_owner = DeadlineOwner::Input(input);
+            for kind in [DeadlineKind::InputGround, DeadlineKind::InputRequest] {
+                core.arm(deadline_owner, kind, order(1), Instant::now());
+            }
+            assert_eq!(registered_parser_count(&core), 1);
+            for kind in [DeadlineKind::InputGround, DeadlineKind::InputRequest] {
+                assert!(core.is_armed(deadline_owner, kind), "parser deadline {kind:?} was not armed");
+            }
+
+            // When
+            drop(parser);
+
+            // Then
+            assert_eq!(core.with_input_parser(input, |_| ()), None);
+            assert_eq!(registered_parser_count(&core), 0);
+            for kind in [DeadlineKind::InputGround, DeadlineKind::InputRequest] {
+                assert!(!core.is_armed(deadline_owner, kind), "parser deadline {kind:?} survived drop");
+            }
+        }
+    }
+
     #[test]
     fn borrowed_root_removes_owner_deadlines_immediately() {
         let runtime = crate::runtime::build_current_thread().unwrap();
@@ -1382,12 +1458,8 @@ mod tests {
         let deadline_owner = DeadlineOwner::Client(client(1));
         let now = Instant::now();
 
-        owner
-            .try_arm(deadline_owner, DeadlineKind::ClientStatus, order(1), now)
-            .unwrap();
-        owner
-            .try_arm(deadline_owner, DeadlineKind::ClientMessage, order(2), now)
-            .unwrap();
+        owner.arm(deadline_owner, DeadlineKind::ClientStatus, order(1), now);
+        owner.arm(deadline_owner, DeadlineKind::ClientMessage, order(2), now);
         assert!(owner.is_armed(deadline_owner, DeadlineKind::ClientStatus));
         assert!(owner.disarm(deadline_owner, DeadlineKind::ClientStatus));
         assert!(!owner.is_armed(deadline_owner, DeadlineKind::ClientStatus));
@@ -1400,24 +1472,11 @@ mod tests {
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
         let owner = Box::new(CoreState::new());
-        let redraw = owner
-            .role_deadline_order(DeadlineKind::Redraw)
-            .unwrap();
-        owner
-            .try_arm(DeadlineOwner::Role, DeadlineKind::Redraw, redraw, Instant::now())
-            .unwrap();
+        let redraw = owner.role_deadline_order(DeadlineKind::Redraw);
+        owner.arm(DeadlineOwner::Role, DeadlineKind::Redraw, redraw, Instant::now());
         assert!(owner.disarm(DeadlineOwner::Role, DeadlineKind::Redraw));
-        assert_eq!(owner.role_deadline_order(DeadlineKind::Redraw), Ok(redraw));
-        assert_ne!(
-            owner
-                .allocate_deadline_order()
-                .unwrap(),
-            redraw
-        );
-        assert_eq!(
-            owner.role_deadline_order(DeadlineKind::WindowName),
-            Err(DeadlineRegistrationError::InvalidOwner)
-        );
+        assert_eq!(owner.role_deadline_order(DeadlineKind::Redraw), redraw);
+        assert_ne!(owner.new_deadline_order(), redraw);
     }
 
     #[test]
@@ -1431,20 +1490,43 @@ mod tests {
         let _late_handle = handle;
     }
 
+    mod deferred_free_growth {
+        use super::*;
+
+        /// Given more entries than the first queue block, when drained, then FIFO and the frozen cutoff survive growth.
+        #[test]
+        fn growth_preserves_fifo_and_the_turn_boundary() {
+            // Given
+            let core = CoreState::new();
+            for index in 1..=128 {
+                core.defer_free(DeferredFree::Client(client(index)));
+            }
+            let mut remaining = core.deferred_free_turn_cutoff(128);
+
+            // When
+            core.defer_free(DeferredFree::Pane(pane(1)));
+
+            // Then
+            for index in 1..=128 {
+                assert_eq!(core.pop_deferred_free(&mut remaining), Some(DeferredFree::Client(client(index))));
+            }
+            assert_eq!(core.pop_deferred_free(&mut remaining), None);
+            let mut next = core.deferred_free_turn_cutoff(128);
+            assert_eq!(core.pop_deferred_free(&mut next), Some(DeferredFree::Pane(pane(1))));
+            assert_eq!(core.pop_deferred_free(&mut next), None);
+        }
+    }
+
     #[test]
     fn deferred_free_cutoff_is_bounded_and_defers_new_entries() {
         let core = CoreState::new();
-        core.try_defer_free(DeferredFree::Client(client(1)))
-            .unwrap();
-        core.try_defer_free(DeferredFree::Pane(pane(1)))
-            .unwrap();
-        core.try_defer_free(DeferredFree::Session(session(1)))
-            .unwrap();
+        core.defer_free(DeferredFree::Client(client(1)));
+        core.defer_free(DeferredFree::Pane(pane(1)));
+        core.defer_free(DeferredFree::Session(session(1)));
 
         let mut cutoff = core.deferred_free_turn_cutoff(1);
         assert_eq!(core.pop_deferred_free(&mut cutoff), Some(DeferredFree::Client(client(1))));
-        core.try_defer_free(DeferredFree::Client(client(2)))
-            .unwrap();
+        core.defer_free(DeferredFree::Client(client(2)));
         assert_eq!(core.pop_deferred_free(&mut cutoff), None);
 
         let mut next_cutoff = core.deferred_free_turn_cutoff(64);
@@ -1457,15 +1539,12 @@ mod tests {
     #[test]
     fn pending_queues_are_fifo_bounded_and_defer_reentrant_entries() {
         let core = CoreState::new();
-        core.try_enqueue_file_done(file(1, 1))
-            .unwrap();
-        core.try_enqueue_file_done(file(2, 1))
-            .unwrap();
+        core.enqueue_file_done(file(1, 1));
+        core.enqueue_file_done(file(2, 1));
 
         let mut cutoff = core.file_done_turn_cutoff(1);
         assert_eq!(core.pop_file_done(&mut cutoff), Some(file(1, 1)));
-        core.try_enqueue_file_done(file(1, 2))
-            .unwrap();
+        core.enqueue_file_done(file(1, 2));
         assert_eq!(core.pop_file_done(&mut cutoff), None);
 
         let mut next_cutoff = core.file_done_turn_cutoff(64);
@@ -1479,13 +1558,11 @@ mod tests {
         let core = CoreState::new();
         let stale = file(1, 1);
         let replacement = file(1, 2);
-        core.try_enqueue_file_done(stale)
-            .unwrap();
+        core.enqueue_file_done(stale);
 
         let mut cutoff = core.file_done_turn_cutoff(1);
         assert_eq!(core.pop_file_done(&mut cutoff), Some(stale));
-        core.try_enqueue_file_done(replacement)
-            .unwrap();
+        core.enqueue_file_done(replacement);
         assert_eq!(core.pop_file_done(&mut cutoff), None);
         assert!(core.has_file_done());
     }
@@ -1502,8 +1579,7 @@ mod tests {
             core.pop_format_start(&mut format_remaining)
                 .is_some()
         );
-        core.try_enqueue_file_done(file(1, 1))
-            .unwrap();
+        core.enqueue_file_done(file(1, 1));
 
         assert_eq!(core.pop_file_done(&mut file_remaining), None);
         let mut next_file_remaining = core.file_done_turn_cutoff(64);
@@ -1556,23 +1632,6 @@ mod tests {
         assert_eq!(core.allocate_file_stream(), Err(FileStreamAllocationError::Exhausted));
     }
 
-    #[test]
-    fn failed_enqueue_commits_neither_work_nor_request_identity() {
-        let mut core = CoreState::new();
-        core.file_done
-            .get_mut()
-            .fail_next_push_for_test();
-        assert_eq!(core.try_enqueue_file_done(file(1, 1)), Err(PendingEnqueueError::StorageUnavailable));
-        assert!(!core.has_file_done());
-
-        core.format_start
-            .get_mut()
-            .fail_next_push_for_test();
-        assert_eq!(core.try_enqueue_format_start(format_job(1)), Err(PendingEnqueueError::StorageUnavailable));
-        assert!(!core.has_format_start());
-        assert_eq!(core.try_enqueue_format_start(format_job(1)), Ok(StartRequestId::new(1).unwrap()));
-    }
-
     struct WakeFlag(AtomicBool);
 
     impl Wake for WakeFlag {
@@ -1590,8 +1649,7 @@ mod tests {
         let mut context = Context::from_waker(&waker);
         assert_eq!(core.poll_pending_work(&mut context), Poll::Pending);
 
-        core.try_enqueue_file_done(file(1, 1))
-            .unwrap();
+        core.enqueue_file_done(file(1, 1));
         assert!(
             flag.0
                 .load(Ordering::SeqCst)

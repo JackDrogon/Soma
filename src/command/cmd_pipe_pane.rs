@@ -2,39 +2,34 @@
 
 use crate::command::command_queues::CommandQueues;
 use bstr::BString;
-use std::ffi::CStr;
-use std::ptr;
+use nix::sys::signal::{SigSet, SigmaskHow};
+use nix::unistd::{ForkResult, fork};
+use rustix::net::{AddressFamily, SocketFlags, SocketType};
 
-use crate::platform::libc_bindings::{
-    __errno_location, _PATH_BSHELL, close, fork, sigfillset, sigprocmask, socketpair, strerror,
-};
+use crate::platform::PATH_BSHELL;
 use crate::process::exec::{ChildExec, PreparedExec};
 use crate::process::{PipePaneSpawnData, PreparedArgv, ProcessEnvironment, pipe_pane_child_exec};
 
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::QueueItemId;
-use crate::format::FormatTree;
-use crate::platform::bytes::build_c_string_or_fatal;
+use crate::format::{FormatFlags, FormatTag, FormatTree};
+use crate::platform::bytes::build_c_string;
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
-use std::os::fd::{FromRawFd, OwnedFd};
+use std::io;
+use std::os::fd::AsFd;
 
 use crate::app::driver::IoContext;
 use crate::app::endpoint::{EndpointEvent, NativeEndpoint};
 use crate::mux::model::PaneKey;
-use crate::mux::window::{
-    window_pane_destroy_ready, window_pane_request_pipe_close, window_pane_request_pipe_command,
-};
 use crate::runtime::flow::ResourceEpoch;
 use crate::runtime::io::ModelLink;
 
 use crate::command::cmd::CmdEntryFlags;
-pub use crate::platform::libc_bindings::{__socket_type, AF_UNIX, PF_UNSPEC, SIG_BLOCK, SIG_SETMASK, sigset_t};
-pub const FORMAT_NONE: i32 = 0 as i32;
-pub static cmd_pipe_pane_entry: CommandEntry = CommandEntry {
+pub static CMD_PIPE_PANE_ENTRY: CommandEntry = CommandEntry {
     name: c"pipe-pane",
     alias: Some(c"pipep"),
     args: ArgumentParseSpec {
@@ -97,23 +92,32 @@ fn cmd_pipe_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
             .command_queues()
             .item(ctx.item_id())
             .target_keys();
-        let mut tree = FormatTree::new(core, ctx.client_key(), ctx.item_id(), FORMAT_NONE, 0);
+        let mut tree =
+            FormatTree::new(core, ctx.client_key(), ctx.item_id(), FormatTag::None, FormatFlags::empty());
         tree.defaults(target_client, target.session_key(), target.winlink_key(), Some(pane_key));
         let formatted = tree.expand_time(command_format.expect("nonempty command must have a format"));
         Some(formatted)
     };
-    let request = prepare_pipe_pane_request(ctx.item_id(), pane_key, command, pipe_from_stdout, pipe_to_stdin);
+    let request = OwnedPipePaneRequest {
+        item: ctx.item_id(),
+        pane: pane_key,
+        command,
+        pipe_to_stdin: pipe_from_stdout,
+        pipe_from_stdout: pipe_to_stdin,
+    };
 
     if old_pipe {
         if !ctx.defer_completion() {
             ctx.error_fmt(|message| message.bytes(b"pipe-pane failed: command completion unavailable"));
             return Err(CmdError);
         }
-        let _ = window_pane_request_pipe_command(core, pane_key, request);
+        let _ = core
+            .panes()
+            .request_pipe_command(pane_key, request);
         return Ok(CmdFlow::Wait);
     }
 
-    run_pipe_pane_request(&request, ctx.io())
+    request.run(ctx.io())
 }
 
 pub(crate) struct OwnedPipePaneRequest {
@@ -124,172 +128,147 @@ pub(crate) struct OwnedPipePaneRequest {
     pipe_from_stdout: bool,
 }
 
-fn prepare_pipe_pane_request(
-    item: QueueItemId,
-    pane: PaneKey,
-    command: Option<BString>,
-    pipe_to_stdin: bool,
-    pipe_from_stdout: bool,
-) -> OwnedPipePaneRequest {
-    OwnedPipePaneRequest {
-        item,
-        pane,
-        command,
-        pipe_to_stdin,
-        pipe_from_stdout,
-    }
-}
-
-fn run_pipe_pane_request(request: &OwnedPipePaneRequest, io: &mut IoContext<'_>) -> CmdResult {
-    let core = io.core();
-    let exists = core.with_registry(|registry| {
-        registry
-            .pane(request.pane)
-            .is_some()
-    });
-    if !exists {
-        CommandQueues::new(core)
-            .item(request.item)
-            .error_fmt(|message| message.bytes(b"pipe-pane failed: target no longer exists"));
-        return Err(CmdError);
-    }
-    let Some(command) = request
-        .command
-        .as_ref()
-    else {
-        return Ok(CmdFlow::Normal);
-    };
-    let command = build_c_string_or_fatal(|output| output.bytes(command));
-    // SAFETY: the fork/exec boundary uses live argv and signal/socket storage. Only the
-    // parent resumes Rust code; it owns both socket descriptors until close or transfer.
-    let descriptor = unsafe {
-        let mut pipe_fd: [i32; 2] = [0; 2];
-        #[cfg(feature = "usdt-probes")]
-        crate::runtime::trace::probes::spawn__start!(|| crate::runtime::trace::SPAWN_PIPE_PANE);
-        if socketpair(AF_UNIX, __socket_type::SOCK_STREAM.0 as i32, PF_UNSPEC, &raw mut pipe_fd as *mut i32)
-            != 0 as i32
-        {
-            let spawn_error = *__errno_location();
-            #[cfg(feature = "usdt-probes")]
-            crate::runtime::trace::probes::spawn__parent!(|| (
-                crate::runtime::trace::SPAWN_PIPE_PANE,
-                -1,
-                spawn_error,
-            ));
+impl OwnedPipePaneRequest {
+    fn run(&self, io: &mut IoContext<'_>) -> CmdResult {
+        let core = io.core();
+        let exists = core.with_registry(|registry| {
+            registry
+                .pane(self.pane)
+                .is_some()
+        });
+        if !exists {
             CommandQueues::new(core)
-                .item(request.item)
-                .error_fmt(|message| {
-                    message.bytes(b"socketpair error: ");
-                    message.bytes(CStr::from_ptr(strerror(spawn_error)).to_bytes());
-                });
+                .item(self.item)
+                .error_fmt(|message| message.bytes(b"pipe-pane failed: target no longer exists"));
             return Err(CmdError);
         }
-        let mut exec_argv = [
-            c"sh"
-                .as_ptr()
-                .cast_mut(),
-            c"-c"
-                .as_ptr()
-                .cast_mut(),
-            command
-                .as_ptr()
-                .cast_mut(),
-        ];
-        let prepared_argv = PreparedArgv::prepare(exec_argv.len() as i32, exec_argv.as_mut_ptr()).ok();
-        let argv_view = prepared_argv
+        let Some(command) = self
+            .command
             .as_ref()
-            .map(PreparedArgv::child_view)
-            .unwrap_or_else(crate::process::ChildArgv::failed);
-        let environment = ProcessEnvironment::capture();
-        let environment_view = environment.child_view();
-        let shell_fallback = CStr::from_ptr(_PATH_BSHELL.as_ptr());
-        let prepared_path = PreparedExec::prepare_path_for(shell_fallback, environment_view).ok();
-        let prepared_exec = prepared_path
-            .as_ref()
-            .and_then(|path| PreparedExec::prepare(argv_view, environment_view, path, shell_fallback).ok());
-        let mut set = sigset_t {
-            __val: [0; 16],
+        else {
+            return Ok(CmdFlow::Normal);
         };
-        let mut oldset = sigset_t {
-            __val: [0; 16],
-        };
-        sigfillset(&raw mut set);
-        sigprocmask(SIG_BLOCK, &raw mut set, &raw mut oldset);
-        let spawn_data = PipePaneSpawnData::prepare(
-            prepared_exec
-                .as_ref()
-                .map(ChildExec::borrowed)
-                .unwrap_or_else(ChildExec::failed),
-            oldset,
-            pipe_fd,
-            request.pipe_to_stdin,
-            request.pipe_from_stdout,
-        );
-        let pipe_pid = fork();
-        match pipe_pid {
-            -1 => {
-                let spawn_error = *__errno_location();
-                core.with_registry_mut(|registry| {
-                    registry
-                        .pane_mut(request.pane)
-                        .expect("pipe pane disappeared")
-                        .pipe_pid = None;
-                });
-                #[cfg(feature = "usdt-probes")]
-                crate::runtime::trace::probes::spawn__parent!(|| (
-                    crate::runtime::trace::SPAWN_PIPE_PANE,
-                    -1,
-                    spawn_error,
-                ));
-                sigprocmask(SIG_SETMASK, &raw mut oldset, ptr::null_mut());
-                CommandQueues::new(core)
-                    .item(request.item)
-                    .error_fmt(|message| {
-                        message.bytes(b"fork error: ");
-                        message.bytes(CStr::from_ptr(strerror(spawn_error)).to_bytes());
+        let command = build_c_string(|output| output.bytes(command));
+        let descriptor = {
+            #[cfg(feature = "usdt-probes")]
+            crate::runtime::trace::probes::spawn__start!(|| crate::runtime::trace::SPAWN_PIPE_PANE);
+            let (parent, child) = match rustix::net::socketpair(
+                AddressFamily::UNIX,
+                SocketType::STREAM,
+                SocketFlags::empty(),
+                None,
+            )
+            .map_err(io::Error::from)
+            {
+                Ok(descriptors) => descriptors,
+                Err(error) => {
+                    #[cfg(feature = "usdt-probes")]
+                    crate::runtime::trace::probes::spawn__parent!(|| (
+                        crate::runtime::trace::SPAWN_PIPE_PANE,
+                        -1,
+                        error
+                            .raw_os_error()
+                            .expect("socketpair OS error"),
+                    ));
+                    CommandQueues::new(core)
+                        .item(self.item)
+                        .error_fmt(|message| {
+                            message.bytes(b"socketpair error: ");
+                            message.os_error(&error);
+                        });
+                    return Err(CmdError);
+                }
+            };
+            let prepared_argv = PreparedArgv::from_words(&[c"sh", c"-c", command.as_c_str()]);
+            let argv_view = prepared_argv.child_view();
+            let environment = ProcessEnvironment::capture();
+            let environment_view = environment.child_view();
+            let prepared_path = PreparedExec::prepare_path_for(PATH_BSHELL, environment_view);
+            let prepared_exec = PreparedExec::prepare(argv_view, environment_view, &prepared_path, PATH_BSHELL);
+            let oldset = SigSet::all()
+                .thread_swap_mask(SigmaskHow::SIG_BLOCK)
+                .unwrap_or_else(|error| crate::fatal!(error, "sigprocmask"));
+            let spawn_data = PipePaneSpawnData::prepare(
+                ChildExec::borrowed(&prepared_exec),
+                oldset,
+                [parent.as_fd(), child.as_fd()],
+                self.pipe_to_stdin,
+                self.pipe_from_stdout,
+            );
+            // SAFETY: prepared exec views and masks stay live in both fork branches.
+            // Only the parent resumes Rust; the child immediately execs or _exits without allocation or Drop.
+            let fork_result = unsafe {
+                match fork() {
+                    Ok(ForkResult::Child) => pipe_pane_child_exec(&spawn_data),
+                    Ok(ForkResult::Parent {
+                        child,
+                    }) => Ok(child),
+                    Err(error) => Err(error),
+                }
+            }
+            .map_err(io::Error::from);
+            match fork_result {
+                Err(error) => {
+                    core.with_registry_mut(|registry| {
+                        registry
+                            .pane_mut(self.pane)
+                            .expect("pipe pane disappeared")
+                            .set_pipe_pid(None);
                     });
-                close(pipe_fd[0usize]);
-                close(pipe_fd[1usize]);
-                return Err(CmdError);
+                    #[cfg(feature = "usdt-probes")]
+                    crate::runtime::trace::probes::spawn__parent!(|| (
+                        crate::runtime::trace::SPAWN_PIPE_PANE,
+                        -1,
+                        error
+                            .raw_os_error()
+                            .expect("pipe fork OS error"),
+                    ));
+                    let _ = oldset.thread_set_mask();
+                    CommandQueues::new(core)
+                        .item(self.item)
+                        .error_fmt(|message| {
+                            message.bytes(b"fork error: ");
+                            message.os_error(&error);
+                        });
+                    return Err(CmdError);
+                }
+                Ok(pipe_pid) => {
+                    core.with_registry_mut(|registry| {
+                        registry
+                            .pane_mut(self.pane)
+                            .expect("pipe pane disappeared")
+                            .set_pipe_pid(Some(pipe_pid));
+                    });
+                    #[cfg(feature = "usdt-probes")]
+                    crate::runtime::trace::probes::spawn__parent!(|| (
+                        crate::runtime::trace::SPAWN_PIPE_PANE,
+                        pipe_pid.as_raw(),
+                        0,
+                    ));
+                    let _ = oldset.thread_set_mask();
+                    drop(child);
+                    parent
+                }
             }
-            0 => pipe_pane_child_exec(&spawn_data),
-            _ => {
-                core.with_registry_mut(|registry| {
-                    registry
-                        .pane_mut(request.pane)
-                        .expect("pipe pane disappeared")
-                        .pipe_pid = Some(nix::unistd::Pid::from_raw(pipe_pid));
-                });
-                #[cfg(feature = "usdt-probes")]
-                crate::runtime::trace::probes::spawn__parent!(|| (
-                    crate::runtime::trace::SPAWN_PIPE_PANE,
-                    pipe_pid,
-                    0,
-                ));
-                sigprocmask(SIG_SETMASK, &raw mut oldset, ptr::null_mut());
-                close(pipe_fd[1usize]);
-                OwnedFd::from_raw_fd(pipe_fd[0usize])
-            }
-        }
-    };
-    // `-O` enables writing pane output to the pipe, `-I` reading the
-    // pipe into the pane (upstream EV_WRITE / EV_READ enables).
-    core.with_registry_mut(|registry| {
-        let pane = registry
-            .pane_mut(request.pane)
-            .expect("pipe pane disappeared");
-        pane.pipe_offset = pane.offset;
-        pane.pipe_endpoint = Some(NativeEndpoint::create(
-            descriptor,
-            ModelLink::Pane(pane.id),
-            request.pipe_from_stdout,
-            request.pipe_to_stdin,
-        ));
-        pane.pipe_endpoint_mut()
-            .expect("new pipe endpoint must be owner-visible")
-            .open(io);
-    });
-    Ok(CmdFlow::Normal)
+        };
+        // `-O` enables writing pane output to the pipe, `-I` reading the
+        // pipe into the pane (upstream EV_WRITE / EV_READ enables).
+        core.with_registry_mut(|registry| {
+            let pane = registry
+                .pane_mut(self.pane)
+                .expect("pipe pane disappeared");
+            pane.start_pipe(NativeEndpoint::create(
+                descriptor,
+                ModelLink::Pane(pane.id()),
+                self.pipe_from_stdout,
+                self.pipe_to_stdin,
+            ));
+            pane.pipe_endpoint_mut()
+                .expect("new pipe endpoint must be owner-visible")
+                .open(io);
+        });
+        Ok(CmdFlow::Normal)
+    }
 }
 
 pub(crate) fn commit_pipe_pane_request(
@@ -299,7 +278,7 @@ pub(crate) fn commit_pipe_pane_request(
 ) -> bool {
     let item = request.item;
     let retval = if pane == request.pane {
-        run_pipe_pane_request(&request, io)
+        request.run(io)
     } else {
         CommandQueues::new(io.core())
             .item(item)
@@ -355,21 +334,16 @@ pub(crate) fn pipe_pane_endpoint_event(
         }
         match event {
             EndpointEvent::Output => {
-                let mut bytes = std::mem::take(&mut pipe.ingress);
+                let length = pipe
+                    .ingress()
+                    .len();
                 crate::log_debug!(
                     "%{} pipe read {}",
-                    pane.id
+                    pane.id()
                         .get(),
-                    bytes.len()
+                    length
                 );
-                // Endpoint writes only enqueue bytes and wake the role; they do not re-enter the pane.
-                if let Some(endpoint) = pane.endpoint_mut() {
-                    endpoint.write(&bytes);
-                }
-                bytes.clear();
-                pane.pipe_endpoint_mut()
-                    .expect("matched pipe endpoint")
-                    .ingress = bytes;
+                pane.forward_pipe_input();
                 Some(false)
             }
             EndpointEvent::WriteProgress {
@@ -378,10 +352,10 @@ pub(crate) fn pipe_pane_endpoint_event(
                 if pane.pipe_queue() == 0 {
                     crate::log_debug!(
                         "%{} pipe empty",
-                        pane.id
+                        pane.id()
                             .get()
                     );
-                    return Some(window_pane_destroy_ready(pane));
+                    return Some(pane.is_destroy_ready());
                 }
                 Some(false)
             }
@@ -390,7 +364,7 @@ pub(crate) fn pipe_pane_endpoint_event(
             } => {
                 crate::log_debug!(
                     "%{} pipe error",
-                    pane.id
+                    pane.id()
                         .get()
                 );
                 Some(false)
@@ -402,13 +376,143 @@ pub(crate) fn pipe_pane_endpoint_event(
         crate::app::server_actions::ServerActions::new(core).destroy_pane(key, true);
     }
     if matches!(event, EndpointEvent::Terminal { .. }) {
-        let _ = window_pane_request_pipe_close(core, key);
+        let _ = core
+            .panes()
+            .request_pipe_close(key);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod error_text {
+        use super::*;
+
+        /// Given an exhausted descriptor limit, when pipe-pane and a format job start, then their errors stay exact.
+        #[test]
+        fn descriptor_exhaustion_preserves_user_visible_errors() {
+            use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+
+            const CHILD_ENV: &str = "SOMA_PIPE_PANE_ERROR_CHILD";
+            if std::env::var_os(CHILD_ENV).is_none() {
+                let output = std::process::Command::new("/usr/bin/timeout")
+                    .args([
+                        "--signal=TERM",
+                        "--kill-after=1s",
+                        "10s",
+                        "/usr/bin/bwrap",
+                        "--unshare-all",
+                        "--die-with-parent",
+                        "--new-session",
+                        "--ro-bind",
+                        "/",
+                        "/",
+                        "--tmpfs",
+                        "/tmp",
+                        "--proc",
+                        "/proc",
+                        "--dev",
+                        "/dev",
+                        "--clearenv",
+                        "--setenv",
+                        "PATH",
+                        "/bin:/usr/bin",
+                        "--setenv",
+                        CHILD_ENV,
+                        "1",
+                    ])
+                    .arg(std::env::current_exe().expect("test executable"))
+                    .args([
+                        "--exact",
+                        "command::cmd_pipe_pane::tests::error_text::descriptor_exhaustion_preserves_user_visible_errors",
+                        "--nocapture",
+                        "--test-threads=1",
+                    ])
+                    .output()
+                    .expect("isolated error test");
+                assert!(
+                    output
+                        .stdout
+                        .windows(b"running 1 test".len())
+                        .any(|bytes| bytes == b"running 1 test"),
+                    "isolated child did not run the requested test: {output:?}"
+                );
+                assert!(
+                    output
+                        .status
+                        .success(),
+                    "isolated error test failed: {output:?}"
+                );
+                return;
+            }
+
+            crate::app::driver::run_role(|| async {
+                // Given
+                let owner = crate::app::core::test_support::test_core();
+                let core = owner.shared_state();
+                let mut driver = crate::app::driver::RoleDriver::start(owner).expect("test driver");
+                crate::config::cfg::test_support::finish_loading(&mut driver.io_context());
+                for name in [b"message-limit".as_slice(), b"default-terminal"] {
+                    core.global_options()
+                        .borrow_mut()
+                        .set_default(&core, crate::config::options::OptionDef::find(name).expect("test option"));
+                }
+                let pane = crate::mux::window::test_support::pane(&core, crate::geometry::Size::default());
+                let item = CommandQueues::new(&core).append(
+                    None,
+                    crate::command::cmd_queue::QueueItemBatch::callback(b"pipe error", |_, _| {
+                        Ok(CmdFlow::Normal)
+                    }),
+                );
+                let request = OwnedPipePaneRequest {
+                    item,
+                    pane,
+                    command: Some(
+                        b"printf job"
+                            .as_slice()
+                            .into(),
+                    ),
+                    pipe_to_stdin: false,
+                    pipe_from_stdout: true,
+                };
+                let mut tree = FormatTree::new(&core, None, None, FormatTag::None, FormatFlags::empty());
+                assert!(
+                    tree.expand(b"#(printf job)")
+                        .is_empty()
+                );
+                let limit = getrlimit(Resource::Nofile);
+                setrlimit(
+                    Resource::Nofile,
+                    Rlimit {
+                        current: Some(0),
+                        ..limit
+                    },
+                )
+                .expect("limit descriptors");
+                // When
+                let result = request.run(&mut driver.io_context());
+                crate::format::format_job_dispatch(&mut driver, &mut 16);
+                setrlimit(Resource::Nofile, limit).expect("restore descriptors");
+                // Then
+                assert_eq!(result, Err(CmdError));
+                let messages = crate::app::server_actions::ServerActions::new(&core).messages_newest_first();
+                assert_eq!(
+                    messages[0]
+                        .text
+                        .as_slice(),
+                    b"message: socketpair error: Too many open files"
+                );
+                assert_eq!(tree.expand(b"#(printf job)"), b"<'printf job' didn't start>");
+                crate::command::cmd_queue::cmdq_next(None, &mut driver.io_context());
+                driver
+                    .shutdown()
+                    .await
+                    .expect("test shutdown");
+            })
+            .expect("test runtime");
+        }
+    }
 
     mod endpoint_routing {
         use super::*;
@@ -417,34 +521,14 @@ mod tests {
         #[test]
         fn dispatch_routes_pipe_output_to_its_pane() {
             use std::io::Write;
-            use std::os::unix::net::UnixStream;
             use std::time::Duration;
 
             // Given
             crate::app::driver::run_role(|| async {
-                let core = crate::app::core::test_core();
-                let id = crate::mux::PaneId::new(43);
-                let (pane_socket, _pane_peer) = UnixStream::pair().expect("pane socket");
-                let (pipe_socket, mut pipe_peer) = UnixStream::pair().expect("pipe socket");
-                let mut pane = Box::new(crate::mux::window::Pane::empty());
-                pane.id = id;
-                pane.model = Some(core.handle());
-                pane.endpoint =
-                    Some(NativeEndpoint::create(pane_socket.into(), ModelLink::Pane(id), true, true));
-                pane.pipe_endpoint =
-                    Some(NativeEndpoint::create(pipe_socket.into(), ModelLink::Pane(id), true, true));
-                let key = core.with_registry_mut(|registry| {
-                    let key = registry
-                        .try_insert_pane(pane)
-                        .unwrap_or_else(|_| panic!("pane registry"));
-                    registry
-                        .pane_mut(key)
-                        .expect("inserted pane")
-                        .key = Some(key);
-                    key
-                });
+                let core = crate::app::core::test_support::test_core();
                 let root = core.shared_state();
                 let mut driver = crate::app::driver::RoleDriver::start(core).expect("test driver");
+                let (key, [_pane_peer, mut pipe_peer]) = registered_pipe_pane(&root, &mut driver, b"").await;
                 root.with_registry_mut(|registry| {
                     let pane = registry
                         .pane_mut(key)
@@ -464,7 +548,7 @@ mod tests {
                     {
                         progress.expect("endpoint progress");
                     }
-                    crate::app::endpoint::endpoint_dispatch(&mut driver);
+                    driver.dispatch_endpoints();
                     if root.with_registry(|registry| {
                         let pane = registry
                             .pane(key)
@@ -492,7 +576,7 @@ mod tests {
                     assert!(
                         pane.pipe_endpoint()
                             .expect("pipe endpoint")
-                            .ingress
+                            .ingress()
                             .is_empty()
                     );
                 });
@@ -504,30 +588,53 @@ mod tests {
             .expect("test runtime");
         }
 
-        /// A retained pane with a pending PTY and pipe, plus the peers keeping both descriptors live.
-        fn registered_pipe_pane(
+        /// A retained pane with a pending PTY and a pipe that has read its input from a live peer.
+        async fn registered_pipe_pane(
             core: &crate::app::core::CoreState,
+            driver: &mut crate::app::driver::RoleDriver,
+            input: &[u8],
         ) -> (PaneKey, [std::os::unix::net::UnixStream; 2]) {
             use std::os::unix::net::UnixStream;
 
-            let id = crate::mux::PaneId::new(42);
+            let window = crate::command::test_support::window(
+                core,
+                crate::geometry::Size {
+                    width: 80,
+                    height: 24,
+                },
+            );
+            let key = core
+                .panes()
+                .add(window, None, 0, Default::default());
             let (pane_socket, pane_peer) = UnixStream::pair().expect("pane socket");
-            let (pipe_socket, pipe_peer) = UnixStream::pair().expect("pipe socket");
-            let mut pane = Box::new(crate::mux::window::Pane::empty());
-            pane.id = id;
-            pane.model = Some(core.handle());
-            pane.endpoint = Some(NativeEndpoint::create(pane_socket.into(), ModelLink::Pane(id), true, true));
-            pane.pipe_endpoint =
-                Some(NativeEndpoint::create(pipe_socket.into(), ModelLink::Pane(id), true, true));
-            let key = core.with_registry_mut(|registry| {
-                let key = registry
-                    .try_insert_pane(pane)
-                    .unwrap_or_else(|_| panic!("pane registry"));
+            let (pipe_socket, mut pipe_peer) = UnixStream::pair().expect("pipe socket");
+            let id = core.with_registry(|registry| {
                 registry
+                    .pane(key)
+                    .expect("pipe pane")
+                    .id()
+            });
+            let mut pipe = NativeEndpoint::create(pipe_socket.into(), ModelLink::Pane(id), true, true);
+            if !input.is_empty() {
+                crate::app::endpoint::test_support::receive_input(
+                    driver,
+                    |edit| edit(&mut pipe),
+                    &mut pipe_peer,
+                    input,
+                )
+                .await;
+            }
+            core.with_registry_mut(|registry| {
+                let pane = registry
                     .pane_mut(key)
-                    .expect("inserted pane")
-                    .key = Some(key);
-                key
+                    .unwrap();
+                pane.install_endpoint(NativeEndpoint::create(
+                    pane_socket.into(),
+                    ModelLink::Pane(id),
+                    true,
+                    true,
+                ));
+                pane.start_pipe(pipe);
             });
             (key, [pane_peer, pipe_peer])
         }
@@ -537,19 +644,16 @@ mod tests {
         fn matched_sources_forward_binary_input() {
             // Given
             crate::app::driver::run_role(|| async {
-                let core = crate::app::core::test_core();
-                let (key, _peers) = registered_pipe_pane(&core);
+                let core = crate::app::core::test_support::test_core();
                 let root = core.shared_state();
                 let mut driver = crate::app::driver::RoleDriver::start(core).expect("test driver");
-                let source = root.with_registry_mut(|registry| {
+                let (key, _peers) = registered_pipe_pane(&root, &mut driver, b"in\0\xff").await;
+                let source = root.with_registry(|registry| {
                     let pipe = registry
-                        .pane_mut(key)
+                        .pane(key)
                         .expect("pipe pane")
-                        .pipe_endpoint_mut()
+                        .pipe_endpoint()
                         .expect("pipe endpoint");
-                    pipe.open(&mut driver.io_context());
-                    pipe.ingress
-                        .extend_from_slice(b"in\0\xff");
                     pipe.source()
                         .expect("opened pipe source")
                 });
@@ -569,7 +673,7 @@ mod tests {
                     assert!(
                         pane.pipe_endpoint()
                             .expect("pipe endpoint")
-                            .ingress
+                            .ingress()
                             .is_empty()
                     );
                 });
@@ -586,20 +690,17 @@ mod tests {
         fn stale_sources_leave_the_pane_untouched() {
             // Given
             crate::app::driver::run_role(|| async {
-                let core = crate::app::core::test_core();
-                let (key, _peers) = registered_pipe_pane(&core);
+                let core = crate::app::core::test_support::test_core();
                 let root = core.shared_state();
                 let mut driver = crate::app::driver::RoleDriver::start(core).expect("test driver");
-                let source = root.with_registry_mut(|registry| {
+                let (key, _peers) = registered_pipe_pane(&root, &mut driver, b"in").await;
+                let source = root.with_registry(|registry| {
                     let pane = registry
-                        .pane_mut(key)
+                        .pane(key)
                         .expect("pipe pane");
                     let pipe = pane
-                        .pipe_endpoint_mut()
+                        .pipe_endpoint()
                         .expect("pipe endpoint");
-                    pipe.open(&mut driver.io_context());
-                    pipe.ingress
-                        .extend_from_slice(b"in");
                     pipe.source()
                         .expect("opened pipe source")
                 });
@@ -623,7 +724,7 @@ mod tests {
                     assert_eq!(
                         pane.pipe_endpoint()
                             .expect("pipe endpoint")
-                            .ingress,
+                            .ingress(),
                         b"in",
                         "stale source consumed input"
                     );

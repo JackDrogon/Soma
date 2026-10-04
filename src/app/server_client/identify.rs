@@ -14,7 +14,12 @@ impl<'a> ClientIdentify<'a> {
     }
 
     /// Applies one identify frame; malformed payloads leave the corresponding field unchanged.
-    pub(super) fn dispatch(&self, message: &mut PeerMessage, io: &mut IoContext<'_>) -> ClientMessageResult {
+    pub(super) fn dispatch(
+        &self,
+        message_type: MessageType,
+        message: &mut PeerMessage,
+        io: &mut IoContext<'_>,
+    ) -> ClientMessageResult {
         let client = &self.client;
         let core = client.core;
         let key = client.key;
@@ -25,11 +30,6 @@ impl<'a> ClientIdentify<'a> {
         }) {
             return Err(InvalidClientMessage);
         }
-        let message_type = MessageType(
-            message
-                .header()
-                .message_type,
-        );
         match message_type {
             MessageType::MSG_IDENTIFY_FEATURES => {
                 let features = TerminalFeatures::from_bits_retain(message.identify_i32()?);
@@ -84,17 +84,15 @@ impl<'a> ClientIdentify<'a> {
             }
             MessageType::MSG_IDENTIFY_CWD => {
                 let cwd = message.identify_string()?;
-                let path = build_c_string_or_fatal(|writer| writer.bytes(&cwd));
-                let accessible =
-                    nix::unistd::access(path.as_c_str(), nix::unistd::AccessFlags::from_bits_retain(X_OK))
-                        .is_ok();
+                let path = build_c_string(|writer| writer.bytes(&cwd));
+                let accessible = rustix::fs::access(path.as_c_str(), rustix::fs::Access::EXEC_OK).is_ok();
                 let home = if accessible {
                     None
                 } else {
-                    Some(find_home_for_core(core).unwrap_or_else(|| {
-                        b"/".as_slice()
-                            .into()
-                    }))
+                    Some(
+                        core.home()
+                            .unwrap_or_else(|| BString::from("/")),
+                    )
                 };
                 client.update(|client| {
                     crate::log_debug!("client {client:p} IDENTIFY_CWD {}", LogBytes(&cwd));
@@ -109,16 +107,17 @@ impl<'a> ClientIdentify<'a> {
                     return Err(InvalidClientMessage);
                 }
                 client.update(|client| {
-                    let identified = client.identified();
-                    let slot = if message_type == MessageType::MSG_IDENTIFY_STDIN {
-                        &mut identified.stdin
-                    } else {
-                        &mut identified.stdout
-                    };
-                    let fd = message.receive_descriptor(slot);
+                    let mut descriptor = None;
+                    let fd = message.receive_descriptor(&mut descriptor);
                     if message_type == MessageType::MSG_IDENTIFY_STDIN {
+                        client
+                            .identified()
+                            .replace_stdin(descriptor);
                         crate::log_debug!("client {client:p} IDENTIFY_STDIN {fd}");
                     } else {
+                        client
+                            .identified()
+                            .replace_stdout(descriptor);
                         crate::log_debug!("client {client:p} IDENTIFY_STDOUT {fd}");
                     }
                 });
@@ -158,21 +157,11 @@ impl<'a> ClientIdentify<'a> {
             {
                 client.term_name = Some(BString::from(b"unknown"));
             }
-            client.name = if client
-                .tty_name()
-                .is_empty()
-            {
-                Some(
-                    format!("client-{}", client.pid)
-                        .into_bytes()
-                        .into(),
-                )
-            } else {
-                client
-                    .ttyname
-                    .clone()
-            };
-            crate::log_debug!("client {client:p} name is {}", LogBytes(client.name()));
+            let terminal_name = client
+                .ttyname
+                .clone()
+                .filter(|name| !name.is_empty());
+            client.identify_name(terminal_name);
             client
                 .flags
                 .contains(ClientFlags::CONTROL)
@@ -184,8 +173,7 @@ impl<'a> ClientIdentify<'a> {
         } else if let Some(stdin) = client.update(|client| {
             client
                 .identified()
-                .stdin
-                .take()
+                .take_stdin()
         }) {
             let descriptor = stdin.release_ownership();
             let raw_fd = descriptor.as_raw_fd();
@@ -212,21 +200,18 @@ impl<'a> ClientIdentify<'a> {
                 .descriptor(resource)
                 .expect("new TTY root has no descriptor");
             let initialized = client.update(|client| {
-                client.fd = raw_fd;
-                let native = &mut client
-                    .tty
-                    .native;
-                native.resource = Some(resource);
-                native.source = Some(source);
-                native.progress = Some(progress);
-                native.lifecycle = crate::terminal::tty::TtyNativeLifecycle::Idle;
+                client.fd = Some(raw_fd);
+                let native = client
+                    .tty_mut()
+                    .native_mut();
+                native.register(source, progress);
                 client
                     .tty
                     .initialize_from_fd(descriptor)
-                    == 0
+                    .is_ok()
             });
             if initialized {
-                TtyClient::new(core, key).resize();
+                TtyClient::new(core, key).resize(io.resources());
                 client.update(|client| {
                     client
                         .flags
@@ -239,13 +224,13 @@ impl<'a> ClientIdentify<'a> {
                 let _ = io
                     .resources_mut()
                     .finish_quiesce(resource);
-                client.update(|client| client.fd = -1);
+                client.update(Client::forget_fd);
             }
             // Terminal output belongs to its TTY; identify's stdout is closed after stdin is handed over.
             client.update(|client| {
                 client
                     .identified()
-                    .stdout = None
+                    .replace_stdout(None)
             });
         }
         if client.read(|client| {
@@ -253,7 +238,7 @@ impl<'a> ClientIdentify<'a> {
                 .flags
                 .intersects(ClientFlags::CONTROL | ClientFlags::TERMINAL)
         }) {
-            Events::new(core).fire(Notification::ClientCreated(client_notification(core, key)));
+            Events::new(core).fire(Notification::ClientCreated(client.notification()));
         }
         let now = core
             .server_state()
@@ -300,10 +285,67 @@ mod tests {
     use super::*;
     use crate::ipc::codec::WIRE_HEADER_LEN;
     use crate::ipc::owned::PeerMessageHeader;
-    use crate::runtime::witness::{Descriptor, live_counts};
+    use crate::runtime::witness::Descriptor;
+    #[cfg(soma_internal_resource_probe)]
+    use crate::runtime::witness::live_counts;
 
     mod messages {
         use super::*;
+
+        /// Given executable, non-executable and missing paths, when cwd is identified, then access decides fallback.
+        #[test]
+        fn cwd_requires_execute_access_without_requiring_a_directory() {
+            // Given
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let _entered = runtime.enter();
+            let owner = crate::app::core::test_support::test_core();
+            let core = owner.shared_state();
+            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+            let key = crate::control::test_support::queued_client(&core);
+            let fallback = core
+                .home()
+                .unwrap_or_else(|| BString::from("/"));
+            for (path, executable) in
+                [(b"/".as_slice(), true), (b"/bin/sh", true), (b"/dev/null", false), (b"", false)]
+            {
+                let mut payload = path.to_vec();
+                payload.push(0);
+                let mut message = PeerMessage::from_parts(
+                    PeerMessageHeader {
+                        message_type: u32::from(MessageType::MSG_IDENTIFY_CWD),
+                        encoded_len: (WIRE_HEADER_LEN + payload.len()) as u32,
+                        peer_id: 0,
+                        process_id: 0,
+                    },
+                    payload,
+                    None,
+                );
+                // When
+                let mut io = driver.io_context();
+                assert!(
+                    ClientIdentify::new(io.core(), key)
+                        .dispatch(MessageType::MSG_IDENTIFY_CWD, &mut message, &mut io)
+                        .is_ok()
+                );
+                // Then
+                let actual = core.with_registry(|registry| {
+                    registry
+                        .client(key)
+                        .unwrap()
+                        .cwd()
+                        .map(|cwd| cwd.to_owned())
+                });
+                let expected = if executable {
+                    BString::from(path)
+                } else {
+                    fallback.clone()
+                };
+                assert_eq!(actual, Some(expected), "path={path:?}");
+            }
+        }
 
         /// Given a fresh client, when term identification contains non-UTF-8 bytes, then they survive exactly.
         #[test]
@@ -314,7 +356,8 @@ mod tests {
                 .build()
                 .unwrap();
             let _entered = runtime.enter();
-            let mut driver = crate::app::driver::RoleDriver::start(crate::app::core::test_core()).unwrap();
+            let mut driver =
+                crate::app::driver::RoleDriver::start(crate::app::core::test_support::test_core()).unwrap();
             let key = crate::control::test_support::queued_client(
                 driver
                     .io_context()
@@ -322,7 +365,7 @@ mod tests {
             );
             let mut message = PeerMessage::from_parts(
                 PeerMessageHeader {
-                    message_type: MessageType::MSG_IDENTIFY_TERM.0,
+                    message_type: u32::from(MessageType::MSG_IDENTIFY_TERM),
                     encoded_len: (WIRE_HEADER_LEN + 4) as u32,
                     peer_id: 0,
                     process_id: 0,
@@ -335,7 +378,7 @@ mod tests {
             let mut io = driver.io_context();
             assert!(
                 ClientIdentify::new(io.core(), key)
-                    .dispatch(&mut message, &mut io)
+                    .dispatch(MessageType::MSG_IDENTIFY_TERM, &mut message, &mut io)
                     .is_ok()
             );
             assert_eq!(
@@ -353,7 +396,7 @@ mod tests {
             );
             let mut invalid = PeerMessage::from_parts(
                 PeerMessageHeader {
-                    message_type: MessageType::MSG_IDENTIFY_FLAGS.0,
+                    message_type: u32::from(MessageType::MSG_IDENTIFY_FLAGS),
                     encoded_len: (WIRE_HEADER_LEN + 1) as u32,
                     peer_id: 0,
                     process_id: 0,
@@ -364,7 +407,7 @@ mod tests {
             let mut io = driver.io_context();
             assert!(
                 ClientIdentify::new(io.core(), key)
-                    .dispatch(&mut invalid, &mut io)
+                    .dispatch(MessageType::MSG_IDENTIFY_FLAGS, &mut invalid, &mut io)
                     .is_err()
             );
             assert_eq!(
@@ -389,7 +432,7 @@ mod tests {
     impl IdentifyingClient {
         fn new() -> Self {
             let mut client = Client::empty();
-            client.fd = -1;
+            client.forget_fd();
             Self {
                 client,
             }
@@ -399,13 +442,15 @@ mod tests {
         /// at all, and report the raw number the server logged.
         fn identify(&mut self, slot: Slot, descriptor: Option<UnixStream>) -> i32 {
             let mut message = identify_message(descriptor);
+            let mut descriptor = None;
+            let logged = message.receive_descriptor(&mut descriptor);
             let identified = self
                 .client
                 .identified();
-            let logged = message.receive_descriptor(match slot {
-                Slot::Stdin => &mut identified.stdin,
-                Slot::Stdout => &mut identified.stdout,
-            });
+            match slot {
+                Slot::Stdin => identified.replace_stdin(descriptor),
+                Slot::Stdout => identified.replace_stdout(descriptor),
+            }
             assert!(
                 message
                     .take_descriptor()
@@ -421,29 +466,25 @@ mod tests {
                 Slot::Stdin => self
                     .client
                     .identified()
-                    .stdin
-                    .take(),
+                    .take_stdin(),
                 Slot::Stdout => self
                     .client
                     .identified()
-                    .stdout
-                    .take(),
+                    .take_stdout(),
             }
         }
 
         fn holds(&mut self, slot: Slot) -> bool {
+            let descriptor = self.take(slot);
+            let held = descriptor.is_some();
+            let identified = self
+                .client
+                .identified();
             match slot {
-                Slot::Stdin => self
-                    .client
-                    .identified()
-                    .stdin
-                    .is_some(),
-                Slot::Stdout => self
-                    .client
-                    .identified()
-                    .stdout
-                    .is_some(),
+                Slot::Stdin => identified.replace_stdin(descriptor),
+                Slot::Stdout => identified.replace_stdout(descriptor),
             }
+            held
         }
     }
 
@@ -459,7 +500,7 @@ mod tests {
     fn identify_message(descriptor: Option<UnixStream>) -> PeerMessage {
         PeerMessage::from_parts(
             PeerMessageHeader {
-                message_type: MessageType::MSG_IDENTIFY_STDIN.0,
+                message_type: u32::from(MessageType::MSG_IDENTIFY_STDIN),
                 encoded_len: WIRE_HEADER_LEN as u32,
                 peer_id: 0,
                 process_id: 0,
@@ -547,6 +588,7 @@ mod tests {
     #[test]
     fn an_identify_without_a_descriptor_closes_the_one_it_clears() {
         for slot in [Slot::Stdin, Slot::Stdout] {
+            #[cfg(soma_internal_resource_probe)]
             let baseline = live_counts().descriptors;
             let mut client = IdentifyingClient::new();
             let (descriptor, mut peer) = socket_pair();
@@ -558,6 +600,7 @@ mod tests {
                 "a message with no descriptor logs -1, as upstream does"
             );
             assert!(!client.holds(slot));
+            #[cfg(soma_internal_resource_probe)]
             assert_eq!(live_counts().descriptors, baseline);
             assert_closed(&mut peer);
         }
@@ -568,6 +611,7 @@ mod tests {
     /// witness it themselves from there.
     #[test]
     fn handing_a_descriptor_on_leaves_it_open_for_its_new_owner() {
+        #[cfg(soma_internal_resource_probe)]
         let baseline = live_counts().descriptors;
         let mut client = IdentifyingClient::new();
         let (stdin, mut peer) = socket_pair();
@@ -577,6 +621,7 @@ mod tests {
             .take(Slot::Stdin)
             .expect("identification parked no descriptor")
             .release_ownership();
+        #[cfg(soma_internal_resource_probe)]
         assert_eq!(live_counts().descriptors, baseline, "a handed-over descriptor must stop being counted here");
         assert_open(&mut peer);
 

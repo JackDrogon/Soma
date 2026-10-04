@@ -1,28 +1,28 @@
-use crate::platform::bytes::{build_c_string_or_fatal, c_string_bytes};
-use crate::platform::libc_bindings::regmatch_t;
+use crate::platform::bytes::c_string_bytes;
 use crate::platform::posix_regex::PosixRegex;
 use bstr::BString;
-use std::ffi::CString;
+use std::ops::Range;
 
-/// Keeps compilation failure and byte matching at the same POSIX regex boundary as substitution.
-pub(super) fn regex_matches(pattern: &[u8], text: &[u8], flags: i32) -> bool {
-    let pattern = build_c_string_or_fatal(|message| message.bytes(pattern));
-    let text = build_c_string_or_fatal(|message| message.bytes(text));
-    let Some(regex) = PosixRegex::new(&pattern, flags) else {
+/// Keeps compilation failure and byte matching at the same regex boundary as substitution.
+pub(super) fn regex_matches(pattern: &[u8], text: &[u8], case_insensitive: bool) -> bool {
+    let Some(mut regex) = PosixRegex::new(pattern, case_insensitive) else {
         return false;
     };
-    regex.exec_at(&text, 0, &mut [], 0)
+    regex.exec_at(text, 0, &mut [], false)
 }
 
-fn regsub_expand(output: &mut Vec<u8>, replacement: &[u8], text: &[u8], matches: &[regmatch_t; 10]) {
+fn regsub_expand(output: &mut Vec<u8>, replacement: &[u8], text: &[u8], matches: &[Option<Range<usize>>; 10]) {
     let mut index = 0;
     while index < replacement.len() {
         if replacement[index] == b'\\' && index + 1 < replacement.len() {
             index += 1;
             if replacement[index].is_ascii_digit() {
-                let capture = matches[usize::from(replacement[index] - b'0')];
-                if capture.rm_so != capture.rm_eo {
-                    output.extend_from_slice(&text[capture.rm_so as usize..capture.rm_eo as usize]);
+                let capture = &matches[usize::from(replacement[index] - b'0')];
+                if let Some(capture) = capture
+                    .as_ref()
+                    .filter(|capture| !capture.is_empty())
+                {
+                    output.extend_from_slice(&text[capture.clone()]);
                     index += 1;
                     continue;
                 }
@@ -33,8 +33,8 @@ fn regsub_expand(output: &mut Vec<u8>, replacement: &[u8], text: &[u8], matches:
     }
 }
 
-/// Replace regex matches while preserving tmux's byte-oriented backreference rules.
-pub fn regsub(pattern: &[u8], replacement: &[u8], text: &[u8], flags: i32) -> Option<BString> {
+/// Replace regex matches with optional case folding, preserving tmux's byte-oriented backreference rules.
+pub fn regsub(pattern: &[u8], replacement: &[u8], text: &[u8], case_insensitive: bool) -> Option<BString> {
     let pattern = c_string_bytes(pattern);
     let replacement = c_string_bytes(replacement);
     let text = c_string_bytes(text);
@@ -42,38 +42,36 @@ pub fn regsub(pattern: &[u8], replacement: &[u8], text: &[u8], flags: i32) -> Op
         return Some(BString::from(text));
     }
 
-    let pattern_c = CString::new(pattern).expect("C string bytes contain no NUL");
-    let text_c = CString::new(text).expect("C string bytes contain no NUL");
-    let regex = PosixRegex::new(&pattern_c, flags)?;
-    let mut matches = [regmatch_t {
-        rm_so: 0,
-        rm_eo: 0,
-    }; 10];
+    let mut regex = PosixRegex::new(pattern, case_insensitive)?;
+    let mut matches = [const { None }; 10];
     let mut output = Vec::with_capacity(text.len());
     let mut start = 0;
     let mut last = 0;
     // Set when the previous match was empty, so the next search steps one byte.
     let mut empty = false;
     while start <= text.len() {
-        if !regex.exec_at(&text_c, start, &mut matches, 0) {
+        if !regex.exec_at(text, start, &mut matches, false) {
             output.extend_from_slice(&text[start..]);
             break;
         }
-        output.extend_from_slice(&text[last..start + matches[0].rm_so as usize]);
+        let matched = matches[0]
+            .as_ref()
+            .expect("successful regex execution has a whole-match range");
+        output.extend_from_slice(&text[last..start + matched.start]);
         if pattern.first() == Some(&b'^') {
             regsub_expand(&mut output, replacement, &text[start..], &matches);
-            last = start + matches[0].rm_eo as usize;
+            last = start + matched.end;
             output.extend_from_slice(&text[last..]);
             break;
         }
-        if empty || start + matches[0].rm_so as usize != last || matches[0].rm_so != matches[0].rm_eo {
+        if empty || start + matched.start != last || !matched.is_empty() {
             regsub_expand(&mut output, replacement, &text[start..], &matches);
-            last = start + matches[0].rm_eo as usize;
-            start += matches[0].rm_eo as usize;
+            last = start + matched.end;
+            start += matched.end;
             empty = false;
         } else {
-            last = start + matches[0].rm_eo as usize;
-            start += matches[0].rm_eo as usize + 1;
+            last = start + matched.end;
+            start += matched.end + 1;
             empty = true;
         }
     }
@@ -91,7 +89,7 @@ mod tests {
         #[test]
         fn substitutions_preserve_captures_empty_matches_and_anchors() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let mut tree = tree(&core);
             for (text, format, expected) in [
                 (b"ab ab".as_slice(), b"#{s/a(b)/\\1x/:value}".as_slice(), b"bx bx".as_slice()),
@@ -100,6 +98,9 @@ mod tests {
                 (b"abc", b"#{s/^/-/:value}", b"-abc"),
                 (b"b", b"#{s/(a)?b/\\1/:value}", b"1"),
                 (b"abc", b"#{s/[/X/:value}", b"abc"),
+                (b"a\nb", b"#{s/a.b/X/:value}", b"X"),
+                (b"xab", b"#{s/(a)?b/[\\0][\\1]/:value}", b"x[ab][a]"),
+                (b"AB", b"#{s/a(b)/\\1/i:value}", b"B"),
             ] {
                 tree.add(b"value", |message| message.bytes(text));
                 // When
@@ -113,7 +114,7 @@ mod tests {
         #[test]
         fn matching_preserves_case_flags_and_empty_matches() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let mut tree = tree(&core);
             for (format, expected) in [
                 (b"#{m/r:^a(b)$,ab}".as_slice(), b"1".as_slice()),
@@ -121,6 +122,7 @@ mod tests {
                 (b"#{m/ri:^a(b)$,AB}", b"1"),
                 (b"#{m/r:x*,abc}", b"1"),
                 (b"#{m/r:[,abc}", b"0"),
+                (b"#{m/r:a.b,a\nb}", b"1"),
             ] {
                 // When
                 let expanded = tree.expand(format);
@@ -141,7 +143,7 @@ mod tests {
             let replacement = b"\\1\xff\0ignored";
             let text = b"a\xfea\0ignored";
             // When
-            let result = regsub(pattern, replacement, text, 1).unwrap();
+            let result = regsub(pattern, replacement, text, false).unwrap();
             // Then
             assert_eq!(result.as_slice(), b"a\xff\xfea\xff");
         }
@@ -155,12 +157,12 @@ mod tests {
             (b"z", b"X", b"abc", b"abc"),
             (b"a", b"\\q", b"a", b"q"),
         ] {
-            assert_eq!(regsub(pattern, replacement, text, 1).unwrap(), expected);
+            assert_eq!(regsub(pattern, replacement, text, false).unwrap(), expected);
         }
     }
 
     #[test]
     fn invalid_pattern_has_no_result() {
-        assert!(regsub(b"[", b"x", b"text", 1).is_none());
+        assert!(regsub(b"[", b"x", b"text", false).is_none());
     }
 }

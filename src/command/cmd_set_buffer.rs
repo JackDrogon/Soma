@@ -9,7 +9,7 @@ pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::CommandTargetSpec;
 
 use crate::command::cmd::{CMD_BUFFER_USAGE, CmdEntryFlags};
-pub static cmd_set_buffer_entry: CommandEntry = CommandEntry {
+pub static CMD_SET_BUFFER_ENTRY: CommandEntry = CommandEntry {
     name: c"set-buffer",
     alias: Some(c"setb"),
     args: ArgumentParseSpec {
@@ -26,7 +26,7 @@ pub static cmd_set_buffer_entry: CommandEntry = CommandEntry {
         .union(CmdEntryFlags::CLIENT_CAN_FAIL),
     exec: cmd_set_buffer_exec,
 };
-pub static cmd_delete_buffer_entry: CommandEntry = CommandEntry {
+pub static CMD_DELETE_BUFFER_ENTRY: CommandEntry = CommandEntry {
     name: c"delete-buffer",
     alias: Some(c"deleteb"),
     args: ArgumentParseSpec {
@@ -48,7 +48,7 @@ fn cmd_set_buffer_exec(command: &Command, ctx: &mut crate::command::cmd_queue::C
     let requested_name = arguments.get(b'b');
     let named_buffer = requested_name.and_then(|name| paste_get(core, name));
 
-    if ptr::eq(command.entry(), &cmd_delete_buffer_entry) {
+    if ptr::eq(command.entry(), &CMD_DELETE_BUFFER_ENTRY) {
         let buffer = if requested_name.is_some() {
             named_buffer.clone()
         } else {

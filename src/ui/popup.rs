@@ -1,88 +1,80 @@
-#![allow(unsafe_code)]
-
 use crate::app::core::CoreState;
+use crate::app::driver::IoContext;
 pub use crate::app::server_client::KeyEvent;
-use crate::app::server_client::{
-    dispatch_client_tty_output, server_client_clear_overlay, server_client_overlay_range,
-    server_client_set_overlay, server_client_unref,
-};
+use crate::app::server_client::{ClientView, dispatch_client_tty_output};
 use crate::command::cmd_queue::QueueItemId;
 use crate::config::options::number as option_number;
 use crate::format::FormatTree;
-use crate::mux::model::{ClientKey, SessionKey};
+use crate::mux::model::{ClientKey, ModelRegistry, SessionKey};
 
 pub use crate::mux::window::VisibleRanges;
 
-use crate::geometry::{Point, Size};
+use crate::geometry::{Point, Rect, Size};
 use crate::platform::bytes::c_string_bytes;
 use crate::terminal::colour::{Colour, ColourPalette};
-use crate::terminal::grid::{Cell, CellAttributes, grid_default_cell};
-pub use crate::terminal::input::InputParser;
-use crate::terminal::input::{InputOwner, input_parse_screen, input_take_replies};
-use crate::terminal::input_keys::{input_key_bytes, input_key_get_mouse};
+use crate::terminal::grid::{Cell, CellAttributes, GRID_DEFAULT_CELL};
+use crate::terminal::input::{InputOwner, InputParserHandle, input_parse_screen};
+use crate::terminal::input_keys::{input_key_bytes, mouse_sequence};
 pub use crate::terminal::screen::Screen;
 pub use crate::terminal::screen_write::ScreenWriter;
-use crate::terminal::screen_write::{PopupWriterTarget, screen_write_box};
-use crate::terminal::style::{Style, style_apply};
-use crate::terminal::tty::{TtyCellStyle, TtyCommandContext, TtyCommandTarget, TtyOutputCommand};
-use crate::terminal::tty::{TtyClient, tty_palette_snapshot};
-use crate::terminal::tty_keys::MouseEvent;
+use crate::terminal::screen_write::{PopupWriterTarget, WriterTarget};
+use crate::terminal::style::Style;
+use crate::terminal::tty::TtyClient;
+use crate::terminal::tty::{
+    TtyCellStyle, TtyClientSelection, TtyCommandContext, TtyCommandTarget, TtyOutputCommand,
+};
+use crate::terminal::tty_keys::{MouseEvent, mouse_button};
 pub use crate::ui::menu::BoxLines;
 use bitflags::bitflags;
 use bstr::BString;
 use std::cell::RefCell;
-use std::ptr;
 use std::rc::Rc;
 use std::sync::Weak;
 
 pub use crate::environment::Environment;
 
-use crate::process::job::{JobCallbacks, JobCommand, JobFlags, JobRequest, job_run};
+use crate::process::job::{JobCallbacks, JobCommand, JobFlags, JobRequest, JobSpec, job_run};
 use crate::runtime::identity::JobId;
 
 use crate::config::key_string::{Key, KeyModifiers};
 pub struct PopupState {
     cleanup: Weak<CoreState>,
     client: ClientKey,
-    pub item: Option<QueueItemId>,
+    item: Option<QueueItemId>,
     flags: PopupFlags,
     title: Option<BString>,
     style: Option<BString>,
     border_style: Option<BString>,
-    pub border_cell: Cell,
-    pub border_lines: BoxLines,
-    pub s: Screen,
-    pub defaults: Cell,
+    border_cell: Cell,
+    border_lines: BoxLines,
+    s: Option<Box<Screen>>,
+    defaults: Cell,
     palette: Rc<RefCell<ColourPalette>>,
-    pub r: VisibleRanges,
-    pub job: Option<JobId>,
-    pub ictx: Option<Box<InputParser>>,
-    pub status: i32,
-    pub px: u32,
-    pub py: u32,
-    pub sx: u32,
-    pub sy: u32,
-    pub ppx: u32,
-    pub ppy: u32,
-    pub psx: u32,
-    pub psy: u32,
-    pub dragging: PopupDrag,
-    pub dx: i64,
-    pub dy: i64,
-    pub lx: u32,
-    pub ly: u32,
-    pub lb: u32,
+    r: VisibleRanges,
+    job: Option<JobId>,
+    ictx: Option<InputParserHandle>,
+    status: i32,
+    px: u32,
+    py: u32,
+    sx: u32,
+    sy: u32,
+    ppx: u32,
+    ppy: u32,
+    psx: u32,
+    psy: u32,
+    dragging: PopupDrag,
+    dx: i64,
+    dy: i64,
+    lx: u32,
+    ly: u32,
+    lb: u32,
     checks_content: bool,
 }
 
-fn popup_pointer(core: &CoreState, client: ClientKey, job: JobId) -> Option<*mut PopupState> {
-    core.with_registry_mut(|registry| {
-        let client = registry.client_mut(client)?;
-        let popup = client
-            .overlay
-            .as_deref_mut()?;
-        (popup.job == Some(job)).then(|| ptr::from_mut(popup))
-    })
+fn popup_for_job(registry: &mut ModelRegistry, client: ClientKey, job: JobId) -> Option<&mut PopupState> {
+    let client = registry.client_mut(client)?;
+    let popup = client.overlay_mut()?;
+    (popup.job == Some(job)).then_some(popup)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,11 +175,12 @@ enum PopupDecision {
 }
 
 bitflags! {
+    /// Job-exit and key-dismissal policies shared by popup creation and modification.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    struct PopupFlags: i32 {
-        const CLOSE_EXIT = POPUP_CLOSEEXIT;
-        const CLOSE_EXIT_ZERO = POPUP_CLOSEEXITZERO;
-        const CLOSE_ANY_KEY = POPUP_CLOSEANYKEY;
+    pub(crate) struct PopupFlags: u8 {
+        const CLOSE_EXIT = 0x1;
+        const CLOSE_EXIT_ZERO = 0x2;
+        const CLOSE_ANY_KEY = 0x4;
     }
 }
 
@@ -217,6 +210,18 @@ impl PopupClosePolicy {
 }
 
 impl PopupState {
+    fn screen(&self) -> &Screen {
+        self.s
+            .as_deref()
+            .expect("popup screen is with its writer")
+    }
+
+    fn screen_mut(&mut self) -> &mut Screen {
+        self.s
+            .as_deref_mut()
+            .expect("popup screen is with its writer")
+    }
+
     fn geometry(&self) -> PopupGeometry {
         PopupGeometry {
             x: self.px,
@@ -246,7 +251,7 @@ impl PopupState {
     }
 
     fn drag(&mut self, mouse: &MouseEvent, client_width: u32, client_height: u32) -> PopupDecision {
-        if mouse.button & MOUSE_MASK_DRAG as u32 == 0 {
+        if mouse.button & mouse_button::DRAG == 0 {
             self.dragging = PopupDrag::Off;
             return PopupDecision::Keep;
         }
@@ -298,20 +303,20 @@ impl PopupState {
                 else {
                     return PopupDecision::Keep;
                 };
-                let button = mouse.button & MOUSE_MASK_BUTTONS as u32;
-                let modifiers = mouse.button & MOUSE_MASK_MODIFIERS as u32;
+                let button = mouse.button & mouse_button::BUTTON_MASK;
+                let modifiers = mouse.button & mouse_button::MODIFIERS;
                 if modifiers == 0
-                    && button == MOUSE_BUTTON_3 as u32
+                    && button == mouse_button::RIGHT
                     && matches!(border, PopupBorder::Left | PopupBorder::Top)
                 {
                     true
-                } else if modifiers == MOUSE_MASK_META as u32
-                    || (border != PopupBorder::None && mouse.last_button & MOUSE_MASK_DRAG as u32 == 0)
+                } else if modifiers == mouse_button::META
+                    || (border != PopupBorder::None && mouse.last_button & mouse_button::DRAG == 0)
                 {
-                    if mouse.button & MOUSE_MASK_DRAG as u32 != 0 {
-                        match mouse.last_button & MOUSE_MASK_BUTTONS as u32 {
-                            button if button == MOUSE_BUTTON_1 as u32 => self.dragging = PopupDrag::Move,
-                            button if button == MOUSE_BUTTON_3 as u32 => self.dragging = PopupDrag::Size,
+                    if mouse.button & mouse_button::DRAG != 0 {
+                        match mouse.last_button & mouse_button::BUTTON_MASK {
+                            mouse_button::LEFT => self.dragging = PopupDrag::Move,
+                            mouse_button::RIGHT => self.dragging = PopupDrag::Size,
                             _ => {}
                         }
                         self.dx = i64::from(mouse.last_x) - i64::from(self.px);
@@ -361,20 +366,17 @@ impl PopupState {
     pub(crate) fn resize(core: &CoreState, client: ClientKey) {
         let request = core.with_registry_mut(|registry| {
             let client = registry.client_mut(client)?;
-            let popup = client
-                .overlay
-                .as_deref_mut()?;
-            let dimensions = popup.fit(
-                client
-                    .tty
-                    .width,
-                client
-                    .tty
-                    .height,
-            );
+            let Size {
+                width,
+                height,
+            } = client
+                .tty()
+                .size();
+            let popup = client.overlay_mut()?;
+            let dimensions = popup.fit(width, height);
             if let Some((width, height)) = dimensions {
                 popup
-                    .s
+                    .screen_mut()
                     .resize(width, height, false);
             }
             Some((popup.job?, dimensions?))
@@ -384,34 +386,32 @@ impl PopupState {
         }
     }
 
-    pub(crate) fn handle_key(core: &CoreState, client: ClientKey, event: &KeyEvent) -> i32 {
+    /// Handles an overlay key and reports whether the caller should dismiss the popup.
+    pub(crate) fn handle_key(core: &CoreState, client: ClientKey, event: &KeyEvent) -> bool {
         let (close, request) = core.with_registry_mut(|registry| {
             let client = registry
                 .client_mut(client)
                 .expect("popup client");
+            let Size {
+                width,
+                height,
+            } = client
+                .tty()
+                .size();
             let popup = client
-                .overlay
-                .as_deref_mut()
+                .overlay_mut()
                 .expect("popup overlay");
-            let decision = popup.key_decision(
-                event,
-                client
-                    .tty
-                    .width,
-                client
-                    .tty
-                    .height,
-            );
+            let decision = popup.key_decision(event, width, height);
             let request = match decision {
-                PopupDecision::Keep => return (0, None),
-                PopupDecision::Close => return (1, None),
+                PopupDecision::Keep => return (false, None),
+                PopupDecision::Close => return (true, None),
                 PopupDecision::Redraw => {
                     client.request_redraw();
-                    return (0, None);
+                    return (false, None);
                 }
                 PopupDecision::Resize(width, height) => {
                     popup
-                        .s
+                        .screen_mut()
                         .resize(width, height, false);
                     let request = popup
                         .job
@@ -421,36 +421,32 @@ impl PopupState {
                 }
                 PopupDecision::ForwardKey => popup
                     .job
-                    .map(|job| JobRequest::Write(job, input_key_bytes(core, &popup.s, event.key))),
+                    .map(|job| JobRequest::Write(job, input_key_bytes(core, popup.screen(), event.key))),
                 PopupDecision::ForwardMouse(x, y) => {
-                    match (popup.job, input_key_get_mouse(&popup.s, &event.m, x, y)) {
+                    match (
+                        popup.job,
+                        mouse_sequence(
+                            popup
+                                .screen()
+                                .mode(),
+                            &event.m,
+                            x,
+                            y,
+                        ),
+                    ) {
                         (Some(job), Some(bytes)) => Some(JobRequest::Write(job, bytes)),
                         _ => None,
                     }
                 }
             };
-            (0, request)
+            (false, request)
         });
         if let Some(request) = request {
-            core.try_enqueue_job_request(request)
-                .unwrap_or_else(|_| crate::fatalx!("job request queue allocation failed"));
+            core.enqueue_job_request(request);
         }
         close
     }
 }
-pub use crate::platform::libc_bindings::SIGHUP;
-pub const MOUSE_MASK_BUTTONS: i32 = 195;
-pub const MOUSE_MASK_SHIFT: i32 = 4;
-pub const MOUSE_MASK_META: i32 = 8;
-pub const MOUSE_MASK_CTRL: i32 = 16;
-pub const MOUSE_MASK_DRAG: i32 = 32;
-pub const MOUSE_MASK_MODIFIERS: i32 = MOUSE_MASK_SHIFT | MOUSE_MASK_META | MOUSE_MASK_CTRL;
-pub const MOUSE_BUTTON_1: i32 = 0;
-pub const MOUSE_BUTTON_3: i32 = 2;
-
-pub const POPUP_CLOSEEXIT: i32 = 1;
-pub const POPUP_CLOSEEXITZERO: i32 = 2;
-pub const POPUP_CLOSEANYKEY: i32 = 4;
 fn popup_interior_size(width: u32, height: u32) -> Option<(u32, u32)> {
     if width < 3 || height < 3 {
         return None;
@@ -465,8 +461,7 @@ fn popup_job_request(core: &CoreState, job: Option<JobId>, request: impl FnOnce(
     let Some(job) = job else {
         return;
     };
-    core.try_enqueue_job_request(request(job))
-        .unwrap_or_else(|_| crate::fatalx!("job request queue allocation failed"));
+    core.enqueue_job_request(request(job));
 }
 
 impl Drop for PopupState {
@@ -476,14 +471,16 @@ impl Drop for PopupState {
             .upgrade()
         {
             popup_job_request(&core, self.job, JobRequest::Close);
-            server_client_unref(&core, self.client);
+            ClientView::new(&core, self.client).release();
         }
         drop(
             self.ictx
                 .take(),
         );
-        self.s
-            .free();
+        drop(
+            self.s
+                .take(),
+        );
     }
 }
 fn popup_reapply_styles(core: &CoreState, client_key: ClientKey, job: JobId) -> bool {
@@ -491,8 +488,7 @@ fn popup_reapply_styles(core: &CoreState, client_key: ClientKey, job: JobId) -> 
         core.with_registry(|registry| {
             let client = registry.client(client_key)?;
             if client
-                .overlay
-                .as_deref()?
+                .overlay()?
                 .job
                 != Some(job)
             {
@@ -507,9 +503,7 @@ fn popup_reapply_styles(core: &CoreState, client_key: ClientKey, job: JobId) -> 
     };
     let snapshot = core.with_registry(|registry| {
         let client = registry.client(client_key)?;
-        let popup = client
-            .overlay
-            .as_deref()?;
+        let popup = client.overlay()?;
         if popup.job != Some(job) {
             return None;
         }
@@ -539,7 +533,7 @@ fn popup_reapply_styles(core: &CoreState, client_key: ClientKey, job: JobId) -> 
         .unwrap_or_default()
         .cell;
     if let Some(style) = style {
-        let mut parsed = Style::from(grid_default_cell);
+        let mut parsed = Style::from(GRID_DEFAULT_CELL);
         if core
             .with_style_hyperlinks(|links| parsed.parse(links, defaults, &style))
             .is_ok()
@@ -562,7 +556,7 @@ fn popup_reapply_styles(core: &CoreState, client_key: ClientKey, job: JobId) -> 
         .unwrap_or_default()
         .cell;
     if let Some(border_style) = border_style {
-        let mut parsed = Style::from(grid_default_cell);
+        let mut parsed = Style::from(GRID_DEFAULT_CELL);
         if core
             .with_style_hyperlinks(|links| parsed.parse(links, border_cell, &border_style))
             .is_ok()
@@ -582,10 +576,7 @@ fn popup_reapply_styles(core: &CoreState, client_key: ClientKey, job: JobId) -> 
         let Some(client) = registry.client_mut(client_key) else {
             return false;
         };
-        let Some(popup) = client
-            .overlay
-            .as_deref_mut()
-        else {
+        let Some(popup) = client.overlay_mut() else {
             return false;
         };
         if popup.job != Some(job) {
@@ -608,12 +599,14 @@ fn popup_redraw_cb(core: &CoreState, tty_context: &TtyCommandContext) {
         let Some(client) = registry.client_mut(client) else {
             return;
         };
-        client
-            .flags
-            .insert(crate::app::server_client::ClientFlags::REDRAW_OVERLAY);
+        client.request_redraw_of(crate::app::server_client::ClientFlags::REDRAW_OVERLAY);
     });
 }
-fn popup_set_client_cb(core: &CoreState, tty_context: &mut TtyCommandContext, key: ClientKey) -> i32 {
+fn popup_set_client_cb(
+    core: &CoreState,
+    tty_context: &mut TtyCommandContext,
+    key: ClientKey,
+) -> TtyClientSelection {
     let TtyCommandTarget::Popup {
         client: client_key,
         borderless,
@@ -622,46 +615,33 @@ fn popup_set_client_cb(core: &CoreState, tty_context: &mut TtyCommandContext, ke
         ..
     } = tty_context.target
     else {
-        return 0;
+        return TtyClientSelection::Skip;
     };
     if key != client_key {
-        return 0;
+        return TtyClientSelection::Skip;
     }
     let Some((flags, size)) = core.with_registry(|registry| {
         let client = registry.client(key)?;
-        Some((
-            client.flags,
-            crate::geometry::Size {
-                width: client
-                    .tty
-                    .width,
-                height: client
-                    .tty
-                    .height,
-            },
-        ))
+        let size = client
+            .tty()
+            .size();
+        Some((client.flags(), size))
     }) else {
-        return 0;
+        return TtyClientSelection::Skip;
     };
     if flags.intersects(crate::app::server_client::ClientFlags::REDRAW_OVERLAY) {
-        return 0;
+        return TtyClientSelection::Skip;
     }
     tty_context.visible_x = 0;
     tty_context.visible_y = 0;
     tty_context.visible_width = size.width;
     tty_context.visible_height = size.height;
-    if borderless {
-        tty_context.window_offset_x = i32::try_from(x).unwrap();
-        tty_context.offset_x = tty_context.window_offset_x;
-        tty_context.window_offset_y = i32::try_from(y).unwrap();
-        tty_context.offset_y = tty_context.window_offset_y;
-    } else {
-        tty_context.window_offset_x = i32::try_from(x + 1).unwrap();
-        tty_context.offset_x = tty_context.window_offset_x;
-        tty_context.window_offset_y = i32::try_from(y + 1).unwrap();
-        tty_context.offset_y = tty_context.window_offset_y;
-    }
-    1
+    let border = u32::from(!borderless);
+    tty_context.window_offset_x = i32::try_from(x + border).unwrap();
+    tty_context.offset_x = tty_context.window_offset_x;
+    tty_context.window_offset_y = i32::try_from(y + border).unwrap();
+    tty_context.offset_y = tty_context.window_offset_y;
+    TtyClientSelection::Send
 }
 fn popup_init_ctx_cb(
     _core: &CoreState,
@@ -676,37 +656,25 @@ fn popup_init_ctx_cb(
     context.set_client = Some(popup_set_client_cb);
 }
 impl PopupState {
-    pub(crate) fn screen_with_cursor(&mut self, cursor_x: &mut u32, cursor_y: &mut u32) -> &Screen {
-        if self
-            .border_lines
-            .0
-            == BoxLines::BOX_LINES_NONE.0
-        {
-            *cursor_x = self.px
-                + self
-                    .s
-                    .cursor_x;
-            *cursor_y = self.py
-                + self
-                    .s
-                    .cursor_y;
-        } else {
-            *cursor_x = self.px
-                + 1
-                + self
-                    .s
-                    .cursor_x;
-            *cursor_y = self.py
-                + 1
-                + self
-                    .s
-                    .cursor_y;
-        }
-        &self.s
+    pub(crate) fn with_screen_cursor<R>(&self, read: impl FnOnce(&Screen, Point) -> R) -> R {
+        let screen = self.screen();
+        let border = u32::from(!self.borderless());
+        let cursor = screen.cursor();
+        read(
+            screen,
+            Point {
+                x: self.px + border + cursor.x,
+                y: self.py + border + cursor.y,
+            },
+        )
     }
 
     pub(crate) fn checks_content(&self) -> bool {
         self.checks_content
+    }
+
+    pub(crate) fn ranges(&self) -> &VisibleRanges {
+        &self.r
     }
 
     pub(crate) fn output_clip(&mut self) -> (crate::geometry::Rect, &mut VisibleRanges) {
@@ -730,24 +698,24 @@ impl PopupState {
         line_y: u32,
         width: u32,
     ) -> &mut crate::mux::window::VisibleRanges {
-        server_client_overlay_range(
-            crate::geometry::Rect {
-                origin: crate::geometry::Point {
-                    x: self.px,
-                    y: self.py,
+        self.r
+            .exclude_overlay(
+                crate::geometry::Rect {
+                    origin: crate::geometry::Point {
+                        x: self.px,
+                        y: self.py,
+                    },
+                    size: crate::geometry::Size {
+                        width: self.sx,
+                        height: self.sy,
+                    },
                 },
-                size: crate::geometry::Size {
-                    width: self.sx,
-                    height: self.sy,
+                crate::geometry::Point {
+                    x: line_x,
+                    y: line_y,
                 },
-            },
-            crate::geometry::Point {
-                x: line_x,
-                y: line_y,
-            },
-            width,
-            &mut self.r,
-        );
+                width,
+            );
         &mut self.r
     }
 
@@ -755,8 +723,7 @@ impl PopupState {
         let job = core.with_registry(|registry| {
             registry
                 .client(client_key)?
-                .overlay
-                .as_deref()?
+                .overlay()?
                 .job
         });
         let Some(job) = job else { return };
@@ -766,8 +733,7 @@ impl PopupState {
         let drawing = core.with_registry(|registry| {
             let popup = registry
                 .client(client_key)?
-                .overlay
-                .as_deref()?;
+                .overlay()?;
             (popup.job == Some(job)).then(|| {
                 (
                     popup.px,
@@ -794,20 +760,20 @@ impl PopupState {
             let popup = registry
                 .client(client_key)
                 .expect("popup client")
-                .overlay
-                .as_deref()
+                .overlay()
                 .expect("popup");
-            ctx.screen
-                .hyperlinks = popup
-                .s
-                .hyperlinks
-                .clone();
+            ctx.screen_mut()
+                .set_hyperlinks(
+                    popup
+                        .screen()
+                        .hyperlinks()
+                        .cloned(),
+                );
             if popup.border_lines == BoxLines::BOX_LINES_NONE {
                 ctx.cursor_move(Some(0), Some(0), false);
-                ctx.fast_copy(&popup.s, 0, 0, width, height);
+                ctx.fast_copy(popup.screen(), 0, 0, width, height);
             } else if let Some((inner_width, inner_height)) = popup_interior_size(width, height) {
-                screen_write_box(
-                    &mut ctx,
+                ctx.draw_box(
                     width,
                     height,
                     popup.border_lines,
@@ -818,33 +784,26 @@ impl PopupState {
                         .map(|title| title.as_slice()),
                 );
                 ctx.cursor_move(Some(1), Some(1), false);
-                ctx.fast_copy(&popup.s, 0, 0, inner_width, inner_height);
+                ctx.fast_copy(popup.screen(), 0, 0, inner_width, inner_height);
             }
         });
         ctx.finish();
+        drop(ctx);
         if defaults.foreground == Colour::Default {
-            defaults.foreground = palette.foreground;
+            defaults.foreground = palette.foreground();
         }
         if defaults.background == Colour::Default {
-            defaults.background = palette.background;
+            defaults.background = palette.background();
         }
         core.with_registry_mut(|registry| {
             registry
                 .client_mut(client_key)
                 .expect("popup client")
-                .overlay
-                .as_deref_mut()
+                .overlay_mut()
                 .expect("popup")
                 .checks_content = false;
         });
-        let style = TtyCellStyle::new(
-            &defaults,
-            Some(&palette),
-            0,
-            screen
-                .hyperlinks
-                .as_ref(),
-        );
+        let style = TtyCellStyle::new(&defaults, Some(&palette), 0, screen.hyperlinks());
         for row in 0..height {
             dispatch_client_tty_output(
                 core,
@@ -867,11 +826,7 @@ impl PopupState {
         core.with_registry_mut(|registry| {
             if let Some(popup) = registry
                 .client_mut(client_key)
-                .and_then(|client| {
-                    client
-                        .overlay
-                        .as_deref_mut()
-                })
+                .and_then(|client| client.overlay_mut())
                 && popup.job == Some(job)
             {
                 popup.checks_content = true;
@@ -892,7 +847,7 @@ impl PopupState {
                             .session_key()
                             .is_none()
                     {
-                        client.retval = self.status;
+                        client.set_exit_status(self.status);
                     }
                 });
             }
@@ -918,71 +873,74 @@ fn popup_drag_axis(mouse: u32, grab_offset: i64, size: u32, client_size: u32) ->
 
 fn popup_job_update_cb(job: JobId, client: ClientKey, io: &mut crate::app::driver::IoContext<'_>) {
     let bytes = io
-        .jobs
+        .jobs_mut()
         .take_output(job)
         .expect("an updating job is still registered");
     if bytes.is_empty() {
         return;
     }
     let core = io.core();
-    // SAFETY: the job identity resolves only its pinned client's current popup. Its boxed
-    // screen and parser stay live through the reserved input callback boundary; content
-    // checks are disabled there, and the popup is resolved again before replies are read.
-    unsafe {
-        let Some(popup) = popup_pointer(core, client, job) else {
-            return;
-        };
-        (*popup).checks_content = false;
+    let frame = core.with_registry_mut(|registry| {
+        let popup = popup_for_job(registry, client, job)?;
+        popup.checks_content = false;
+        let screen = popup
+            .s
+            .take()
+            .expect("popup screen is with its writer");
+        let owner = popup
+            .ictx
+            .as_ref()
+            .expect("running popup has no input parser")
+            .owner();
         let target = PopupWriterTarget::new(
             client,
             job,
-            (*popup).defaults,
-            tty_palette_snapshot(
-                &(*popup)
+            popup.defaults,
+            Rc::new(
+                popup
                     .palette
-                    .borrow(),
+                    .borrow()
+                    .clone(),
             ),
-            (*popup)
-                .border_lines
-                .0
-                == BoxLines::BOX_LINES_NONE.0,
+            popup.borderless(),
             Point {
-                x: (*popup).px,
-                y: (*popup).py,
+                x: popup.px,
+                y: popup.py,
             },
         );
-        let screen = &mut (*popup).s;
-        let parser = (*popup)
-            .ictx
-            .as_deref_mut()
-            .expect("running popup has no input parser");
-        input_parse_screen(
-            io.core(),
-            parser,
-            screen,
-            Some(popup_init_ctx_cb),
-            crate::terminal::screen_write::WriterTarget::Popup(target),
-            &bytes,
-        );
-        let Some(popup) = popup_pointer(core, client, job) else {
-            return;
-        };
-        (*popup).checks_content = true;
-        let parser = (*popup)
-            .ictx
-            .as_deref_mut()
-            .expect("running popup has no input parser");
-        let replies = input_take_replies(parser);
-        if !replies.is_empty() {
-            let _ = io
-                .jobs
-                .write(job, &replies);
-        }
+        Some((screen, owner, target))
+    });
+    let Some((mut screen, owner, target)) = frame else {
+        return;
+    };
+    let replies = core
+        .with_input_parser(owner, |parser| {
+            input_parse_screen(
+                core,
+                parser,
+                screen.as_mut(),
+                Some(popup_init_ctx_cb),
+                WriterTarget::Popup(target),
+                &bytes,
+            );
+            parser.take_replies()
+        })
+        .expect("running popup parser is registered");
+    let restored = core.with_registry_mut(|registry| {
+        let popup = popup_for_job(registry, client, job)?;
+        popup.s = Some(screen);
+        popup.checks_content = true;
+        Some(())
+    });
+    if restored.is_some() && !replies.is_empty() {
+        let _ = io
+            .jobs_mut()
+            .write(job, &replies);
     }
 }
 fn popup_job_complete_cb(job: JobId, client: ClientKey, io: &mut crate::app::driver::IoContext<'_>) {
     let status = io
-        .jobs
+        .jobs()
         .status(job)
         .expect("a completing job is still registered");
     let status = if status & 0x7f == 0 {
@@ -996,9 +954,7 @@ fn popup_job_complete_cb(job: JobId, client: ClientKey, io: &mut crate::app::dri
         .core()
         .with_registry_mut(|registry| {
             let client = registry.client_mut(client)?;
-            let popup = client
-                .overlay
-                .as_deref_mut()?;
+            let popup = client.overlay_mut()?;
             if popup.job != Some(job) {
                 return None;
             }
@@ -1016,26 +972,27 @@ fn popup_job_complete_cb(job: JobId, client: ClientKey, io: &mut crate::app::dri
         });
     let Some(close) = close else { return };
     if close {
-        server_client_clear_overlay(io.core(), client);
+        ClientView::new(io.core(), client).clear_overlay();
     }
 }
 impl PopupState {
+    /// Updates popup appearance, preserving its close policy when `flags` is absent.
     pub(crate) fn modify(
-        core: &CoreState,
+        io: &IoContext<'_>,
         client_key: ClientKey,
         title: Option<&[u8]>,
         style: Option<&[u8]>,
         border_style: Option<&[u8]>,
         lines: BoxLines,
-        flags: Option<i32>,
+        flags: Option<PopupFlags>,
     ) {
+        let core = io.core();
         let resize = core.with_registry_mut(|registry| {
             let client = registry
                 .client_mut(client_key)
                 .expect("popup client");
             let popup = client
-                .overlay
-                .as_deref_mut()
+                .overlay_mut()
                 .expect("popup missing from client");
             if let Some(title) = title {
                 popup.title = Some(BString::from(c_string_bytes(title)));
@@ -1091,14 +1048,14 @@ impl PopupState {
             };
             if let Some((width, height)) = dimensions {
                 popup
-                    .s
+                    .screen_mut()
                     .resize(width, height, true);
             }
             if lines != BoxLines::BOX_LINES_DEFAULT {
                 popup.border_lines = lines;
             }
             if let Some(flags) = flags {
-                popup.flags = PopupFlags::from_bits_retain(flags);
+                popup.flags = flags;
             }
             dimensions.map(|(width, height)| (popup.job, width, height))
         });
@@ -1106,7 +1063,7 @@ impl PopupState {
             popup_job_request(core, job, |job| JobRequest::Resize(job, width, height));
         }
         if lines != BoxLines::BOX_LINES_DEFAULT {
-            TtyClient::new(core, client_key).resize();
+            TtyClient::new(core, client_key).resize(io.resources());
         }
         core.with_registry_mut(|registry| {
             if let Some(client) = registry.client_mut(client_key) {
@@ -1115,31 +1072,39 @@ impl PopupState {
         });
     }
 }
-/// Displays a popup backed by a job, borrowing command bytes only during launch.
+/// Borrowed launch inputs for a job-backed popup.
+pub(crate) struct PopupDisplayOptions<'a> {
+    pub(crate) flags: PopupFlags,
+    pub(crate) lines: BoxLines,
+    pub(crate) item: Option<QueueItemId>,
+    pub(crate) area: Rect,
+    pub(crate) environment: Option<&'a Environment>,
+    pub(crate) command: JobCommand<'a>,
+    pub(crate) cwd: Option<&'a [u8]>,
+    pub(crate) title: Option<&'a [u8]>,
+    pub(crate) session: Option<SessionKey>,
+    pub(crate) styles: [Option<&'a [u8]>; 2],
+}
+
+/// Displays a job-backed popup, returning whether launch and installation succeeded.
 pub(crate) fn popup_display(
     io: &mut crate::app::driver::IoContext<'_>,
-    flags: i32,
-    mut lines: BoxLines,
-    item: Option<QueueItemId>,
-    px: u32,
-    py: u32,
-    sx: u32,
-    sy: u32,
-    environment: Option<&Environment>,
-    command: JobCommand<'_>,
-    cwd: Option<&[u8]>,
-    title: Option<&[u8]>,
     client: ClientKey,
-    session: Option<SessionKey>,
-    style: Option<&[u8]>,
-    border_style: Option<&[u8]>,
-) -> i32 {
+    mut options: PopupDisplayOptions<'_>,
+) -> bool {
+    let origin = options
+        .area
+        .origin;
+    let extent = options
+        .area
+        .size;
     let core = io.core();
     let (window_options, client_size) = core.with_registry(|registry| {
         let client = registry
             .client(client)
             .expect("popup client is registered");
-        let session = session
+        let session = options
+            .session
             .or_else(|| client.session_key())
             .expect("popup has a session");
         let session = registry
@@ -1161,67 +1126,59 @@ pub(crate) fn popup_display(
             .expect("popup window is registered");
         (
             window.option_owner(),
-            Size {
-                width: client
-                    .tty
-                    .width,
-                height: client
-                    .tty
-                    .height,
-            },
+            client
+                .tty()
+                .size(),
         )
     });
     let option_view = core.options(window_options);
-    if lines.0 == BoxLines::BOX_LINES_DEFAULT.0 {
-        lines = BoxLines(option_number(core, window_options, b"popup-border-lines") as i32);
+    if options.lines == BoxLines::BOX_LINES_DEFAULT {
+        options.lines = BoxLines::from_option(option_number(core, window_options, b"popup-border-lines"));
     }
-    let size = if lines.0 == BoxLines::BOX_LINES_NONE.0 {
-        if sx < 1 || sy < 1 {
-            return -1;
+    let size = if options.lines == BoxLines::BOX_LINES_NONE {
+        if extent.width < 1 || extent.height < 1 {
+            return false;
         }
-        Size {
-            width: sx,
-            height: sy,
-        }
+        extent
     } else {
-        let Some((inner_width, inner_height)) = popup_interior_size(sx, sy) else {
-            return -1;
+        let Some((inner_width, inner_height)) = popup_interior_size(extent.width, extent.height) else {
+            return false;
         };
         Size {
             width: inner_width,
             height: inner_height,
         }
     };
-    if client_size.width < sx || client_size.height < sy {
-        return -1;
+    if client_size.width < extent.width || client_size.height < extent.height {
+        return false;
     }
     let mut popup = Box::new(PopupState {
         cleanup: io
             .core()
             .cleanup_token(),
         client,
-        item,
-        flags: PopupFlags::from_bits_retain(flags),
+        item: options.item,
+        flags: options.flags,
         title: None,
         style: None,
         border_style: None,
         border_cell: Cell::default(),
-        border_lines: lines,
-        s: Screen::default(),
+        border_lines: options.lines,
+        s: Some(Box::default()),
         defaults: Cell::default(),
         palette: Rc::default(),
         r: VisibleRanges::default(),
         job: None,
         ictx: None,
-        status: 128 + SIGHUP,
-        px,
-        py,
-        sx,
-        sy,
-        ppx: px,
-        ppy: py,
-        psx: sx,
-        psy: sy,
+        status: 128 + nix::sys::signal::Signal::SIGHUP as i32,
+        px: origin.x,
+        py: origin.y,
+        sx: extent.width,
+        sy: extent.height,
+        ppx: origin.x,
+        ppy: origin.y,
+        psx: extent.width,
+        psy: extent.height,
         dragging: PopupDrag::Off,
         dx: 0,
         dy: 0,
@@ -1230,20 +1187,22 @@ pub(crate) fn popup_display(
         lb: 0,
         checks_content: true,
     });
-    if let Some(title) = title {
+    if let Some(title) = options.title {
         popup.title = Some(BString::from(c_string_bytes(title)));
     }
-    if let Some(style) = style {
+    if let Some(style) = options.styles[0] {
         popup.style = Some(BString::from(c_string_bytes(style)));
     }
-    if let Some(border_style) = border_style {
+    if let Some(border_style) = options.styles[1] {
         popup.border_style = Some(BString::from(c_string_bytes(border_style)));
     }
-    crate::app::server_client::server_client_add_ref(core, client);
-    popup.border_cell = grid_default_cell;
-    style_apply(&mut popup.border_cell, option_view, b"popup-border-style", None);
-    if let Some(border_style) = border_style {
-        let mut parsed = Style::from(grid_default_cell);
+    ClientView::new(core, client).retain();
+    popup.border_cell = GRID_DEFAULT_CELL;
+    popup
+        .border_cell
+        .apply_style(option_view, b"popup-border-style", None);
+    if let Some(border_style) = options.styles[1] {
+        let mut parsed = Style::from(GRID_DEFAULT_CELL);
         if io
             .core()
             .with_style_hyperlinks(|links| parsed.parse(links, popup.border_cell, c_string_bytes(border_style)))
@@ -1265,10 +1224,10 @@ pub(crate) fn popup_display(
         .border_cell
         .attributes = CellAttributes::empty();
     popup
-        .s
+        .screen_mut()
         .init(core, size.width, size.height, 0);
     popup
-        .s
+        .screen_mut()
         .apply_default_cursor(crate::terminal::screen::DefaultCursor::read(
             io.core()
                 .options(crate::config::options::OptionOwner::GlobalWindow),
@@ -1277,10 +1236,12 @@ pub(crate) fn popup_display(
         .palette
         .borrow_mut()
         .update_from_options(io.core(), crate::config::options::OptionOwner::GlobalWindow);
-    popup.defaults = grid_default_cell;
-    style_apply(&mut popup.defaults, option_view, b"popup-style", None);
-    if let Some(style) = style {
-        let mut parsed = Style::from(grid_default_cell);
+    popup.defaults = GRID_DEFAULT_CELL;
+    popup
+        .defaults
+        .apply_style(option_view, b"popup-style", None);
+    if let Some(style) = options.styles[0] {
+        let mut parsed = Style::from(GRID_DEFAULT_CELL);
         if io
             .core()
             .with_style_hyperlinks(|links| parsed.parse(links, popup.defaults, c_string_bytes(style)))
@@ -1303,99 +1264,390 @@ pub(crate) fn popup_display(
         .attributes = CellAttributes::empty();
     popup.job = job_run(
         io,
-        command,
-        environment,
-        session,
-        cwd,
-        JobCallbacks {
-            update: Some(Box::new(move |job, io| popup_job_update_cb(job, client, io))),
-            complete: Some(Box::new(move |job, io| popup_job_complete_cb(job, client, io))),
-            ..JobCallbacks::default()
+        JobSpec {
+            command: options.command,
+            environment: options.environment,
+            session: options.session,
+            cwd: options.cwd,
+            flags: JobFlags::NOWAIT | JobFlags::PTY | JobFlags::KEEPWRITE | JobFlags::DEFAULTSHELL,
+            size,
         },
-        JobFlags::NOWAIT | JobFlags::PTY | JobFlags::KEEPWRITE | JobFlags::DEFAULTSHELL,
-        size,
+        JobCallbacks::default()
+            .on_update(move |job, io| popup_job_update_cb(job, client, io))
+            .on_complete(move |job, io| popup_job_complete_cb(job, client, io)),
     );
     if popup
         .job
         .is_none()
     {
         drop(popup);
-        return -1;
+        return false;
     }
-    popup.ictx = Some(InputParser::new_bytes(
+    popup.ictx = Some(InputParserHandle::new_bytes(
         core,
         InputOwner::Screen {
             palette: Some(Rc::clone(&popup.palette)),
             client: Some(client),
         },
     ));
-    server_client_set_overlay(core, client, 0, popup);
-    0
+    ClientView::new(core, client).set_overlay(0, popup);
+    true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::server_client::Client;
+
+    mod display {
+        use super::*;
+
+        /// Given a bounded client, when popup dimensions cannot fit, then no job or overlay is installed.
+        #[test]
+        fn invalid_dimensions_leave_the_client_without_an_overlay() {
+            crate::app::driver::run_role(|| async {
+                // Given
+                let owner = crate::app::core::test_support::test_core();
+                let core = owner.shared_state();
+                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                for definition in crate::config::options::OPTIONS_TABLE {
+                    if definition
+                        .kind
+                        .is_command()
+                    {
+                        continue;
+                    }
+                    let store = if definition
+                        .scope
+                        .contains(crate::config::options::OptionScope::SERVER)
+                    {
+                        core.global_options()
+                    } else if definition
+                        .scope
+                        .contains(crate::config::options::OptionScope::SESSION)
+                    {
+                        core.global_session_options()
+                    } else {
+                        core.global_window_options()
+                    };
+                    store
+                        .borrow_mut()
+                        .set_default(&core, definition);
+                }
+                let session = crate::app::server_client::test_support::session(&core, b"popup-display");
+                let window = core
+                    .windows()
+                    .create_window(20, 5, 0, 0);
+                let link = core
+                    .sessions()
+                    .attach(session, window, 0)
+                    .unwrap();
+                let client = crate::app::server_client::test_support::register_test_client_with_session(
+                    &core,
+                    b"popup-display",
+                    session,
+                );
+                core.with_registry_mut(|registry| {
+                    registry
+                        .session_mut(session)
+                        .unwrap()
+                        .set_current_key(Some(link));
+                    registry
+                        .client_mut(client)
+                        .unwrap()
+                        .tty_mut()
+                        .set_size(
+                            Size {
+                                width: 20,
+                                height: 5,
+                            },
+                            Size::default(),
+                        );
+                });
+                for (lines, size) in [
+                    (
+                        BoxLines::BOX_LINES_SINGLE,
+                        Size {
+                            width: 2,
+                            height: 4,
+                        },
+                    ),
+                    (
+                        BoxLines::BOX_LINES_SINGLE,
+                        Size {
+                            width: 4,
+                            height: 2,
+                        },
+                    ),
+                    (
+                        BoxLines::BOX_LINES_NONE,
+                        Size {
+                            width: 0,
+                            height: 1,
+                        },
+                    ),
+                    (
+                        BoxLines::BOX_LINES_NONE,
+                        Size {
+                            width: 1,
+                            height: 0,
+                        },
+                    ),
+                    (
+                        BoxLines::BOX_LINES_NONE,
+                        Size {
+                            width: 21,
+                            height: 1,
+                        },
+                    ),
+                    (
+                        BoxLines::BOX_LINES_NONE,
+                        Size {
+                            width: 1,
+                            height: 6,
+                        },
+                    ),
+                ] {
+                    // When
+                    let result = popup_display(
+                        &mut driver.io_context(),
+                        client,
+                        PopupDisplayOptions {
+                            flags: PopupFlags::empty(),
+                            lines,
+                            item: None,
+                            area: Rect {
+                                origin: Point::default(),
+                                size,
+                            },
+                            environment: None,
+                            command: JobCommand::Shell(b"exit 0"),
+                            cwd: None,
+                            title: None,
+                            session: Some(session),
+                            styles: [None; 2],
+                        },
+                    );
+                    // Then
+                    assert!(!result, "dimensions {size:?}");
+                    assert!(!core.with_registry(|registry| {
+                        registry
+                            .client(client)
+                            .unwrap()
+                            .has_overlay()
+                    }));
+                }
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+    }
 
     mod modification {
         use super::*;
 
         /// A stopped popup with a bordered 8 by 6 screen, owned by a registered client.
         fn popup_client(core: &CoreState) -> ClientKey {
+            let key = crate::app::server_client::test_support::register_test_client(core, b"popup-test");
             core.with_registry_mut(|registry| {
-                let mut client = Box::new(Client::empty());
-                client.core_handle = Some(core.handle());
-                client.name = Some(BString::from("popup-test"));
-                let key = registry
-                    .try_insert_client(client)
-                    .ok()
-                    .unwrap();
-                registry
-                    .client_mut(key)
-                    .unwrap()
-                    .tty
-                    .set_client_identity(core.handle(), key);
                 let mut screen = Screen::default();
                 screen.init(core, 6, 4, 0);
                 registry
                     .client_mut(key)
                     .unwrap()
-                    .overlay = Some(Box::new(PopupState {
-                    cleanup: core.cleanup_token(),
-                    client: key,
-                    item: None,
-                    flags: PopupFlags::empty(),
-                    title: None,
-                    style: None,
-                    border_style: None,
-                    border_cell: Cell::default(),
-                    border_lines: BoxLines::BOX_LINES_SINGLE,
-                    s: screen,
-                    defaults: Cell::default(),
-                    palette: Rc::default(),
-                    r: VisibleRanges::default(),
-                    job: None,
-                    ictx: None,
-                    status: 0,
-                    px: 0,
-                    py: 0,
-                    sx: 8,
-                    sy: 6,
-                    ppx: 0,
-                    ppy: 0,
-                    psx: 8,
-                    psy: 6,
-                    dragging: PopupDrag::Off,
-                    dx: 0,
-                    dy: 0,
-                    lx: 0,
-                    ly: 0,
-                    lb: 0,
-                    checks_content: true,
-                }));
+                    .install_overlay(Box::new(PopupState {
+                        cleanup: core.cleanup_token(),
+                        client: key,
+                        item: None,
+                        flags: PopupFlags::empty(),
+                        title: None,
+                        style: None,
+                        border_style: None,
+                        border_cell: Cell::default(),
+                        border_lines: BoxLines::BOX_LINES_SINGLE,
+                        s: Some(Box::new(screen)),
+                        defaults: Cell::default(),
+                        palette: Rc::default(),
+                        r: VisibleRanges::default(),
+                        job: None,
+                        ictx: None,
+                        status: 0,
+                        px: 0,
+                        py: 0,
+                        sx: 8,
+                        sy: 6,
+                        ppx: 0,
+                        ppy: 0,
+                        psx: 8,
+                        psy: 6,
+                        dragging: PopupDrag::Off,
+                        dx: 0,
+                        dy: 0,
+                        lx: 0,
+                        ly: 0,
+                        lb: 0,
+                        checks_content: true,
+                    }));
                 key
             })
+        }
+
+        /// Given a stopped popup, when flags are preserved or cleared, then only an explicit replacement changes them.
+        #[test]
+        fn absent_flags_preserve_close_policy_and_empty_flags_clear_it() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let owner = crate::terminal::tty::test_support::drawing_core();
+            let core = owner.shared_state();
+            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+            let client = popup_client(&core);
+            let event = KeyEvent {
+                key: Key::from_char('x'),
+                ..KeyEvent::default()
+            };
+            for (flags, close) in
+                [(Some(PopupFlags::CLOSE_ANY_KEY), true), (None, true), (Some(PopupFlags::empty()), false)]
+            {
+                // When
+                PopupState::modify(
+                    &driver.io_context(),
+                    client,
+                    None,
+                    None,
+                    None,
+                    BoxLines::BOX_LINES_DEFAULT,
+                    flags,
+                );
+                // Then
+                assert_eq!(PopupState::handle_key(&core, client, &event), close);
+            }
+            let escape = KeyEvent {
+                key: Key::from_char('\u{1b}'),
+                ..KeyEvent::default()
+            };
+            assert!(PopupState::handle_key(&core, client, &escape));
+            let mut popup = core.with_registry_mut(|registry| {
+                registry
+                    .client_mut(client)
+                    .unwrap()
+                    .take_overlay()
+                    .unwrap()
+            });
+            popup.cleanup = Weak::new();
+        }
+
+        /// Given bordered and borderless popups, when placed, then only a border shifts the content origin.
+        #[test]
+        fn popup_borders_shift_the_content_origin_by_one_cell() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let client = crate::app::server_client::test_support::register_test_client(&core, b"popup-border");
+            for (borderless, expected) in [(false, (3, 4)), (true, (2, 3))] {
+                let mut context = TtyCommandContext::default();
+                context.target = TtyCommandTarget::Popup {
+                    client,
+                    job: JobId::new(1).unwrap(),
+                    borderless,
+                    x: 2,
+                    y: 3,
+                };
+                // When
+                let _ = popup_set_client_cb(&core, &mut context, client);
+                // Then
+                assert_eq!((context.offset_x, context.offset_y), expected);
+                assert_eq!((context.window_offset_x, context.window_offset_y), expected);
+            }
+        }
+
+        /// Given two clients, when a popup drawing callback selects its owner, then unrelated or redrawing clients are skipped.
+        #[test]
+        fn drawing_callback_places_only_the_popup_owner() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let client = crate::app::server_client::test_support::register_test_client(&core, b"popup-owner");
+            let other = crate::app::server_client::test_support::register_test_client(&core, b"popup-other");
+            let mut context = TtyCommandContext::default();
+            context.target = TtyCommandTarget::Popup {
+                client,
+                job: JobId::new(1).unwrap(),
+                borderless: false,
+                x: 2,
+                y: 3,
+            };
+            // When / Then
+            assert_eq!(popup_set_client_cb(&core, &mut context, other), TtyClientSelection::Skip);
+            assert_eq!(popup_set_client_cb(&core, &mut context, client), TtyClientSelection::Send);
+            assert_eq!((context.offset_x, context.offset_y), (3, 4));
+            core.with_registry_mut(|registry| {
+                registry
+                    .client_mut(client)
+                    .unwrap()
+                    .request_redraw_of(crate::app::server_client::ClientFlags::REDRAW_OVERLAY)
+            });
+            assert_eq!(popup_set_client_cb(&core, &mut context, client), TtyClientSelection::Skip);
+        }
+
+        /// Given a popup covering the start of a line, when TTY clipping reloads it, then only uncovered cells remain.
+        #[test]
+        fn tty_clipping_reads_the_popup_range_table() {
+            // Given
+            let options = crate::terminal::screen_write::test_support::ScreenOptions::install();
+            let core = options.core();
+            let client = popup_client(core);
+            core.with_registry_mut(|registry| {
+                let client = registry
+                    .client_mut(client)
+                    .unwrap();
+                let popup = client
+                    .overlay_mut()
+                    .unwrap();
+                popup.cleanup = Weak::new();
+            });
+            let clip = crate::terminal::tty::TtyClip::new(core, client);
+            // When
+            clip.prepare(
+                Point {
+                    x: 0,
+                    y: 2,
+                },
+                12,
+            );
+            // Then
+            let range = clip
+                .range(0)
+                .unwrap();
+            assert_eq!((range.px, range.nx), (0, 0));
+            let range = clip
+                .range(1)
+                .unwrap();
+            assert_eq!((range.px, range.nx), (8, 4));
+            assert!(
+                clip.range(2)
+                    .is_none(),
+                "popup left an extra visible range"
+            );
+            // When
+            clip.prepare(
+                Point {
+                    x: 0,
+                    y: 6,
+                },
+                12,
+            );
+            // Then
+            let range = clip
+                .range(0)
+                .unwrap();
+            assert_eq!((range.px, range.nx), (0, 12));
+            core.with_registry_mut(|registry| {
+                registry
+                    .client_mut(client)
+                    .unwrap()
+                    .take_overlay()
+            });
         }
 
         /// Given an overlay with a job identity, when a stale job looks it up, then only the current job resolves.
@@ -1411,21 +1663,89 @@ mod tests {
                 let popup = registry
                     .client_mut(client)
                     .unwrap()
-                    .overlay
-                    .as_mut()
+                    .overlay_mut()
                     .unwrap();
                 popup.job = Some(current);
                 popup.cleanup = Weak::new();
             });
             // When / Then
-            assert!(popup_pointer(core, client, current).is_some());
-            assert!(popup_pointer(core, client, stale).is_none());
             core.with_registry_mut(|registry| {
+                assert!(popup_for_job(registry, client, current).is_some());
+                assert!(popup_for_job(registry, client, stale).is_none());
                 registry
                     .client_mut(client)
                     .unwrap()
-                    .overlay
-                    .take();
+                    .take_overlay();
+            });
+        }
+
+        /// Given a popup cursor, when reading its screen, then its absolute position includes only an active border.
+        #[test]
+        fn screen_cursor_includes_popup_position_and_border() {
+            // Given
+            let options = crate::terminal::screen_write::test_support::ScreenOptions::install();
+            let core = options.core();
+            let client = popup_client(core);
+            core.with_registry_mut(|registry| {
+                let popup = registry
+                    .client_mut(client)
+                    .unwrap()
+                    .overlay_mut()
+                    .unwrap();
+                popup.cleanup = Weak::new();
+                popup.px = 7;
+                popup.py = 9;
+                popup
+                    .screen_mut()
+                    .set_cursor(Point {
+                        x: 2,
+                        y: 3,
+                    });
+                for (border, expected) in [
+                    (
+                        BoxLines::BOX_LINES_SINGLE,
+                        Point {
+                            x: 10,
+                            y: 13,
+                        },
+                    ),
+                    (
+                        BoxLines::BOX_LINES_NONE,
+                        Point {
+                            x: 9,
+                            y: 12,
+                        },
+                    ),
+                ] {
+                    popup.border_lines = border;
+                    // When
+                    popup.with_screen_cursor(|screen, cursor| {
+                        // Then
+                        assert_eq!(cursor, expected, "border {border:?}");
+                        assert_eq!(
+                            screen.cursor(),
+                            Point {
+                                x: 2,
+                                y: 3
+                            }
+                        );
+                        assert_eq!(
+                            (
+                                screen
+                                    .grid()
+                                    .width(),
+                                screen
+                                    .grid()
+                                    .height()
+                            ),
+                            (6, 4)
+                        );
+                    });
+                }
+                registry
+                    .client_mut(client)
+                    .unwrap()
+                    .take_overlay();
             });
         }
 
@@ -1433,18 +1753,21 @@ mod tests {
         #[test]
         fn border_changes_resize_the_screen_and_preserve_raw_title_bytes() {
             // Given
-            let _options = crate::terminal::screen_write::test_support::ScreenOptions::install();
-            let core = _options.core();
-            let key = popup_client(core);
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let owner = crate::terminal::tty::test_support::drawing_core();
+            let core = owner.shared_state();
+            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+            let key = popup_client(&core);
             // When
             PopupState::modify(
-                core,
+                &driver.io_context(),
                 key,
                 Some(b"\xfftitle\0ignored"),
                 None,
                 None,
                 BoxLines::BOX_LINES_NONE,
-                Some(POPUP_CLOSEANYKEY),
+                Some(PopupFlags::CLOSE_ANY_KEY),
             );
             // Then
             core.with_registry(|registry| {
@@ -1452,8 +1775,7 @@ mod tests {
                     .client(key)
                     .unwrap();
                 let popup = client
-                    .overlay
-                    .as_ref()
+                    .overlay()
                     .unwrap();
                 assert_eq!(
                     popup
@@ -1466,13 +1788,13 @@ mod tests {
                 assert_eq!(
                     (
                         popup
-                            .s
+                            .screen()
                             .grid()
-                            .width,
+                            .width(),
                         popup
-                            .s
+                            .screen()
                             .grid()
-                            .height
+                            .height()
                     ),
                     (8, 6)
                 );
@@ -1483,26 +1805,25 @@ mod tests {
                 );
             });
             // When
-            PopupState::modify(core, key, None, None, None, BoxLines::BOX_LINES_SINGLE, None);
+            PopupState::modify(&driver.io_context(), key, None, None, None, BoxLines::BOX_LINES_SINGLE, None);
             // Then
             let popup = core.with_registry_mut(|registry| {
                 registry
                     .client_mut(key)
                     .unwrap()
-                    .overlay
-                    .take()
+                    .take_overlay()
                     .unwrap()
             });
             assert_eq!(
                 (
                     popup
-                        .s
+                        .screen()
                         .grid()
-                        .width,
+                        .width(),
                     popup
-                        .s
+                        .screen()
                         .grid()
-                        .height
+                        .height()
                 ),
                 (6, 4)
             );
@@ -1555,9 +1876,11 @@ mod tests {
             width: 8,
             height: 6,
         };
-        let mut mouse = MouseEvent::default();
-        mouse.x = 3;
-        mouse.y = 4;
+        let mut mouse = MouseEvent {
+            x: 3,
+            y: 4,
+            ..MouseEvent::default()
+        };
         assert_eq!(geometry.hit_test(&mouse, false), Some(PopupBorder::Left));
         mouse.x = 10;
         assert_eq!(geometry.hit_test(&mouse, false), Some(PopupBorder::Right));

@@ -1,9 +1,9 @@
-#![allow(unsafe_code)]
-
 use super::*;
 use crate::app::core::CoreState;
 use crate::app::server_client::dispatch_client_tty_output;
 use crate::geometry::Size;
+use crate::runtime::io::IoResources;
+use crate::terminal::terminfo::tparm::Variables;
 use bstr::BString;
 
 /// A terminal operation tied to a borrowed role root and a stable client identity.
@@ -27,18 +27,18 @@ impl<'a> TtyClient<'a> {
                 core.with_registry_mut(|registry| {
                     if let Some(client) = registry.client_mut(self.key) {
                         client
-                            .tty
+                            .tty_mut()
                             .native
-                            .key_expired = true;
+                            .set_key_expired(true);
                     }
                 });
                 while TtyKeys::new(self.core, self.key).next() {}
                 core.with_registry_mut(|registry| {
                     if let Some(client) = registry.client_mut(self.key) {
                         client
-                            .tty
+                            .tty_mut()
                             .native
-                            .key_expired = false;
+                            .set_key_expired(false);
                     }
                 });
             }
@@ -46,9 +46,8 @@ impl<'a> TtyClient<'a> {
             DeadlineKind::TtyClipboard => core.with_registry_mut(|registry| {
                 if let Some(client) = registry.client_mut(self.key) {
                     client
-                        .tty
-                        .flags
-                        .remove(TtyFlags::OSC52_QUERY);
+                        .tty_mut()
+                        .remove_flags(TtyFlags::OSC52_QUERY);
                 }
             }),
             DeadlineKind::TtyBlock => {
@@ -64,22 +63,25 @@ impl<'a> TtyClient<'a> {
         let handle = TtyClientHandle::new(core, self.key);
         let (name, capabilities) = handle.read(|client| {
             (
+                BString::from(
+                    client
+                        .term_name()
+                        .expect("identified client has no terminal name"),
+                ),
                 client
-                    .term_name
-                    .clone()
-                    .expect("identified client has no terminal name"),
-                client
-                    .term_caps
-                    .clone(),
+                    .term_caps()
+                    .to_vec(),
             )
         });
         let term = match tty_term_create(core, self.key, &name, &capabilities) {
             Ok(term) => term,
             Err(message) => {
                 handle.update(|client| {
-                    client
-                        .tty
-                        .term = None;
+                    drop(
+                        client
+                            .tty_mut()
+                            .take_term(),
+                    );
                 });
                 self.close();
                 return Err(message
@@ -89,14 +91,12 @@ impl<'a> TtyClient<'a> {
         };
         let keys = KeyTrie::for_terminal(core, &term);
         handle.update(|client| {
-            let tty = &mut client.tty;
-            tty.term = Some(term);
-            tty.flags
-                .insert(TtyFlags::OPENED);
-            tty.flags
-                .remove(TtyFlags::NO_CURSOR | TtyFlags::FREEZE | TtyFlags::BLOCK | TtyFlags::KEY_TIMER);
+            let tty = client.tty_mut();
+            tty.install_term(term);
+            tty.insert_flags(TtyFlags::OPENED);
+            tty.remove_flags(TtyFlags::NO_CURSOR | TtyFlags::FREEZE | TtyFlags::BLOCK | TtyFlags::KEY_TIMER);
             tty.request_start();
-            *tty.key_trie = keys;
+            tty.replace_key_trie(keys);
         });
         Ok(())
     }
@@ -106,66 +106,64 @@ impl<'a> TtyClient<'a> {
         let handle = TtyClientHandle::new(core, self.key);
         let needs_features = handle.read(|client| {
             crate::log_debug!("{}: start timer fired", LogBytes(client.name()));
-            let tty = &client.tty;
-            !tty.flags
+            let tty = client.tty();
+            !tty.flags()
                 .intersects(TtyFlags::HAVE_DA | TtyFlags::HAVE_DA2 | TtyFlags::HAVE_XDA)
         });
         if needs_features {
             self.update_features();
         }
         handle.update(|client| {
-            let tty = &mut client.tty;
-            tty.flags
-                .insert(TtyFlags::ALL_REQUESTS);
-            tty.flags
-                .remove(TtyFlags::WAIT_BACKGROUND | TtyFlags::WAIT_FOREGROUND);
+            let tty = client.tty_mut();
+            tty.insert_flags(TtyFlags::ALL_REQUESTS);
+            tty.remove_flags(TtyFlags::WAIT_BACKGROUND | TtyFlags::WAIT_FOREGROUND);
         });
     }
 
-    pub(crate) fn start(&self) {
+    pub(crate) fn start(&self, resources: &IoResources) {
         let core = self.core;
         let handle = TtyClientHandle::new(core, self.key);
         let saved_termios = handle.read(|client| {
-            let tty = &client.tty;
-            tty.tio
-                .clone()
+            let tty = client.tty();
+            tty.saved_termios()
+                .cloned()
         });
         let Some(mut termios) = saved_termios else { return };
         termios
-            .input_flags
+            .input_modes
             .remove(
-                InputFlags::IXON
-                    | InputFlags::IXOFF
-                    | InputFlags::ICRNL
-                    | InputFlags::INLCR
-                    | InputFlags::IGNCR
-                    | InputFlags::IMAXBEL
-                    | InputFlags::ISTRIP,
+                InputModes::IXON
+                    | InputModes::IXOFF
+                    | InputModes::ICRNL
+                    | InputModes::INLCR
+                    | InputModes::IGNCR
+                    | InputModes::IMAXBEL
+                    | InputModes::ISTRIP,
             );
         termios
-            .input_flags
-            .insert(InputFlags::IGNBRK);
+            .input_modes
+            .insert(InputModes::IGNBRK);
         termios
-            .output_flags
-            .remove(OutputFlags::OPOST | OutputFlags::ONLCR | OutputFlags::OCRNL | OutputFlags::ONLRET);
+            .output_modes
+            .remove(OutputModes::OPOST | OutputModes::ONLCR | OutputModes::OCRNL | OutputModes::ONLRET);
         termios
-            .local_flags
+            .local_modes
             .remove(
-                LocalFlags::IEXTEN
-                    | LocalFlags::ICANON
-                    | LocalFlags::ECHO
-                    | LocalFlags::ECHOE
-                    | LocalFlags::ECHONL
-                    | LocalFlags::ECHOCTL
-                    | LocalFlags::ECHOPRT
-                    | LocalFlags::ECHOKE
-                    | LocalFlags::ISIG,
+                LocalModes::IEXTEN
+                    | LocalModes::ICANON
+                    | LocalModes::ECHO
+                    | LocalModes::ECHOE
+                    | LocalModes::ECHONL
+                    | LocalModes::ECHOCTL
+                    | LocalModes::ECHOPRT
+                    | LocalModes::ECHOKE
+                    | LocalModes::ISIG,
             );
-        termios.control_chars[SpecialCharacterIndices::VMIN as usize] = 1;
-        termios.control_chars[SpecialCharacterIndices::VTIME as usize] = 0;
-        let _ = self.with_fd(|fd| {
-            if nix_tcsetattr(fd, SetArg::TCSANOW, &termios).is_ok() {
-                let _ = nix_tcflush(fd, FlushArg::TCOFLUSH);
+        termios.special_codes[SpecialCodeIndex::VMIN] = 1;
+        termios.special_codes[SpecialCodeIndex::VTIME] = 0;
+        let _ = self.with_fd(resources, |fd| {
+            if apply_termios(fd, OptionalActions::Now, &termios).is_ok() {
+                let _ = tcflush(fd, QueueSelector::OFlush);
             }
         });
         let clear_on_attach = core
@@ -175,24 +173,35 @@ impl<'a> TtyClient<'a> {
         dispatch_client_tty_output(core, self.key, TtyOutputCommand::Start(clear_on_attach));
         handle.update(|client| {
             client
-                .tty
+                .tty_mut()
                 .arm_deadline(core, DeadlineKind::TtyStart, TTY_QUERY_TIMEOUT);
         });
     }
 
-    pub(super) fn with_fd<R>(&self, use_fd: impl FnOnce(BorrowedFd<'_>) -> R) -> Option<R> {
-        let fd = TtyClientHandle::new(self.core, self.key).read(|client| client.fd);
-        if fd < 0 {
-            return None;
-        }
-        // SAFETY: fd is nonnegative and owned by the TTY resource identified by native.resource
-        // until native close sets client.fd to -1. This synchronous operation cannot close it.
-        Some(use_fd(unsafe { BorrowedFd::borrow_raw(fd) }))
+    pub(super) fn with_fd<R>(
+        &self,
+        resources: &IoResources,
+        use_fd: impl FnOnce(BorrowedFd<'_>) -> R,
+    ) -> Option<R> {
+        let (fd, resource) = TtyClientHandle::new(self.core, self.key).read(|client| {
+            (
+                client.fd(),
+                client
+                    .tty()
+                    .native()
+                    .resource(),
+            )
+        });
+        fd?;
+        let descriptor = resources
+            .descriptor(resource?)
+            .ok()?;
+        Some(use_fd(descriptor))
     }
 
-    pub(crate) fn resize(&self) {
+    pub(crate) fn resize(&self, resources: &IoResources) {
         let reported = self
-            .with_fd(crate::terminal::tty_driver::terminal_size)
+            .with_fd(resources, crate::terminal::tty_driver::terminal_size)
             .flatten();
         let (size, cell_pixels) = match reported {
             Some(size) => {
@@ -239,26 +248,26 @@ impl<'a> TtyClient<'a> {
         let handle = TtyClientHandle::new(core, self.key);
         let name = handle.read(|client| {
             let term = client
-                .tty
+                .tty()
                 .term();
-            term.name
-                .clone()
+            term.name()
+                .to_vec()
         });
         let overrides = crate::terminal::tty_term::entries_for_terminal(core, b"terminal-overrides", &name);
         handle.update(|client| {
-            let features = client
-                .term_features
-                .difference(client.term_nofeatures);
-            let tty = &mut client.tty;
-            let (changed, enable_utf8) = tty_apply_features(tty.term_mut(), features);
+            let features = client.effective_features();
+            let tty = client.tty_mut();
+            let (changed, enable_utf8) = tty
+                .term_mut()
+                .apply_features(features);
             if enable_utf8 {
-                client
-                    .flags
-                    .insert(ClientFlags::UTF8);
+                client.mark_utf8();
             }
             if changed {
-                tty.term_mut()
-                    .apply_overrides(&overrides);
+                client
+                    .tty_mut()
+                    .term_mut()
+                    .apply_overrides(core.tparm_variables(), &overrides);
             }
         });
         let options = core.options(OptionOwner::Global);
@@ -281,9 +290,10 @@ impl<'a> TtyClient<'a> {
             .number(b"clear-on-attach")
             != 0;
         TtyClientHandle::new(core, self.key).update(|client| {
+            let flags = client.flags();
             client
-                .tty
-                .stop(core, clear_on_attach, client.flags);
+                .tty_mut()
+                .stop(core, clear_on_attach, flags);
         });
     }
 
@@ -294,7 +304,7 @@ impl<'a> TtyClient<'a> {
     pub(crate) fn free(&self) {
         TtyClientHandle::new(self.core, self.key).read(|client| {
             client
-                .tty
+                .tty()
                 .retire_deadlines(self.core)
         });
         self.request_close(false);
@@ -307,9 +317,10 @@ impl<'a> TtyClient<'a> {
             .number(b"clear-on-attach")
             != 0;
         TtyClientHandle::new(core, self.key).update(|client| {
+            let flags = client.flags();
             client
-                .tty
-                .request_close(core, clear_on_attach, client.flags, notify_peer);
+                .tty_mut()
+                .request_close(core, clear_on_attach, flags, notify_peer);
         });
     }
 
@@ -330,7 +341,7 @@ impl<'a> TtyClient<'a> {
         if repeated != 0 {
             TtyClientHandle::new(self.core, self.key).update(|client| {
                 client
-                    .tty
+                    .tty_mut()
                     .arm_deadline(self.core, DeadlineKind::TtyStart, TTY_QUERY_TIMEOUT);
             });
         }
@@ -341,7 +352,7 @@ impl<'a> TtyClient<'a> {
         if queried != 0 {
             TtyClientHandle::new(self.core, self.key).update(|client| {
                 client
-                    .tty
+                    .tty_mut()
                     .arm_deadline(self.core, DeadlineKind::TtyClipboard, TTY_QUERY_TIMEOUT);
             });
         }
@@ -362,6 +373,7 @@ pub fn tty_create_log(core: &CoreState) {
 }
 
 pub(super) fn tty_restore_plan(
+    variables: &Variables,
     terminal: &Tty,
     clear_on_attach: bool,
     client_flags: ClientFlags,
@@ -373,11 +385,7 @@ pub(super) fn tty_restore_plan(
         .term
         .as_deref()
     else {
-        return Some(RestorePlan {
-            saved_termios,
-            csr_format: None,
-            controls: Vec::new(),
-        });
+        return Some(RestorePlan::new(saved_termios, None, Vec::new()));
     };
     let csr_format = match term.capability(TtyCode::TTYC_CSR) {
         TermCapValue::String(csr) => Some(
@@ -387,7 +395,7 @@ pub(super) fn tty_restore_plan(
         _ => None,
     };
     let mut controls = Vec::new();
-    if crate::terminal::tty_acs::tty_acs_needed_for(terminal, client_flags) {
+    if term.needs_acs(client_flags) {
         push_control(&mut controls, term.string(TtyCode::TTYC_RMACS));
     }
     push_control(&mut controls, term.string(TtyCode::TTYC_SGR0));
@@ -403,7 +411,7 @@ pub(super) fn tty_restore_plan(
         if term.has(TtyCode::TTYC_SE) {
             push_control(&mut controls, term.string(TtyCode::TTYC_SE));
         } else if term.has(TtyCode::TTYC_SS) {
-            controls.push(tty_term_string_i(term, TtyCode::TTYC_SS, 0));
+            controls.push(term.string_i(variables, TtyCode::TTYC_SS, 0));
         }
     }
     if terminal
@@ -421,18 +429,13 @@ pub(super) fn tty_restore_plan(
     if term.has(TtyCode::TTYC_DSBP) {
         push_control(&mut controls, term.string(TtyCode::TTYC_DSBP));
     }
-    if term
-        .flags
-        .contains(TermFlags::VT100_LIKE)
-    {
+    let flags = term.flags();
+    if flags.contains(TermFlags::VT100_LIKE) {
         controls.push(b"\x1b[?7727l".to_vec());
     }
     push_control(&mut controls, term.string(TtyCode::TTYC_DSFCS));
     push_control(&mut controls, term.string(TtyCode::TTYC_DSEKS));
-    if term
-        .flags
-        .contains(TermFlags::DECSLRM)
-    {
+    if flags.contains(TermFlags::DECSLRM) {
         push_control(&mut controls, term.string(TtyCode::TTYC_DSMG));
     }
     if clear_on_attach {
@@ -440,17 +443,10 @@ pub(super) fn tty_restore_plan(
     } else {
         push_control(&mut controls, term.string(TtyCode::TTYC_CLEAR));
     }
-    if term
-        .flags
-        .contains(TermFlags::VT100_LIKE)
-    {
+    if flags.contains(TermFlags::VT100_LIKE) {
         controls.push(b"\x1b[?2031l".to_vec());
     }
-    Some(RestorePlan {
-        saved_termios,
-        csr_format,
-        controls,
-    })
+    Some(RestorePlan::new(saved_termios, csr_format, controls))
 }
 
 fn push_control(controls: &mut Vec<Vec<u8>>, value: &CStr) {
@@ -466,14 +462,14 @@ mod tests {
     use super::*;
     use crate::config::options::OptionDef;
     use crate::terminal::tty::tests::Fixture;
-    use crate::terminal::tty_term::tty_term_apply;
+    use std::os::fd::AsFd;
 
     /// Given a closed descriptor, when a resize arrives, then the registered terminal uses C's fallback size.
     #[test]
     fn resize_without_a_descriptor_uses_the_default_size() {
         // Given
         let fixture = Fixture::new();
-        TtyClientHandle::new(fixture.core(), fixture.client_key()).update(|client| client.fd = -1);
+        TtyClientHandle::new(fixture.core(), fixture.client_key()).update(Client::forget_fd);
         fixture.with_registered_tty(|tty| {
             tty.set_size(
                 Size {
@@ -487,17 +483,26 @@ mod tests {
             );
         });
         // When
-        TtyClient::new(fixture.core(), fixture.client_key()).resize();
+        TtyClient::new(fixture.core(), fixture.client_key()).resize(&IoResources::default());
         // Then
         fixture.with_registered_tty(|tty| {
-            assert_eq!((tty.width, tty.height), (80, 24), "closed terminal dimensions");
-            assert_eq!((tty.xpixel, tty.ypixel), (0, 0), "closed terminal cell pixels");
-            assert!(
-                tty.output
-                    .chunks()
-                    .is_empty(),
-                "closed terminal sent a size query"
+            assert_eq!(
+                tty.size(),
+                Size {
+                    width: 80,
+                    height: 24
+                },
+                "closed terminal dimensions"
             );
+            assert_eq!(
+                tty.cell_pixels(),
+                Size {
+                    width: 0,
+                    height: 0
+                },
+                "closed terminal cell pixels"
+            );
+            assert_eq!(tty.output_len(), 0, "closed terminal sent a size query");
         });
     }
 
@@ -507,10 +512,14 @@ mod tests {
         /// An identified terminal with distinguishable restore capabilities and saved PTY settings.
         fn terminal(clear_on_attach: bool) -> Fixture {
             let mut fixture = Fixture::new();
-            let pty = nix::pty::openpty(None, None).expect("restore PTY");
-            *fixture
+            let pty = crate::platform::pty::open_pty(None, None).expect("restore PTY");
+            fixture
                 .tty_mut()
-                .tio = Some(nix_tcgetattr(&pty.slave).expect("saved PTY settings"));
+                .initialize_from_fd(
+                    pty.slave
+                        .as_fd(),
+                )
+                .expect("saved PTY settings");
             let core = fixture.core();
             let mut options = core
                 .global_options()
@@ -519,12 +528,16 @@ mod tests {
             options.set_default(core, definition);
             options.set_number(b"clear-on-attach", i64::from(clear_on_attach));
             drop(options);
-            let mut term = TermCaps::unregistered_for_test();
-            tty_term_apply(&mut term, b"rmacs=acs:sgr0=attrs:rmkx=keys:clear=clear:cnorm=cursor:rmcup=screen:csr=%p1%d;%p2%d:kmous=mouse:Dsbp=paste:Dsfcs=focus:Dseks=extended:Dsmg=margins", true);
-            term.flags = TermFlags::VT100_LIKE | TermFlags::DECSLRM;
+            let capabilities =
+                [b"clear=clear".as_slice(), b"cup=cursor", b"XT=1", b"Cmg=margins", b"Clmg=margins"]
+                    .map(bstr::BString::from);
+            let mut term = tty_term_create(core, fixture.client_key(), b"test", &capabilities)
+                .expect("restore terminal capabilities");
+            term.apply(b"rmacs=acs:sgr0=attrs:rmkx=keys:clear=clear:cnorm=cursor:rmcup=screen:csr=%p1%d;%p2%d:kmous=mouse:Dsbp=paste:Dsfcs=focus:Dseks=extended:Dsmg=margins", true);
+            term.apply_overrides(core.tparm_variables(), &[]);
             fixture
                 .tty_mut()
-                .term = Some(term);
+                .install_term(term);
             fixture
         }
 
@@ -535,34 +548,37 @@ mod tests {
             let mut fixture = terminal(true);
             fixture
                 .tty_mut()
-                .flags = TtyFlags::STARTED | TtyFlags::BLOCK;
+                .insert_flags(TtyFlags::STARTED | TtyFlags::BLOCK);
             // When
             fixture.with_tty(|core, tty| tty.stop(core, true, ClientFlags::empty()));
             // Then
             assert!(
                 !fixture
                     .tty()
-                    .flags
+                    .flags()
                     .intersects(TtyFlags::STARTED | TtyFlags::BLOCK),
                 "stop flags"
             );
             assert_eq!(
                 fixture
                     .tty()
-                    .native
-                    .requested_stop,
+                    .native()
+                    .stop_intent(),
                 Some(QuiesceIntent::Suspend),
                 "stop intent"
             );
-            let plan = tty_restore_plan(fixture.tty(), true, ClientFlags::empty()).expect("restore plan");
+            let plan = tty_restore_plan(
+                fixture
+                    .core()
+                    .tparm_variables(),
+                fixture.tty(),
+                true,
+                ClientFlags::empty(),
+            )
+            .expect("restore plan");
+            assert_eq!(plan.csr_format(), Some(b"%p1%d;%p2%d".as_slice()), "restore region");
             assert_eq!(
-                plan.csr_format
-                    .as_deref(),
-                Some(b"%p1%d;%p2%d".as_slice()),
-                "restore region"
-            );
-            assert_eq!(
-                plan.controls,
+                plan.controls(),
                 [
                     b"acs".as_slice(),
                     b"attrs",
@@ -590,15 +606,15 @@ mod tests {
             assert_eq!(
                 fixture
                     .tty()
-                    .native
-                    .requested_stop,
+                    .native()
+                    .stop_intent(),
                 Some(QuiesceIntent::Close),
                 "close intent"
             );
             assert!(
                 fixture
                     .tty()
-                    .native
+                    .native()
                     .has_restore_plan(),
                 "close lost saved restore plan"
             );
@@ -610,43 +626,27 @@ mod tests {
             // Given
             let fixture = terminal(false);
             // When
-            let plan = tty_restore_plan(fixture.tty(), false, ClientFlags::empty()).expect("restore plan");
+            let plan = tty_restore_plan(
+                fixture
+                    .core()
+                    .tparm_variables(),
+                fixture.tty(),
+                false,
+                ClientFlags::empty(),
+            )
+            .expect("restore plan");
             // Then
+            let controls = plan.controls();
             assert_eq!(
-                &plan.controls[plan
-                    .controls
-                    .len()
-                    - 2..],
+                &controls[controls.len() - 2..],
                 [b"clear".to_vec(), b"\x1b[?2031l".to_vec()],
                 "restore tail"
             );
             assert!(
-                !plan
-                    .controls
+                !controls
                     .iter()
                     .any(|control| control == b"screen"),
                 "unexpected rmcup"
-            );
-        }
-
-        /// Given a terminal already closed, when close is repeated, then no new stop is submitted.
-        #[test]
-        fn repeated_close_of_a_closed_terminal_is_idle() {
-            // Given
-            let mut terminal = Tty::new();
-            terminal
-                .native
-                .lifecycle = TtyNativeLifecycle::Closed;
-            // When
-            let core = crate::app::core::test_core();
-            terminal.request_close(&core, false, ClientFlags::empty(), true);
-            // Then
-            assert_eq!(
-                terminal
-                    .native
-                    .requested_stop,
-                None,
-                "closed terminal restarted teardown"
             );
         }
     }

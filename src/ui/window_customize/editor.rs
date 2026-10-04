@@ -24,7 +24,7 @@ pub(super) fn window_customize_edit_close_cb(core: &CoreState, mut value: Vec<u8
     match edit.edit_type {
         CustomizeEditKind::Option => {
             if window_customize_option_editable(core, &snapshot, &item) != 0
-                && !window_customize_set_option_value(core, &item, value)
+                && !CustomizeOptions::new(core, &snapshot).set_value(&item, value)
             {
                 return;
             }
@@ -97,14 +97,14 @@ pub(super) fn window_customize_start_edit(
         let name = data
             .tree
             .current_name();
-        let Some(binding) = window_customize_binding(core, item) else {
+        let Some(binding) = item.binding(core) else {
             return;
         };
         if name == b"Command" {
             value = BString::from(
                 binding
                     .command_list()
-                    .print(0),
+                    .print(CmdListPrint::empty()),
             );
             edit_type = CustomizeEditKind::KeyCommand;
         } else if name == b"Note" {

@@ -26,7 +26,7 @@ impl<'a> PaneRecords<'a> {
         self.registry
             .window_storage(parent)
             .expect("respawn parent disappeared")
-            .pending_lifecycle
+            .pending_lifecycle()
             .is_some()
     }
 
@@ -36,7 +36,7 @@ impl<'a> PaneRecords<'a> {
             .window(key)
             .expect("respawn window disappeared");
         window
-            .pending_lifecycle
+            .pending_lifecycle()
             .is_some()
             || window
                 .pane_keys()
@@ -55,7 +55,7 @@ impl<'a> PaneRecords<'a> {
             .expect("closing window disappeared");
         let mut owners = Vec::with_capacity(
             window
-                .panes
+                .panes()
                 .len(),
         );
         for key in window.pane_keys() {
@@ -77,7 +77,7 @@ impl<'a> PaneRecords<'a> {
                 self.registry
                     .pane(key)
                     .expect("lifecycle pane disappeared")
-                    .pending_lifecycle
+                    .pending_lifecycle()
                     .is_some()
             })
     }

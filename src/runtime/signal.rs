@@ -16,11 +16,19 @@ use std::task::{Context, Poll};
 use signal_hook_registry::{SigId, register, unregister};
 use tokio::net::UnixStream;
 
-use crate::platform::libc_bindings::{SIGCHLD, SIGCONT, SIGHUP, SIGINT, SIGTERM, SIGUSR1, SIGUSR2, SIGWINCH};
+use nix::sys::signal::Signal;
 
 static CLAIMED_SIGNALS: AtomicU64 = AtomicU64::new(0);
-pub(crate) const ROLE_SIGNALS: [i32; 8] =
-    [SIGHUP, SIGINT, SIGUSR1, SIGUSR2, SIGTERM, SIGCHLD, SIGCONT, SIGWINCH];
+pub(crate) const ROLE_SIGNALS: [i32; 8] = [
+    Signal::SIGHUP as i32,
+    Signal::SIGINT as i32,
+    Signal::SIGUSR1 as i32,
+    Signal::SIGUSR2 as i32,
+    Signal::SIGTERM as i32,
+    Signal::SIGCHLD as i32,
+    Signal::SIGCONT as i32,
+    Signal::SIGWINCH as i32,
+];
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct DeliveryCount {
@@ -31,8 +39,6 @@ pub(super) struct DeliveryCount {
 struct DeliveryState {
     count: AtomicUsize,
     overflowed: AtomicBool,
-    #[cfg(test)]
-    probe: Option<HandlerProbe>,
 }
 
 pub(super) struct SignalReceiver {
@@ -74,14 +80,8 @@ impl RoleSignalReceivers {
     /// Installs each role receiver exactly once inside the active role runtime.
     pub(crate) fn install() -> io::Result<Self> {
         let wake = SignalWake::new()?;
-        let mut sources = Vec::new();
-        sources
-            .try_reserve_exact(ROLE_SIGNALS.len())
-            .map_err(|_| out_of_memory())?;
-        let mut ready = VecDeque::new();
-        ready
-            .try_reserve_exact(ROLE_SIGNALS.len())
-            .map_err(|_| out_of_memory())?;
+        let mut sources = Vec::with_capacity(ROLE_SIGNALS.len());
+        let ready = VecDeque::with_capacity(ROLE_SIGNALS.len());
         for signum in ROLE_SIGNALS {
             sources.push(RoleSignalSource {
                 signum,
@@ -130,7 +130,7 @@ impl RoleSignalReceivers {
             }
             // SIGCHLD only says that some child changed state; reaping finds
             // out how many, so its deliveries are not counted.
-            let calls = if source.signum == SIGCHLD {
+            let calls = if source.signum == Signal::SIGCHLD as i32 {
                 usize::from(delivered.count != 0)
             } else {
                 delivered.count
@@ -187,27 +187,6 @@ impl RoleSignalReceivers {
         }
         dispatched
     }
-
-    #[cfg(test)]
-    pub(crate) fn has_pending(&self) -> bool {
-        !self
-            .ready
-            .is_empty()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn delivery_count_for_test(&self, signum: i32) -> usize {
-        let index = self
-            .sources
-            .iter()
-            .position(|source| source.signum == signum)
-            .expect("signal is outside the role set");
-        self.outstanding[index].saturating_add(
-            self.sources[index]
-                .receiver
-                .count_for_test(),
-        )
-    }
 }
 
 impl DeliveryState {
@@ -215,8 +194,6 @@ impl DeliveryState {
         Self {
             count: AtomicUsize::new(0),
             overflowed: AtomicBool::new(false),
-            #[cfg(test)]
-            probe: None,
         }
     }
 
@@ -236,19 +213,6 @@ impl DeliveryState {
             {
                 Ok(_) => break,
                 Err(observed) => current = observed,
-            }
-        }
-
-        #[cfg(test)]
-        if let Some(probe) = &self.probe {
-            probe
-                .entered
-                .store(true, Ordering::Release);
-            while !probe
-                .release
-                .load(Ordering::Acquire)
-            {
-                std::hint::spin_loop();
             }
         }
     }
@@ -333,29 +297,9 @@ impl SignalReceiver {
     /// failed construction also consumes the claim because registry
     /// registration errors do not specify whether the action was installed.
     pub(super) fn new(signum: i32, wake: &SignalWake) -> io::Result<Self> {
-        Self::new_inner(signum, wake, None)
-    }
-
-    #[cfg(test)]
-    fn new_with_probe(signum: i32, wake: &SignalWake, probe: HandlerProbe) -> io::Result<Self> {
-        Self::new_inner(signum, wake, Some(probe))
-    }
-
-    fn new_inner(
-        signum: i32,
-        wake: &SignalWake,
-        #[cfg(test)] probe: Option<HandlerProbe>,
-        #[cfg(not(test))] _probe: Option<()>,
-    ) -> io::Result<Self> {
         claim_signal(signum)?;
 
-        let state = DeliveryState::new();
-        #[cfg(test)]
-        let state = DeliveryState {
-            probe,
-            ..state
-        };
-        let state = Arc::new(state);
+        let state = Arc::new(DeliveryState::new());
         let handler_state = Arc::clone(&state);
         let wake = Arc::clone(&wake.shared);
         // SAFETY: the handler performs lock-free atomic operations and one
@@ -392,25 +336,6 @@ impl SignalReceiver {
             .take()
             .is_none_or(unregister)
     }
-
-    #[cfg(test)]
-    pub(super) fn set_count_for_test(&self, count: usize) {
-        self.state
-            .count
-            .store(count, Ordering::Relaxed);
-    }
-
-    #[cfg(test)]
-    pub(super) fn count_for_test(&self) -> usize {
-        self.state
-            .count
-            .load(Ordering::Acquire)
-    }
-
-    #[cfg(test)]
-    fn state_weak_for_test(&self) -> std::sync::Weak<DeliveryState> {
-        Arc::downgrade(&self.state)
-    }
 }
 
 impl Drop for SignalReceiver {
@@ -420,7 +345,7 @@ impl Drop for SignalReceiver {
 }
 
 fn claim_signal(signum: i32) -> io::Result<()> {
-    if !matches!(signum, SIGHUP | SIGINT | SIGUSR1 | SIGUSR2 | SIGTERM | SIGCHLD | SIGCONT | SIGWINCH) {
+    if !ROLE_SIGNALS.contains(&signum) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "signal is not in the tmux role set"));
     }
 
@@ -435,18 +360,7 @@ fn claim_signal(signum: i32) -> io::Result<()> {
 }
 
 fn delivery_count_overflow() -> io::Error {
-    io::Error::from_raw_os_error(crate::platform::libc_bindings::EOVERFLOW)
-}
-
-fn out_of_memory() -> io::Error {
-    io::Error::from_raw_os_error(crate::platform::libc_bindings::ENOMEM)
-}
-
-#[cfg(test)]
-#[derive(Clone)]
-struct HandlerProbe {
-    entered: Arc<AtomicBool>,
-    release: Arc<AtomicBool>,
+    io::Error::from(rustix::io::Errno::OVERFLOW)
 }
 
 #[cfg(test)]
@@ -455,19 +369,82 @@ mod tests {
     use std::io;
     use std::path::{Path, PathBuf};
     use std::process::{Command, ExitStatus};
-    use std::ptr;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::mpsc::{self, RecvTimeoutError};
-    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    use std::sync::atomic::Ordering;
+    use std::sync::mpsc;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    use crate::platform::libc_bindings::{
-        SIG_BLOCK, SIG_SETMASK, SIGCHLD, SIGCONT, SIGHUP, SIGTERM, SIGUSR1, SIGUSR2, getpid, kill, sigemptyset,
-        sigfillset, sigprocmask, sigset_t,
-    };
     use crate::runtime::build_current_thread;
+    use nix::sys::signal::{SigSet, Signal, kill, raise};
+    use nix::unistd::Pid;
 
     use super::*;
+
+    mod os_contract {
+        use super::*;
+
+        /// Given successive delivery batches, when drained, then no count leaks into the following batch.
+        #[test]
+        fn delivery_batches_reset_without_losing_later_deliveries() {
+            // Given
+            let state = DeliveryState::new();
+            state.record();
+            state.record();
+
+            // When / Then
+            assert_eq!(
+                state.take(),
+                DeliveryCount {
+                    count: 2,
+                    overflowed: false
+                }
+            );
+            state.record();
+            assert_eq!(
+                state.take(),
+                DeliveryCount {
+                    count: 1,
+                    overflowed: false
+                }
+            );
+            assert_eq!(
+                state.take(),
+                DeliveryCount {
+                    count: 0,
+                    overflowed: false
+                }
+            );
+        }
+
+        /// Given the fixed Linux role set, when installed, then its dispatch order stays unchanged.
+        #[test]
+        fn role_signal_numbers_keep_dispatch_order() {
+            // When / Then
+            assert_eq!(ROLE_SIGNALS, [1, 2, 10, 12, 15, 17, 18, 28]);
+        }
+
+        /// Given delivery overflow, when exposed as an I/O error, then the original errno is preserved.
+        #[test]
+        fn resource_errors_keep_os_error_numbers() {
+            // When / Then
+            assert_eq!(delivery_count_overflow().raw_os_error(), Some(75));
+        }
+
+        /// Given a signal outside the role set, when claimed, then it is rejected without registration.
+        #[test]
+        fn non_role_signals_are_rejected() {
+            // Given
+            for signum in [-1, 0, Signal::SIGKILL as i32, Signal::SIGPIPE as i32, i32::MAX] {
+                // When / Then
+                assert_eq!(
+                    claim_signal(signum)
+                        .unwrap_err()
+                        .kind(),
+                    io::ErrorKind::InvalidInput
+                );
+            }
+        }
+    }
 
     const CHILD_TEST: &str = "runtime::signal::tests::signal_contract_child";
     const CHILD_TIMEOUT: Duration = Duration::from_secs(2);
@@ -501,52 +478,6 @@ mod tests {
             },
             "recording beyond the maximum count must report overflow"
         );
-    }
-
-    struct SignalMaskGuard {
-        previous: sigset_t,
-        active: bool,
-    }
-
-    impl SignalMaskGuard {
-        fn block_all() -> Self {
-            let mut all = sigset_t {
-                __val: [0; 16],
-            };
-            let mut previous = sigset_t {
-                __val: [0; 16],
-            };
-            // SAFETY: `all` is a writable sigset output.
-            assert_eq!(unsafe { sigfillset(&raw mut all) }, 0, "sigfillset failed");
-            // SAFETY: both sigsets are live for this process-mask update.
-            assert_eq!(unsafe { sigprocmask(SIG_BLOCK, &all, &raw mut previous) }, 0, "failed to block signals");
-            Self {
-                previous,
-                active: true,
-            }
-        }
-
-        fn restore(&mut self) {
-            if !self.active {
-                return;
-            }
-            assert_eq!(
-                // SAFETY: `previous` was initialized by the successful block call.
-                unsafe { sigprocmask(SIG_SETMASK, &self.previous, ptr::null_mut()) },
-                0,
-                "failed to restore signal mask"
-            );
-            self.active = false;
-        }
-    }
-
-    impl Drop for SignalMaskGuard {
-        fn drop(&mut self) {
-            if self.active {
-                // SAFETY: `previous` was initialized by the successful block call.
-                let _result = unsafe { sigprocmask(SIG_SETMASK, &self.previous, ptr::null_mut()) };
-            }
-        }
     }
 
     fn new_run_root(case: &str) -> PathBuf {
@@ -643,7 +574,7 @@ mod tests {
             "sigchld-not-counted",
             "overflow",
             "lifecycle-scope",
-            "inflight-unregister",
+            "concurrent-ready",
         ] {
             let (status, run_root) = private_child(case);
             assert!(
@@ -669,36 +600,23 @@ mod tests {
             "sigchld-not-counted" => sigchld_wakes_without_counting(),
             "overflow" => overflow_is_saturated_and_observable(),
             "lifecycle-scope" => lifecycle_is_process_scoped_and_idempotent(),
-            "inflight-unregister" => inflight_unregister_keeps_state_alive(),
+            "concurrent-ready" => concurrent_ready_polls_find_recorded_deliveries(),
             unknown => panic!("unknown signal case: {unknown}"),
         }
     }
 
     fn raise_self(signum: i32) {
-        // SAFETY: the private test child sends a valid signal to its own live pid.
-        assert_eq!(unsafe { kill(getpid(), signum) }, 0, "failed to deliver signal {signum} to private child");
+        let signal = Signal::try_from(signum).expect("invalid private-child signal");
+        kill(Pid::this(), signal)
+            .unwrap_or_else(|error| panic!("failed to deliver signal {signum} to private child: {error}"));
     }
 
-    fn deliver_counted(receiver: &SignalReceiver, signum: i32, expected_count: usize) -> io::Result<()> {
-        raise_self(signum);
-        let deadline = Instant::now() + CHILD_TIMEOUT;
-        // kill targets the process and can return before another harness thread has
-        // run the handler. Observe each delivery without consuming the wake.
-        while receiver
-            .state
-            .count
-            .load(Ordering::Acquire)
-            < expected_count
-        {
-            if Instant::now() >= deadline {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    format!("signal {signum} did not reach delivery {expected_count}"),
-                ));
-            }
-            std::thread::yield_now();
+    /// Thread-directed raises complete the handler before returning, preventing batch coalescing.
+    fn deliver_counted(signum: i32, count: usize) {
+        let signal = Signal::try_from(signum).expect("invalid private-child signal");
+        for _ in 0..count {
+            raise(signal).expect("failed to deliver counted signal");
         }
-        Ok(())
     }
 
     async fn wait_ready(wake: &mut SignalWake) -> io::Result<()> {
@@ -711,10 +629,8 @@ mod tests {
         let runtime = build_current_thread()?;
         runtime.block_on(async {
             let mut wake = SignalWake::new()?;
-            let receiver = SignalReceiver::new(SIGUSR2, &wake)?;
-            for count in 1..=3 {
-                deliver_counted(&receiver, SIGUSR2, count)?;
-            }
+            let receiver = SignalReceiver::new(Signal::SIGUSR2 as i32, &wake)?;
+            deliver_counted(Signal::SIGUSR2 as i32, 3);
             wait_ready(&mut wake).await?;
             let delivered = receiver.take_deliveries();
             assert_eq!(
@@ -734,21 +650,13 @@ mod tests {
         let runtime = build_current_thread()?;
         runtime.block_on(async {
             let mut wake = SignalWake::new()?;
-            let receiver = SignalReceiver::new(SIGUSR2, &wake)?;
+            let receiver = SignalReceiver::new(Signal::SIGUSR2 as i32, &wake)?;
             for _ in 0..3 {
-                raise_self(SIGUSR2);
+                raise_self(Signal::SIGUSR2 as i32);
             }
-            let mut empty = sigset_t {
-                __val: [0; 16],
-            };
-            // SAFETY: `empty` is a writable sigset output.
-            assert_eq!(unsafe { sigemptyset(&raw mut empty) }, 0, "sigemptyset failed");
-            assert_eq!(
-                // SAFETY: `empty` was initialized by the successful call above.
-                unsafe { sigprocmask(SIG_SETMASK, &empty, ptr::null_mut()) },
-                0,
-                "failed to release the inherited blocked signal"
-            );
+            SigSet::empty()
+                .thread_set_mask()
+                .expect("failed to release the inherited blocked signal");
 
             wait_ready(&mut wake).await?;
             assert_eq!(
@@ -767,11 +675,11 @@ mod tests {
         let runtime = build_current_thread()?;
         runtime.block_on(async {
             let mut wake = SignalWake::new()?;
-            let hup = SignalReceiver::new(SIGHUP, &wake)?;
-            let usr2 = SignalReceiver::new(SIGUSR2, &wake)?;
-            deliver_counted(&usr2, SIGUSR2, 1)?;
-            deliver_counted(&hup, SIGHUP, 1)?;
-            deliver_counted(&usr2, SIGUSR2, 2)?;
+            let hup = SignalReceiver::new(Signal::SIGHUP as i32, &wake)?;
+            let usr2 = SignalReceiver::new(Signal::SIGUSR2 as i32, &wake)?;
+            deliver_counted(Signal::SIGUSR2 as i32, 1);
+            deliver_counted(Signal::SIGHUP as i32, 1);
+            deliver_counted(Signal::SIGUSR2 as i32, 1);
 
             wait_ready(&mut wake).await?;
             assert_eq!(
@@ -785,9 +693,7 @@ mod tests {
                 2
             );
 
-            for count in 1..=3 {
-                deliver_counted(&usr2, SIGUSR2, count)?;
-            }
+            deliver_counted(Signal::SIGUSR2 as i32, 3);
             assert_eq!(
                 usr2.take_deliveries(),
                 DeliveryCount {
@@ -810,25 +716,14 @@ mod tests {
         let runtime = build_current_thread()?;
         runtime.block_on(async {
             let mut receivers = RoleSignalReceivers::install()?;
-            for expected in 1..=3 {
-                raise_self(SIGCHLD);
-                let deadline = Instant::now() + CHILD_TIMEOUT;
-                while receivers.delivery_count_for_test(SIGCHLD) < expected {
-                    if Instant::now() >= deadline {
-                        return Err(io::Error::new(
-                            io::ErrorKind::TimedOut,
-                            format!("SIGCHLD did not reach delivery {expected}"),
-                        ));
-                    }
-                    std::thread::yield_now();
-                }
-            }
+            deliver_counted(Signal::SIGCHLD as i32, 3);
             tokio::time::timeout(CHILD_TIMEOUT, poll_fn(|context| receivers.poll_progress(context)))
                 .await
                 .map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error))??;
             let mut dispatched = Vec::new();
-            receivers.dispatch_bounded(usize::MAX, |signum| dispatched.push(signum));
-            assert_eq!(dispatched, [SIGCHLD], "three SIGCHLD deliveries must dispatch once");
+            assert_eq!(receivers.dispatch_bounded(usize::MAX, |signum| dispatched.push(signum)), 1);
+            assert_eq!(dispatched, [Signal::SIGCHLD as i32], "three SIGCHLD deliveries must dispatch once");
+            assert_eq!(receivers.dispatch_bounded(usize::MAX, |signum| panic!("extra signal {signum}")), 0);
             Ok(())
         })
     }
@@ -837,9 +732,12 @@ mod tests {
         let runtime = build_current_thread()?;
         runtime.block_on(async {
             let mut wake = SignalWake::new()?;
-            let receiver = SignalReceiver::new(SIGTERM, &wake)?;
-            receiver.set_count_for_test(usize::MAX);
-            raise_self(SIGTERM);
+            let receiver = SignalReceiver::new(Signal::SIGTERM as i32, &wake)?;
+            receiver
+                .state
+                .count
+                .store(usize::MAX, Ordering::Relaxed);
+            deliver_counted(Signal::SIGTERM as i32, 1);
             wait_ready(&mut wake).await?;
             assert_eq!(
                 receiver.take_deliveries(),
@@ -856,11 +754,26 @@ mod tests {
     fn lifecycle_is_process_scoped_and_idempotent() -> io::Result<()> {
         let runtime = build_current_thread()?;
         runtime.block_on(async {
-            let wake = SignalWake::new()?;
-            let mut receiver = SignalReceiver::new(SIGCONT, &wake)?;
-            let state = receiver.state_weak_for_test();
+            let mut wake = SignalWake::new()?;
+            let mut receiver = SignalReceiver::new(Signal::SIGCONT as i32, &wake)?;
+            let state = Arc::downgrade(&receiver.state);
+            deliver_counted(Signal::SIGCONT as i32, 1);
+            wait_ready(&mut wake).await?;
+            assert_eq!(
+                receiver.take_deliveries(),
+                DeliveryCount {
+                    count: 1,
+                    overflowed: false
+                }
+            );
             assert!(receiver.close(), "owned registry action was not removed");
             assert!(receiver.close(), "second close was not idempotent");
+            deliver_counted(Signal::SIGCONT as i32, 1);
+            assert_eq!(
+                receiver.take_deliveries(),
+                DeliveryCount::default(),
+                "closed receiver recorded a signal"
+            );
             drop(receiver);
             assert!(
                 state
@@ -869,7 +782,7 @@ mod tests {
                 "counter state leaked after unregister"
             );
 
-            let error = match SignalReceiver::new(SIGCONT, &wake) {
+            let error = match SignalReceiver::new(Signal::SIGCONT as i32, &wake) {
                 Ok(_) => panic!("a closed role signal was constructed a second time"),
                 Err(error) => error,
             };
@@ -878,81 +791,48 @@ mod tests {
         })
     }
 
-    fn inflight_unregister_keeps_state_alive() -> io::Result<()> {
-        let entered = Arc::new(AtomicBool::new(false));
-        let release = Arc::new(AtomicBool::new(false));
-        let probe = HandlerProbe {
-            entered: Arc::clone(&entered),
-            release: Arc::clone(&release),
-        };
+    /// Given concurrent real deliveries, when the wake is ready, then its count is already visible.
+    fn concurrent_ready_polls_find_recorded_deliveries() -> io::Result<()> {
+        // Given
+        const DELIVERIES: usize = 128;
         let runtime = build_current_thread()?;
-        let mut controller_mask = SignalMaskGuard::block_all();
-        let (_wake, receiver) = runtime.block_on(async {
-            let wake = SignalWake::new()?;
-            let receiver = SignalReceiver::new_with_probe(SIGUSR1, &wake, probe)?;
-            Ok::<_, io::Error>((wake, receiver))
-        })?;
-        let state = receiver.state_weak_for_test();
+        runtime.block_on(async {
+            let mut wake = SignalWake::new()?;
+            let receiver = SignalReceiver::new(Signal::SIGUSR1 as i32, &wake)?;
+            let (consumed_tx, consumed_rx) = mpsc::channel();
+            let sender = std::thread::spawn(move || {
+                SigSet::empty()
+                    .thread_set_mask()
+                    .expect("sender failed to unblock signals");
+                for _ in 0..DELIVERIES {
+                    deliver_counted(Signal::SIGUSR1 as i32, 1);
+                    // Do not send the next signal until the previous wake and count are consumed.
+                    consumed_rx
+                        .recv_timeout(CHILD_TIMEOUT)
+                        .expect("ready poll did not consume the delivery");
+                }
+            });
 
-        let sender = std::thread::spawn(|| {
-            let mut empty = sigset_t {
-                __val: [0; 16],
-            };
-            // SAFETY: `empty` is a writable sigset output.
-            assert_eq!(unsafe { sigemptyset(&raw mut empty) }, 0, "sigemptyset failed");
-            assert_eq!(
-                // SAFETY: `empty` was initialized by the successful call above.
-                unsafe { sigprocmask(SIG_SETMASK, &empty, ptr::null_mut()) },
-                0,
-                "sender failed to unblock signals"
-            );
-            raise_self(SIGUSR1);
-        });
-        wait_for_atomic(&entered, "signal handler did not enter")?;
-
-        let (finished_tx, finished_rx) = mpsc::channel();
-        let unregister = std::thread::spawn(move || {
-            drop(receiver);
-            finished_tx
-                .send(())
-                .expect("failed to report unregister completion");
-        });
-        assert_eq!(
-            finished_rx.recv_timeout(Duration::from_millis(25)),
-            Err(RecvTimeoutError::Timeout),
-            "unregister returned while the fixed registry snapshot was still borrowed"
-        );
-
-        // The controller always releases the atomics-only handler before joining;
-        // the outer private-child timeout hard-kills this namespace if teardown wedges.
-        release.store(true, Ordering::Release);
-        sender
-            .join()
-            .expect("signal sender panicked");
-        finished_rx
-            .recv_timeout(CHILD_TIMEOUT)
-            .map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error))?;
-        unregister
-            .join()
-            .expect("unregister thread panicked");
-        controller_mask.restore();
-        assert!(
-            state
-                .upgrade()
-                .is_none(),
-            "counter state outlived successful unregister"
-        );
-        Ok(())
-    }
-
-    fn wait_for_atomic(flag: &AtomicBool, timeout_message: &str) -> io::Result<()> {
-        let deadline = Instant::now() + CHILD_TIMEOUT;
-        while !flag.load(Ordering::Acquire) {
-            if Instant::now() >= deadline {
-                return Err(io::Error::new(io::ErrorKind::TimedOut, timeout_message));
+            // When / Then: polling races the handler, rather than waiting for raise to return.
+            for delivery in 1..=DELIVERIES {
+                wait_ready(&mut wake).await?;
+                assert_eq!(
+                    receiver.take_deliveries(),
+                    DeliveryCount {
+                        count: 1,
+                        overflowed: false
+                    },
+                    "ready wake {delivery} did not expose its recorded count"
+                );
+                consumed_tx
+                    .send(())
+                    .expect("signal sender stopped early");
             }
-            std::thread::yield_now();
-        }
-        Ok(())
+            sender
+                .join()
+                .expect("signal sender panicked");
+            assert_eq!(receiver.take_deliveries(), DeliveryCount::default());
+            Ok(())
+        })
     }
 }

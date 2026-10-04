@@ -33,24 +33,18 @@ impl SelectedOptionStore<'_> {
                 owner,
             } => core.with_registry(|registry| {
                 let options = match owner {
-                    OptionOwner::Session(key) => {
-                        &registry
-                            .session(*key)
-                            .expect("selected session is live")
-                            .options
-                    }
-                    OptionOwner::Window(key) => {
-                        &registry
-                            .window_storage(*key)
-                            .expect("selected window is live")
-                            .options
-                    }
-                    OptionOwner::Pane(key) => {
-                        &registry
-                            .pane(*key)
-                            .expect("selected pane is live")
-                            .options
-                    }
+                    OptionOwner::Session(key) => registry
+                        .session(*key)
+                        .expect("selected session is live")
+                        .options(),
+                    OptionOwner::Window(key) => registry
+                        .window_storage(*key)
+                        .expect("selected window is live")
+                        .options(),
+                    OptionOwner::Pane(key) => registry
+                        .pane(*key)
+                        .expect("selected pane is live")
+                        .options(),
                     _ => unreachable!("local options have a model owner"),
                 };
                 operation(options)
@@ -67,24 +61,18 @@ impl SelectedOptionStore<'_> {
                 owner,
             } => core.with_registry_mut(|registry| {
                 let options = match owner {
-                    OptionOwner::Session(key) => {
-                        &mut registry
-                            .session_mut(*key)
-                            .expect("selected session is live")
-                            .options
-                    }
-                    OptionOwner::Window(key) => {
-                        &mut registry
-                            .window_mut(*key)
-                            .expect("selected window is live")
-                            .options
-                    }
-                    OptionOwner::Pane(key) => {
-                        &mut registry
-                            .pane_mut(*key)
-                            .expect("selected pane is live")
-                            .options
-                    }
+                    OptionOwner::Session(key) => registry
+                        .session_mut(*key)
+                        .expect("selected session is live")
+                        .options_mut(),
+                    OptionOwner::Window(key) => registry
+                        .window_mut(*key)
+                        .expect("selected window is live")
+                        .options_mut(),
+                    OptionOwner::Pane(key) => registry
+                        .pane_mut(*key)
+                        .expect("selected pane is live")
+                        .options_mut(),
                     _ => unreachable!("local options have a model owner"),
                 };
                 operation(options)

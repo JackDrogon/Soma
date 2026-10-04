@@ -1,15 +1,14 @@
 use crate::command::arguments::{ArgValue, Args};
 use crate::command::cmd::{CmdFlow, CmdResult, Command};
-use crate::mux::window::window_pane_set_mode;
-use crate::platform::bytes::build_c_string_or_fatal;
+use crate::platform::bytes::build_c_string;
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
-use crate::ui::window_tree::window_tree_mode;
+use crate::ui::window_tree::WINDOW_TREE_MODE;
 
 use crate::command::cmd::CmdEntryFlags;
-pub static cmd_find_window_entry: CommandEntry = CommandEntry {
+pub static CMD_FIND_WINDOW_ENTRY: CommandEntry = CommandEntry {
     name: c"find-window",
     alias: Some(c"findw"),
     args: ArgumentParseSpec {
@@ -56,10 +55,10 @@ fn cmd_find_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
         content = true;
     }
     // `%s` stopped at the first NUL; the C string builder does the same.
-    let matched = build_c_string_or_fatal(|value| value.bytes(search));
+    let matched = build_c_string(|value| value.bytes(search));
     let matched = matched.as_bytes();
     // Two pieces wrap in `#{||:}`; three nest the last pair the same way.
-    let filter = build_c_string_or_fatal(|out| {
+    let filter = build_c_string(|out| {
         let count = u8::from(content) + u8::from(name) + u8::from(title);
         if count > 1 {
             out.bytes(b"#{||:");
@@ -100,16 +99,17 @@ fn cmd_find_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
         new_args.set(b'Z', None, false);
     }
     new_args.set(b'f', Some(ArgValue::from(filter.as_c_str())), false);
-    window_pane_set_mode(
-        ctx.core(),
-        target
-            .pane_key()
-            .expect("find-window target has a pane"),
-        None,
-        &window_tree_mode,
-        Some(ctx.item_id()),
-        Some(target),
-        Some(&mut new_args),
-    );
+    ctx.core()
+        .modes()
+        .set_pane(
+            target
+                .pane_key()
+                .expect("find-window target has a pane"),
+            None,
+            &WINDOW_TREE_MODE,
+            Some(ctx.item_id()),
+            Some(target),
+            Some(&mut new_args),
+        );
     Ok(CmdFlow::Normal)
 }

@@ -1,4 +1,3 @@
-#![allow(unsafe_code)]
 /*****************************************************************************
  * Copyright 2018-2024,2025 Thomas E. Dickey                                 *
  * Copyright 1998-2016,2017 Free Software Foundation, Inc.                   *
@@ -35,14 +34,15 @@
 //! source at `_ref/code/ncurses-6.6`. The stack size comes from that source's
 //! `ncurses/term.priv.h`.
 
-use std::cell::RefCell;
-use std::ffi::c_char;
-
-use crate::platform::libc_bindings::snprintf;
+use std::cell::Cell;
+use std::io::Write as _;
 
 const PARAM_COUNT: usize = 9;
 const STACK_SIZE: usize = 20;
 const VARIABLE_COUNT: usize = 26;
+
+/// Uppercase `%P`/`%g` variables shared by every terminal of one role.
+pub(crate) type Variables = Cell<[i32; VARIABLE_COUNT]>;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Param<'a> {
@@ -54,13 +54,6 @@ pub(crate) enum Param<'a> {
 enum Value<'a> {
     Number(i32),
     String(&'a [u8]),
-}
-
-thread_local! {
-    /// The uppercase variables `%P`/`%g` share across expansions, as ncurses
-    /// keeps them for the life of the process.
-    static STATIC_VARIABLES: RefCell<[i32; VARIABLE_COUNT]> =
-        const { RefCell::new([0; VARIABLE_COUNT]) };
 }
 
 #[derive(Clone, Copy)]
@@ -122,7 +115,7 @@ impl<'a> Stack<'a> {
 ///
 /// ncurses hands back a C string, so the expansion ends at its first NUL too:
 /// a `%c` of a nonzero multiple of 256 cuts it short there.
-pub(crate) fn expand(format: &[u8], params: &[Param<'_>]) -> Option<Vec<u8>> {
+pub(crate) fn expand(variables: &Variables, format: &[u8], params: &[Param<'_>]) -> Option<Vec<u8>> {
     let format = match format
         .iter()
         .position(|byte| *byte == 0)
@@ -146,12 +139,9 @@ pub(crate) fn expand(format: &[u8], params: &[Param<'_>]) -> Option<Vec<u8>> {
         return None;
     }
 
-    let mut output = STATIC_VARIABLES.with(|cell| {
-        let mut static_variables = cell
-            .try_borrow_mut()
-            .ok()?;
-        interpret(&mut static_variables, format, params, analysis)
-    })?;
+    let mut static_variables = variables.get();
+    let mut output = interpret(&mut static_variables, format, params, analysis);
+    variables.set(static_variables);
     if let Some(end) = output
         .iter()
         .position(|byte| *byte == 0)
@@ -165,37 +155,38 @@ fn analyze(format: &[u8]) -> Analysis {
     let mut string_mask = 0_u16;
     let mut explicit_count = 0_usize;
     let mut coarse_count = 0_usize;
-    let mut level = -1_i32;
-    let mut last_pop = -1_i32;
+    let mut level = -1_i32; // ncurses indexes the stack top below its first entry.
+    let mut last_parameter = None;
     let mut index = 0_usize;
 
     while index < format.len() {
         if format[index] == b'%' {
             index += 1;
-            index = parse_format(format, index, None).operator_index;
-            let operator = byte_at(format, index);
-            match operator {
+            let parsed = ParsedFormat::parse(format, index);
+            index = parsed.operator_index;
+            match parsed.conversion {
                 b'd' | b'o' | b'x' | b'X' | b'c' => {
-                    if last_pop <= 0 {
+                    if last_parameter.is_none() {
                         coarse_bump(level, &mut coarse_count);
                     }
                     level -= 1;
-                    last_pop = -1;
+                    last_parameter = None;
                 }
                 b'l' | b's' => {
-                    if last_pop > 0 {
+                    if let Some(parameter) = last_parameter {
                         level -= 1;
-                        string_mask |= 1 << (last_pop as usize - 1);
+                        string_mask |= 1_u16 << parameter;
                     }
                     coarse_bump(level, &mut coarse_count);
                 }
                 b'p' => {
                     index = advance(index, 1, format.len());
-                    let parameter = byte_at(format, index) as i32 - b'0' as i32;
-                    if (0..=PARAM_COUNT as i32).contains(&parameter) {
+                    let parameter = byte_at(format, index);
+                    if parameter.is_ascii_digit() {
+                        let parameter = usize::from(parameter - b'0');
                         level += 1;
-                        last_pop = parameter;
-                        explicit_count = explicit_count.max(parameter as usize);
+                        last_parameter = parameter.checked_sub(1);
+                        explicit_count = explicit_count.max(parameter);
                     }
                 }
                 b'P' => index = advance(index, 1, format.len()),
@@ -206,7 +197,7 @@ fn analyze(format: &[u8]) -> Analysis {
                 b'\'' => {
                     level += 1;
                     index = advance(index, 2, format.len());
-                    last_pop = -1;
+                    last_parameter = None;
                 }
                 b'{' => {
                     level += 1;
@@ -218,11 +209,11 @@ fn analyze(format: &[u8]) -> Analysis {
                 b'+' | b'-' | b'*' | b'/' | b'm' | b'A' | b'O' | b'&' | b'|' | b'^' | b'=' | b'<' | b'>' => {
                     coarse_bump(level, &mut coarse_count);
                     level -= 1;
-                    last_pop = -1;
+                    last_parameter = None;
                 }
                 b'!' | b'~' => {
                     coarse_bump(level, &mut coarse_count);
-                    last_pop = -1;
+                    last_parameter = None;
                 }
                 _ => {}
             }
@@ -252,7 +243,7 @@ fn interpret(
     format: &[u8],
     params: &[Param<'_>],
     analysis: Analysis,
-) -> Option<Vec<u8>> {
+) -> Vec<u8> {
     let mut arguments = [Value::Number(0); PARAM_COUNT];
     for (slot, param) in arguments
         .iter_mut()
@@ -264,10 +255,7 @@ fn interpret(
         };
     }
 
-    let mut output = Vec::new();
-    output
-        .try_reserve(format.len() + 1)
-        .ok()?;
+    let mut output = Vec::with_capacity(format.len() + 1);
 
     let mut stack = Stack::new();
     let termcap_compatibility = analysis.explicit_count == 0;
@@ -279,29 +267,24 @@ fn interpret(
 
     let mut dynamic_variables = [0_i32; VARIABLE_COUNT];
     let mut incremented_two = false;
-    let mut printf_format = Vec::new();
     let mut index = 0_usize;
 
     while index < format.len() {
         if format[index] != b'%' {
-            reserve_push(&mut output, format[index])?;
+            output.push(format[index]);
         } else {
             index += 1;
-            let parsed = parse_format(format, index, Some(&mut printf_format));
-            if !parsed.complete {
-                return None;
-            }
+            let parsed = ParsedFormat::parse(format, index);
             index = parsed.operator_index;
-            let operator = byte_at(format, index);
 
-            match operator {
-                b'%' => reserve_push(&mut output, b'%')?,
+            match parsed.conversion {
+                b'%' => output.push(b'%'),
                 b'd' | b'o' | b'x' | b'X' => {
-                    append_formatted_number(&mut output, &printf_format, stack.pop_number())?;
+                    parsed.append(&mut output, Value::Number(stack.pop_number()));
                 }
                 b'c' => {
                     let value = stack.pop_number();
-                    reserve_push(&mut output, if value == 0 { 0x80 } else { value as u8 })?;
+                    output.push(if value == 0 { 0x80 } else { value as u8 });
                 }
                 b'l' => {
                     let length = stack
@@ -310,7 +293,7 @@ fn interpret(
                     stack.push(Value::Number(length));
                 }
                 b's' => {
-                    append_formatted_string(&mut output, &printf_format, stack.pop_string())?;
+                    parsed.append(&mut output, Value::String(stack.pop_string()));
                 }
                 b'p' => {
                     index = advance(index, 1, format.len());
@@ -409,7 +392,7 @@ fn interpret(
         index += 1;
     }
 
-    Some(output)
+    output
 }
 
 fn binary<'a>(stack: &mut Stack<'a>, operation: impl FnOnce(i32, i32) -> i32) {
@@ -439,196 +422,149 @@ fn scan_conditional(format: &[u8], mut index: usize, stop_at_else: bool) -> usiz
     index
 }
 
-#[derive(Clone, Copy)]
+#[derive(Default)]
 struct ParsedFormat {
     operator_index: usize,
-    complete: bool,
+    conversion: u8,
+    alternate: bool,
+    space: bool,
+    left: bool,
+    zero: bool,
+    width: usize,
+    precision: Option<usize>,
 }
 
-fn parse_format(input: &[u8], mut index: usize, mut output: Option<&mut Vec<u8>>) -> ParsedFormat {
-    if let Some(buffer) = output.as_deref_mut() {
-        buffer.clear();
-        if reserve_push(buffer, b'%').is_none() {
-            return ParsedFormat {
-                operator_index: input.len(),
-                complete: false,
-            };
+impl ParsedFormat {
+    fn parse(input: &[u8], mut index: usize) -> Self {
+        let mut parsed = Self::default();
+        let mut allow_minus = false;
+        let mut error = false;
+        let mut value = 0;
+        let mut digits = false;
+        while index < input.len() {
+            match input[index] {
+                b'.' => {
+                    error |= parsed
+                        .precision
+                        .is_some();
+                    parsed.precision = Some(0);
+                    value = 0;
+                }
+                b'#' => parsed.alternate = true,
+                b' ' => parsed.space = true,
+                b':' => allow_minus = true,
+                b'-' if allow_minus => parsed.left = true,
+                byte @ b'0'..=b'9' => {
+                    if parsed
+                        .precision
+                        .is_none()
+                        && !digits
+                    {
+                        parsed.zero = byte == b'0';
+                        digits = true;
+                    }
+                    if !error {
+                        value = value * 10 + usize::from(byte - b'0');
+                        error = value > 10_000;
+                    }
+                    if parsed
+                        .precision
+                        .is_some()
+                    {
+                        parsed.precision = Some(value);
+                    } else {
+                        parsed.width = value;
+                    }
+                }
+                _ => break,
+            }
+            index += 1;
         }
-    }
-
-    let mut done = false;
-    let mut allow_minus = false;
-    let mut dot = false;
-    let mut error = false;
-    let mut value = 0_usize;
-
-    while index < input.len() && !done {
-        match input[index] {
-            byte @ (b'c' | b'd' | b'o' | b'x' | b'X' | b's') => {
-                if optional_push(&mut output, byte).is_none() {
-                    return ParsedFormat {
-                        operator_index: input.len(),
-                        complete: false,
-                    };
-                }
-                done = true;
-            }
-            b'.' => {
-                if optional_push(&mut output, b'.').is_none() {
-                    return ParsedFormat {
-                        operator_index: input.len(),
-                        complete: false,
-                    };
-                }
-                index += 1;
-                if dot {
-                    error = true;
-                } else {
-                    dot = true;
-                }
-                value = 0;
-            }
-            byte @ (b'#' | b' ') => {
-                if optional_push(&mut output, byte).is_none() {
-                    return ParsedFormat {
-                        operator_index: input.len(),
-                        complete: false,
-                    };
-                }
-                index += 1;
-            }
-            b':' => {
-                index += 1;
-                allow_minus = true;
-            }
-            b'-' if allow_minus => {
-                if optional_push(&mut output, b'-').is_none() {
-                    return ParsedFormat {
-                        operator_index: input.len(),
-                        complete: false,
-                    };
-                }
-                index += 1;
-            }
-            byte @ b'0'..=b'9' => {
-                if !error {
-                    value = value * 10 + usize::from(byte - b'0');
-                    error = value > 10_000;
-                }
-                if optional_push(&mut output, byte).is_none() {
-                    return ParsedFormat {
-                        operator_index: input.len(),
-                        complete: false,
-                    };
-                }
-                index += 1;
-            }
-            _ => done = true,
-        }
-    }
-
-    if let Some(buffer) = output.as_deref_mut() {
+        // ncurses discards all flags and fields on a repeated dot or an oversized field.
         if error {
-            buffer.clear();
-            if reserve_push(buffer, b'%').is_none()
-                || (index < input.len() && reserve_push(buffer, input[index]).is_none())
-            {
-                return ParsedFormat {
-                    operator_index: input.len(),
-                    complete: false,
-                };
-            }
+            parsed = Self::default();
         }
-        if reserve_push(buffer, 0).is_none() {
-            return ParsedFormat {
-                operator_index: input.len(),
-                complete: false,
-            };
-        }
+        parsed.operator_index = index;
+        parsed.conversion = byte_at(input, index);
+        parsed
     }
 
-    ParsedFormat {
-        operator_index: index,
-        complete: true,
-    }
-}
-
-fn optional_push(output: &mut Option<&mut Vec<u8>>, byte: u8) -> Option<()> {
-    if let Some(buffer) = output.as_deref_mut() {
-        reserve_push(buffer, byte)?;
-    }
-    Some(())
-}
-
-fn reserve_push(buffer: &mut Vec<u8>, byte: u8) -> Option<()> {
-    buffer
-        .try_reserve(1)
-        .ok()?;
-    buffer.push(byte);
-    Some(())
-}
-
-fn append_formatted_number(output: &mut Vec<u8>, format: &[u8], value: i32) -> Option<()> {
-    append_formatted(output, format, Value::Number(value))
-}
-
-fn append_formatted_string(output: &mut Vec<u8>, format: &[u8], value: &[u8]) -> Option<()> {
-    let capacity = value.len() + 1;
-    let mut c_string = Vec::new();
-    c_string
-        .try_reserve_exact(capacity)
-        .ok()?;
-    c_string.extend_from_slice(value);
-    c_string.push(0);
-
-    append_formatted(output, format, Value::String(&c_string))
-}
-
-/// The only printf boundary: both sizing and writing receive initialized slices.
-fn write_formatted(destination: &mut [u8], format: &[u8], value: Value<'_>) -> i32 {
-    // SAFETY: parse_format supplies one validated conversion and a trailing NUL. String
-    // arguments are NUL-terminated and the destination is writable for its full length.
-    // Unsigned conversions receive the promoted unsigned C argument, including negative inputs.
-    unsafe {
-        let destination_pointer = destination
-            .as_mut_ptr()
-            .cast();
-        let format_pointer = format
-            .as_ptr()
-            .cast();
+    fn append(&self, output: &mut Vec<u8>, value: Value<'_>) {
         match value {
-            Value::Number(value) if matches!(format[format.len() - 2], b'o' | b'x' | b'X') => {
-                snprintf(destination_pointer, destination.len(), format_pointer, value as u32)
+            Value::Number(number) => self.append_number(output, number),
+            Value::String(bytes) => {
+                let end = bytes
+                    .iter()
+                    .position(|byte| *byte == 0)
+                    .unwrap_or(bytes.len());
+                let length = self
+                    .precision
+                    .unwrap_or(end)
+                    .min(end);
+                self.append_padded(output, b"", &bytes[..length], 0)
             }
-            Value::Number(value) => snprintf(destination_pointer, destination.len(), format_pointer, value),
-            Value::String(value) => snprintf(
-                destination_pointer,
-                destination.len(),
-                format_pointer,
-                value
-                    .as_ptr()
-                    .cast::<c_char>(),
-            ),
         }
     }
-}
 
-fn append_formatted(output: &mut Vec<u8>, format: &[u8], value: Value<'_>) -> Option<()> {
-    let needed = usize::try_from(write_formatted(&mut [], format, value)).ok()?;
-    let capacity = needed + 1;
-    output
-        .try_reserve(capacity)
-        .ok()?;
-
-    let old_length = output.len();
-    // Expose only initialized storage to printf, including its trailing NUL.
-    output.resize(old_length + capacity, 0);
-    let written = write_formatted(&mut output[old_length..], format, value);
-    if usize::try_from(written).ok()? != needed {
-        return None;
+    // Integer conversion uses std's radix formatting, with printf's sign and precision rules.
+    fn append_number(&self, output: &mut Vec<u8>, number: i32) {
+        let mut storage = [0; 11]; // u32 needs at most eleven octal digits.
+        let capacity = storage.len();
+        let mut destination = storage.as_mut_slice();
+        match self.conversion {
+            b'd' => write!(destination, "{}", number.unsigned_abs()),
+            b'o' => write!(destination, "{:o}", number as u32),
+            b'x' => write!(destination, "{:x}", number as u32),
+            b'X' => write!(destination, "{:X}", number as u32),
+            _ => unreachable!(),
+        }
+        .expect("i32 conversion fits eleven bytes");
+        let length = capacity - destination.len();
+        let digits = if number == 0 && self.precision == Some(0) {
+            &[][..]
+        } else {
+            &storage[..length]
+        };
+        let prefix: &[u8] = match self.conversion {
+            b'd' if number < 0 => b"-",
+            b'd' if self.space => b" ",
+            b'x' if self.alternate && number != 0 => b"0x",
+            b'X' if self.alternate && number != 0 => b"0X",
+            _ => b"",
+        };
+        let mut zeroes = self
+            .precision
+            .unwrap_or(0)
+            .saturating_sub(digits.len());
+        // %#o ensures a leading zero, even when %.0o suppresses a zero value.
+        if self.conversion == b'o' && self.alternate && !digits.starts_with(b"0") {
+            zeroes = zeroes.max(1);
+        }
+        self.append_padded(output, prefix, digits, zeroes)
     }
-    output.truncate(old_length + needed);
-    Some(())
+
+    fn append_padded(&self, output: &mut Vec<u8>, prefix: &[u8], bytes: &[u8], zeroes: usize) {
+        let length = prefix.len() + zeroes + bytes.len();
+        let padding = self
+            .width
+            .saturating_sub(length);
+        let zero_pad = self.zero
+            && !self.left
+            && self
+                .precision
+                .is_none()
+            && self.conversion != b's';
+        output.reserve(length + padding);
+        if !self.left && !zero_pad {
+            output.resize(output.len() + padding, b' ');
+        }
+        output.extend_from_slice(prefix);
+        output.resize(output.len() + zeroes + if zero_pad { padding } else { 0 }, b'0');
+        output.extend_from_slice(bytes);
+        if self.left {
+            output.resize(output.len() + padding, b' ');
+        }
+    }
 }
 
 fn byte_at(input: &[u8], index: usize) -> u8 {
@@ -644,7 +580,389 @@ fn advance(index: usize, amount: usize, limit: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{Param, analyze, expand};
+    use super::{Param, Variables, analyze, expand};
+
+    mod parameter_origins {
+        use super::*;
+
+        /// Given a consumed or transformed number, when a string conversion follows, then its origin is forgotten.
+        #[test]
+        fn transformed_numbers_do_not_require_string_parameters() {
+            // Given
+            for (format, expected) in [
+                (b"%p1%d%s".as_slice(), b"4".as_slice()),
+                (b"%p1%'A'%s", b""),
+                (b"%p1%{1}%+%s", b""),
+                (b"%p1%!%s", b""),
+                (b"%p1%~%s", b""),
+            ] {
+                let variables = Variables::default();
+                // When
+                let output = expand(&variables, format, &[Param::Number(4)]);
+                // Then
+                assert_eq!(output.as_deref(), Some(expected), "format {format:?}");
+            }
+        }
+
+        /// Given explicit strings, implicit numbers and p0, when expanded, then native count and type rules remain.
+        #[test]
+        fn implicit_and_zero_parameter_origins_keep_native_validation() {
+            // Given
+            let variables = Variables::default();
+            // When / Then
+            assert_eq!(expand(&variables, b"%d", &[Param::Number(-1)]).as_deref(), Some(b"-1".as_slice()));
+            assert_eq!(expand(&variables, b"%p0%s", &[]).as_deref(), Some(b"".as_slice()));
+            assert_eq!(
+                expand(&variables, b"%p1%l%d", &[Param::String(b"abc")]).as_deref(),
+                Some(b"3".as_slice())
+            );
+            assert_eq!(
+                expand(&variables, b"%p1%s%s", &[Param::String(b"abc"), Param::Number(0)]).as_deref(),
+                Some(b"abc".as_slice())
+            );
+            assert!(expand(&variables, b"%p1%s", &[Param::Number(4)]).is_none(), "numeric string was accepted");
+        }
+    }
+
+    mod expansion_growth {
+        use super::*;
+
+        /// Given repeated bounded fields, when expanded, then growth keeps padding and raw bytes intact.
+        #[test]
+        fn repeated_fields_preserve_the_format_limit_and_binary_suffix() {
+            // Given
+            let variables = Variables::default();
+            let format = b"%p1%010000d%p1%010000d\xff";
+            let mut expected = vec![b'0'; 9_999];
+            expected.push(b'1');
+            expected.extend_from_within(..);
+            expected.push(0xff);
+            // When
+            let output = expand(&variables, format, &[Param::Number(1)]).unwrap();
+            // Then
+            assert_eq!(output, expected, "growth changed the bounded formatted fields");
+            assert!(expand(&variables, format, &[]).is_none(), "missing parameters were accepted");
+            assert!(
+                expand(&variables, format, &[Param::String(b"1")]).is_none(),
+                "wrong parameter type was accepted"
+            );
+        }
+    }
+
+    mod printf_bytes {
+        use super::{Param, Variables, expand};
+
+        const NUMBERS: [i32; 6] = [0, 1, -1, 42, i32::MIN, i32::MAX];
+        const STRINGS: [&[u8]; 4] = [b"", b"a", b"abc", b"\x80\xffa"];
+
+        fn cases() -> Vec<Vec<u8>> {
+            let variables = Variables::default();
+            let mut results = Vec::new();
+            for flags in 0..16 {
+                let flags: String = [('#', 1), (' ', 2), ('-', 4), ('0', 8)]
+                    .into_iter()
+                    .filter_map(|(flag, mask)| (flags & mask != 0).then_some(flag))
+                    .collect();
+                for width in ["", "8"] {
+                    for precision in ["", ".0", ".5"] {
+                        for conversion in ['d', 'o', 'x', 'X', 'c', 's'] {
+                            let format = format!("%p1%:{flags}{width}{precision}{conversion}");
+                            if conversion == 's' {
+                                for value in STRINGS {
+                                    results.push(
+                                        expand(&variables, format.as_bytes(), &[Param::String(value)]).unwrap(),
+                                    );
+                                }
+                            } else {
+                                for value in NUMBERS {
+                                    results.push(
+                                        expand(&variables, format.as_bytes(), &[Param::Number(value)]).unwrap(),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            results
+        }
+
+        #[test]
+        fn matches_recorded_snprintf_matrix() {
+            let indices: String = INDICES
+                .split_whitespace()
+                .collect();
+            let actual = cases();
+            assert_eq!(actual.len(), 3_264);
+            assert_eq!(indices.len(), actual.len() * 3);
+            for (case, (actual, index)) in actual
+                .iter()
+                .zip(
+                    indices
+                        .as_bytes()
+                        .as_chunks::<3>()
+                        .0,
+                )
+                .enumerate()
+            {
+                let index = usize::from_str_radix(std::str::from_utf8(index).unwrap(), 16).unwrap();
+                assert_eq!(*actual, super::decode_hex(OUTPUTS[index]), "matrix case {case}");
+            }
+        }
+
+        #[test]
+        fn preserves_limits_and_byte_boundaries() {
+            let variables = Variables::default();
+            for format in [b"%p1%10001d".as_slice(), b"%p1%.10001d", b"%p1%8.1.2d"] {
+                assert_eq!(expand(&variables, format, &[Param::Number(-42)]).unwrap(), b"-42");
+            }
+            let mut expected = vec![b'0'; 9_999];
+            expected.push(b'1');
+            assert_eq!(expand(&variables, b"%p1%010000d", &[Param::Number(1)]).unwrap(), expected);
+            assert_eq!(expand(&variables, b"%p1%.10000d", &[Param::Number(1)]).unwrap(), expected);
+            assert_eq!(expand(&variables, b"%p1%:1.1d", &[Param::Number(1)]).unwrap(), b"1");
+            assert_eq!(expand(&variables, b"%p1%:8.2s", &[Param::String(b"a\0bc")]).unwrap(), b"       a");
+            assert_eq!(expand(&variables, b"%p1%:.2s", &[Param::String(b"\x80\xffa")]).unwrap(), b"\x80\xff");
+            assert_eq!(expand(&variables, b"%p1%:08.5c", &[Param::Number(256)]).unwrap(), b"");
+        }
+
+        // Recorded through expand on the snprintf implementation. Each row follows
+        // cases(): 34 outputs, with three hex digits indexing raw-byte hex strings.
+        const OUTPUTS: &[&str] = &[
+            "30",
+            "31",
+            "2d31",
+            "3432",
+            "2d32313437343833363438",
+            "32313437343833363437",
+            "3337373737373737373737",
+            "3532",
+            "3230303030303030303030",
+            "3137373737373737373737",
+            "6666666666666666",
+            "3261",
+            "3830303030303030",
+            "3766666666666666",
+            "4646464646464646",
+            "3241",
+            "3746464646464646",
+            "80",
+            "01",
+            "ff",
+            "2a",
+            "",
+            "61",
+            "616263",
+            "80ff61",
+            "3030303030",
+            "3030303031",
+            "2d3030303031",
+            "3030303432",
+            "3030303532",
+            "3030303261",
+            "3030303241",
+            "2020202020202030",
+            "2020202020202031",
+            "2020202020202d31",
+            "2020202020203432",
+            "2020202020203532",
+            "2020202020203261",
+            "2020202020203241",
+            "2020202020202020",
+            "2020202020202061",
+            "2020202020616263",
+            "202020202080ff61",
+            "2020203030303030",
+            "2020203030303031",
+            "20202d3030303031",
+            "2020203030303432",
+            "2020203030303532",
+            "2020203030303261",
+            "2020203030303241",
+            "3031",
+            "303337373737373737373737",
+            "303532",
+            "303230303030303030303030",
+            "303137373737373737373737",
+            "307831",
+            "30786666666666666666",
+            "30783261",
+            "30783830303030303030",
+            "30783766666666666666",
+            "305831",
+            "30584646464646464646",
+            "30583241",
+            "30583830303030303030",
+            "30583746464646464646",
+            "30783030303031",
+            "30783030303261",
+            "30583030303031",
+            "30583030303241",
+            "2020202020203031",
+            "2020202020303532",
+            "2020202020307831",
+            "2020202030783261",
+            "2020202020305831",
+            "2020202030583241",
+            "2030783030303031",
+            "2030783030303261",
+            "2030583030303031",
+            "2030583030303241",
+            "2030",
+            "2031",
+            "203432",
+            "2032313437343833363437",
+            "20",
+            "203030303030",
+            "203030303031",
+            "203030303432",
+            "3020202020202020",
+            "3120202020202020",
+            "2d31202020202020",
+            "3432202020202020",
+            "3532202020202020",
+            "3261202020202020",
+            "3241202020202020",
+            "6120202020202020",
+            "6162632020202020",
+            "80ff612020202020",
+            "3030303030202020",
+            "3030303031202020",
+            "2d30303030312020",
+            "3030303432202020",
+            "3030303532202020",
+            "3030303261202020",
+            "3030303241202020",
+            "3031202020202020",
+            "3035322020202020",
+            "3078312020202020",
+            "3078326120202020",
+            "3058312020202020",
+            "3058324120202020",
+            "3078303030303120",
+            "3078303030326120",
+            "3058303030303120",
+            "3058303030324120",
+            "2030202020202020",
+            "2031202020202020",
+            "2034322020202020",
+            "2030303030302020",
+            "2030303030312020",
+            "2030303034322020",
+            "3030303030303030",
+            "3030303030303031",
+            "2d30303030303031",
+            "3030303030303432",
+            "3030303030303532",
+            "3030303030303261",
+            "3030303030303241",
+            "3078303030303031",
+            "3078303030303261",
+            "3058303030303031",
+            "3058303030303241",
+            "2030303030303030",
+            "2030303030303031",
+            "2030303030303432",
+        ];
+        const INDICES: &str = "
+00000100200300400500000100600700800900000100a00b00c00d00000100e00f00c010011012013014015013015016017018
+01500100200300400501500100600700800901500100a00b00c00d01500100e00f00c010011012013014015013015015015015
+01901a01b01c00400501901a00601d00800901901a00a01e00c00d01901a00e01f00c010011012013014015013015016017018
+02002102202300400502002100602400800902002100a02500c00d02002100e02600c01001101201301401501302702802902a
+02702102202300400502702100602400800902702100a02500c00d02702100e02600c010011012013014015013027027027027
+02b02c02d02e00400502b02c00602f00800902b02c00a03000c00d02b02c00e03100c01001101201301401501302702802902a
+00000100200300400500003203303403503600003703803903a03b00003c03d03e03f040011012013014015013015016017018
+01500100200300400500003203303403503601503703803903a03b01503c03d03e03f040011012013014015013015015015015
+01901a01b01c00400501901a03301d03503601904103804203a03b01904303d04403f040011012013014015013015016017018
+02002102202300400502004503304603503602004703804803a03b02004903d04a03f04001101201301401501302702802902a
+02702102202300400502004503304603503602704703804803a03b02704903d04a03f040011012013014015013027027027027
+02b02c02d02e00400502b02c03302f03503602b04b03804c03a03b02b04d03d04e03f04001101201301401501302702802902a
+04f05000205100405200000100600700800900000100a00b00c00d00000100e00f00c010011012013014015013015016017018
+05305000205100405201500100600700800901500100a00b00c00d01500100e00f00c010011012013014015013015015015015
+05405501b05600405201901a00601d00800901901a00a01e00c00d01901a00e01f00c010011012013014015013015016017018
+02002102202300405202002100602400800902002100a02500c00d02002100e02600c01001101201301401501302702802902a
+02702102202300405202702100602400800902702100a02500c00d02702100e02600c010011012013014015013027027027027
+02b02c02d02e00405202b02c00602f00800902b02c00a03000c00d02b02c00e03100c01001101201301401501302702802902a
+04f05000205100405200003203303403503600003703803903a03b00003c03d03e03f040011012013014015013015016017018
+05305000205100405200003203303403503601503703803903a03b01503c03d03e03f040011012013014015013015015015015
+05405501b05600405201901a03301d03503601904103804203a03b01904303d04403f040011012013014015013015016017018
+02002102202300405202004503304603503602004703804803a03b02004903d04a03f04001101201301401501302702802902a
+02702102202300405202004503304603503602704703804803a03b02704903d04a03f040011012013014015013027027027027
+02b02c02d02e00405202b02c03302f03503602b04b03804c03a03b02b04d03d04e03f04001101201301401501302702802902a
+00000100200300400500000100600700800900000100a00b00c00d00000100e00f00c010011012013014015013015016017018
+01500100200300400501500100600700800901500100a00b00c00d01500100e00f00c010011012013014015013015015015015
+01901a01b01c00400501901a00601d00800901901a00a01e00c00d01901a00e01f00c010011012013014015013015016017018
+05705805905a00400505705800605b00800905705800a05c00c00d05705800e05d00c01001101201301401501302705e05f060
+02705805905a00400502705800605b00800902705800a05c00c00d02705800e05d00c010011012013014015013027027027027
+06106206306400400506106200606500800906106200a06600c00d06106200e06700c01001101201301401501302705e05f060
+00000100200300400500003203303403503600003703803903a03b00003c03d03e03f040011012013014015013015016017018
+01500100200300400500003203303403503601503703803903a03b01503c03d03e03f040011012013014015013015015015015
+01901a01b01c00400501901a03301d03503601904103804203a03b01904303d04403f040011012013014015013015016017018
+05705805905a00400505706803306903503605706a03806b03a03b05706c03d06d03f04001101201301401501302705e05f060
+02705805905a00400505706803306903503602706a03806b03a03b02706c03d06d03f040011012013014015013027027027027
+06106206306400400506106203306503503606106e03806f03a03b06107003d07103f04001101201301401501302705e05f060
+04f05000205100405200000100600700800900000100a00b00c00d00000100e00f00c010011012013014015013015016017018
+05305000205100405201500100600700800901500100a00b00c00d01500100e00f00c010011012013014015013015015015015
+05405501b05600405201901a00601d00800901901a00a01e00c00d01901a00e01f00c010011012013014015013015016017018
+07207305907400405205705800605b00800905705800a05c00c00d05705800e05d00c01001101201301401501302705e05f060
+02707305907400405202705800605b00800902705800a05c00c00d02705800e05d00c010011012013014015013027027027027
+07507606307700405206106200606500800906106200a06600c00d06106200e06700c01001101201301401501302705e05f060
+04f05000205100405200003203303403503600003703803903a03b00003c03d03e03f040011012013014015013015016017018
+05305000205100405200003203303403503601503703803903a03b01503c03d03e03f040011012013014015013015015015015
+05405501b05600405201901a03301d03503601904103804203a03b01904303d04403f040011012013014015013015016017018
+07207305907400405205706803306903503605706a03806b03a03b05706c03d06d03f04001101201301401501302705e05f060
+02707305907400405205706803306903503602706a03806b03a03b02706c03d06d03f040011012013014015013027027027027
+07507606307700405206106203306503503606106e03806f03a03b06107003d07103f04001101201301401501302705e05f060
+00000100200300400500000100600700800900000100a00b00c00d00000100e00f00c010011012013014015013015016017018
+01500100200300400501500100600700800901500100a00b00c00d01500100e00f00c010011012013014015013015015015015
+01901a01b01c00400501901a00601d00800901901a00a01e00c00d01901a00e01f00c010011012013014015013015016017018
+07807907a07b00400507807900607c00800907807900a07d00c00d07807900e07e00c01001101201301401501302702802902a
+02702102202300400502702100602400800902702100a02500c00d02702100e02600c010011012013014015013027027027027
+02b02c02d02e00400502b02c00602f00800902b02c00a03000c00d02b02c00e03100c01001101201301401501302702802902a
+00000100200300400500003203303403503600003703803903a03b00003c03d03e03f040011012013014015013015016017018
+01500100200300400500003203303403503601503703803903a03b01503c03d03e03f040011012013014015013015015015015
+01901a01b01c00400501901a03301d03503601904103804203a03b01904303d04403f040011012013014015013015016017018
+07807907a07b00400507807903307c03503607807f03808003a03b07808103d08203f04001101201301401501302702802902a
+02702102202300400502004503304603503602704703804803a03b02704903d04a03f040011012013014015013027027027027
+02b02c02d02e00400502b02c03302f03503602b04b03804c03a03b02b04d03d04e03f04001101201301401501302702802902a
+04f05000205100405200000100600700800900000100a00b00c00d00000100e00f00c010011012013014015013015016017018
+05305000205100405201500100600700800901500100a00b00c00d01500100e00f00c010011012013014015013015015015015
+05405501b05600405201901a00601d00800901901a00a01e00c00d01901a00e01f00c010011012013014015013015016017018
+08308407a08500405207807900607c00800907807900a07d00c00d07807900e07e00c01001101201301401501302702802902a
+02702102202300405202702100602400800902702100a02500c00d02702100e02600c010011012013014015013027027027027
+02b02c02d02e00405202b02c00602f00800902b02c00a03000c00d02b02c00e03100c01001101201301401501302702802902a
+04f05000205100405200003203303403503600003703803903a03b00003c03d03e03f040011012013014015013015016017018
+05305000205100405200003203303403503601503703803903a03b01503c03d03e03f040011012013014015013015015015015
+05405501b05600405201901a03301d03503601904103804203a03b01904303d04403f040011012013014015013015016017018
+08308407a08500405207807903307c03503607807f03808003a03b07808103d08203f04001101201301401501302702802902a
+02702102202300405202004503304603503602704703804803a03b02704903d04a03f040011012013014015013027027027027
+02b02c02d02e00405202b02c03302f03503602b04b03804c03a03b02b04d03d04e03f04001101201301401501302702802902a
+00000100200300400500000100600700800900000100a00b00c00d00000100e00f00c010011012013014015013015016017018
+01500100200300400501500100600700800901500100a00b00c00d01500100e00f00c010011012013014015013015015015015
+01901a01b01c00400501901a00601d00800901901a00a01e00c00d01901a00e01f00c010011012013014015013015016017018
+05705805905a00400505705800605b00800905705800a05c00c00d05705800e05d00c01001101201301401501302705e05f060
+02705805905a00400502705800605b00800902705800a05c00c00d02705800e05d00c010011012013014015013027027027027
+06106206306400400506106200606500800906106200a06600c00d06106200e06700c01001101201301401501302705e05f060
+00000100200300400500003203303403503600003703803903a03b00003c03d03e03f040011012013014015013015016017018
+01500100200300400500003203303403503601503703803903a03b01503c03d03e03f040011012013014015013015015015015
+01901a01b01c00400501901a03301d03503601904103804203a03b01904303d04403f040011012013014015013015016017018
+05705805905a00400505706803306903503605706a03806b03a03b05706c03d06d03f04001101201301401501302705e05f060
+02705805905a00400505706803306903503602706a03806b03a03b02706c03d06d03f040011012013014015013027027027027
+06106206306400400506106203306503503606106e03806f03a03b06107003d07103f04001101201301401501302705e05f060
+04f05000205100405200000100600700800900000100a00b00c00d00000100e00f00c010011012013014015013015016017018
+05305000205100405201500100600700800901500100a00b00c00d01500100e00f00c010011012013014015013015015015015
+05405501b05600405201901a00601d00800901901a00a01e00c00d01901a00e01f00c010011012013014015013015016017018
+07207305907400405205705800605b00800905705800a05c00c00d05705800e05d00c01001101201301401501302705e05f060
+02707305907400405202705800605b00800902705800a05c00c00d02705800e05d00c010011012013014015013027027027027
+07507606307700405206106200606500800906106200a06600c00d06106200e06700c01001101201301401501302705e05f060
+04f05000205100405200003203303403503600003703803903a03b00003c03d03e03f040011012013014015013015016017018
+05305000205100405200003203303403503601503703803903a03b01503c03d03e03f040011012013014015013015015015015
+05405501b05600405201901a03301d03503601904103804203a03b01904303d04403f040011012013014015013015016017018
+07207305907400405205706803306903503605706a03806b03a03b05706c03d06d03f04001101201301401501302705e05f060
+02707305907400405205706803306903503602706a03806b03a03b02706c03d06d03f040011012013014015013027027027027
+07507606307700405206106203306503503606106e03806f03a03b06107003d07103f04001101201301401501302705e05f060
+";
+    }
 
     const FIXTURES: &str = include_str!("../../../tests/fixtures/terminfo-expansion.tsv");
     const EXPECTED: &str = include_str!("../../../tests/fixtures/terminfo-expansion.expected");
@@ -656,6 +974,7 @@ mod tests {
 
     #[test]
     fn matches_all_fixed_ncurses_fixtures() {
+        let variables = Variables::default();
         let cases = FIXTURES
             .lines()
             .filter(|line| !line.is_empty() && !line.starts_with('#'));
@@ -675,7 +994,7 @@ mod tests {
             let format = decode_hex(fields[2]);
             let owned = parse_params(fields[1], &fields[3..]);
             let params = borrow_params(&owned);
-            let actual = copy_expansion(&format, &params);
+            let actual = expand(&variables, &format, &params);
             let expected = (expected_hex != "NULL").then(|| decode_hex(expected_hex));
             assert_eq!(actual, expected, "fixture {}", fields[0]);
         }
@@ -733,20 +1052,28 @@ mod tests {
         assert_expansion(b"%p1%p2%/%d,%p1%p2%m%d", &[Param::Number(17), Param::Number(0)], b"0,0");
     }
 
+    /// Given shared uppercase storage, when expanding again, then uppercase values persist and lowercase values reset.
     #[test]
     fn keeps_uppercase_state_and_resets_lowercase_state() {
-        assert_expansion(b"%p1%PZ", &[Param::Number(73)], b"");
-        assert_expansion(b"%p1%Pa", &[Param::Number(12)], b"");
-        assert_expansion(b"%p1%Px%gZ%d,%ga%d", &[Param::Number(0)], b"73,0");
+        // Given
+        let variables = Variables::default();
+        // When / Then
+        assert_eq!(expand(&variables, b"%p1%PZ", &[Param::Number(73)]).as_deref(), Some(b"".as_slice()));
+        assert_eq!(expand(&variables, b"%p1%Pa", &[Param::Number(12)]).as_deref(), Some(b"".as_slice()));
+        assert_eq!(
+            expand(&variables, b"%p1%Px%gZ%d,%ga%d", &[Param::Number(0)]).as_deref(),
+            Some(b"73,0".as_slice())
+        );
     }
 
     #[test]
     fn enforces_exact_analysis_count_and_type_mask() {
-        assert!(expand(b"%p2%d", &[Param::Number(7)]).is_none());
-        assert!(expand(b"%p1%d", &[Param::Number(7), Param::Number(8)]).is_none());
-        assert!(expand(b"%d,%d", &[Param::Number(7)]).is_none());
-        assert!(expand(b"%p1%s", &[Param::Number(7)]).is_none());
-        assert!(expand(b"%p1%d", &[Param::String(b"7")]).is_none());
+        let variables = Variables::default();
+        assert!(expand(&variables, b"%p2%d", &[Param::Number(7)]).is_none());
+        assert!(expand(&variables, b"%p1%d", &[Param::Number(7), Param::Number(8)]).is_none());
+        assert!(expand(&variables, b"%d,%d", &[Param::Number(7)]).is_none());
+        assert!(expand(&variables, b"%p1%s", &[Param::Number(7)]).is_none());
+        assert!(expand(&variables, b"%p1%d", &[Param::String(b"7")]).is_none());
         assert_expansion(b"%d,%d", &[Param::Number(3), Param::Number(7)], b"3,7");
     }
 
@@ -797,7 +1124,7 @@ mod tests {
     }
 
     fn copy_expansion(format: &[u8], params: &[Param<'_>]) -> Option<Vec<u8>> {
-        expand(format, params)
+        expand(&Variables::default(), format, params)
     }
 
     fn parse_params(signature: &str, fields: &[&str]) -> Vec<OwnedParam> {
@@ -829,8 +1156,12 @@ mod tests {
 
     fn decode_hex(hex: &str) -> Vec<u8> {
         assert_eq!(hex.len() % 2, 0);
-        hex.as_bytes()
-            .chunks_exact(2)
+        let pairs = hex
+            .as_bytes()
+            .as_chunks::<2>()
+            .0;
+        pairs
+            .iter()
             .map(|pair| (hex_digit(pair[0]) << 4) | hex_digit(pair[1]))
             .collect()
     }

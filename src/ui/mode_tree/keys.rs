@@ -1,6 +1,7 @@
 use super::*;
+use crate::terminal::tty_keys::mouse_button;
 
-static mode_tree_menu_items: [(&[u8], Key); 4] = [
+static MODE_TREE_MENU_ITEMS: [(&[u8], Key); 4] = [
     (b"Scroll Left", Key::from_char('<')),
     (b"Scroll Right", Key::from_char('>')),
     (b"", Key::NONE),
@@ -64,7 +65,7 @@ impl<'a> TreeKeys<'a> {
             );
             let mut title = Vec::new();
             let items = if outside {
-                &mode_tree_menu_items[..]
+                &MODE_TREE_MENU_ITEMS[..]
             } else {
                 title.reserve(
                     item.name
@@ -94,73 +95,75 @@ impl<'a> TreeKeys<'a> {
             };
             menu.add_item(core, spec, None, client, None);
         }
-        let half = (menu.width + 4) / 2;
+        let half = (menu.width() + 4) / 2;
         x = x.saturating_sub(half);
         // Pane offsets are signed. C adds them as `u32`, which wraps; a negative
         // offset larger than the origin is clamped to 0 (the menu cannot sit left of
         // the pane origin in a way a wrapped coordinate would draw).
-        let (xoff, yoff) = core.with_registry(|registry| {
+        let position = core.with_registry(|registry| {
             let pane = registry
                 .pane(pane_key)
                 .expect("tree pane");
-            (pane.xoff, pane.yoff)
+            pane.position()
         });
-        x = add_pane_offset(x, xoff);
-        y = add_pane_offset(y, yoff);
-        menu_display(
+        x = add_pane_offset(x, position.x);
+        y = add_pane_offset(y, position.y);
+        let _ = menu_display(
             core,
             menu,
-            0,
-            0,
-            None,
-            x,
-            y,
             client_key.expect("menu client"),
-            BoxLines::BOX_LINES_DEFAULT,
-            None,
-            None,
-            None,
-            None,
-            Some(Box::new({
-                let tree = self
-                    .tree
-                    .downgrade();
-                move |core, _index, key| {
-                    if key == Key::NONE {
-                        return;
-                    }
-                    let core = core.expect("selection has a borrowed root");
-                    let Some(tree) = tree.upgrade() else {
-                        return;
-                    };
-                    if !tree.is_live(core) {
-                        return;
-                    }
-                    {
-                        let mut state = tree
-                            .0
-                            .borrow_mut();
-                        if line
-                            >= state
-                                .items
-                                .lines()
-                                .len() as u32
-                        {
+            crate::ui::menu::MenuDisplayOptions {
+                flags: crate::ui::menu::MenuFlags::empty(),
+                starting_choice: 0,
+                event: None,
+                position: crate::geometry::Point {
+                    x,
+                    y,
+                },
+                lines: BoxLines::BOX_LINES_DEFAULT,
+                styles: [None; 3],
+                target: None,
+                callback: Some(Box::new({
+                    let tree = self
+                        .tree
+                        .downgrade();
+                    move |core, _index, key| {
+                        if key == Key::NONE {
                             return;
                         }
-                        state
-                            .cursor
-                            .select_row(line);
+                        let core = core.expect("selection has a borrowed root");
+                        let Some(tree) = tree.upgrade() else {
+                            return;
+                        };
+                        if !tree.is_live(core) {
+                            return;
+                        }
+                        {
+                            let mut state = tree
+                                .0
+                                .borrow_mut();
+                            if line
+                                >= state
+                                    .items
+                                    .lines()
+                                    .len() as u32
+                            {
+                                return;
+                            }
+                            state
+                                .cursor
+                                .select_row(line);
+                        }
+                        tree.with_mode(core, |context, _| {
+                            context.key(ModeKeyArgs {
+                                client: client_key,
+                                key,
+                                mouse: None,
+                            })
+                        });
                     }
-                    tree.with_mode(core, |context, _| {
-                        context.key(ModeKeyArgs {
-                            client: client_key,
-                            key,
-                            mouse: None,
-                        })
-                    });
-                }
-            })),
+                })),
+            },
         );
     }
     pub fn key(
@@ -210,8 +213,8 @@ impl<'a> TreeKeys<'a> {
                 let position = mouse
                     .as_deref()
                     .and_then(|mouse| {
-                        if mouse.button & MOUSE_MASK_BUTTONS as u32 != MOUSE_BUTTON_1 as u32
-                            || mouse.button & MOUSE_MASK_DRAG as u32 != 0
+                        if mouse.button & mouse_button::BUTTON_MASK != mouse_button::LEFT
+                            || mouse.button & mouse_button::DRAG != 0
                         {
                             return None;
                         }
@@ -229,8 +232,11 @@ impl<'a> TreeKeys<'a> {
                     let screen = state
                         .screen
                         .borrow();
+                    let screen = screen
+                        .as_deref()
+                        .expect("mode screen is with its writer");
                     let grid = screen.grid();
-                    (grid.width, if state.prompt_top != 0 { 0 } else { grid.height - 1 })
+                    (grid.width(), if state.prompt_top != 0 { 0 } else { grid.height() - 1 })
                 };
                 if let Some((x, y)) = position
                     && y == prompt_y
@@ -261,7 +267,11 @@ impl<'a> TreeKeys<'a> {
                 .same_prompt(&prompt)
                 && prompt
                     .upgrade()
-                    .is_some_and(|current| prompt_closed(&current.borrow()));
+                    .is_some_and(|current| {
+                        current
+                            .borrow()
+                            .is_closed()
+                    });
             if let Some(prompt_client) = &self
                 .tree
                 .0
@@ -273,7 +283,7 @@ impl<'a> TreeKeys<'a> {
             let same_prompt = self
                 .tree
                 .same_prompt(&prompt);
-            if same_prompt && (result.0 == PromptKeyResult::PROMPT_KEY_CLOSE.0 || closed) {
+            if same_prompt && (result == PromptKeyResult::PROMPT_KEY_CLOSE || closed) {
                 self.tree
                     .clear_prompt();
             }
@@ -287,7 +297,7 @@ impl<'a> TreeKeys<'a> {
                 self.tree
                     .mark_redraw(core);
             }
-            if result.0 != PromptKeyResult::PROMPT_KEY_NOT_HANDLED.0 {
+            if result != PromptKeyResult::PROMPT_KEY_NOT_HANDLED {
                 *key = Key::NONE;
                 return false;
             }
@@ -439,11 +449,11 @@ impl<'a> TreeKeys<'a> {
             }
             70377334112283 | 75 => {
                 self.tree
-                    .swap(core, -1);
+                    .swap(core, SwapDirection::Up);
             }
             70377334112284 | 74 => {
                 self.tree
-                    .swap(core, 1);
+                    .swap(core, SwapDirection::Down);
             }
             8589934617 | 35184372088930 => {
                 let height = self
@@ -520,13 +530,13 @@ impl<'a> TreeKeys<'a> {
                     .0
                     .borrow_mut();
                 let item = state.item(current);
-                if item.no_tag != 0 {
+                if item.no_tag {
                     return false;
                 }
-                if item.tagged != 0 {
+                if item.tagged {
                     state
                         .item_mut(current)
-                        .tagged = 0;
+                        .tagged = false;
                 } else {
                     let mut parent = item.parent;
                     let children = item
@@ -534,13 +544,13 @@ impl<'a> TreeKeys<'a> {
                         .clone();
                     while let Some(id) = parent {
                         let node = state.item_mut(id);
-                        node.tagged = 0;
+                        node.tagged = false;
                         parent = node.parent;
                     }
                     state.clear_tagged(&children);
                     state
                         .item_mut(current)
-                        .tagged = 1;
+                        .tagged = true;
                 }
                 drop(state);
                 if mouse.is_some() {
@@ -564,7 +574,7 @@ impl<'a> TreeKeys<'a> {
                         .item;
                     state
                         .item_mut(id)
-                        .tagged = 0;
+                        .tagged = false;
                 }
             }
             35184372088948 => {
@@ -586,23 +596,24 @@ impl<'a> TreeKeys<'a> {
                         state
                             .item(parent)
                             .no_tag
-                            != 0
                     } else {
-                        item.no_tag == 0
+                        !item.no_tag
                     };
                     state
                         .item_mut(id)
-                        .tagged = i32::from(should_tag);
+                        .tagged = should_tag;
                 }
             }
             79 => {
-                sort_next_order(
-                    &mut self
+                {
+                    let mut state = self
                         .tree
                         .0
-                        .borrow_mut()
-                        .sort_crit,
-                );
+                        .borrow_mut();
+                    state
+                        .sort_crit
+                        .next_order();
+                }
                 self.tree
                     .rebuild(core);
             }
@@ -631,7 +642,7 @@ impl<'a> TreeKeys<'a> {
                         .0
                         .borrow();
                     let item = state.item(current);
-                    if line.flat != 0 || item.expanded == 0 {
+                    if line.flat != 0 || !item.expanded {
                         item.parent
                     } else {
                         Some(current)
@@ -644,7 +655,7 @@ impl<'a> TreeKeys<'a> {
                             .0
                             .borrow_mut();
                         let item = state.item_mut(target);
-                        item.expanded = 0;
+                        item.expanded = false;
                         let row = item.line;
                         state
                             .cursor
@@ -665,7 +676,6 @@ impl<'a> TreeKeys<'a> {
                         .borrow()
                         .item(current)
                         .expanded
-                        != 0
                 {
                     self.tree
                         .down(false);
@@ -674,7 +684,7 @@ impl<'a> TreeKeys<'a> {
                         .0
                         .borrow_mut()
                         .item_mut(current)
-                        .expanded = 1;
+                        .expanded = true;
                     self.tree
                         .rebuild(core);
                 }
@@ -695,7 +705,7 @@ impl<'a> TreeKeys<'a> {
                             .roots()[row];
                         state
                             .item_mut(id)
-                            .expanded = 0;
+                            .expanded = false;
                     }
                 }
                 self.tree
@@ -717,7 +727,7 @@ impl<'a> TreeKeys<'a> {
                             .roots()[row];
                         state
                             .item_mut(id)
-                            .expanded = 1;
+                            .expanded = true;
                     }
                 }
                 self.tree
@@ -733,10 +743,12 @@ impl<'a> TreeKeys<'a> {
                     .set_prompt(
                         core,
                         client_key,
-                        b"(search) ",
-                        b"",
-                        PromptKind::PROMPT_TYPE_SEARCH,
-                        PROMPT_NOFORMAT,
+                        TreePromptSpec {
+                            message: b"(search) ",
+                            input: b"",
+                            kind: PromptKind::PROMPT_TYPE_SEARCH,
+                            flags: PromptFlags::NO_FORMAT,
+                        },
                         Box::new(|context, tree, _client, input, key| {
                             TreeSearch::search_callback(context, tree, input, key)
                         }),
@@ -773,10 +785,12 @@ impl<'a> TreeKeys<'a> {
                     .set_prompt(
                         core,
                         client_key,
-                        b"(filter) ",
-                        &input,
-                        PromptKind::PROMPT_TYPE_SEARCH,
-                        PROMPT_NOFORMAT,
+                        TreePromptSpec {
+                            message: b"(filter) ",
+                            input: &input,
+                            kind: PromptKind::PROMPT_TYPE_SEARCH,
+                            flags: PromptFlags::NO_FORMAT,
+                        },
                         Box::new(|context, tree, _client, input, key| {
                             TreeSearch::filter_callback(context, tree, input, key)
                         }),
@@ -823,11 +837,35 @@ mod tests {
     mod dispatch {
         use super::*;
 
+        /// Given a disabled row, when toggling tags individually or in bulk, then only eligible rows are tagged.
+        #[test]
+        fn disabled_rows_reject_tagging_and_eligible_rows_toggle() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let tree = test_support::tree();
+            let disabled = tree.add(None, TreeItem::None, 1, b"disabled", None, true);
+            let eligible = tree.add(None, TreeItem::None, 2, b"eligible", None, true);
+            tree.build_lines(&core, &[disabled, eligible], 0);
+            tree.disable_tag(disabled);
+            // When / Then
+            for (key, count) in [(Key::from_char('t'), 0), (Key::from_char('t') | KeyModifiers::CTRL, 1)] {
+                let mut key = key;
+                tree.handle_key(&core, None, &mut key, None, None, None);
+                assert_eq!(tree.tagged_count(), count, "key={key:?}");
+            }
+            tree.set_current(2);
+            for count in [0, 1] {
+                let mut key = Key::from_char('t');
+                tree.handle_key(&core, None, &mut key, None, None, None);
+                assert_eq!(tree.tagged_count(), count, "eligible row toggle");
+            }
+        }
+
         /// A standalone tree with two visible rows, one of which has a shortcut.
         fn two_rows(core: &CoreState) -> ModeTree {
             let tree = test_support::tree();
-            let first = tree.add(None, TreeItem::None, 1, b"first", None, -1);
-            let second = tree.add(None, TreeItem::None, 2, b"second", None, -1);
+            let first = tree.add(None, TreeItem::None, 1, b"first", None, true);
+            let second = tree.add(None, TreeItem::None, 2, b"second", None, true);
             tree.build_lines(core, &[first, second], 0);
             let mut state = tree
                 .0
@@ -844,7 +882,7 @@ mod tests {
         #[test]
         fn empty_lists_finish_and_consume_input() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let tree = test_support::tree();
             let mut key = Key::from_char('j');
             // When
@@ -858,7 +896,7 @@ mod tests {
         #[test]
         fn navigation_wraps_at_both_edges() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let tree = two_rows(&core);
             // When / Then
             for (input, expected) in [('k', "second"), ('j', "first"), ('j', "second"), ('j', "first")] {
@@ -872,7 +910,7 @@ mod tests {
         #[test]
         fn row_shortcuts_select_and_forward_enter() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let tree = two_rows(&core);
             let mut key = Key::from_char('2');
             // When
@@ -887,7 +925,7 @@ mod tests {
         #[test]
         fn navigation_and_tagging_preserve_the_selected_row() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let tree = two_rows(&core);
             // When
             for input in ['j', 't'] {

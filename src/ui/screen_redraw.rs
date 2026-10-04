@@ -1,41 +1,40 @@
-#![allow(unsafe_code)]
-
 use crate::app::core::CoreState;
 use crate::app::log::{LogBytes, log_get_level};
-use crate::app::server::{marked_pane_state, server_is_marked};
-use crate::app::server_client::{dispatch_client_tty_output, server_client_draw_overlay};
+use crate::app::server_actions::ServerActions;
+use crate::app::server_client::dispatch_client_tty_output;
 use crate::config::options::number as option_number;
 pub use crate::format::FormatTree;
+use crate::format::{FormatFlags, FormatTag};
 use crate::geometry::{Point, Rect};
 use crate::mux::model::{ClientKey, ModelRegistry, PaneKey, WindowKey};
 
+use crate::mux::window::{BORDER_COLOUR_INDICATOR, PaneStatus, ScrollbarPosition};
 pub use crate::mux::window::{LayoutCellKind, Pane, PaneBorderLines, Window};
-use crate::mux::window::{window_pane_get_pane_status, window_pane_mode};
 use crate::terminal::grid::{Cell, CellAttributes};
 pub use crate::terminal::screen::Screen;
 use crate::terminal::screen::ScreenMode;
+use crate::terminal::screen_write::BorderCellType;
 pub use crate::terminal::screen_write::ScreenWriter;
-use crate::terminal::screen_write::{screen_write_clear_dirty, screen_write_stop_sync};
+use crate::terminal::screen_write::screen_write_stop_sync;
 use crate::terminal::tty::TtyPaneStyle;
 use crate::terminal::tty::{TtyCellStyle, TtyClip, TtyOutputCommand};
 use crate::terminal::tty_draw::TtyDrawingScreen;
 use crate::terminal::utf8::Utf8Char;
-use crate::ui::menu::{menu_styles, menu_update};
+use crate::ui::menu::menu_styles;
 pub use crate::ui::prompt::PromptDrawContext;
 use crate::ui::status_view::StatusView;
 use crate::ui::window_border::WindowBorder;
-use crate::ui::window_copy::window_copy_get_current_offset;
-use std::ptr;
+use crate::ui::window_copy::CopyModeState;
 
 pub struct RedrawScene {
     client: ClientKey,
     window: Option<WindowKey>,
     lines: Vec<RedrawLine>,
-    pub generation: u64,
-    pub sx: u32,
-    pub sy: u32,
-    pub ox: u32,
-    pub oy: u32,
+    generation: u64,
+    sx: u32,
+    sy: u32,
+    ox: u32,
+    oy: u32,
 }
 #[derive(Default)]
 pub struct RedrawLine {
@@ -139,12 +138,14 @@ struct ScenePane {
 
 impl From<&Pane> for ScenePane {
     fn from(pane: &Pane) -> Self {
+        let position = pane.position();
+        let size = pane.size();
         Self {
             key: pane.model_key(),
-            xoff: pane.xoff,
-            yoff: pane.yoff,
-            sx: pane.sx,
-            sy: pane.sy,
+            xoff: position.x,
+            yoff: position.y,
+            sx: size.width,
+            sy: size.height,
         }
     }
 }
@@ -178,10 +179,10 @@ impl RedrawBorderCell {
         {
             return self.style_pane;
         }
-        if let Some(active) = active {
-            if self.contains_pane(active) {
-                return Some(active);
-            }
+        if let Some(active) = active
+            && self.contains_pane(active)
+        {
+            return Some(active);
         }
         for pane in [self.top_pane, self.bottom_pane, self.left_pane, self.right_pane] {
             if pane.is_some() {
@@ -241,18 +242,18 @@ struct BorderMask(i32);
 impl BorderMask {
     fn cell_type(self) -> BorderCellType {
         match self.0 {
-            15 => CELL_LRUD,
-            7 => CELL_LRU,
-            11 => CELL_LRD,
-            3 | REDRAW_BORDER_L | REDRAW_BORDER_R => CELL_LR,
-            13 => CELL_ULD,
-            5 => CELL_LU,
-            9 => CELL_LD,
-            14 => CELL_URD,
-            6 => CELL_RU,
-            10 => CELL_RD,
-            12 | REDRAW_BORDER_U | REDRAW_BORDER_D => CELL_UD,
-            _ => CELL_NONE,
+            15 => BorderCellType::Cross,
+            7 => BorderCellType::UpTee,
+            11 => BorderCellType::DownTee,
+            3 | REDRAW_BORDER_L | REDRAW_BORDER_R => BorderCellType::Horizontal,
+            13 => BorderCellType::LeftTee,
+            5 => BorderCellType::UpLeft,
+            9 => BorderCellType::DownLeft,
+            14 => BorderCellType::RightTee,
+            6 => BorderCellType::UpRight,
+            10 => BorderCellType::DownRight,
+            12 | REDRAW_BORDER_U | REDRAW_BORDER_D => BorderCellType::Vertical,
+            _ => BorderCellType::None,
         }
     }
 }
@@ -297,123 +298,83 @@ impl SceneViewport {
 fn border_indicator_layout(window: &Window, registry: &ModelRegistry) -> Option<LayoutCellKind> {
     let mut count = 0;
     let mut kind = None;
-    for key in &window.panes {
+    for key in window.panes() {
         let pane = registry
             .pane(*key)
             .expect("window pane disappeared during scene build");
         let Some(cell) = pane.layout_cell() else { continue };
         if window
-            .layout
+            .layout()
             .is_floating(cell)
         {
             continue;
         }
         count += 1;
         let parent = window
-            .layout
+            .layout()
             .parent(cell)?;
         if count > 2 {
             return None;
         }
         kind = Some(
             window
-                .layout
+                .layout()
                 .kind(parent),
         );
     }
     if count == 2 { kind } else { None }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(i32)]
-pub enum BorderCellType {
-    Vertical = 1,
-    Horizontal = 2,
-    DownRight = 3,
-    DownLeft = 4,
-    UpRight = 5,
-    UpLeft = 6,
-    DownTee = 7,
-    UpTee = 8,
-    RightTee = 9,
-    LeftTee = 10,
-    Cross = 11,
-    None = 12,
-}
-const CELL_UD: BorderCellType = BorderCellType::Vertical;
-const CELL_LR: BorderCellType = BorderCellType::Horizontal;
-const CELL_RD: BorderCellType = BorderCellType::DownRight;
-const CELL_LD: BorderCellType = BorderCellType::DownLeft;
-const CELL_RU: BorderCellType = BorderCellType::UpRight;
-const CELL_LU: BorderCellType = BorderCellType::UpLeft;
-const CELL_LRD: BorderCellType = BorderCellType::DownTee;
-const CELL_LRU: BorderCellType = BorderCellType::UpTee;
-const CELL_URD: BorderCellType = BorderCellType::RightTee;
-const CELL_ULD: BorderCellType = BorderCellType::LeftTee;
-const CELL_LRUD: BorderCellType = BorderCellType::Cross;
-const CELL_NONE: BorderCellType = BorderCellType::None;
-pub const PANE_BORDER_COLOUR: i32 = 1;
 pub const PANE_BORDER_ARROWS: i32 = 2;
 pub const PANE_BORDER_BOTH: i32 = 3;
-pub const WINDOW_PANE_NO_MODE: i32 = 0;
-pub const PANE_STATUS_OFF: i32 = 0;
-pub const PANE_STATUS_TOP: i32 = 1;
-pub const PANE_STATUS_BOTTOM: i32 = 2;
-pub const PANE_SCROLLBARS_LEFT: i32 = 1;
+use crate::mux::window::WINDOW_PANE_NO_MODE;
 
 pub const REDRAW_SPAN_TYPES: usize = 7;
 pub const REDRAW_BORDER_L: i32 = 1;
 pub const REDRAW_BORDER_R: i32 = 2;
 pub const REDRAW_BORDER_U: i32 = 4;
 pub const REDRAW_BORDER_D: i32 = 8;
-pub const REDRAW_PANE: i32 = 1;
-pub const REDRAW_OUTSIDE: i32 = 2;
-pub const REDRAW_EMPTY: i32 = 4;
-pub const REDRAW_PANE_BORDER: i32 = 8;
-pub const REDRAW_PANE_STATUS: i32 = 0x10;
-pub const REDRAW_PANE_SCROLLBAR: i32 = 0x20;
-pub const REDRAW_STATUS: i32 = 0x40;
-pub const REDRAW_MENU: i32 = 0x80;
-pub const REDRAW_OVERLAY: i32 = 0x100;
-pub const REDRAW_ALL: i32 = 0x7fffffff;
+bitflags::bitflags! {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    struct DrawFlags: u32 {
+        const PANE = 0x1;
+        const OUTSIDE = 0x2;
+        const EMPTY = 0x4;
+        const BORDER = 0x8;
+        const PANE_STATUS = 0x10;
+        const SCROLLBAR = 0x20;
+        const STATUS = 0x40;
+        const MENU = 0x80;
+        const OVERLAY = 0x100;
+        // The full-redraw marker must remain distinct from the union of visible buckets.
+        const ALL = 0x7fffffff;
+    }
+}
 pub const REDRAW_START_ISOLATE: &[u8] = b"\xe2\x81\xa6";
 pub const REDRAW_END_ISOLATE: &[u8] = b"\xe2\x81\xa9";
-fn redraw_flags_to_string(flags: i32) -> Vec<u8> {
-    let mut labels: Vec<&[u8]> = Vec::new();
-    if flags & REDRAW_STATUS != 0 {
-        labels.push(b"status");
-    }
-    if flags & REDRAW_PANE != 0 {
-        labels.push(b"pane");
-    }
-    if flags & REDRAW_PANE_BORDER != 0 {
-        labels.push(b"border");
-    }
-    if flags & REDRAW_PANE_STATUS != 0 {
-        labels.push(b"pane-status");
-    }
-    if flags & REDRAW_PANE_SCROLLBAR != 0 {
-        labels.push(b"scrollbar");
-    }
-    if flags & REDRAW_MENU != 0 {
-        labels.push(b"menu");
-    }
-    if flags & REDRAW_OVERLAY != 0 {
-        labels.push(b"overlay");
-    }
-    if flags == REDRAW_ALL {
-        labels.push(b"all");
-    }
-    let mut message = Vec::new();
-    for (index, label) in labels
-        .iter()
-        .enumerate()
-    {
-        if index != 0 {
-            message.push(b' ');
+impl DrawFlags {
+    /// Formats the draw stages in the fixed debug-log order.
+    fn log_labels(self) -> Vec<u8> {
+        let mut message = Vec::new();
+        for (flag, label) in [
+            (Self::STATUS, b"status".as_slice()),
+            (Self::PANE, b"pane"),
+            (Self::BORDER, b"border"),
+            (Self::PANE_STATUS, b"pane-status"),
+            (Self::SCROLLBAR, b"scrollbar"),
+            (Self::MENU, b"menu"),
+            (Self::OVERLAY, b"overlay"),
+            (Self::ALL, b"all"),
+        ] {
+            if !self.contains(flag) {
+                continue;
+            }
+            if !message.is_empty() {
+                message.push(b' ');
+            }
+            message.extend_from_slice(label);
         }
-        message.extend_from_slice(label);
+        message
     }
-    message
 }
 fn redraw_get_window_offset(mut view: Rect, width: u32, height: u32, status_lines: u32) -> Rect {
     // A terminal size reply may be shorter than the configured status area.
@@ -502,15 +463,17 @@ impl RedrawBuildContext {
 
     fn mark_border_cell(
         &mut self,
-        wx: i32,
-        wy: i32,
+        position: Point<i32>,
         pane: &ScenePane,
-        top_owner: bool,
-        bottom_owner: bool,
+        [top_owner, bottom_owner]: [bool; 2],
         mask: i32,
         lines: PaneBorderLines,
         floating: bool,
     ) {
+        let Point {
+            x: wx,
+            y: wy,
+        } = position;
         let Some((x, y)) = self
             .viewport
             .position(wx, wy)
@@ -552,11 +515,11 @@ impl RedrawBuildContext {
         border.cell_type = BorderMask(border.cell_mask).cell_type();
     }
 
-    fn mark_border_status(&mut self, pane: &ScenePane, status: i32, right: i32, top: i32, bottom: i32) {
-        if status == PANE_STATUS_OFF {
+    fn mark_border_status(&mut self, pane: &ScenePane, status: PaneStatus, right: i32, top: i32, bottom: i32) {
+        if status == PaneStatus::Off {
             return;
         }
-        let wy = if status == PANE_STATUS_TOP { top } else { bottom };
+        let wy = if status == PaneStatus::Top { top } else { bottom };
         let start = pane.xoff + 2;
         for wx in start..right {
             let Some((x, y)) = self
@@ -595,10 +558,9 @@ impl RedrawBuildContext {
             if let Some((x, y)) = self
                 .viewport
                 .position(wx, wy)
+                && let RedrawSpanContent::Border(border) = self.cell_mut(x, y)
             {
-                if let RedrawSpanContent::Border(border) = self.cell_mut(x, y) {
-                    border.is_arrow = true;
-                }
+                border.is_arrow = true;
             }
         }
     }
@@ -607,7 +569,7 @@ impl RedrawBuildContext {
         &mut self,
         pane: &ScenePane,
         lines: PaneBorderLines,
-        status: i32,
+        status: PaneStatus,
         floating: bool,
         scrollbar_width: i32,
         scrollbar_left: bool,
@@ -658,14 +620,14 @@ impl RedrawBuildContext {
                 <= self
                     .viewport
                     .window_height as i32;
-            if status == PANE_STATUS_TOP
+            if status == PaneStatus::Top
                 && bottom
                     < self
                         .viewport
                         .window_height as i32
             {
                 mark_bottom = false;
-            } else if status == PANE_STATUS_BOTTOM {
+            } else if status == PaneStatus::Bottom {
                 mark_top = false;
             }
         }
@@ -678,7 +640,17 @@ impl RedrawBuildContext {
             for wx in left..=right {
                 let mask =
                     if wx > left { REDRAW_BORDER_L } else { 0 } | if wx < right { REDRAW_BORDER_R } else { 0 };
-                self.mark_border_cell(wx, wy, pane, top_owner, bottom_owner, mask, lines, floating);
+                self.mark_border_cell(
+                    Point {
+                        x: wx,
+                        y: wy,
+                    },
+                    pane,
+                    [top_owner, bottom_owner],
+                    mask,
+                    lines,
+                    floating,
+                );
             }
         }
         for (wx, marked) in [(left, mark_left), (right, mark_right)] {
@@ -688,7 +660,17 @@ impl RedrawBuildContext {
             for wy in top..=bottom {
                 let mask =
                     if wy > top { REDRAW_BORDER_U } else { 0 } | if wy < bottom { REDRAW_BORDER_D } else { 0 };
-                self.mark_border_cell(wx, wy, pane, false, false, mask, lines, floating);
+                self.mark_border_cell(
+                    Point {
+                        x: wx,
+                        y: wy,
+                    },
+                    pane,
+                    [false, false],
+                    mask,
+                    lines,
+                    floating,
+                );
             }
         }
         self.mark_border_status(pane, status, right, top, bottom);
@@ -696,7 +678,7 @@ impl RedrawBuildContext {
     }
 
     fn mark_two_pane_colours(&mut self, kind: Option<LayoutCellKind>) {
-        if !matches!(self.ind, PANE_BORDER_COLOUR | PANE_BORDER_BOTH) {
+        if !matches!(self.ind, BORDER_COLOUR_INDICATOR | PANE_BORDER_BOTH) {
             return;
         }
         let Some(kind) = kind else {
@@ -818,240 +800,237 @@ fn redraw_visible_axis(window_position: i32, window_size: u32, view_offset: u32,
     (visible_position < view_size).then_some(visible_position)
 }
 
-fn redraw_make_scene(core: &CoreState, client_key: ClientKey) -> Option<Box<RedrawScene>> {
-    let suspended = core.with_registry(|registry| {
-        registry
-            .client(client_key)
-            .is_none_or(|client| {
-                client
-                    .flags
-                    .contains(crate::app::server_client::ClientFlags::SUSPENDED)
-            })
-    });
-    if suspended {
-        return None;
-    }
-    let status_lines = StatusView::new(core).line_size(client_key);
-    let (
-        window_key,
-        window_id,
-        generation,
-        window_width,
-        window_height,
-        scrollbar_position,
-        pane_keys,
-        view,
-        layout,
-        menu_geometry,
-    ) = core.with_registry(|registry| {
-        let client = registry.client(client_key)?;
-        let window = registry.client_current_window(client_key)?;
-        let view = redraw_get_window_offset(
-            client
-                .tty
-                .viewport()
-                .area,
-            client
-                .tty
-                .width,
-            client
-                .tty
-                .height,
-            status_lines,
-        );
-        Some((
-            window
-                .key
-                .expect("redraw window missing key"),
-            window
-                .id
-                .get(),
-            window.redraw_scene_generation,
-            window.sx,
-            window.sy,
-            window.sb_pos,
-            window
-                .z_order
-                .clone(),
-            view,
-            border_indicator_layout(window, registry),
-            window
-                .menu
-                .as_deref()
-                .map(|menu| menu.area()),
-        ))
-    })?;
-    let (ox, oy, sx, sy) = (
-        view.origin
-            .x,
-        view.origin
-            .y,
-        view.size
-            .width,
-        view.size
-            .height,
-    );
-    let owner = crate::config::options::OptionOwner::Window(window_key);
-    let ind = option_number(core, owner, b"pane-border-indicators") as i32;
-    let viewport = SceneViewport {
-        window_width,
-        window_height,
-        ox,
-        oy,
-        sx,
-        sy,
-    };
-    let mut context = RedrawBuildContext::new(viewport, ind);
-    core.with_registry(|registry| {
-        crate::log_debug!(
-            "{}: building @{} scene ({}x{} {},{}; generation {})",
-            LogBytes(
-                registry
-                    .client(client_key)
-                    .expect("redraw client")
-                    .name()
-            ),
+impl ScreenRedraw<'_> {
+    fn make_scene(&self, client_key: ClientKey) -> Option<Box<RedrawScene>> {
+        let core = self.core;
+        let suspended = core.with_registry(|registry| {
+            registry
+                .client(client_key)
+                .is_none_or(|client| {
+                    client
+                        .flags()
+                        .contains(crate::app::server_client::ClientFlags::SUSPENDED)
+                })
+        });
+        if suspended {
+            return None;
+        }
+        let status_lines = StatusView::new(core).line_size(client_key);
+        let (
+            window_key,
             window_id,
+            generation,
+            window_width,
+            window_height,
+            scrollbar_position,
+            pane_keys,
+            view,
+            layout,
+            menu_geometry,
+        ) = core.with_registry(|registry| {
+            let client = registry.client(client_key)?;
+            let window = registry.client_current_window(client_key)?;
+            let tty = client.tty();
+            let size = window.size();
+            let tty_size = tty.size();
+            let view = redraw_get_window_offset(
+                tty.viewport()
+                    .area,
+                tty_size.width,
+                tty_size.height,
+                status_lines,
+            );
+            Some((
+                window
+                    .key()
+                    .expect("redraw window missing key"),
+                window
+                    .id()
+                    .get(),
+                window.redraw_scene_generation(),
+                size.width,
+                size.height,
+                window
+                    .scrollbar()
+                    .1,
+                window
+                    .z_order()
+                    .to_vec(),
+                view,
+                border_indicator_layout(window, registry),
+                window
+                    .menu()
+                    .map(|menu| menu.area()),
+            ))
+        })?;
+        let (ox, oy, sx, sy) = (
+            view.origin
+                .x,
+            view.origin
+                .y,
+            view.size
+                .width,
+            view.size
+                .height,
+        );
+        let owner = crate::config::options::OptionOwner::Window(window_key);
+        let ind = option_number(core, owner, b"pane-border-indicators") as i32;
+        let viewport = SceneViewport {
+            window_width,
+            window_height,
+            ox,
+            oy,
+            sx,
+            sy,
+        };
+        let mut context = RedrawBuildContext::new(viewport, ind);
+        core.with_registry(|registry| {
+            crate::log_debug!(
+                "{}: building @{} scene ({}x{} {},{}; generation {})",
+                LogBytes(
+                    registry
+                        .client(client_key)
+                        .expect("redraw client")
+                        .name()
+                ),
+                window_id,
+                sx,
+                sy,
+                ox,
+                oy,
+                generation
+            )
+        });
+        for key in pane_keys
+            .iter()
+            .rev()
+        {
+            let facts = core.with_registry(|registry| {
+                let pane = registry
+                    .pane(*key)
+                    .expect("scene pane disappeared");
+                let window = registry
+                    .window_storage(window_key)
+                    .expect("scene window disappeared");
+                if !pane.is_visible(window) {
+                    return None;
+                }
+                let overlay = pane.scrollbar_overlay(window, registry);
+                let mut scrollbar_width = 0;
+                if pane.scrollbar_visible(window, registry) {
+                    let style = pane.scrollbar_style();
+                    let pane_width = pane
+                        .size()
+                        .width as i32;
+                    scrollbar_width = style.scrollbar_width() + style.scrollbar_pad();
+                    if overlay && scrollbar_width > pane_width {
+                        scrollbar_width = style
+                            .scrollbar_width()
+                            .min(pane_width);
+                    }
+                }
+                let floating = pane.is_floating(window.layout());
+                let line_owner = if floating {
+                    crate::config::options::OptionOwner::Pane(*key)
+                } else {
+                    owner
+                };
+                Some((ScenePane::from(pane), overlay, scrollbar_width, floating, line_owner))
+            });
+            let Some((pane, overlay, scrollbar_width, floating, line_owner)) = facts else {
+                continue;
+            };
+            let status = core
+                .panes()
+                .pane_status(*key);
+            let lines = PaneBorderLines::from_option(option_number(core, line_owner, b"pane-border-lines"));
+            let scrollbar_left = scrollbar_width != 0 && scrollbar_position == ScrollbarPosition::Left;
+            context.mark_pane_inside(&pane, floating);
+            context.mark_pane_borders(
+                &pane,
+                lines,
+                status,
+                floating,
+                if overlay { 0 } else { scrollbar_width },
+                scrollbar_left,
+            );
+            context.mark_scrollbar(&pane, scrollbar_width, scrollbar_left, overlay);
+        }
+        context.mark_two_pane_colours(layout);
+        if let Some(area) = menu_geometry {
+            context.mark_menu(
+                area.origin
+                    .x,
+                area.origin
+                    .y,
+                area.size
+                    .width,
+                area.size
+                    .height,
+            );
+        }
+        let mut scene = Box::new(RedrawScene {
+            client: client_key,
+            window: Some(window_key),
+            lines: Vec::with_capacity(sy as usize),
+            generation,
             sx,
             sy,
             ox,
             oy,
-            generation
-        )
-    });
-    for key in pane_keys
-        .iter()
-        .rev()
-    {
-        let facts = core.with_registry(|registry| {
-            let pane = registry
-                .pane(*key)
-                .expect("scene pane disappeared");
-            let window = registry
-                .window_storage(window_key)
-                .expect("scene window disappeared");
-            if !pane.is_visible(window) {
-                return None;
-            }
-            let overlay = pane.scrollbar_overlay(window, registry);
-            let mut scrollbar_width = 0;
-            if pane.scrollbar_visible(window, registry) {
-                scrollbar_width = pane
-                    .scrollbar_style
-                    .scrollbar_width()
-                    + pane
-                        .scrollbar_style
-                        .scrollbar_pad();
-                if overlay && scrollbar_width > pane.sx as i32 {
-                    scrollbar_width = pane
-                        .scrollbar_style
-                        .scrollbar_width()
-                        .min(pane.sx as i32);
-                }
-            }
-            let floating = pane.is_floating(&window.layout);
-            let line_owner = if floating {
-                crate::config::options::OptionOwner::Pane(*key)
-            } else {
-                owner
-            };
-            Some((ScenePane::from(pane), overlay, scrollbar_width, floating, line_owner))
         });
-        let Some((pane, overlay, scrollbar_width, floating, line_owner)) = facts else {
-            continue;
-        };
-        let status = window_pane_get_pane_status(core, *key);
-        let lines = PaneBorderLines(option_number(core, line_owner, b"pane-border-lines") as u32);
-        let scrollbar_left = scrollbar_width != 0 && scrollbar_position == PANE_SCROLLBARS_LEFT;
-        context.mark_pane_inside(&pane, floating);
-        context.mark_pane_borders(
-            &pane,
-            lines,
-            status,
-            floating,
-            if overlay { 0 } else { scrollbar_width },
-            scrollbar_left,
-        );
-        context.mark_scrollbar(&pane, scrollbar_width, scrollbar_left, overlay);
-    }
-    context.mark_two_pane_colours(layout);
-    if let Some(area) = menu_geometry {
-        context.mark_menu(
-            area.origin
-                .x,
-            area.origin
-                .y,
-            area.size
-                .width,
-            area.size
-                .height,
-        );
-    }
-    let mut scene = Box::new(RedrawScene {
-        client: client_key,
-        window: Some(window_key),
-        lines: Vec::with_capacity(sy as usize),
-        generation,
-        sx,
-        sy,
-        ox,
-        oy,
-    });
-    for y in 0..sy {
-        let mut line = RedrawLine::default();
-        let start = y as usize * sx as usize;
-        let cells = &context.cells[start..start + sx as usize];
-        let mut x = 0;
-        while x < sx {
-            let x0 = x;
-            x += 1;
-            while x < sx && cells[x as usize - 1].joins(cells[x as usize]) {
+        for y in 0..sy {
+            let mut line = RedrawLine::default();
+            let start = y as usize * sx as usize;
+            let cells = &context.cells[start..start + sx as usize];
+            let mut x = 0;
+            while x < sx {
+                let x0 = x;
                 x += 1;
+                while x < sx && cells[x as usize - 1].joins(cells[x as usize]) {
+                    x += 1;
+                }
+                let data = cells[x0 as usize];
+                line.spans[data.kind() as usize].push(RedrawSpan {
+                    x: x0,
+                    width: x - x0,
+                    data,
+                });
             }
-            let data = cells[x0 as usize];
-            line.spans[data.kind() as usize].push(RedrawSpan {
-                x: x0,
-                width: x - x0,
-                data,
-            });
+            scene
+                .lines
+                .push(line);
         }
-        scene
-            .lines
-            .push(line);
+        core.with_registry(|registry| {
+            crate::log_debug!(
+                "{}: finished building @{} scene",
+                LogBytes(
+                    registry
+                        .client(client_key)
+                        .expect("redraw client")
+                        .name()
+                ),
+                window_id
+            )
+        });
+        Some(scene)
     }
-    core.with_registry(|registry| {
-        crate::log_debug!(
-            "{}: finished building @{} scene",
-            LogBytes(
-                registry
-                    .client(client_key)
-                    .expect("redraw client")
-                    .name()
-            ),
-            window_id
-        )
-    });
-    Some(scene)
-}
 
-pub fn redraw_invalidate_scene(window: &mut Window) {
-    // Wraps like C: this generation is a modular invalidation token, not a size.
-    window.redraw_scene_generation = window
-        .redraw_scene_generation
-        .wrapping_add(1);
-}
-pub fn redraw_invalidate_all_scenes(core: &CoreState) {
-    core.with_registry_mut(|registry| {
-        let mut key = registry.first_window_key();
-        while let Some(current) = key {
-            let window = registry
-                .window_mut(current)
-                .expect("indexed window");
-            let id = window.id;
-            redraw_invalidate_scene(window);
-            key = registry.next_window_key(id);
-        }
-    });
+    /// Invalidates every cached window scene after geometry or border options change.
+    pub(crate) fn invalidate_all_scenes(&self) {
+        self.core
+            .with_registry_mut(|registry| {
+                let mut key = registry.first_window_key();
+                while let Some(current) = key {
+                    let window = registry
+                        .window_mut(current)
+                        .expect("indexed window");
+                    let id = window.id();
+                    window.bump_redraw_scene_generation();
+                    key = registry.next_window_key(id);
+                }
+            });
+    }
 }
 /// Client scene ownership and redraw ordering over one borrowed role root.
 #[derive(Clone, Copy)]
@@ -1071,32 +1050,24 @@ impl<'a> ScreenRedraw<'a> {
         let core = self.core;
         let mut scene = core.with_registry_mut(|registry| {
             let client = registry.client_mut(client_key)?;
-            Some(
-                client
-                    .redraw_scene
-                    .take(),
-            )
+            Some(client.take_redraw_scene())
         })?;
         let status_lines = StatusView::new(core).line_size(client_key);
         let (view, window_key, generation) = core.with_registry(|registry| {
             let client = registry.client(client_key)?;
             let window = registry.client_current_window(client_key)?;
+            let tty = client.tty();
+            let size = tty.size();
             Some((
                 redraw_get_window_offset(
-                    client
-                        .tty
-                        .viewport()
+                    tty.viewport()
                         .area,
-                    client
-                        .tty
-                        .width,
-                    client
-                        .tty
-                        .height,
+                    size.width,
+                    size.height,
                     status_lines,
                 ),
-                window.key,
-                window.redraw_scene_generation,
+                window.key(),
+                window.redraw_scene_generation(),
             ))
         })?;
         let (offset_x, offset_y, width, height) = (
@@ -1130,18 +1101,17 @@ impl<'a> ScreenRedraw<'a> {
                     registry
                         .window_storage(window_key.expect("redraw window"))
                         .expect("redraw window")
-                        .id
+                        .id()
                         .get(),
                     LogBytes(reason),
                 )
             });
-            scene = redraw_make_scene(core, client_key);
+            scene = self.make_scene(client_key);
         }
         scene
     }
 
     fn restore_client_redraw_scene(&self, client_key: ClientKey, scene: Box<RedrawScene>) {
-        let mut scene = Some(scene);
         self.core
             .with_registry_mut(|registry| {
                 let Some(client) = registry.client_mut(client_key) else {
@@ -1151,7 +1121,7 @@ impl<'a> ScreenRedraw<'a> {
                     .redraw_scene()
                     .is_none()
                 {
-                    client.redraw_scene = scene.take();
+                    client.cache_redraw_scene(scene);
                 }
             });
     }
@@ -1181,20 +1151,23 @@ impl<'a> RedrawContext<'a> {
                 )
                 .expect("redraw window");
             let isolates = client
-                .flags
+                .flags()
                 .contains(crate::app::server_client::ClientFlags::UTF8)
                 && client
-                    .tty
+                    .tty()
                     .term()
                     .has(crate::terminal::tty::TtyCode::TTYC_BIDI);
             (session_key, winlink_key, window.active_key(), isolates)
         });
-        let marked = marked_pane_state(core);
-        let marked_pane = if server_is_marked(core, Some(session_key), winlink_key, marked.pane_key()) != 0 {
-            marked.pane_key()
-        } else {
-            None
-        };
+        let marked = core
+            .server_state()
+            .marked_pane();
+        let marked_pane =
+            if ServerActions::new(core).is_marked(Some(session_key), winlink_key, marked.pane_key()) {
+                marked.pane_key()
+            } else {
+                None
+            };
         let status_top =
             option_number(core, crate::config::options::OptionOwner::Session(session_key), b"status-position")
                 == 0;
@@ -1232,11 +1205,11 @@ impl<'a> RedrawContext<'a> {
                 pane.with_screen(|screen| {
                     (
                         TtyDrawingScreen::capture(screen, data.py, data.py),
-                        pane.palette
+                        pane.colour_palette()
                             .clone(),
                         screen
-                            .hyperlinks
-                            .clone(),
+                            .hyperlinks()
+                            .cloned(),
                     )
                 })
             });
@@ -1268,8 +1241,14 @@ impl<'a> RedrawContext<'a> {
                     .window
                     .expect("redraw missing window"),
             );
-            let mut formats =
-                FormatTree::new_for_keys(self.core, crate::format::FormatContext::Jobs, None, None, 0, 0);
+            let mut formats = FormatTree::new_for_keys(
+                self.core,
+                crate::format::FormatContext::Jobs,
+                None,
+                None,
+                FormatTag::None,
+                FormatFlags::empty(),
+            );
             formats.defaults_by_key(Some(self.client), None, None, None);
             let style = self
                 .core
@@ -1278,7 +1257,8 @@ impl<'a> RedrawContext<'a> {
             self.default_gc = style
                 .unwrap_or_default()
                 .cell;
-            self.pane_lines = PaneBorderLines(option_number(self.core, owner, b"pane-border-lines") as u32);
+            self.pane_lines =
+                PaneBorderLines::from_option(option_number(self.core, owner, b"pane-border-lines"));
             self.default_set = true;
         }
         (self.default_gc, self.pane_lines)
@@ -1326,7 +1306,7 @@ impl<'a> RedrawContext<'a> {
             } else {
                 None
             };
-            cell.set_border_character(lines, cell_type, index);
+            cell_type.set_pane_cell(lines, index, &mut cell);
         } else {
             let (default, mut lines) = self.default_border_style();
             cell = default;
@@ -1342,7 +1322,8 @@ impl<'a> RedrawContext<'a> {
                                         .expect("scene window"),
                                 )
                                 .expect("scene window")
-                                .outside_cell
+                                .border_cells()
+                                .1
                         });
                     cell.apply_fill(&fill);
                 }
@@ -1357,7 +1338,8 @@ impl<'a> RedrawContext<'a> {
                                         .expect("scene window"),
                                 )
                                 .expect("scene window")
-                                .inside_cell
+                                .border_cells()
+                                .0
                         });
                     cell.apply_fill(&fill);
                 }
@@ -1365,7 +1347,7 @@ impl<'a> RedrawContext<'a> {
                     if border.is_none() {
                         lines = PaneBorderLines::PANE_LINES_SINGLE;
                     }
-                    cell.set_border_character(lines, cell_type, None);
+                    cell_type.set_pane_cell(lines, None, &mut cell);
                 }
             }
         }
@@ -1406,16 +1388,16 @@ impl<'a> RedrawContext<'a> {
                             .expect("status pane key"),
                     )
                     .expect("status pane");
-                let width = pane
-                    .status_screen
+                let status_screen = pane.status_screen();
+                let width = status_screen
                     .grid()
-                    .width;
+                    .width();
                 (
-                    TtyDrawingScreen::capture(&pane.status_screen, 0, 0),
+                    TtyDrawingScreen::capture(status_screen, 0, 0),
                     width,
-                    pane.status_screen
-                        .hyperlinks
-                        .clone(),
+                    status_screen
+                        .hyperlinks()
+                        .cloned(),
                 )
             });
         let px = data.offset + (x - span.x);
@@ -1454,9 +1436,9 @@ impl<'a> RedrawContext<'a> {
                 (
                     pane.with_screen(|screen| {
                         let grid = screen.grid();
-                        grid.height + grid.history_size
+                        grid.height() + grid.history_size()
                     }),
-                    window_pane_mode(pane) == WINDOW_PANE_NO_MODE,
+                    pane.mode() == WINDOW_PANE_NO_MODE,
                     pane.current_mode_id(),
                 )
             });
@@ -1466,7 +1448,16 @@ impl<'a> RedrawContext<'a> {
             let Some(mode) = mode else {
                 return;
             };
-            let Some((offset, size)) = window_copy_get_current_offset(self.core, mode) else {
+            let Some((offset, size)) = self
+                .core
+                .modes()
+                .with_mode(mode, |context| {
+                    let state = context.state::<CopyModeState>();
+                    state
+                        .borrow()
+                        .current_offset()
+                })
+            else {
                 return;
             };
             (size + data.height, Some(offset as i32))
@@ -1483,16 +1474,9 @@ impl<'a> RedrawContext<'a> {
                             .expect("scrollbar pane key"),
                     )
                     .expect("scrollbar pane");
-                pane.sb_slider_y = slider.y;
-                pane.sb_slider_h = slider.height;
-                (
-                    pane.scrollbar_style
-                        .cell,
-                    pane.scrollbar_style
-                        .scrollbar_width() as u32,
-                    pane.scrollbar_style
-                        .scrollbar_pad() as u32,
-                )
+                pane.set_scrollbar_slider(slider.y, slider.height);
+                let style = pane.scrollbar_style();
+                (style.cell, style.scrollbar_width() as u32, style.scrollbar_pad() as u32)
             });
         let mut slider_cell = cell;
         slider_cell.foreground = cell.background;
@@ -1539,15 +1523,15 @@ impl<'a> RedrawContext<'a> {
                     )
                     .expect("scene window");
                 let menu = window
-                    .menu
+                    .menu_mut()
                     .as_deref_mut()
                     .expect("menu span without window menu");
                 let screen = menu.screen();
                 (
                     TtyDrawingScreen::capture(screen, data.py, data.py),
                     screen
-                        .hyperlinks
-                        .clone(),
+                        .hyperlinks()
+                        .cloned(),
                 )
             });
         dispatch_client_tty_output(
@@ -1580,7 +1564,7 @@ impl<'a> RedrawContext<'a> {
                     let pane = registry
                         .pane(key)
                         .expect("status pane");
-                    pane.flags
+                    pane.flags()
                         .contains(crate::mux::window::PaneFlags::NEWSTATUS)
                 });
             if !dirty {
@@ -1615,19 +1599,21 @@ impl<'a> RedrawContext<'a> {
         }
     }
 
-    fn draw_pane_lines(&mut self, key: PaneKey, flags: i32) {
+    fn draw_pane_lines(&mut self, key: PaneKey, flags: DrawFlags) {
         let (top, bottom) = self
             .core
             .with_registry(|registry| {
                 let pane = registry
                     .pane(key)
                     .expect("redraw pane disappeared");
-                let top = (pane.yoff
+                let position = pane.position();
+                let size = pane.size();
+                let top = (position.y
                     - self
                         .scene
                         .oy as i32)
                     .max(0);
-                let bottom = (pane.yoff + pane.sy as i32
+                let bottom = (position.y + size.height as i32
                     - self
                         .scene
                         .oy as i32)
@@ -1643,7 +1629,7 @@ impl<'a> RedrawContext<'a> {
                 .scene
                 .lines[y as usize];
             let cy = self.terminal_row(y as u32);
-            if flags & REDRAW_PANE != 0 {
+            if flags.contains(DrawFlags::PANE) {
                 for span in &line.spans[RedrawSpanKind::Pane as usize] {
                     if let RedrawSpanContent::Pane(data) = span.data
                         && data.pane == Some(key)
@@ -1652,7 +1638,7 @@ impl<'a> RedrawContext<'a> {
                     }
                 }
             }
-            if flags & REDRAW_PANE_SCROLLBAR != 0 {
+            if flags.contains(DrawFlags::SCROLLBAR) {
                 for span in &line.spans[RedrawSpanKind::Scrollbar as usize] {
                     if let RedrawSpanContent::Scrollbar(data) = span.data
                         && data.pane == Some(key)
@@ -1664,16 +1650,16 @@ impl<'a> RedrawContext<'a> {
         }
     }
 
-    fn draw_lines(&mut self, flags: i32) {
+    fn draw_lines(&mut self, flags: DrawFlags) {
         // Bucket order is observable: pane, outside, empty, status, border, scrollbar, menu.
         let bucket_flags = [
-            REDRAW_PANE,
-            REDRAW_OUTSIDE,
-            REDRAW_EMPTY,
-            REDRAW_PANE_STATUS,
-            REDRAW_PANE_BORDER,
-            REDRAW_PANE_SCROLLBAR,
-            REDRAW_MENU,
+            DrawFlags::PANE,
+            DrawFlags::OUTSIDE,
+            DrawFlags::EMPTY,
+            DrawFlags::PANE_STATUS,
+            DrawFlags::BORDER,
+            DrawFlags::SCROLLBAR,
+            DrawFlags::MENU,
         ];
         for y in 0..self
             .scene
@@ -1687,7 +1673,7 @@ impl<'a> RedrawContext<'a> {
                 .into_iter()
                 .enumerate()
             {
-                if flags != REDRAW_ALL && flags & required == 0 {
+                if flags != DrawFlags::ALL && !flags.contains(required) {
                     continue;
                 }
                 for span in &line.spans[index] {
@@ -1713,14 +1699,18 @@ impl<'a> RedrawContext<'a> {
         }
     }
 
-    fn pane_status_line(&self, pane: &Pane, status: i32) -> Option<u32> {
-        if status == PANE_STATUS_OFF {
+    fn pane_status_line(&self, pane: &Pane, status: PaneStatus) -> Option<u32> {
+        if status == PaneStatus::Off {
             return None;
         }
-        let wy = if status == PANE_STATUS_TOP {
-            pane.yoff - 1
+        let position = pane.position();
+        let wy = if status == PaneStatus::Top {
+            position.y - 1
         } else {
-            pane.yoff + pane.sy as i32
+            position.y
+                + pane
+                    .size()
+                    .height as i32
         };
         if wy < 0
             || wy
@@ -1755,7 +1745,7 @@ impl<'a> RedrawContext<'a> {
                 let pane = registry
                     .pane(key)
                     .expect("status pane disappeared");
-                self.pane_status_line(pane, status.into())
+                self.pane_status_line(pane, status)
             });
         let Some(y) = row else {
             return (Vec::new(), 0);
@@ -1786,12 +1776,14 @@ impl<'a> RedrawContext<'a> {
                 let pane = registry
                     .pane(key)
                     .expect("prompt pane");
+                let position = pane.position();
+                let size = pane.size();
                 (
-                    pane.xoff,
-                    pane.yoff,
-                    pane.sx,
-                    pane.sy,
-                    pane.prompt
+                    position.x,
+                    position.y,
+                    size.width,
+                    size.height,
+                    pane.prompt()
                         .is_some(),
                 )
             });
@@ -1818,8 +1810,7 @@ impl<'a> RedrawContext<'a> {
             let pane = registry
                 .pane(key)
                 .expect("prompt pane");
-            pane.prompt
-                .as_deref()
+            pane.prompt()
                 .expect("prompt pane has a prompt")
                 .drawing(core.utf8())
         });
@@ -1832,10 +1823,11 @@ impl<'a> RedrawContext<'a> {
         prompt.draw(core, &mut writer, &mut context);
         core.with_registry_mut(|registry| {
             if let Some(pane) = registry.pane_mut(key) {
-                pane.prompt_cx = context.cursor_x;
+                pane.set_prompt_column(context.cursor_x);
             }
         });
         writer.finish();
+        drop(writer);
         dispatch_client_tty_output(
             core,
             self.client,
@@ -1882,28 +1874,28 @@ impl ScrollbarSlider {
 }
 
 impl ScreenRedraw<'_> {
-    fn draw_client(&self, client_key: ClientKey, pane_target: Option<PaneKey>, mut flags: i32) {
+    fn draw_client(&self, client_key: ClientKey, pane_target: Option<PaneKey>, mut flags: DrawFlags) {
         let Some((has_message, has_prompt)) = self
             .core
             .with_registry(|registry| {
                 let client = registry.client(client_key)?;
-                let client_flags = client.flags;
+                let client_flags = client.flags();
                 if client_flags.intersects(crate::app::server_client::ClientFlags::SUSPENDED) {
                     return None;
                 }
                 Some((
                     client
-                        .message_string
+                        .message_string()
                         .is_some(),
                     client
-                        .prompt
+                        .prompt()
                         .is_some(),
                 ))
             })
         else {
             return;
         };
-        if flags & REDRAW_STATUS != 0 {
+        if flags.contains(DrawFlags::STATUS) {
             let redraw = if has_message {
                 StatusView::new(self.core).redraw_message(client_key)
             } else if has_prompt {
@@ -1911,9 +1903,9 @@ impl ScreenRedraw<'_> {
             } else {
                 StatusView::new(self.core).redraw(client_key)
             };
-            if redraw == 0 && flags != REDRAW_ALL {
-                flags &= !REDRAW_STATUS;
-                if flags == 0 {
+            if redraw == 0 && flags != DrawFlags::ALL {
+                flags.remove(DrawFlags::STATUS);
+                if flags.is_empty() {
                     return;
                 }
             }
@@ -1923,7 +1915,7 @@ impl ScreenRedraw<'_> {
             .with_registry(|registry| {
                 registry
                     .client_current_window(client_key)
-                    .and_then(|window| window.key)
+                    .and_then(|window| window.key())
             })
         else {
             return;
@@ -1940,14 +1932,14 @@ impl ScreenRedraw<'_> {
                         .expect("redraw client");
                     (
                         window
-                            .id
+                            .id()
                             .get(),
                         client
                             .name()
                             .to_vec(),
                     )
                 });
-            let redraw_flags = redraw_flags_to_string(flags);
+            let redraw_flags = flags.log_labels();
             crate::log_debug!(
                 "{}: starting @{} redraw ({})",
                 LogBytes(&client_name),
@@ -1965,8 +1957,7 @@ impl ScreenRedraw<'_> {
                 registry
                     .window_storage(window_key)
                     .expect("redraw window")
-                    .menu
-                    .as_deref()
+                    .menu()
                     .map(|menu| menu.style_snapshot())
             });
         if let Some((target, overrides)) = menu_styles_snapshot {
@@ -1977,10 +1968,10 @@ impl ScreenRedraw<'_> {
                     if let Some(menu) = registry
                         .window_mut(window_key)
                         .expect("redraw window")
-                        .menu
+                        .menu_mut()
                         .as_deref_mut()
                     {
-                        menu_update(self.core, menu, styles);
+                        menu.update(self.core, styles);
                     }
                 });
         }
@@ -1990,22 +1981,21 @@ impl ScreenRedraw<'_> {
                 registry
                     .window_storage(window_key)
                     .expect("redraw window")
-                    .panes
-                    .clone()
+                    .panes()
+                    .to_vec()
             });
-        if flags & (REDRAW_PANE_BORDER | REDRAW_PANE_STATUS) != 0 {
+        if flags.intersects(DrawFlags::BORDER | DrawFlags::PANE_STATUS) {
             self.core
                 .with_registry_mut(|registry| {
                     for key in &pane_keys {
                         let pane = registry
                             .pane_mut(*key)
                             .expect("redraw pane disappeared");
-                        pane.border_gc_set = 0;
-                        pane.active_border_gc_set = 0;
+                        pane.clear_border_cells();
                     }
                 });
         }
-        if flags & REDRAW_PANE_STATUS != 0 {
+        if flags.contains(DrawFlags::PANE_STATUS) {
             let mut changed = false;
             for key in &pane_keys {
                 self.core
@@ -2013,8 +2003,7 @@ impl ScreenRedraw<'_> {
                         let pane = registry
                             .pane_mut(*key)
                             .expect("redraw pane disappeared");
-                        pane.flags
-                            .set(crate::mux::window::PaneFlags::NEWSTATUS, flags == REDRAW_ALL);
+                        pane.set_flags(crate::mux::window::PaneFlags::NEWSTATUS, flags == DrawFlags::ALL);
                     });
                 let (spans, width) = context.pane_status_spans(*key);
                 if width != 0 && WindowBorder::new(self.core).make_pane_status(*key, client_key, width, &spans) {
@@ -2023,54 +2012,48 @@ impl ScreenRedraw<'_> {
                             let pane = registry
                                 .pane_mut(*key)
                                 .expect("redraw pane disappeared");
-                            pane.flags
-                                .insert(crate::mux::window::PaneFlags::NEWSTATUS);
+                            pane.insert_flags(crate::mux::window::PaneFlags::NEWSTATUS);
                         });
                     changed = true;
                 }
             }
-            if !changed && flags != REDRAW_ALL {
-                flags &= !REDRAW_PANE_STATUS;
-                if flags == 0 {
+            if !changed && flags != DrawFlags::ALL {
+                flags.remove(DrawFlags::PANE_STATUS);
+                if flags.is_empty() {
                     self.restore_client_redraw_scene(client_key, scene_owner);
                     return;
                 }
             }
         }
-        if flags & REDRAW_PANE != 0 {
+        if flags.contains(DrawFlags::PANE) {
             let panes = match pane_target.as_ref() {
                 Some(key) => std::slice::from_ref(key),
                 None => pane_keys.as_slice(),
             };
             for key in panes {
-                let Some(pane_pointer) = self
+                let visible = self
                     .core
-                    .with_registry_mut(|registry| {
+                    .with_registry(|registry| {
                         let pane = registry
                             .pane(*key)
                             .expect("redraw pane");
-                        if pane_target.is_none()
-                            && !pane.is_visible(
+                        pane_target.is_some()
+                            || pane.is_visible(
                                 registry
                                     .window_storage(window_key)
                                     .expect("redraw window"),
                             )
-                        {
-                            return None;
-                        }
-                        registry
-                            .pane_mut(*key)
-                            .map(ptr::from_mut)
-                    })
-                else {
+                    });
+                if !visible {
                     continue;
-                };
-                // SAFETY: the registered pane is retained until this turn ends; no registry borrow
-                // survives the legacy synchronized-output flush, which may dispatch TTY output.
-                unsafe { screen_write_stop_sync(pane_pointer) };
+                }
+                screen_write_stop_sync(self.core, *key);
                 self.core
                     .with_registry_mut(|registry| {
-                        screen_write_clear_dirty(registry.pane_mut(*key));
+                        if let Some(pane) = registry.pane_mut(*key) {
+                            pane.sync_dirty_rows_mut()
+                                .clear();
+                        }
                     });
             }
         }
@@ -2081,8 +2064,8 @@ impl ScreenRedraw<'_> {
                 registry
                     .client(client_key)
                     .expect("redraw client")
-                    .tty
-                    .mode
+                    .tty()
+                    .mode()
                     .difference(ScreenMode::CURSOR_MODES)
             });
         dispatch_client_tty_output(self.core, client_key, TtyOutputCommand::Mode(mode, None));
@@ -2091,7 +2074,7 @@ impl ScreenRedraw<'_> {
         } else {
             context.draw_lines(flags);
         }
-        if flags & REDRAW_PANE != 0 {
+        if flags.contains(DrawFlags::PANE) {
             if let Some(key) = pane_target {
                 context.draw_pane_prompt(key);
             } else {
@@ -2120,13 +2103,13 @@ impl ScreenRedraw<'_> {
                 registry
                     .window_storage(window_key)
                     .expect("redraw window")
-                    .menu
+                    .menu()
                     .is_some()
             });
-        if has_menu && flags & REDRAW_MENU != 0 {
+        if has_menu && flags.contains(DrawFlags::MENU) {
             context.draw_menu_lines();
         }
-        if flags & REDRAW_STATUS != 0 {
+        if flags.contains(DrawFlags::STATUS) {
             self.draw_status_lines(client_key, &context);
         }
         let has_overlay = self
@@ -2136,8 +2119,8 @@ impl ScreenRedraw<'_> {
                     .client(client_key)
                     .is_some_and(|client| client.has_overlay())
             });
-        if has_overlay && flags & REDRAW_OVERLAY != 0 {
-            server_client_draw_overlay(self.core, client_key);
+        if has_overlay && flags.contains(DrawFlags::OVERLAY) {
+            crate::ui::popup::PopupState::draw(self.core, client_key);
         }
         dispatch_client_tty_output(self.core, client_key, TtyOutputCommand::Reset);
         if log_get_level() != 0 {
@@ -2152,7 +2135,7 @@ impl ScreenRedraw<'_> {
                         .expect("redraw client");
                     (
                         window
-                            .id
+                            .id()
                             .get(),
                         client
                             .name()
@@ -2172,10 +2155,10 @@ impl ScreenRedraw<'_> {
                 let client = registry.client(client_key)?;
                 let mut lines = context.status_lines;
                 if client
-                    .message_string
+                    .message_string()
                     .is_some()
                     || client
-                        .prompt
+                        .prompt()
                         .is_some()
                 {
                     lines = lines.max(1);
@@ -2184,17 +2167,19 @@ impl ScreenRedraw<'_> {
                     return None;
                 }
                 let screen = client
-                    .status
+                    .status_line()
                     .active_screen();
-                let tty = &client.tty;
+                let size = client
+                    .tty()
+                    .size();
                 Some((
                     lines,
                     TtyDrawingScreen::capture(screen, 0, lines - 1),
                     screen
-                        .hyperlinks
-                        .clone(),
-                    tty.height,
-                    tty.width,
+                        .hyperlinks()
+                        .cloned(),
+                    size.height,
+                    size.width,
                 ))
             })
         else {
@@ -2269,69 +2254,99 @@ pub fn redraw_get_status_border_cell_type(spans: &mut &[RedrawSpan], x: u32) -> 
     BorderCellType::Horizontal
 }
 
-pub fn redraw_screen(core: &CoreState, client_key: ClientKey) {
-    let Some((client_flags, has_menu)) = core.with_registry(|registry| {
-        let client = registry.client(client_key)?;
-        let window = registry.client_current_window(client_key)?;
-        Some((
-            client.flags,
-            window
-                .menu
-                .is_some(),
-        ))
-    }) else {
-        return;
-    };
-    let redraw = ScreenRedraw::new(core);
-    let mut flags = 0;
-    if client_flags.intersects(crate::app::server_client::ClientFlags::REDRAW_BORDERS) {
-        flags |= REDRAW_PANE_BORDER | REDRAW_PANE_STATUS;
-    }
-    if client_flags.intersects(crate::app::server_client::ClientFlags::REDRAW_STATUS) {
-        flags |= REDRAW_STATUS | REDRAW_PANE_STATUS;
-    }
-    if client_flags.intersects(crate::app::server_client::ClientFlags::REDRAW_OVERLAY) {
-        flags |= REDRAW_OVERLAY;
-    }
-    if client_flags.intersects(crate::app::server_client::ClientFlags::REDRAW_MENU) {
-        flags |= REDRAW_MENU;
-    }
-    if has_menu {
-        flags |= REDRAW_MENU;
-    }
-    if client_flags.intersects(crate::app::server_client::ClientFlags::REDRAW_WINDOW) {
-        flags = if client_flags.intersects(crate::app::server_client::ClientFlags::REDRAW_OVERLAY) {
-            REDRAW_ALL
-        } else {
-            REDRAW_ALL & !REDRAW_OVERLAY
-        };
-    }
-    if flags != 0 {
-        redraw.draw_client(client_key, None, flags);
-    }
-}
-pub fn redraw_pane(core: &CoreState, client: ClientKey, pane: PaneKey) {
-    ScreenRedraw::new(core).draw_client(client, Some(pane), REDRAW_PANE | REDRAW_PANE_SCROLLBAR);
-    let has_menu = core.with_registry(|registry| {
-        registry
-            .client_current_window(client)
-            .is_some_and(|window| {
+impl ScreenRedraw<'_> {
+    /// Selects the status, border and overlay layers requested by the client's redraw flags.
+    pub(crate) fn screen(&self, client_key: ClientKey) {
+        let core = self.core;
+        let Some((client_flags, has_menu)) = core.with_registry(|registry| {
+            let client = registry.client(client_key)?;
+            let window = registry.client_current_window(client_key)?;
+            Some((
+                client.flags(),
                 window
-                    .menu
-                    .is_some()
-            })
-    });
-    if has_menu {
-        ScreenRedraw::new(core).draw_client(client, None, REDRAW_MENU);
+                    .menu()
+                    .is_some(),
+            ))
+        }) else {
+            return;
+        };
+        let mut flags = DrawFlags::empty();
+        if client_flags.intersects(crate::app::server_client::ClientFlags::REDRAW_BORDERS) {
+            flags.insert(DrawFlags::BORDER | DrawFlags::PANE_STATUS);
+        }
+        if client_flags.intersects(crate::app::server_client::ClientFlags::REDRAW_STATUS) {
+            flags.insert(DrawFlags::STATUS | DrawFlags::PANE_STATUS);
+        }
+        if client_flags.intersects(crate::app::server_client::ClientFlags::REDRAW_OVERLAY) {
+            flags.insert(DrawFlags::OVERLAY);
+        }
+        if client_flags.intersects(crate::app::server_client::ClientFlags::REDRAW_MENU) {
+            flags.insert(DrawFlags::MENU);
+        }
+        if has_menu {
+            flags.insert(DrawFlags::MENU);
+        }
+        if client_flags.intersects(crate::app::server_client::ClientFlags::REDRAW_WINDOW) {
+            flags = if client_flags.intersects(crate::app::server_client::ClientFlags::REDRAW_OVERLAY) {
+                DrawFlags::ALL
+            } else {
+                DrawFlags::ALL & !DrawFlags::OVERLAY
+            };
+        }
+        if !flags.is_empty() {
+            self.draw_client(client_key, None, flags);
+        }
     }
-}
-pub fn redraw_pane_scrollbar(core: &CoreState, client: ClientKey, pane: PaneKey) {
-    ScreenRedraw::new(core).draw_client(client, Some(pane), REDRAW_PANE_SCROLLBAR);
+    /// Draws pane content and its scrollbar before restoring any window menu above them.
+    pub(crate) fn pane(&self, client: ClientKey, pane: PaneKey) {
+        self.draw_client(client, Some(pane), DrawFlags::PANE | DrawFlags::SCROLLBAR);
+        let has_menu = self
+            .core
+            .with_registry(|registry| {
+                registry
+                    .client_current_window(client)
+                    .is_some_and(|window| {
+                        window
+                            .menu()
+                            .is_some()
+                    })
+            });
+        if has_menu {
+            self.draw_client(client, None, DrawFlags::MENU);
+        }
+    }
+    /// Redraws only the scrollbar, leaving pane content untouched.
+    pub(crate) fn pane_scrollbar(&self, client: ClientKey, pane: PaneKey) {
+        self.draw_client(client, Some(pane), DrawFlags::SCROLLBAR);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod draw_flags {
+        use super::*;
+
+        /// Given combined draw flags, when logged, then labels keep their ordering and the full-redraw marker.
+        #[test]
+        fn labels_keep_order_and_full_redraw_marker() {
+            // When / Then
+            assert_eq!(DrawFlags::empty().log_labels(), b"");
+            assert_eq!(
+                (DrawFlags::STATUS | DrawFlags::SCROLLBAR | DrawFlags::PANE).log_labels(),
+                b"status pane scrollbar"
+            );
+            assert_eq!(
+                DrawFlags::ALL.log_labels(),
+                b"status pane border pane-status scrollbar menu overlay all"
+            );
+            assert_eq!(
+                (DrawFlags::ALL & !DrawFlags::OVERLAY).log_labels(),
+                b"status pane border pane-status scrollbar menu"
+            );
+        }
+    }
 
     mod scrollbar {
         use super::*;
@@ -2395,23 +2410,36 @@ mod tests {
     mod scene_building {
         use super::*;
 
+        /// Given an unattached client, when a screen redraw is requested, then no scene is cached.
+        #[test]
+        fn unattached_clients_skip_screen_redraw() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let client = crate::app::server_client::test_support::register_test_client(&core, b"unattached");
+            // When
+            ScreenRedraw::new(&core).screen(client);
+            // Then
+            assert!(core.with_registry(|registry| {
+                registry
+                    .client(client)
+                    .unwrap()
+                    .redraw_scene()
+                    .is_none()
+            }));
+        }
+
         /// Given a suspended client without a session, when building a scene, then no model traversal occurs.
         #[test]
         fn suspended_clients_do_not_build_a_scene() {
             // Given
-            let core = crate::app::core::test_core();
-            let mut client = Box::new(crate::app::server_client::Client::empty());
-            client
-                .flags
-                .insert(crate::app::server_client::ClientFlags::SUSPENDED);
-            let key = core.with_registry_mut(|registry| {
-                registry
-                    .try_insert_client(client)
-                    .ok()
-                    .unwrap()
-            });
+            let core = crate::app::core::test_support::test_core();
+            let key = crate::app::server_client::test_support::register_test_client_with_flags(
+                &core,
+                b"suspended-redraw",
+                crate::app::server_client::ClientFlags::SUSPENDED,
+            );
             // When
-            let scene = redraw_make_scene(&core, key);
+            let scene = ScreenRedraw::new(&core).make_scene(key);
             // Then
             assert!(scene.is_none());
         }
@@ -2447,9 +2475,18 @@ mod tests {
         #[test]
         fn spans_select_junctions_and_gaps_select_horizontal_cells() {
             // Given
-            let spans = [status_span(1, 2, CELL_LU), status_span(5, 1, CELL_RD)];
+            let spans =
+                [status_span(1, 2, BorderCellType::UpLeft), status_span(5, 1, BorderCellType::DownRight)];
             let mut remaining = spans.as_slice();
-            let expected = [CELL_LR, CELL_LU, CELL_LU, CELL_LR, CELL_LR, CELL_RD, CELL_LR];
+            let expected = [
+                BorderCellType::Horizontal,
+                BorderCellType::UpLeft,
+                BorderCellType::UpLeft,
+                BorderCellType::Horizontal,
+                BorderCellType::Horizontal,
+                BorderCellType::DownRight,
+                BorderCellType::Horizontal,
+            ];
             for (column, expected) in expected
                 .into_iter()
                 .enumerate()
@@ -2465,8 +2502,22 @@ mod tests {
     #[test]
     fn border_masks_keep_the_upstream_junction_mapping() {
         let expected = [
-            CELL_NONE, CELL_LR, CELL_LR, CELL_LR, CELL_UD, CELL_LU, CELL_RU, CELL_LRU, CELL_UD, CELL_LD,
-            CELL_RD, CELL_LRD, CELL_UD, CELL_ULD, CELL_URD, CELL_LRUD,
+            BorderCellType::None,
+            BorderCellType::Horizontal,
+            BorderCellType::Horizontal,
+            BorderCellType::Horizontal,
+            BorderCellType::Vertical,
+            BorderCellType::UpLeft,
+            BorderCellType::UpRight,
+            BorderCellType::UpTee,
+            BorderCellType::Vertical,
+            BorderCellType::DownLeft,
+            BorderCellType::DownRight,
+            BorderCellType::DownTee,
+            BorderCellType::Vertical,
+            BorderCellType::LeftTee,
+            BorderCellType::RightTee,
+            BorderCellType::Cross,
         ];
         for (mask, expected) in expected
             .into_iter()
@@ -2544,7 +2595,7 @@ mod tests {
                 .all(Vec::is_empty)
         );
 
-        let spans = [status_span(0, 2, CELL_LU), status_span(4, 3, CELL_RD)];
+        let spans = [status_span(0, 2, BorderCellType::UpLeft), status_span(4, 3, BorderCellType::DownRight)];
         assert_eq!(
             spans
                 .iter()
@@ -2554,18 +2605,18 @@ mod tests {
         );
 
         let mut remaining = spans.as_slice();
-        assert_eq!(redraw_get_status_border_cell_type(&mut remaining, 0), CELL_LU);
-        assert_eq!(redraw_get_status_border_cell_type(&mut remaining, 2), CELL_LR);
+        assert_eq!(redraw_get_status_border_cell_type(&mut remaining, 0), BorderCellType::UpLeft);
+        assert_eq!(redraw_get_status_border_cell_type(&mut remaining, 2), BorderCellType::Horizontal);
         assert_eq!(remaining.len(), 1);
-        assert_eq!(redraw_get_status_border_cell_type(&mut remaining, 4), CELL_RD);
+        assert_eq!(redraw_get_status_border_cell_type(&mut remaining, 4), BorderCellType::DownRight);
         let mut empty = &[][..];
-        assert_eq!(redraw_get_status_border_cell_type(&mut empty, 0), CELL_LR);
+        assert_eq!(redraw_get_status_border_cell_type(&mut empty, 0), BorderCellType::Horizontal);
     }
 
     #[test]
     fn adjacent_spans_merge_by_payload_and_arrows_remain_single_cells() {
-        let left = status_span(0, 1, CELL_LR);
-        let right = status_span(1, 1, CELL_LR);
+        let left = status_span(0, 1, BorderCellType::Horizontal);
+        let right = status_span(1, 1, BorderCellType::Horizontal);
         assert!(
             left.data
                 .joins(right.data)
@@ -2573,7 +2624,7 @@ mod tests {
         assert!(
             !left
                 .data
-                .joins(status_span(2, 1, CELL_LR).data)
+                .joins(status_span(2, 1, BorderCellType::Horizontal).data)
         );
         assert!(
             !left

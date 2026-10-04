@@ -35,13 +35,16 @@
 use std::future::Future;
 use std::ops::Deref;
 
-pub(crate) use ledger::{JoinDebt, Lifetime, Payload, live_counts};
+#[cfg(soma_internal_resource_probe)]
+pub(crate) use ledger::live_counts;
+pub(crate) use ledger::{JoinDebt, Lifetime, Payload};
 
 /// What the ledger currently holds.
 ///
 /// `imbalances` is nonzero only when a witness was released without a matching
 /// hold, or a count overflowed. Either way the remaining numbers can no longer
 /// be trusted, so the census turns it into a fault.
+#[cfg(soma_internal_resource_probe)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct LiveCounts {
     pub(crate) tasks: usize,
@@ -64,6 +67,7 @@ pub(crate) enum Tracked {
     Task,
     /// One owned descriptor, alive until it is really closed. Moving it does
     /// not change the count; duplicating it adds one.
+    #[cfg(soma_internal_resource_probe)]
     Descriptor,
     /// One reactor registration, alive until the registration itself drops.
     /// Descriptors and registrations are independent: an immediate descriptor
@@ -400,11 +404,7 @@ mod ledger {
 /// operation on one is empty, and nothing is ever counted.
 #[cfg(not(soma_internal_resource_probe))]
 mod ledger {
-    use super::{LiveCounts, Tracked};
-
-    pub(crate) fn live_counts() -> LiveCounts {
-        LiveCounts::default()
-    }
+    use super::Tracked;
 
     pub(crate) struct Lifetime(());
 

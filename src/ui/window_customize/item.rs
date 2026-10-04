@@ -20,6 +20,13 @@ pub struct CustomizeItem {
 }
 
 impl CustomizeItem {
+    /// Resolves the current binding of this row without retaining a key-table borrow.
+    pub(crate) fn binding(&self, core: &CoreState) -> Option<KeyBinding> {
+        KeyTableRef::lookup(core, &self.table, false)?
+            .table()
+            .binding_cloned(self.key)
+    }
+
     fn array_key(&self) -> Option<&[u8]> {
         self.array_key
             .as_ref()

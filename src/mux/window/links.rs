@@ -1,10 +1,8 @@
-#![allow(unsafe_code)]
-
 use super::*;
 
 impl Session {
     pub(crate) fn winlink_keys(&self) -> impl DoubleEndedIterator<Item = WinLinkKey> + '_ {
-        self.windows
+        self.windows()
             .values()
             .copied()
     }
@@ -13,20 +11,20 @@ impl Session {
         if index < 0 {
             crate::fatalx!("bad index");
         }
-        self.windows
+        self.windows()
             .get(&index)
             .copied()
     }
 
     pub(crate) fn next_winlink_key(&self, index: i32) -> Option<WinLinkKey> {
-        self.windows
+        self.windows()
             .range((Bound::Excluded(index), Bound::Unbounded))
             .next()
             .map(|(_, &key)| key)
     }
 
     pub(crate) fn previous_winlink_key(&self, index: i32) -> Option<WinLinkKey> {
-        self.windows
+        self.windows()
             .range(..index)
             .next_back()
             .map(|(_, &key)| key)
@@ -39,34 +37,6 @@ pub type WinLinkMap = BTreeMap<i32, WinLinkKey>;
 /// Most recently visited link is at the front.
 pub type WinLinkStack = Vec<WinLinkKey>;
 
-/// Resolve a link without extending a registry borrow across callbacks.
-pub(crate) unsafe fn winlink_pointer(model: ModelHandle, key: WinLinkKey) -> *mut WinLink {
-    model
-        .state()
-        .with_registry(|registry| match registry.winlink(key) {
-            Some(winlink) => ptr::from_ref(winlink).cast_mut(),
-            None => ptr::null_mut(),
-        })
-}
-
-pub(super) fn next_free_index(winlinks: &WinLinkMap, start_index: i32) -> Option<i32> {
-    let mut index = start_index;
-    loop {
-        if !winlinks.contains_key(&index) {
-            return Some(index);
-        }
-        if index == INT_MAX {
-            index = 0;
-        } else {
-            index += 1;
-        }
-        if index == start_index {
-            break;
-        }
-    }
-    None
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CurrentLinkChange {
     Missing,
@@ -74,156 +44,9 @@ pub(crate) enum CurrentLinkChange {
     Changed(Option<WinLinkKey>),
 }
 
-fn window_release_link(core: &CoreState, key: WindowKey, source: &[u8]) {
-    let references = core.with_registry(|registry| {
-        registry
-            .window_registry()
-            .window_references(key)
-    });
-    if references == 1 {
-        let mut target = FindState::default();
-        target.fill_from_window(core, key, FindFlags::empty());
-        let mut payload = NotificationData::new();
-        payload.set_target_keys(core, &target);
-        payload.set_window_key(core, b"window", key);
-        core.events()
-            .fire(Notification::WindowClosed(payload));
-    }
-    let remaining = core.with_registry_mut(|registry| {
-        if registry
-            .release_window_link(key)
-            .is_err()
-        {
-            return None;
-        }
-        let usage = registry.window_usage(key)?;
-        Some(usage.links + usage.pins)
-    });
-    let Some(remaining) = remaining else {
-        crate::fatalx!("failed to release window link");
-    };
-    let id = core.with_registry(|registry| {
-        registry
-            .window(key)
-            .expect("released window disappeared")
-            .id
-            .get()
-    });
-    crate::log_debug!("window_release_link: @{} {}, now {}", id, LogBytes::new(source), remaining,);
-    if remaining == 0 {
-        core.windows()
-            .destroy_window(key);
-    }
-}
-
-pub(crate) fn winlink_set_window(core: &CoreState, link_key: WinLinkKey, key: WindowKey) {
-    let previous = core.with_registry(|registry| {
-        registry
-            .winlink(link_key)
-            .expect("registered link disappeared")
-            .window_key()
-    });
-    if previous == Some(key) {
-        return;
-    }
-    if let Some(previous) = previous {
-        core.with_registry_mut(|registry| {
-            registry
-                .window_mut(previous)
-                .expect("linked window disappeared")
-                .remove_winlink_key(link_key);
-        });
-        window_release_link(core, previous, b"winlink_set_window");
-    }
-    core.with_registry_mut(|registry| {
-        registry
-            .window_mut(key)
-            .expect("linked window disappeared")
-            .winlinks
-            .push(link_key);
-        registry
-            .winlink_mut(link_key)
-            .expect("registered link disappeared")
-            .window_key = Some(key);
-        registry
-            .retain_window_link(key)
-            .unwrap_or_else(|_| crate::fatalx!("failed to retain window link"));
-    });
-}
-
-pub(crate) fn winlink_remove(core: &CoreState, key: WinLinkKey, detached: Option<&mut WinLinkMap>) {
-    let (window, session, index) = core.with_registry(|registry| {
-        let link = registry
-            .winlink(key)
-            .expect("removed link disappeared");
-        (
-            link.window_key(),
-            link.session_key()
-                .expect("link owner key"),
-            link.idx,
-        )
-    });
-    if let Some(window) = window {
-        core.with_registry_mut(|registry| {
-            registry
-                .window_mut(window)
-                .expect("linked window disappeared")
-                .remove_winlink_key(key);
-        });
-        window_release_link(core, window, b"winlink_remove");
-    }
-    match detached {
-        Some(links) => {
-            links.remove(&index);
-        }
-        None => core.with_registry_mut(|registry| {
-            registry
-                .session_mut(session)
-                .expect("link owner disappeared")
-                .windows
-                .remove(&index);
-        }),
-    }
-    core.try_defer_free(DeferredFree::WinLink(key))
-        .unwrap_or_else(|_| crate::fatalx!("out of memory"));
-}
-
-pub(crate) fn winlink_clear_flags(core: &CoreState, key: WinLinkKey) {
-    let window_key = core.with_registry(|registry| {
-        registry
-            .winlink(key)
-            .expect("registered link disappeared")
-            .window_key()
-            .expect("registered link has no window key")
-    });
-    let links = core.with_registry_mut(|registry| {
-        let window = registry
-            .window_mut(window_key)
-            .expect("linked window disappeared");
-        window.flags &= !WINDOW_ALERTFLAGS;
-        window
-            .winlinks
-            .clone()
-    });
-    for key in links {
-        let session = core.with_registry_mut(|registry| {
-            let link = registry
-                .winlink_mut(key)
-                .expect("reverse link disappeared");
-            if link.flags & WINLINK_ALERTFLAGS == 0 {
-                return None;
-            }
-            link.flags &= !WINLINK_ALERTFLAGS;
-            Some(link.session)
-        });
-        if let Some(key) = session {
-            crate::app::server_actions::ServerActions::new(core).status_session(key);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use crate::mux::window::test_support::window_empty;
     use crate::runtime::slots::GenerationalKey;
 
     use super::*;
@@ -235,14 +58,14 @@ mod tests {
         #[test]
         fn session_links_keep_sparse_index_order() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let session = crate::mux::session::fixtures::register_session(&core, 0, b"ordered", 0);
             core.with_registry_mut(|registry| {
                 let high = WinLinksMut::new(registry)
-                    .add_winlink(session, 9, core.handle())
+                    .add_winlink(session, 9)
                     .unwrap();
                 let low = WinLinksMut::new(registry)
-                    .add_winlink(session, 2, core.handle())
+                    .add_winlink(session, 2)
                     .unwrap();
                 let owner = registry
                     .session(session)
@@ -269,9 +92,9 @@ mod tests {
             // Given
             let keys = [1, 2, 3].map(|slot| WinLinkKey::from_parts(slot, 1).unwrap());
             let mut window = window_empty();
-            window
-                .winlinks
-                .extend(keys);
+            for key in keys {
+                window.add_winlink_key(key);
+            }
 
             // When
             window.remove_winlink_key(keys[1]);
@@ -287,39 +110,87 @@ mod tests {
         }
     }
 
-    #[test]
-    fn next_free_index_skips_occupied_indexes_and_wraps_at_the_limit() {
-        let key = WinLinkKey::from_parts(1, 1).unwrap();
-        let mut links = WinLinkMap::new();
-        assert_eq!(next_free_index(&links, 4), Some(4));
-        links.insert(4, key);
-        links.insert(5, key);
-        links.insert(INT_MAX, key);
-        links.insert(0, key);
-        assert_eq!(next_free_index(&links, 4), Some(6));
-        assert_eq!(next_free_index(&links, INT_MAX), Some(1));
+    mod index_limit {
+        use super::*;
+
+        /// Given the last signed index, when allocating it and searching again, then the next index wraps to zero.
+        #[test]
+        fn maximum_index_is_available_before_wrapping() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let session = crate::mux::session::fixtures::register_session(&core, 0, b"limit", 0);
+            core.with_registry_mut(|registry| {
+                assert_eq!(
+                    registry
+                        .session(session)
+                        .unwrap()
+                        .next_free_window_index(i32::MAX),
+                    Some(i32::MAX)
+                );
+                // When
+                WinLinksMut::new(registry)
+                    .add_winlink(session, i32::MAX)
+                    .unwrap();
+                // Then
+                assert_eq!(
+                    registry
+                        .session(session)
+                        .unwrap()
+                        .next_free_window_index(i32::MAX),
+                    Some(0)
+                );
+            });
+        }
+
+        /// Given occupied indexes across the signed limit, when searched, then the first free index wins.
+        #[test]
+        fn occupied_indexes_are_skipped_across_the_limit() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let session = crate::mux::session::fixtures::register_session(&core, 0, b"occupied", 0);
+            core.with_registry_mut(|registry| {
+                assert_eq!(
+                    registry
+                        .session(session)
+                        .unwrap()
+                        .next_free_window_index(4),
+                    Some(4)
+                );
+                for index in [4, 5, i32::MAX, 0] {
+                    WinLinksMut::new(registry)
+                        .add_winlink(session, index)
+                        .unwrap();
+                }
+                // When / Then
+                let owner = registry
+                    .session(session)
+                    .unwrap();
+                assert_eq!(owner.next_free_window_index(4), Some(6));
+                assert_eq!(owner.next_free_window_index(i32::MAX), Some(1));
+            });
+        }
     }
 
     #[test]
     fn link_allocation_shuffle_and_swap_keep_keys_indexes_and_reference_counts() {
-        let core = crate::app::core::test_core();
+        let core = crate::app::core::test_support::test_core();
         let session = crate::mux::session::fixtures::register_session(&core, 0, b"links", 0);
         core.with_registry_mut(|registry| {
             let first = WinLinksMut::new(registry)
-                .add_winlink(session, 2, core.handle())
+                .add_winlink(session, 2)
                 .unwrap();
             let second = WinLinksMut::new(registry)
-                .add_winlink(session, 3, core.handle())
+                .add_winlink(session, 3)
                 .unwrap();
-            assert_eq!(WinLinksMut::new(registry).add_winlink(session, 2, core.handle()), None);
+            assert_eq!(WinLinksMut::new(registry).add_winlink(session, 2), None);
             let automatic = WinLinksMut::new(registry)
-                .add_winlink(session, -3, core.handle())
+                .add_winlink(session, -3)
                 .unwrap();
             assert_eq!(
                 registry
                     .winlink(automatic)
                     .unwrap()
-                    .idx,
+                    .index(),
                 4
             );
             assert_eq!(WinLinksMut::new(registry).shuffle_winlinks_up(session, first, true), Some(2));
@@ -332,32 +203,28 @@ mod tests {
                 registry
                     .winlink(second)
                     .unwrap()
-                    .idx,
+                    .index(),
                 4
             );
             assert_eq!(
                 registry
                     .winlink(automatic)
                     .unwrap()
-                    .idx,
+                    .index(),
                 5
             );
             let mut windows = Vec::new();
             for link in [first, second] {
-                let key = registry
-                    .try_insert_window(Box::new(window_empty()))
-                    .unwrap_or_else(|_| panic!("window fixture"));
+                let key = registry.insert_window(Box::new(window_empty()));
                 let window = registry
                     .window_mut(key)
                     .unwrap();
-                window.key = Some(key);
-                window
-                    .winlinks
-                    .push(link);
+                window.bind(window.id(), key);
+                window.add_winlink_key(link);
                 registry
                     .winlink_mut(link)
                     .unwrap()
-                    .window_key = Some(key);
+                    .link_window(key);
                 registry
                     .retain_window_link(key)
                     .unwrap();

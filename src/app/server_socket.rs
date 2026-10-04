@@ -2,12 +2,12 @@ use crate::app::core::CoreState;
 use crate::app::server::server_socket_error;
 use crate::app::server_client::ClientFlags;
 use crate::app::server_sessions::ServerSessions;
-use crate::platform::bytes::{build_c_string_or_fatal, c_string_bytes};
+use crate::platform::bytes::{build_c_string, c_string_bytes};
 use bstr::BString;
-use nix::errno::Errno;
-use nix::sys::stat::{Mode, umask};
+use rustix::fs::Mode;
+use rustix::process::umask;
 use std::ffi::OsStr;
-use std::os::fd::AsRawFd;
+use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
@@ -37,14 +37,14 @@ impl<'a> ServerSocket<'a> {
             .core
             .socket_path();
         if path.len() >= Self::PATH_CAPACITY {
-            return Err(server_socket_error(&path, Errno::ENAMETOOLONG));
+            return Err(server_socket_error(&path, &rustix::io::Errno::NAMETOOLONG.into()));
         }
-        let path_c = build_c_string_or_fatal(|value| value.bytes(&path));
-        let address = SocketAddrUnix::new(path_c.as_c_str())
-            .map_err(|error| server_socket_error(&path, Errno::from_raw(error.raw_os_error())))?;
-        let _ = nix::unistd::unlink(path_c.as_c_str());
+        let path_c = build_c_string(|value| value.bytes(&path));
+        let address =
+            SocketAddrUnix::new(path_c.as_c_str()).map_err(|error| server_socket_error(&path, &error.into()))?;
+        let _ = rustix::fs::unlink(path_c.as_c_str());
         let descriptor = rustix::net::socket(AddressFamily::UNIX, SocketType::STREAM, None)
-            .map_err(|error| server_socket_error(&path, Errno::from_raw(error.raw_os_error())))?;
+            .map_err(|error| server_socket_error(&path, &error.into()))?;
 
         let mask = if flags.contains(ClientFlags::DEFAULT_SOCKET) {
             0o117
@@ -54,10 +54,9 @@ impl<'a> ServerSocket<'a> {
         let original_mask = umask(Mode::from_bits_retain(mask));
         let bound = rustix::net::bind(&descriptor, &address);
         umask(original_mask);
-        bound.map_err(|error| server_socket_error(&path, Errno::from_raw(error.raw_os_error())))?;
-        rustix::net::listen(&descriptor, 128)
-            .map_err(|error| server_socket_error(&path, Errno::from_raw(error.raw_os_error())))?;
-        crate::app::tmux::setblocking(descriptor.as_raw_fd(), 0);
+        bound.map_err(|error| server_socket_error(&path, &error.into()))?;
+        rustix::net::listen(&descriptor, 128).map_err(|error| server_socket_error(&path, &error.into()))?;
+        crate::app::tmux::set_blocking(descriptor.as_fd(), false);
         Ok(UnixListener::from(descriptor))
     }
 
@@ -73,7 +72,7 @@ impl<'a> ServerSocket<'a> {
                         registry
                             .session(key)
                             .expect("indexed session disappeared")
-                            .attached
+                            .attached()
                             != 0
                     })
             });
@@ -113,6 +112,38 @@ mod tests {
     use super::*;
     use std::os::unix::fs::MetadataExt;
 
+    mod listener_flags {
+        use super::*;
+
+        /// Given a private socket path, when listening, then the descriptor is nonblocking and inheritable.
+        #[test]
+        fn listener_keeps_nonblocking_and_inheritance_flags() {
+            // Given
+            let root = crate::app::test_support::new_run_root("listener-flags");
+            let core = crate::app::core::test_support::test_core();
+            let path = root.join("socket");
+            core.set_socket_path(
+                path.as_os_str()
+                    .as_encoded_bytes()
+                    .into(),
+            );
+            // When
+            let listener = ServerSocket::new(&core)
+                .create_listener(ClientFlags::empty())
+                .unwrap();
+            // Then
+            let flags = rustix::fs::fcntl_getfl(&listener).unwrap();
+            assert!(flags.contains(rustix::fs::OFlags::NONBLOCK), "listener is blocking");
+            assert_eq!(
+                rustix::io::fcntl_getfd(&listener),
+                Ok(rustix::io::FdFlags::empty()),
+                "listener inheritance"
+            );
+            drop(listener);
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
     mod permissions {
         use super::*;
 
@@ -120,8 +151,8 @@ mod tests {
         #[test]
         fn unattached_permissions_are_updated_only_when_attachment_changes() {
             // Given
-            let core = crate::app::core::test_core();
-            let root = crate::platform::alloc_failure_harness::new_run_root("server-socket");
+            let core = crate::app::core::test_support::test_core();
+            let root = crate::app::test_support::new_run_root("server-socket");
             let path = root.join("socket");
             std::fs::File::create(&path).expect("socket fixture creation failed");
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o777)).unwrap();

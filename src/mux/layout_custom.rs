@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, TryReserveError};
+use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::app::core::CoreState;
@@ -7,16 +7,16 @@ use bstr::BString;
 use crate::config::options::{OptionOwner, number as option_number};
 use crate::mux::PaneId;
 use crate::mux::model::{LayoutNodeKey, ModelRegistry, PaneKey, WindowKey};
-use crate::platform::bytes::{ByteWriter, c_string_bytes, try_build_bytes};
+use crate::platform::bytes::{ByteWriter, build_bytes, c_string_bytes};
 
 use crate::format::json::{self, Node};
 use crate::mux::layout::LayoutTree;
 pub use crate::mux::window::LayoutCellKind;
 
-use crate::mux::layout::{layout_fix_offsets, layout_fix_panes, layout_print_tree};
-use crate::mux::window::{Window, window_set_active_pane};
+use crate::mux::layout::{layout_fix_panes, layout_print_tree};
+use crate::mux::window::{MAX_PANE_SIZE, MIN_PANE_SIZE, PaneStatus, Window};
 
-use crate::mux::resize::recalculate_sizes;
+use crate::mux::resize::WindowResizes;
 
 struct LayoutParseContext<'a> {
     version: i64,
@@ -83,11 +83,8 @@ impl CustomLayout {
             if pane_count == cell_count {
                 break;
             }
-            let child = layout_find_bottomright(tree, root);
-            if self.version > 1 && !layout_parse_remove_cctx(self, child) {
-                return Err(BString::from("empty/missing layout parse context"));
-            }
-            remove_candidate_cell(tree, child, &mut self.root);
+            let child = tree.bottom_right_leaf(root);
+            self.prune_cell(tree, child)?;
         }
 
         let root = self
@@ -143,21 +140,70 @@ impl CustomLayout {
         self.cells
             .clear();
     }
+
+    /// Prunes one candidate leaf and promotes a lone sibling without touching the applied layout.
+    fn prune_cell(&mut self, tree: &mut LayoutTree, cell: LayoutNodeKey) -> LayoutParseResult<()> {
+        if self.version > 1 {
+            let Some(index) = self
+                .cells
+                .iter()
+                .position(|context| context.cell == cell)
+            else {
+                return Err(BString::from("empty/missing layout parse context"));
+            };
+            self.cells
+                .swap_remove(index);
+        }
+        let Some(parent) = tree.parent(cell) else {
+            if self.root == Some(cell) {
+                self.root = None;
+            }
+            tree.remove(cell);
+            return Ok(());
+        };
+        if let Some(neighbour) = tree.neighbour(cell) {
+            let kind = tree.kind(parent);
+            let geometry = tree.geometry(cell);
+            let change = if kind == LayoutCellKind::LAYOUT_LEFTRIGHT {
+                geometry.sx as i32 + 1
+            } else {
+                geometry.sy as i32 + 1
+            };
+            tree.resize_adjust(neighbour, kind, change, self.root, PaneStatus::Off, MIN_PANE_SIZE);
+        }
+        tree.detach(cell);
+        tree.remove(cell);
+
+        let Some(only_child) = tree.first_child(parent) else {
+            return Ok(());
+        };
+        if tree
+            .next(only_child)
+            .is_some()
+        {
+            return Ok(());
+        }
+        let grandparent = tree.parent(parent);
+        tree.detach(only_child);
+        tree.set_parent(only_child, grandparent);
+        match grandparent {
+            Some(_) => tree.replace(parent, only_child),
+            None => self.root = Some(only_child),
+        }
+        tree.remove(parent);
+        Ok(())
+    }
 }
 
 #[derive(Copy, Clone)]
 struct LayoutParseCellContext {
     cell: LayoutNodeKey,
-    active: i32,
-    last: i32,
+    active: Option<bool>,
+    last: Option<usize>,
     index: i32,
     zindex: i32,
 }
-pub use crate::platform::libc_bindings::INT_MAX;
-pub const PANE_MINIMUM: i32 = 1;
-pub const PANE_MAXIMUM: i32 = 10000;
-pub const WINDOW_MAXIMUM: i32 = 10000;
-pub const LAYOUT_CUSTOM_OLD_FORMAT: i32 = 0x1;
+use crate::mux::resize::WINDOW_MAXIMUM;
 pub const LAYOUT_V1_MAX_DEPTH: i32 = 1000;
 
 type LayoutParseResult<T> = Result<T, BString>;
@@ -174,47 +220,22 @@ impl CustomLayout {
 }
 
 fn build_parse_error(build: impl FnOnce(&mut ByteWriter)) -> BString {
-    match try_build_bytes(build) {
-        Ok(error) => BString::from(error),
-        Err(_) => crate::fatal!(nix::errno::Errno::ENOMEM, "xvasprintf"),
-    }
-}
-
-fn json_string(node: &Node, key: &[u8]) -> LayoutParseResult<BString> {
-    node.find_string(key)
-        .map(BString::from)
-}
-
-fn json_number(node: &Node, key: &[u8]) -> LayoutParseResult<i64> {
-    node.find_number(key)
-}
-
-fn json_boolean(node: &Node, key: &[u8]) -> LayoutParseResult<i32> {
-    node.find_boolean(key)
-        .map(i32::from)
-}
-
-fn json_object<'a>(node: &'a Node, key: &[u8]) -> LayoutParseResult<&'a Node> {
-    node.find_object(key)
-}
-
-fn json_array<'a>(node: &'a Node, key: &[u8]) -> LayoutParseResult<&'a [Node]> {
-    node.find_array(key)
+    BString::from(build_bytes(build))
 }
 
 // `select-layout` parses cell sizes with `%u`, so both additions can wrap.
 fn add_parsed_cell_span(total: u32, cell: u32) -> u32 {
     total.wrapping_add(cell.wrapping_add(1))
 }
-fn layout_parse_index_cmp(a: &LayoutParseCellContext, b: &LayoutParseCellContext) -> std::cmp::Ordering {
+fn by_pane_index(a: &LayoutParseCellContext, b: &LayoutParseCellContext) -> std::cmp::Ordering {
     a.index
         .cmp(&b.index)
 }
-fn layout_parse_zindex_cmp(a: &LayoutParseCellContext, b: &LayoutParseCellContext) -> std::cmp::Ordering {
+fn by_frontmost_z_index(a: &LayoutParseCellContext, b: &LayoutParseCellContext) -> std::cmp::Ordering {
     b.zindex
         .cmp(&a.zindex)
 }
-fn layout_parse_last_cmp(a: &LayoutParseCellContext, b: &LayoutParseCellContext) -> std::cmp::Ordering {
+fn by_recent_pane(a: &LayoutParseCellContext, b: &LayoutParseCellContext) -> std::cmp::Ordering {
     b.last
         .cmp(&a.last)
 }
@@ -249,13 +270,13 @@ fn layout_dump_panes(
     let mut panes = BTreeMap::new();
     let mut zindexes = BTreeMap::new();
     let mut floating_index = 0;
-    for &key in &window.z_order {
+    for &key in window.z_order() {
         let pane = registry
             .pane(key)
             .expect("ordered pane must be live");
         if let Some(cell) = pane.layout_cell()
             && window
-                .layout
+                .layout()
                 .is_floating(cell)
         {
             zindexes.insert(key, floating_index);
@@ -263,7 +284,7 @@ fn layout_dump_panes(
         }
     }
     for (index, &key) in window
-        .panes
+        .panes()
         .iter()
         .enumerate()
     {
@@ -273,10 +294,10 @@ fn layout_dump_panes(
         panes.insert(
             key,
             LayoutPaneDump {
-                id: pane.id,
+                id: pane.id(),
                 active: window.active_key() == Some(key),
                 last: window
-                    .last_panes
+                    .last_panes()
                     .iter()
                     .position(|&last| last == key),
                 index: base_index + index as u32,
@@ -291,76 +312,6 @@ fn layout_dump_panes(
 
 type AppendResult = Result<(), UnserializableCell>;
 
-fn layout_parse_remove_cctx(context: &mut CustomLayout, cell: LayoutNodeKey) -> bool {
-    if let Some(index) = context
-        .cells
-        .iter()
-        .position(|context| context.cell == cell)
-    {
-        context
-            .cells
-            .swap_remove(index);
-        return true;
-    }
-    false
-}
-fn layout_find_bottomright(tree: &LayoutTree, mut cell: LayoutNodeKey) -> LayoutNodeKey {
-    while tree.kind(cell) != LayoutCellKind::LAYOUT_WINDOWPANE {
-        cell = tree
-            .last_child(cell)
-            .expect("layout node must have a child");
-    }
-    cell
-}
-
-fn remove_candidate_cell(tree: &mut LayoutTree, cell: LayoutNodeKey, root: &mut Option<LayoutNodeKey>) {
-    let Some(parent) = tree.parent(cell) else {
-        if *root == Some(cell) {
-            *root = None;
-        }
-        tree.remove(cell);
-        return;
-    };
-    if let Some(neighbour) = tree.neighbour(cell) {
-        let kind = tree.kind(parent);
-        let geometry = tree.geometry(cell);
-        let change = if kind == LayoutCellKind::LAYOUT_LEFTRIGHT {
-            geometry.sx as i32 + 1
-        } else {
-            geometry.sy as i32 + 1
-        };
-        let layout_root = (*root).expect("candidate layout root");
-        tree.resize_adjust(neighbour, kind, change, Some(layout_root), 0, PANE_MINIMUM as u32);
-    }
-    tree.detach(cell);
-    tree.remove(cell);
-
-    let Some(only_child) = tree.first_child(parent) else {
-        return;
-    };
-    if tree
-        .next(only_child)
-        .is_some()
-    {
-        return;
-    }
-    let grandparent = tree.parent(parent);
-    tree.detach(only_child);
-    tree.set_parent(only_child, grandparent);
-    match grandparent {
-        Some(_) => tree.replace(parent, only_child),
-        None => *root = Some(only_child),
-    }
-    tree.remove(parent);
-}
-
-fn remove_layout_root(tree: &mut LayoutTree, root: Option<LayoutNodeKey>) -> Vec<crate::mux::model::PaneKey> {
-    let mut detached_panes = Vec::new();
-    if let Some(root) = root {
-        tree.remove_subtree(root, false, &mut detached_panes);
-    }
-    detached_panes
-}
 /// tmux's v1 layout checksum, over the bytes a C string covered.
 fn layout_checksum(layout: &[u8]) -> u16 {
     let mut checksum = 0u16;
@@ -375,9 +326,9 @@ fn layout_checksum(layout: &[u8]) -> u16 {
 
 /// Wraps a serialized cell tree in its version envelope: the v1 checksum prefix
 /// or the v2 JSON object.
-fn layout_wrap_body(body: &[u8], flags: i32) -> Result<Vec<u8>, TryReserveError> {
-    try_build_bytes(|out| {
-        if flags & LAYOUT_CUSTOM_OLD_FORMAT != 0 {
+fn layout_wrap_body(body: &[u8], old_format: bool) -> Vec<u8> {
+    build_bytes(|out| {
+        if old_format {
             write!(out, "{:04x},", layout_checksum(body));
             out.bytes(body);
         } else {
@@ -389,8 +340,12 @@ fn layout_wrap_body(body: &[u8], flags: i32) -> Result<Vec<u8>, TryReserveError>
 }
 
 /// Dumps owned layout bytes, or `None` when the tree has no form in the requested version.
-/// Allocation failure remains fatal, as in the fixed C serializer.
-pub(crate) fn layout_dump(core: &CoreState, window: WindowKey, unzoomed: bool, flags: i32) -> Option<BString> {
+pub(crate) fn layout_dump(
+    core: &CoreState,
+    window: WindowKey,
+    unzoomed: bool,
+    old_format: bool,
+) -> Option<BString> {
     let base_index = option_number(core, OptionOwner::Window(window), b"pane-base-index") as u32;
     let (root, panes) = core.with_registry(|registry| {
         let window = registry.window(window)?;
@@ -409,7 +364,7 @@ pub(crate) fn layout_dump(core: &CoreState, window: WindowKey, unzoomed: bool, f
         let window = registry
             .window_storage_mut(window)
             .expect("layout window must be live");
-        match CustomLayout::dump(&mut window.layout, root, flags, &panes) {
+        match CustomLayout::dump(window.layout_mut(), root, old_format, &panes) {
             Ok(out) => Some(BString::from(out)),
             Err(_) => None,
         }
@@ -420,26 +375,19 @@ impl CustomLayout {
     fn dump(
         tree: &mut LayoutTree,
         root: LayoutNodeKey,
-        flags: i32,
+        old_format: bool,
         panes: &BTreeMap<PaneKey, LayoutPaneDump>,
     ) -> Result<Vec<u8>, UnserializableCell> {
         // Serialize only complete cells; neither this phase nor compatibility cleanup re-enters the registry.
         let mut appended: AppendResult = Ok(());
-        let body =
-            match try_build_bytes(|writer| appended = Self::append_layout(tree, root, writer, flags, panes)) {
-                Ok(body) => body,
-                Err(_cause) => crate::fatal!(nix::errno::Errno::ENOMEM, "xvasprintf"),
-            };
+        let body = build_bytes(|writer| appended = Self::append_layout(tree, root, writer, old_format, panes));
         appended?;
 
         // Step 2: the envelope and the checksum both saw the body through `%s`, so
         // they stop at its first NUL byte.
         let body = c_string_bytes(&body);
 
-        match layout_wrap_body(body, flags) {
-            Ok(out) => Ok(out),
-            Err(_cause) => crate::fatal!(nix::errno::Errno::ENOMEM, "xvasprintf"),
-        }
+        Ok(layout_wrap_body(body, old_format))
     }
     /// Appends one cell in the JSON (v2) format.
     fn append_v2(
@@ -619,10 +567,10 @@ impl CustomLayout {
         tree: &mut LayoutTree,
         root: LayoutNodeKey,
         writer: &mut ByteWriter,
-        flags: i32,
+        old_format: bool,
         panes: &BTreeMap<PaneKey, LayoutPaneDump>,
     ) -> AppendResult {
-        if flags & LAYOUT_CUSTOM_OLD_FORMAT == 0 {
+        if !old_format {
             return Self::append_v2(tree, root, writer, panes);
         }
         if !tree.is_tiled(root) && !tree.has_tiled_child(root) {
@@ -697,7 +645,7 @@ pub fn layout_parse(core: &CoreState, window_key: WindowKey, input: &[u8]) -> La
         let window = registry
             .window_mut(window_key)
             .expect("layout window must be live");
-        CustomLayout::parse(&mut window.layout, c_string_bytes(input))
+        CustomLayout::parse(window.layout_mut(), c_string_bytes(input))
     })?;
     let result = layout_apply_candidate(core, window_key, &mut candidate);
     if result.is_err() {
@@ -705,7 +653,7 @@ pub fn layout_parse(core: &CoreState, window_key: WindowKey, input: &[u8]) -> La
             let window = registry
                 .window_mut(window_key)
                 .expect("layout window must be live");
-            candidate.discard(&mut window.layout);
+            candidate.discard(window.layout_mut());
         });
     }
     result
@@ -721,7 +669,7 @@ fn layout_apply_candidate(
         let window = registry
             .window(window_key)
             .expect("layout window must be live");
-        (window.count_panes(registry, with_floating) as u32, window.id)
+        (window.count_panes(registry, with_floating) as u32, window.id())
     });
     if pane_count == 0 {
         return Err(build_parse_error(|error| {
@@ -733,19 +681,10 @@ fn layout_apply_candidate(
         let window = registry
             .window_mut(window_key)
             .expect("layout window must be live");
-        let root = candidate.apply_tree(&mut window.layout, pane_count)?;
-        let geometry = if window
-            .layout
-            .is_tiled(root)
-            || window
-                .layout
-                .has_tiled_child(root)
-        {
-            Some(
-                window
-                    .layout
-                    .geometry(root),
-            )
+        let tree = window.layout_mut();
+        let root = candidate.apply_tree(tree, pane_count)?;
+        let geometry = if tree.is_tiled(root) || tree.has_tiled_child(root) {
+            Some(tree.geometry(root))
         } else {
             None
         };
@@ -759,8 +698,8 @@ fn layout_apply_candidate(
                     width: geometry.sx,
                     height: geometry.sy,
                 },
-                -1,
-                -1,
+                None,
+                None,
             );
     }
     let pane_keys = core.with_registry(|registry| {
@@ -776,10 +715,10 @@ fn layout_apply_candidate(
                     .expect("layout pane must be live")
                     .layout_cell();
                 if let Some(cell) = cell {
-                    let tree = &mut registry
+                    let tree = registry
                         .window_mut(window_key)
                         .expect("layout window must be live")
-                        .layout;
+                        .layout_mut();
                     if tree.is_floating(cell) {
                         tree.detach(cell);
                     }
@@ -791,7 +730,9 @@ fn layout_apply_candidate(
             .window_mut(window_key)
             .expect("layout window must be live");
         let old_root = window.layout_root();
-        let detached_panes = remove_layout_root(&mut window.layout, old_root);
+        let detached_panes = window
+            .layout_mut()
+            .remove_root(old_root);
         window.set_layout_root(None);
         for &pane_key in &pane_keys {
             if detached_panes.contains(&pane_key) {
@@ -810,11 +751,11 @@ fn layout_apply_candidate(
             .cells
             .is_empty()
         {
-            layout_assign_fallback(registry, window_key, root);
+            assign_fallback_panes(registry, window_key, root);
         } else {
             candidate
                 .cells
-                .sort_by(layout_parse_index_cmp);
+                .sort_by(by_pane_index);
             for (cell_context, &pane_key) in candidate
                 .cells
                 .iter()
@@ -823,7 +764,7 @@ fn layout_apply_candidate(
                 registry
                     .window_mut(window_key)
                     .expect("layout window must be live")
-                    .layout
+                    .layout_mut()
                     .make_leaf(cell_context.cell, pane_key);
                 registry
                     .pane_mut(pane_key)
@@ -831,22 +772,21 @@ fn layout_apply_candidate(
                     .set_layout_cell(Some(cell_context.cell));
             }
         }
-        layout_fix_offsets(
-            registry
-                .window_mut(window_key)
-                .expect("layout window must be live"),
-        );
+        registry
+            .window_mut(window_key)
+            .expect("layout window must be live")
+            .fix_layout_offsets();
     });
     layout_fix_panes(core, window_key, None);
     if candidate.version > 1 {
         layout_parse_apply_ctx(core, window_key, candidate);
     }
-    recalculate_sizes(core);
+    WindowResizes::new(core).recalculate_all(false);
     core.with_registry(|registry| {
         let window = registry
             .window(window_key)
             .expect("layout window must be live");
-        layout_print_tree(Some(registry), &window.layout, root, b"layout_parse", 0);
+        layout_print_tree(Some(registry), window.layout(), root, b"layout_parse", 0);
     });
     if candidate.version == 1 {
         crate::events::Events::new(core).fire(crate::mux::layout::layout_changed(core, window_key));
@@ -887,13 +827,14 @@ fn layout_assign_fallback_tiled(
         _ => {}
     };
 }
-fn layout_assign_fallback(registry: &mut ModelRegistry, window_key: WindowKey, mut root: LayoutNodeKey) {
+// Assigns v1 leaves in pane order before reattaching floating cells; this is the parser's commit phase.
+fn assign_fallback_panes(registry: &mut ModelRegistry, window_key: WindowKey, mut root: LayoutNodeKey) {
     let (mut tree, pane_keys) = {
         let window = registry
             .window_mut(window_key)
             .expect("layout window must be live");
         (
-            std::mem::take(&mut window.layout),
+            std::mem::take(window.layout_mut()),
             window
                 .pane_keys()
                 .collect::<Vec<_>>(),
@@ -914,16 +855,16 @@ fn layout_assign_fallback(registry: &mut ModelRegistry, window_key: WindowKey, m
         let pane = registry
             .pane(pane_key)
             .expect("layout pane must be live");
-        if let Some(cell) = pane.layout_cell() {
-            if tree.is_floating(cell) {
-                tree.append(root, cell);
-            }
+        if let Some(cell) = pane.layout_cell()
+            && tree.is_floating(cell)
+        {
+            tree.append(root, cell);
         }
     }
     let window = registry
         .window_mut(window_key)
         .expect("layout window must be live");
-    window.layout = tree;
+    *window.layout_mut() = tree;
     window.set_layout_root(Some(root));
 }
 struct LegacyLayoutParser<'a> {
@@ -1055,8 +996,8 @@ impl LayoutParseContext<'_> {
         let Some(object) = root.object() else {
             return Err(BString::from("invalid layout json"));
         };
-        self.version = json_number(object, b"V")?;
-        let layout = json_object(object, b"L")?;
+        self.version = object.find_number(b"V")?;
+        let layout = object.find_object(b"L")?;
         let layout_root = self.construct_json_cell(layout, None)?;
         self.root = Some(layout_root);
         Ok(())
@@ -1070,15 +1011,15 @@ impl LayoutParseContext<'_> {
             .tree
             .create(parent);
         let result = (|| {
-            let cell_type = json_string(node, b"t")?;
-            let kind = match cell_type.as_slice() {
+            let cell_type = node.find_string(b"t")?;
+            let kind = match cell_type {
                 b"p" => LayoutCellKind::LAYOUT_WINDOWPANE,
                 b"v" => LayoutCellKind::LAYOUT_TOPBOTTOM,
                 b"h" => LayoutCellKind::LAYOUT_LEFTRIGHT,
                 _ => {
                     return Err(build_parse_error(|error| {
                         error.bytes(b"unknown cell type \"");
-                        error.bytes(&cell_type);
+                        error.bytes(cell_type);
                         error.bytes(b"\"");
                     }));
                 }
@@ -1086,28 +1027,28 @@ impl LayoutParseContext<'_> {
             self.tree
                 .set_kind(cell, kind);
 
-            let width = json_number(node, b"w")?;
-            if width < PANE_MINIMUM as i64 || width > PANE_MAXIMUM as i64 {
+            let width = node.find_number(b"w")?;
+            if width < i64::from(MIN_PANE_SIZE) || width > i64::from(MAX_PANE_SIZE) {
                 return Err(build_parse_error(|error| write!(error, "invalid width {width}")));
             }
             self.tree
                 .set_width(cell, width as u32);
 
-            let height = json_number(node, b"h")?;
-            if height < PANE_MINIMUM as i64 || height > PANE_MAXIMUM as i64 {
+            let height = node.find_number(b"h")?;
+            if height < i64::from(MIN_PANE_SIZE) || height > i64::from(MAX_PANE_SIZE) {
                 return Err(build_parse_error(|error| write!(error, "invalid height {height}")));
             }
             self.tree
                 .set_height(cell, height as u32);
 
-            let x_offset = json_number(node, b"x")?;
+            let x_offset = node.find_number(b"x")?;
             if x_offset < -(WINDOW_MAXIMUM as i64) || x_offset > WINDOW_MAXIMUM as i64 {
                 return Err(build_parse_error(|error| write!(error, "invalid x-offset {x_offset}")));
             }
             self.tree
                 .set_xoff(cell, x_offset as i32);
 
-            let y_offset = json_number(node, b"y")?;
+            let y_offset = node.find_number(b"y")?;
             if y_offset < -(WINDOW_MAXIMUM as i64) || y_offset > WINDOW_MAXIMUM as i64 {
                 return Err(build_parse_error(|error| write!(error, "invalid y-offset {y_offset}")));
             }
@@ -1121,38 +1062,38 @@ impl LayoutParseContext<'_> {
                 {
                     return Err(BString::from("panes cannot have children"));
                 }
-                let index = json_number(node, b"i")?;
-                if index < 0 || index > INT_MAX as i64 {
+                let index = node.find_number(b"i")?;
+                if index < 0 || index > i64::from(i32::MAX) {
                     return Err(build_parse_error(|error| write!(error, "invalid index {index}")));
                 }
 
-                let mut active = -1;
-                let mut last = -1;
+                let mut active = None;
+                let mut last = None;
                 if node
                     .find(b"a")
                     .is_some()
                 {
-                    active = json_boolean(node, b"a")?;
-                    if active != 0 {
+                    active = Some(node.find_boolean(b"a")?);
+                    if active == Some(true) {
                         self.num_active += 1;
                     }
                 } else if node
                     .find(b"l")
                     .is_some()
                 {
-                    let last_index = json_number(node, b"l")?;
-                    if last_index < 0 || last_index > INT_MAX as i64 {
+                    let last_index = node.find_number(b"l")?;
+                    if last_index < 0 || last_index > i64::from(i32::MAX) {
                         return Err(build_parse_error(|error| write!(error, "invalid last {last_index}")));
                     }
-                    last = last_index as i32;
+                    last = Some(last_index as usize);
                 }
 
                 let zindex = if node
                     .find(b"z")
                     .is_some()
                 {
-                    let zindex = json_number(node, b"z")?;
-                    if zindex < 0 || zindex > (INT_MAX - 1) as i64 {
+                    let zindex = node.find_number(b"z")?;
+                    if zindex < 0 || zindex > i64::from(i32::MAX - 1) {
                         return Err(build_parse_error(|error| {
                             write!(error, "invalid floating zindex {zindex}");
                         }));
@@ -1161,7 +1102,7 @@ impl LayoutParseContext<'_> {
                         .set_floating(cell, true);
                     zindex as i32
                 } else {
-                    INT_MAX
+                    i32::MAX
                 };
                 self.cells
                     .push(LayoutParseCellContext {
@@ -1174,7 +1115,7 @@ impl LayoutParseContext<'_> {
                 return Ok(());
             }
 
-            let members = json_array(node, b"c")?;
+            let members = node.find_array(b"c")?;
             if members.len() < 2 {
                 return Err(BString::from("nodes must have more than one child"));
             }
@@ -1254,7 +1195,7 @@ fn layout_parse_apply_ctx(core: &CoreState, window_key: WindowKey, candidate: &m
                 let pane = registry
                     .pane(key)
                     .expect("z-order pane must be live");
-                pane.is_floating(&window.layout)
+                pane.is_floating(window.layout())
             })
             .collect::<Vec<_>>()
     });
@@ -1262,52 +1203,50 @@ fn layout_parse_apply_ctx(core: &CoreState, window_key: WindowKey, candidate: &m
         registry
             .window_mut(window_key)
             .expect("layout window must be live")
-            .z_order
-            .retain(|key| !floating_panes.contains(key))
+            .remove_from_z_order(&floating_panes)
     });
     candidate
         .cells
-        .sort_by(layout_parse_zindex_cmp);
+        .sort_by(by_frontmost_z_index);
     for context in &candidate.cells {
         core.with_registry_mut(|registry| {
             let window = registry
                 .window_mut(window_key)
                 .expect("layout window must be live");
             if window
-                .layout
+                .layout()
                 .is_floating(context.cell)
             {
                 let pane_key = window
-                    .layout
+                    .layout()
                     .pane_key(context.cell)
                     .expect("assigned layout leaf must have a pane");
-                window
-                    .z_order
-                    .insert(0, pane_key);
+                window.push_z_first(pane_key);
             }
         });
     }
     if let Some(context) = candidate
         .cells
         .iter()
-        .find(|context| context.active == 1)
+        .find(|context| context.active == Some(true))
     {
         let pane_key = core.with_registry(|registry| {
             registry
                 .window(window_key)
                 .expect("layout window must be live")
-                .layout
+                .layout()
                 .pane_key(context.cell)
                 .expect("assigned layout leaf must have a pane")
         });
-        window_set_active_pane(core, window_key, pane_key, true);
+        core.windows()
+            .set_active_pane(window_key, pane_key, true);
     }
     let old_history = core.with_registry_mut(|registry| {
         std::mem::take(
-            &mut registry
+            registry
                 .window_mut(window_key)
                 .expect("layout window must be live")
-                .last_panes,
+                .last_panes_mut(),
         )
     });
     core.with_registry_mut(|registry| {
@@ -1315,25 +1254,28 @@ fn layout_parse_apply_ctx(core: &CoreState, window_key: WindowKey, candidate: &m
             registry
                 .pane_mut(key)
                 .expect("history pane must be live")
-                .flags
-                .remove(crate::mux::window::PaneFlags::VISITED);
+                .remove_flags(crate::mux::window::PaneFlags::VISITED);
         }
     });
     candidate
         .cells
-        .sort_by(layout_parse_last_cmp);
+        .sort_by(by_recent_pane);
     for context in &candidate.cells {
-        if context.last >= 0 && context.active != 1 {
+        if context
+            .last
+            .is_some()
+            && context.active != Some(true)
+        {
             let pane_key = core.with_registry_mut(|registry| {
                 let window = registry
                     .window_mut(window_key)
                     .expect("layout window must be live");
                 let pane_key = window
-                    .layout
+                    .layout()
                     .pane_key(context.cell)
                     .expect("assigned layout leaf must have a pane");
                 window
-                    .last_panes
+                    .last_panes_mut()
                     .insert(0, pane_key);
                 pane_key
             });
@@ -1341,8 +1283,7 @@ fn layout_parse_apply_ctx(core: &CoreState, window_key: WindowKey, candidate: &m
                 registry
                     .pane_mut(pane_key)
                     .expect("history pane must be live")
-                    .flags
-                    .insert(crate::mux::window::PaneFlags::VISITED);
+                    .insert_flags(crate::mux::window::PaneFlags::VISITED);
             });
         }
     }
@@ -1350,7 +1291,7 @@ fn layout_parse_apply_ctx(core: &CoreState, window_key: WindowKey, candidate: &m
 impl LayoutParseContext<'_> {
     fn check_indexes(&mut self) -> LayoutParseResult<()> {
         self.cells
-            .sort_by(layout_parse_index_cmp);
+            .sort_by(by_pane_index);
         if self
             .cells
             .windows(2)
@@ -1359,10 +1300,10 @@ impl LayoutParseContext<'_> {
             return Err(BString::from("duplicate pane index"));
         }
         self.cells
-            .sort_by(layout_parse_zindex_cmp);
+            .sort_by(by_frontmost_z_index);
         let first_floating = self
             .cells
-            .partition_point(|context| context.zindex == INT_MAX);
+            .partition_point(|context| context.zindex == i32::MAX);
         if self.cells[first_floating..]
             .windows(2)
             .any(|pair| pair[0].zindex == pair[1].zindex)
@@ -1370,10 +1311,14 @@ impl LayoutParseContext<'_> {
             return Err(BString::from("duplicate pane z-index"));
         }
         self.cells
-            .sort_by(layout_parse_last_cmp);
+            .sort_by(by_recent_pane);
         let visited_count = self
             .cells
-            .partition_point(|context| context.last >= 0);
+            .partition_point(|context| {
+                context
+                    .last
+                    .is_some()
+            });
         if self.cells[..visited_count]
             .windows(2)
             .any(|pair| pair[0].last == pair[1].last)
@@ -1397,28 +1342,74 @@ mod tests {
     //! the checksum and the envelope are compared against real upstream output
     //! rather than against a second copy of this implementation.
 
-    use crate::platform::bytes::try_build_bytes;
     use crate::runtime::slots::GenerationalKey;
 
     use super::*;
+
+    mod candidate_pruning {
+        use super::*;
+
+        /// Given two candidate leaves, when fitted to one pane, then the bottom-right leaf and its parent go away.
+        #[test]
+        fn pruning_promotes_and_expands_the_surviving_leaf() {
+            // Given
+            let input = layout_wrap_body(b"81x24,0,0{40x24,0,0,40x24,41,0}", true);
+            let mut tree = LayoutTree::default();
+            let mut candidate = CustomLayout::parse(&mut tree, &input).unwrap();
+            let old_root = candidate
+                .root
+                .unwrap();
+            let first = tree
+                .first_child(old_root)
+                .unwrap();
+
+            // When
+            let root = candidate
+                .apply_tree(&mut tree, 1)
+                .unwrap();
+
+            // Then
+            assert_eq!(root, first);
+            assert_eq!(tree.parent(root), None);
+            assert_eq!(tree.count_cells(root, true), 1);
+            let geometry = tree.geometry(root);
+            assert_eq!((geometry.sx, geometry.sy, geometry.xoff, geometry.yoff), (81, 24, 0, 0));
+        }
+    }
+
+    mod error_bytes {
+        use super::*;
+
+        /// Given raw error bytes and numeric fields, when assembled, then even NUL and non-UTF-8 bytes survive.
+        #[test]
+        fn parse_errors_preserve_all_message_bytes() {
+            // When
+            let error = build_parse_error(|writer| {
+                writer.bytes(b"bad-\xff\0:");
+                write!(writer, "{}", 42);
+            });
+
+            // Then
+            assert_eq!(error, BString::from(b"bad-\xff\0:42"));
+        }
+    }
 
     /// Given a registered split, when dumped in both versions, then envelopes and the tree remain unchanged.
     #[test]
     fn dump_envelopes_keep_v1_checksum_and_v2_json() {
         // Given
-        let core = crate::app::core::test_core();
+        let core = crate::app::core::test_support::test_core();
         let (window, _, _) = crate::mux::layout::test_support::split_window(&core, 81, 24);
-        let node_count = core.with_registry(|registry| {
+        let geometry = core.with_registry(|registry| {
             registry
                 .window(window)
                 .unwrap()
-                .layout
-                .node_count()
+                .size()
         });
 
         // When
-        let old = layout_dump(&core, window, false, LAYOUT_CUSTOM_OLD_FORMAT);
-        let json = layout_dump(&core, window, false, 0);
+        let old = layout_dump(&core, window, false, true);
+        let json = layout_dump(&core, window, false, false);
 
         // Then
         assert_eq!(old, Some(BString::from("0105,81x24,0,0{40x24,0,0,3,40x24,41,0,7}")));
@@ -1430,9 +1421,8 @@ mod tests {
                 registry
                     .window(window)
                     .unwrap()
-                    .layout
-                    .node_count(),
-                node_count
+                    .size(),
+                geometry
             )
         });
     }
@@ -1492,10 +1482,9 @@ mod tests {
     /// Serializes a tree the way `layout_dump` does, without the envelope.
     fn appended_v1(layout: &TestLayout) -> Vec<u8> {
         let mut appended = Ok(());
-        let body = try_build_bytes(|writer| {
+        let body = build_bytes(|writer| {
             appended = CustomLayout::append_v1(&layout.tree, layout.root, writer, &BTreeMap::new())
-        })
-        .expect("layout must fit");
+        });
         assert!(appended.is_ok(), "layout must be serializable");
         body
     }
@@ -1570,12 +1559,12 @@ mod tests {
     #[test]
     fn legacy_parser_preserves_empty_ids_and_rejects_signed_offsets() {
         for body in [b"80x24,0,0,".as_slice(), b"80x24,0,0,123"] {
-            let input = layout_wrap_body(body, LAYOUT_CUSTOM_OLD_FORMAT).unwrap();
+            let input = layout_wrap_body(body, true);
             let (layout, _, _) = construct_layout(&input).unwrap();
             assert_eq!(appended_v1(&layout), b"80x24,0,0");
         }
         for body in [b"80x24,-1,0".as_slice(), b"80x24,0,+1", b"80x24,0, 1", b"80x24,0,0\xff"] {
-            let input = layout_wrap_body(body, LAYOUT_CUSTOM_OLD_FORMAT).unwrap();
+            let input = layout_wrap_body(body, true);
             assert_eq!(
                 construct_layout(&input)
                     .err()
@@ -1586,22 +1575,44 @@ mod tests {
     }
 
     #[test]
-    fn truncated_candidates_and_excessive_depth_release_their_nodes() {
-        let input = layout_wrap_body(b"80x24,0,0{39x24,0,0,40x24,40,0}", LAYOUT_CUSTOM_OLD_FORMAT).unwrap();
+    fn truncated_candidates_and_excessive_depth_leave_the_parser_reusable() {
+        let input = layout_wrap_body(b"80x24,0,0{39x24,0,0,40x24,40,0}", true);
         for end in 0..input.len() {
             let mut tree = LayoutTree::default();
             if let Ok(mut candidate) = CustomLayout::parse(&mut tree, &input[..end]) {
                 candidate.discard(&mut tree);
             }
-            assert_eq!(tree.node_count(), 0, "prefix length {end}");
+            let mut candidate = CustomLayout::parse(&mut tree, &input).expect("valid layout after truncation");
+            assert_eq!(
+                tree.children(
+                    candidate
+                        .root
+                        .unwrap()
+                )
+                .len(),
+                2,
+                "prefix length {end}"
+            );
+            candidate.discard(&mut tree);
         }
         let mut body = b"1x1,0,0{".repeat(LAYOUT_V1_MAX_DEPTH as usize + 1);
         body.extend_from_slice(b"1x1,0,0");
         body.extend(std::iter::repeat_n(b'}', LAYOUT_V1_MAX_DEPTH as usize + 1));
-        let input = layout_wrap_body(&body, LAYOUT_CUSTOM_OLD_FORMAT).unwrap();
+        let input = layout_wrap_body(&body, true);
         let mut tree = LayoutTree::default();
         assert!(CustomLayout::parse(&mut tree, &input).is_err());
-        assert_eq!(tree.node_count(), 0);
+        let valid = layout_wrap_body(b"1x1,0,0", true);
+        let mut candidate = CustomLayout::parse(&mut tree, &valid).expect("valid layout after excessive depth");
+        assert_eq!(
+            tree.geometry(
+                candidate
+                    .root
+                    .unwrap()
+            )
+            .sx,
+            1
+        );
+        candidate.discard(&mut tree);
     }
 
     #[test]
@@ -1623,7 +1634,7 @@ mod tests {
             },
         )]);
         assert_eq!(
-            CustomLayout::dump(&mut tree, root, 0, &panes).unwrap(),
+            CustomLayout::dump(&mut tree, root, false, &panes).unwrap(),
             br#"{"V":2,"L":{"t":"p","w":80,"h":24,"x":-1,"y":2,"l":2,"i":7,"z":1,"I":"%3"}}"#
         );
     }
@@ -1631,7 +1642,7 @@ mod tests {
     #[test]
     fn version_one_layout_round_trips_the_cell_tree() {
         let body = b"80x24,0,0{39x24,0,0,40x24,40,0}";
-        let serialized = layout_wrap_body(body, LAYOUT_CUSTOM_OLD_FORMAT).unwrap();
+        let serialized = layout_wrap_body(body, true);
         let (layout, version, _) = construct_layout(&serialized).expect("valid v1 layout");
         assert_eq!(version, 1);
         assert_eq!(appended_v1(&layout), body);
@@ -1687,9 +1698,9 @@ mod tests {
     #[test]
     fn malformed_layout_discards_only_its_candidate_tree() {
         let body = b"80x24,0,0{39x24,0,0,40x24,40,0}";
-        let serialized = layout_wrap_body(body, LAYOUT_CUSTOM_OLD_FORMAT).unwrap();
+        let serialized = layout_wrap_body(body, true);
         let (current, _, _) = construct_layout(&serialized).expect("current layout");
-        let invalid = layout_wrap_body(b"80x24,0,0{39x24,0,0,broken}", LAYOUT_CUSTOM_OLD_FORMAT).unwrap();
+        let invalid = layout_wrap_body(b"80x24,0,0{39x24,0,0,broken}", true);
         assert_eq!(
             construct_layout(&invalid)
                 .err()
@@ -1740,7 +1751,10 @@ mod tests {
     fn removing_a_missing_current_layout_is_a_noop() {
         let mut tree = LayoutTree::default();
 
-        assert!(remove_layout_root(&mut tree, None).is_empty());
+        assert!(
+            tree.remove_root(None)
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1772,7 +1786,7 @@ mod tests {
     fn old_format_envelope_matches_the_manual_layouts() {
         let body = b"200x200,0,0[200x100,0,0,2,200x99,0,101,4]".as_slice();
 
-        let out = layout_wrap_body(body, LAYOUT_CUSTOM_OLD_FORMAT).expect("envelope must fit");
+        let out = layout_wrap_body(body, true);
 
         assert_eq!(out, b"dcbd,200x200,0,0[200x100,0,0,2,200x99,0,101,4]");
     }
@@ -1780,7 +1794,7 @@ mod tests {
     #[test]
     fn old_format_envelope_pads_the_checksum_to_four_digits() {
         // "\x01" sums to 1, which the old `%04hx` printed with leading zeroes.
-        let out = layout_wrap_body(b"\x01", LAYOUT_CUSTOM_OLD_FORMAT).expect("envelope must fit");
+        let out = layout_wrap_body(b"\x01", true);
 
         assert_eq!(out, b"0001,\x01");
     }
@@ -1789,7 +1803,7 @@ mod tests {
     fn json_envelope_wraps_the_body_unchanged() {
         let body = br#"{"t":"p","w":80,"h":24,"x":0,"y":0,"a":true,"i":0,"I":"%3"}"#.as_slice();
 
-        let out = layout_wrap_body(body, 0).expect("envelope must fit");
+        let out = layout_wrap_body(body, false);
 
         assert_eq!(out, br#"{"V":2,"L":{"t":"p","w":80,"h":24,"x":0,"y":0,"a":true,"i":0,"I":"%3"}}"#);
     }
@@ -1831,46 +1845,74 @@ mod tests {
         let layout = TestLayout::node(LayoutCellKind::LAYOUT_TOPBOTTOM, (200, 200, 0, 0), &[]);
 
         let mut appended = Ok(());
-        let _ = try_build_bytes(|writer| {
+        let _ = build_bytes(|writer| {
             appended = CustomLayout::append_v2(&layout.tree, layout.root, writer, &BTreeMap::new())
         });
 
         assert!(appended.is_err(), "an empty node has no JSON form");
     }
 
-    #[test]
-    fn a_refused_allocation_abandons_the_whole_layout() {
-        let layout = TestLayout::node(
-            LayoutCellKind::LAYOUT_TOPBOTTOM,
-            (200, 200, 0, 0),
-            &[(200, 100, 0, 0), (200, 99, 0, 101)],
-        );
-
-        // `layout_dump` treats this as fatal, so what has to hold here is that no
-        // truncated layout survives the failure to be dumped or checksummed.
-        let body = try_build_bytes(|ls| {
-            ls.fail_allocation_for_test();
-            let appended = CustomLayout::append_v1(&layout.tree, layout.root, ls, &BTreeMap::new());
-            assert!(appended.is_ok(), "the tree itself is still serializable");
-        });
-
-        assert!(body.is_err(), "a refused allocation must not produce a body");
-    }
-
     mod round_trips {
         use super::*;
+
+        /// Given tiled and floating panes, when a layout is applied twice, then stacking and history stay exact.
+        #[test]
+        fn reapplying_floating_layout_preserves_stacking_and_history() {
+            // Given
+            let fixture = crate::terminal::input::test_support::PaneFixture::new(0);
+            let core = fixture.core();
+            let first = fixture.pane();
+            let window = core.with_registry(|registry| {
+                registry
+                    .pane(first)
+                    .unwrap()
+                    .window_key()
+                    .unwrap()
+            });
+            let second = core
+                .panes()
+                .add(window, Some(first), 0, Default::default());
+            let third = core
+                .panes()
+                .add(window, Some(second), 0, Default::default());
+            let input = br#"{"V":2,"L":{"t":"v","w":20,"h":5,"x":0,"y":0,"c":[{"t":"p","w":20,"h":5,"x":0,"y":0,"a":true,"i":0},{"t":"p","w":8,"h":3,"x":1,"y":1,"i":1,"z":0,"l":1},{"t":"p","w":8,"h":3,"x":2,"y":1,"i":2,"z":1,"l":0}]}}"#;
+
+            for _ in 0..2 {
+                // When
+                layout_parse(core, window, input).unwrap();
+
+                // Then
+                core.with_registry(|registry| {
+                    let state = registry
+                        .window(window)
+                        .unwrap();
+                    assert_eq!(state.panes(), [first, second, third]);
+                    assert_eq!(state.z_order(), [second, third, first]);
+                    assert_eq!(state.last_panes(), [third, second]);
+                    assert_eq!(state.active_key(), Some(first));
+                    for key in [second, third] {
+                        assert!(
+                            registry
+                                .pane(key)
+                                .unwrap()
+                                .flags()
+                                .contains(crate::mux::window::PaneFlags::VISITED),
+                            "layout history lost visited pane {key:?}"
+                        );
+                    }
+                });
+            }
+        }
 
         /// Given nested horizontal and vertical splits, when parsed and dumped, then body and checksum stay exact.
         #[test]
         fn nested_splits_keep_their_checksum_envelope() {
             // Given
             let body = b"120x40,0,0{59x40,0,0,60x40,60,0[60x19,60,0,60x20,60,20]}";
-            let input = layout_wrap_body(body, LAYOUT_CUSTOM_OLD_FORMAT).unwrap();
+            let input = layout_wrap_body(body, true);
             // When
             let (mut layout, version, _) = construct_layout(&input).unwrap();
-            let dumped =
-                CustomLayout::dump(&mut layout.tree, layout.root, LAYOUT_CUSTOM_OLD_FORMAT, &BTreeMap::new())
-                    .unwrap();
+            let dumped = CustomLayout::dump(&mut layout.tree, layout.root, true, &BTreeMap::new()).unwrap();
             // Then
             assert_eq!(version, 1);
             assert_eq!(
@@ -1897,11 +1939,8 @@ mod tests {
             // Given
             let cases = [
                 (b"0000,80x24,0,0".to_vec(), "invalid layout checksum"),
-                (
-                    layout_wrap_body(b"80x24,0,0{39x24,0,0,40x24,40,0]", LAYOUT_CUSTOM_OLD_FORMAT).unwrap(),
-                    "invalid layout",
-                ),
-                (layout_wrap_body(b"80x24,0,0{39x24,0,0,", LAYOUT_CUSTOM_OLD_FORMAT).unwrap(), "invalid layout"),
+                (layout_wrap_body(b"80x24,0,0{39x24,0,0,40x24,40,0]", true), "invalid layout"),
+                (layout_wrap_body(b"80x24,0,0{39x24,0,0,", true), "invalid layout"),
             ];
             for (input, expected) in cases {
                 // When

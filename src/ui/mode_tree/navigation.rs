@@ -5,18 +5,13 @@ pub(in crate::ui::mode_tree) struct TreeCursor {
     offset: u32,
 }
 
-pub(super) fn offset_if_past_window(current: u32, height: u32) -> Option<u32> {
+fn offset_if_past_window(current: u32, height: u32) -> Option<u32> {
     // A height callback can leave the list at zero rows; C then never scrolls.
-    if current > height.wrapping_sub(1) {
+    if height != 0 && current >= height {
         Some(current - height + 1)
     } else {
         None
     }
-}
-
-pub(super) fn down_past_window(current: u32, offset: u32, height: u32) -> bool {
-    // A zero-row list can scroll once its offset is nonzero.
-    current > (offset + height).wrapping_sub(1)
 }
 
 impl TreeCursor {
@@ -93,7 +88,9 @@ impl TreeCursor {
             self.select_top();
         } else {
             self.current += 1;
-            if down_past_window(self.current, self.offset, height) {
+            // A zero-row list can scroll once its offset is nonzero.
+            let window_end = self.offset + height;
+            if window_end != 0 && self.current >= window_end {
                 self.offset += 1;
             }
         }
@@ -107,6 +104,27 @@ mod tests {
 
     mod navigation {
         use super::*;
+
+        /// Given a selection beyond the viewport, when selecting a tag or the final row,
+        /// then its offset follows the same boundary and a missing tag clamps the selection.
+        #[test]
+        fn tag_and_last_selection_keep_the_row_visible() {
+            // Given
+            let mut cursor = TreeCursor::default();
+            cursor.select_row(7);
+
+            // When / Then
+            cursor.scroll_into_view(3);
+            assert_eq!((cursor.current(), cursor.offset()), (7, 5));
+            assert!(cursor.select_tag(Some(4), 8, 3));
+            assert_eq!((cursor.current(), cursor.offset()), (4, 2));
+            assert!(!cursor.select_tag(None, 2, 3));
+            assert_eq!((cursor.current(), cursor.offset()), (1, 0));
+            cursor.select_last(8, 3);
+            assert_eq!((cursor.current(), cursor.offset()), (7, 5));
+            assert!(cursor.select_tag(Some(2), 8, 0));
+            assert_eq!((cursor.current(), cursor.offset()), (2, 0));
+        }
 
         /// Given three rows in a two-row viewport, when navigating its edges, then wrap and scroll agree.
         #[test]
@@ -141,9 +159,16 @@ mod tests {
         #[test]
         fn zero_height_down_does_not_scroll_from_the_top() {
             // When / Then
-            assert!(!down_past_window(1, 0, 0));
-            assert!(down_past_window(2, 1, 0));
-            assert!(down_past_window(5, 0, 4));
+            let mut cursor = TreeCursor::default();
+            assert!(cursor.down(3, 0, false));
+            assert_eq!((cursor.current(), cursor.offset()), (1, 0));
+            cursor.offset = 1;
+            assert!(cursor.down(3, 0, false));
+            assert_eq!((cursor.current(), cursor.offset()), (2, 2));
+            cursor.current = 4;
+            cursor.offset = 0;
+            assert!(cursor.down(7, 4, false));
+            assert_eq!((cursor.current(), cursor.offset()), (5, 1));
         }
     }
 }

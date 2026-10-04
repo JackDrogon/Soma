@@ -11,16 +11,15 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::rc::Rc;
 use std::time::Duration;
 
-use crate::platform::opaque::OpaqueBox;
-use nix::sys::termios::{
-    FlushArg, InputFlags, LocalFlags, OutputFlags, SetArg, SpecialCharacterIndices, Termios,
-    tcflush as nix_tcflush, tcgetattr as nix_tcgetattr, tcsetattr as nix_tcsetattr,
+use rustix::termios::{
+    InputModes, LocalModes, OptionalActions, OutputModes, QueueSelector, SpecialCodeIndex, Termios, tcflush,
+    tcgetattr,
 };
 use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::app::log::LogBytes;
-use crate::app::server_client::{TtyClientUpdate, server_client_ranges_is_empty, server_client_update_from_tty};
+use crate::app::server_client::{ClientView, TtyClientUpdate};
 use crate::config::options::OptionOwner;
 use crate::format::FormatTree;
 use crate::mux::model::{ClientKey, PaneKey};
@@ -33,29 +32,24 @@ use crate::terminal::colour::{
     AnsiColour, Colour, ColourPalette, ThemeColour, nearest_palette_index, palette_to_sixteen,
 };
 pub use crate::terminal::grid::Cell;
-use crate::terminal::grid::{CellAttributes, CellFlags, grid_default_cell};
+use crate::terminal::grid::{CellAttributes, CellFlags, GRID_DEFAULT_CELL};
 pub use crate::terminal::screen::{CursorStyle, Hyperlinks, ProgressBar, Screen, ScreenMode};
 use crate::terminal::style::style_add;
 use crate::terminal::tty_acs::tty_acs_reverse_get;
-use crate::terminal::tty_draw::{TtyDrawingScreen, tty_draw_line};
+use crate::terminal::tty_draw::TtyDrawingScreen;
 use crate::terminal::tty_driver::{
-    RestorePlan, TtyOutputChunk, TtyOutputSender, TtyRestore, TtyTransport, set_nonblocking, tty_output_channel,
+    RestorePlan, TtyOutputChunk, TtyOutputSender, TtyRestore, TtyTransport, apply_termios, set_nonblocking,
+    tty_output_channel,
 };
-use crate::terminal::tty_features::tty_apply_features;
 use crate::terminal::tty_keys::{KeyTrie, TtyKeys};
-use crate::terminal::tty_term::{
-    TermCapValue, TermCaps, TermFlags, tty_term_create, tty_term_string_i, tty_term_string_ii,
-    tty_term_string_iii, tty_term_string_s, tty_term_string_ss,
-};
+use crate::terminal::tty_term::{TermCapValue, TermCaps, TermFlags, tty_term_create};
 use crate::terminal::utf8::Utf8Char;
 
 #[path = "tty.rs"]
 mod terminal;
 pub use terminal::*;
-pub(crate) use terminal::{TtyClient, TtyDriveOutcome, TtyDriver, TtyNativeLifecycle};
+pub(crate) use terminal::{TtyClient, TtyDriveOutcome, TtyDriver};
 
-pub const FORMAT_NOJOBS: i32 = 0x4;
-pub const FORMAT_PANE: u32 = 0x80000000;
 const TTY_BLOCK_INTERVAL: Duration = Duration::from_micros(100_000);
 const TTY_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -68,46 +62,36 @@ pub(crate) mod tests {
     pub(crate) struct Fixture {
         core: CoreOwner,
         tty: Box<Tty>,
+        client: ClientKey,
     }
 
     impl Fixture {
         pub(crate) fn new() -> Self {
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let handle = core.handle();
-            let mut client = Box::new(Client::empty());
-            client.core_handle = Some(handle);
-            client.name = Some(bstr::BString::from(b"tty-deadline-test"));
-            let key = core
-                .with_registry_mut(|registry| registry.try_insert_client(client))
-                .unwrap_or_else(|_| panic!("test client registry is full"));
+            let key = crate::app::server_client::test_support::register_test_client(&core, b"tty-deadline-test");
 
             let mut tty = Box::new(Tty::new());
             tty.set_client_identity(handle, key);
             let resource = ResourceId::new(1, 1).expect("test resource identity is nonzero");
-            tty.native
-                .resource = Some(resource);
-            tty.native
-                .source = Some(ResourceEpoch::new(resource, IoEpoch::INITIAL));
+            let source = ResourceEpoch::new(resource, IoEpoch::INITIAL);
+            let progress = Rc::new(TransportProgress::default());
+            tty.native_mut()
+                .register(source, Rc::clone(&progress));
             core.with_registry_mut(|registry| {
-                let terminal = &mut registry
+                let terminal = registry
                     .client_mut(key)
                     .unwrap()
-                    .tty;
+                    .tty_mut();
                 terminal.set_client_identity(handle, key);
                 terminal
-                    .native
-                    .resource = tty
-                    .native
-                    .resource;
-                terminal
-                    .native
-                    .source = tty
-                    .native
-                    .source;
+                    .native_mut()
+                    .register(source, progress);
             });
             Self {
                 core,
                 tty,
+                client: key,
             }
         }
 
@@ -116,8 +100,7 @@ pub(crate) mod tests {
         }
 
         pub(crate) fn client_key(&self) -> ClientKey {
-            self.tty
-                .client_key()
+            self.client
         }
 
         pub(crate) fn with_tty<R>(
@@ -136,13 +119,10 @@ pub(crate) mod tests {
             self.core
                 .with_registry_mut(|registry| {
                     use_tty(
-                        &mut registry
-                            .client_mut(
-                                self.tty
-                                    .client_key(),
-                            )
+                        registry
+                            .client_mut(self.client)
                             .unwrap()
-                            .tty,
+                            .tty_mut(),
                     )
                 })
         }
@@ -152,19 +132,10 @@ pub(crate) mod tests {
         }
 
         pub(super) fn owner(&self) -> DeadlineOwner {
-            DeadlineOwner::Tty {
-                resource: self
-                    .tty
-                    .native
-                    .resource
-                    .expect("test TTY has no resource"),
-                epoch: self
-                    .tty
-                    .native
-                    .source
-                    .expect("test TTY has no source")
-                    .epoch(),
-            }
+            self.tty
+                .native()
+                .deadline_owner()
+                .expect("test TTY has no resource epoch")
         }
     }
 }

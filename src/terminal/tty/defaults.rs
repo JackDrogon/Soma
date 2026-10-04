@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::core::CoreState;
+use crate::format::{FormatFlags, FormatTag};
 use crate::mux::window::PaneFlags;
 
 /// Default pane colours and style refresh over a borrowed root, with no borrow across format expansion.
@@ -24,14 +25,13 @@ impl<'a> TtyPaneStyle<'a> {
                     .pane_mut(self.pane)
                     .expect("style pane is not registered");
                 if !pane
-                    .flags
+                    .flags()
                     .contains(PaneFlags::STYLECHANGED)
                 {
                     return None;
                 }
-                pane.flags
-                    .remove(PaneFlags::STYLECHANGED);
-                Some((pane.id, tty_window_default_style(pane)))
+                pane.remove_flags(PaneFlags::STYLECHANGED);
+                Some((pane.id(), pane_default_cell(pane)))
             });
         let Some((id, mut active_cell)) = changed else { return };
         crate::log_debug!("%{}: style changed", id.get());
@@ -39,7 +39,7 @@ impl<'a> TtyPaneStyle<'a> {
             .core
             .options(OptionOwner::Pane(self.pane));
         let mut formats =
-            FormatTree::new_no_jobs(self.core, None, None, (FORMAT_PANE | id.get()) as i32, FORMAT_NOJOBS);
+            FormatTree::new_no_jobs(self.core, None, None, FormatTag::Pane(id), FormatFlags::NO_JOBS);
         formats.defaults(None, None, None, Some(self.pane));
 
         // Recursive colour formats must see the same base cell the old in-place style expansion exposed.
@@ -48,7 +48,7 @@ impl<'a> TtyPaneStyle<'a> {
                 registry
                     .pane_mut(self.pane)
                     .expect("style pane disappeared")
-                    .cached_active_gc = active_cell;
+                    .set_cached_window_cell(true, active_cell);
             });
         let active_style = style_add(&mut active_cell, options, b"window-active-style", Some(&mut formats));
         let mut cell = self
@@ -57,10 +57,11 @@ impl<'a> TtyPaneStyle<'a> {
                 let pane = registry
                     .pane_mut(self.pane)
                     .expect("style pane disappeared");
-                pane.cached_active_gc = active_cell;
-                pane.cached_active_dim = active_style.dim;
-                pane.cached_gc = tty_window_default_style(pane);
-                pane.cached_gc
+                pane.set_cached_window_cell(true, active_cell);
+                pane.set_cached_window_dim(true, active_style.dim);
+                let cell = pane_default_cell(pane);
+                pane.set_cached_window_cell(false, cell);
+                cell
             });
         let style = style_add(&mut cell, options, b"window-style", Some(&mut formats));
         self.core
@@ -68,8 +69,8 @@ impl<'a> TtyPaneStyle<'a> {
                 let pane = registry
                     .pane_mut(self.pane)
                     .expect("style pane disappeared");
-                pane.cached_gc = cell;
-                pane.cached_dim = style.dim;
+                pane.set_cached_window_cell(false, cell);
+                pane.set_cached_window_dim(false, style.dim);
             });
     }
 
@@ -88,8 +89,8 @@ impl<'a> TtyPaneStyle<'a> {
                     )
                     .expect("style window is not registered");
                 let active = window.active_key() == Some(self.pane);
-                let active_cell = &pane.cached_active_gc;
-                let normal_cell = &pane.cached_gc;
+                let (active_cell, active_dim) = pane.cached_window_cell(true);
+                let (normal_cell, normal_dim) = pane.cached_window_cell(false);
                 let foreground = if active && active_cell.foreground != Colour::Default {
                     active_cell.foreground
                 } else {
@@ -104,35 +105,32 @@ impl<'a> TtyPaneStyle<'a> {
                     Cell {
                         foreground,
                         background,
-                        ..grid_default_cell
+                        ..GRID_DEFAULT_CELL
                     },
-                    if active {
-                        pane.cached_active_dim
-                    } else {
-                        pane.cached_dim
-                    },
+                    if active { active_dim } else { normal_dim },
                 )
             })
     }
 }
 
 /// The default cell with the pane palette's default colours.
-fn tty_window_default_style(pane: &Pane) -> Cell {
+fn pane_default_cell(pane: &Pane) -> Cell {
     Cell {
         foreground: pane
-            .palette
-            .foreground,
+            .colour_palette()
+            .foreground(),
         background: pane
-            .palette
-            .background,
-        ..grid_default_cell
+            .colour_palette()
+            .background(),
+        ..GRID_DEFAULT_CELL
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::core::{CoreOwner, CoreState, test_core};
+    use crate::app::core::test_support::test_core;
+    use crate::app::core::{CoreOwner, CoreState};
     use crate::config::options::OptionDef;
     use crate::mux::window::PaneFlags;
 
@@ -155,29 +153,26 @@ mod tests {
             core.global_window_options()
                 .borrow_mut()
                 .set_string(b"window-style", style, false);
-            let window = core.with_registry_mut(|registry| {
-                registry
-                    .window_registry_mut()
-                    .create_window(Box::new(crate::mux::window::window_empty()))
-            });
-            let mut pane = Box::new(Pane::empty());
-            pane.model = Some(core.handle());
-            pane.window = Some(window);
-            pane.palette
-                .foreground = Colour::Basic(AnsiColour::Red);
-            pane.palette
-                .background = Colour::Basic(AnsiColour::Blue);
-            pane.flags
-                .insert(PaneFlags::STYLECHANGED);
-            let key = core.with_registry_mut(|registry| {
-                let key = registry
-                    .try_insert_pane(pane)
-                    .unwrap_or_else(|_| panic!("pane fixture"));
-                registry
-                    .pane_mut(key)
+            let key = crate::mux::window::test_support::pane(&core, crate::geometry::Size::default());
+            core.with_registry_mut(|registry| {
+                // An inactive pane, so `window-style` (not `window-active-style`) applies.
+                let window = registry
+                    .pane(key)
                     .unwrap()
-                    .key = Some(key);
-                key
+                    .window_key()
+                    .unwrap();
+                registry
+                    .window_mut(window)
+                    .unwrap()
+                    .set_active_key(None);
+                let pane = registry
+                    .pane_mut(key)
+                    .unwrap();
+                pane.colour_palette_mut()
+                    .set_foreground(Colour::Basic(AnsiColour::Red));
+                pane.colour_palette_mut()
+                    .set_background(Colour::Basic(AnsiColour::Blue));
+                pane.insert_flags(PaneFlags::STYLECHANGED);
             });
             (core, key)
         }
@@ -202,7 +197,7 @@ mod tests {
                 core.with_registry(|registry| !registry
                     .pane(key)
                     .unwrap()
-                    .flags
+                    .flags()
                     .contains(PaneFlags::STYLECHANGED)),
                 "refresh flag"
             );
@@ -219,6 +214,35 @@ mod tests {
             assert_eq!(cell.foreground, Colour::Basic(AnsiColour::Blue), "recursive foreground");
             assert_eq!(cell.background, Colour::Basic(AnsiColour::Blue), "recursive background");
             assert_eq!(dim, 0, "recursive style dim");
+        }
+
+        /// Given an active pane, when its active style reads pane_bg, then the palette base is already cached.
+        #[test]
+        fn recursive_active_style_reads_the_committed_palette() {
+            // Given
+            let (core, key) = pane(b"fg=yellow,dim=12");
+            core.global_window_options()
+                .borrow_mut()
+                .set_string(b"window-active-style", b"fg=#{pane_bg},dim=37", false);
+            core.with_registry_mut(|registry| {
+                let window = registry
+                    .pane(key)
+                    .unwrap()
+                    .window_key()
+                    .unwrap();
+                registry
+                    .window_mut(window)
+                    .unwrap()
+                    .set_active_key(Some(key));
+            });
+
+            // When
+            let (cell, dim) = colours(&core, key);
+
+            // Then
+            assert_eq!(cell.foreground, Colour::Basic(AnsiColour::Blue), "active recursive foreground");
+            assert_eq!(cell.background, Colour::Basic(AnsiColour::Blue), "active palette background");
+            assert_eq!(dim, 37, "active dim");
         }
     }
 }

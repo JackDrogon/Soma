@@ -1,14 +1,12 @@
 use std::io;
 
-use nix::errno::Errno;
-use nix::unistd::{read, write};
+use rustix::io::{read, write};
 use tokio::io::Interest;
 use tokio::sync::watch;
 
 use crate::runtime::channel::{self, Queued};
 use crate::runtime::flow::{
-    IoFailure, IoTaskExit, PendingWrite, ResourceEpoch, ResourceFlowProducer, TaskResiduals, TerminalCause,
-    TransitBytes,
+    IoFailure, IoTaskExit, PendingWrite, ResourceEpoch, ResourceFlowProducer, TerminalCause, TransitBytes,
 };
 use crate::runtime::io::PollableTaskResource;
 
@@ -29,13 +27,14 @@ pub(crate) enum FileDriverEvent {
     },
     Done {
         source: ResourceEpoch,
-        error: Option<Errno>,
+        result: io::Result<()>,
     },
 }
 
 /// A file event's bytes are already witnessed by the transit buffer inside it,
 /// so the channel adds nothing of its own.
 impl Queued for FileDriverEvent {
+    #[cfg(soma_internal_resource_probe)]
     fn queued_payload(&self) -> (usize, usize) {
         (0, 0)
     }
@@ -102,24 +101,24 @@ impl FileTransport {
                     .await
             }
         };
-        let error = match terminal {
-            TerminalCause::Failed(failure) => Option::map(failure.raw_os_error(), Errno::from_raw),
-            _ => None,
+        let result = match terminal {
+            TerminalCause::Failed(failure) => match failure.raw_os_error() {
+                Some(error) => Err(io::Error::from_raw_os_error(error)),
+                None => Ok(()),
+            },
+            _ => Ok(()),
         };
         let _ = self
             .events
             .send(FileDriverEvent::Done {
                 source: self.source,
-                error,
+                result,
             })
             .await;
         IoTaskExit::new(
             self.source,
             self.producer
-                .read_fence(terminal),
-            self.producer
                 .write_fence(terminal),
-            TaskResiduals::default(),
         )
     }
 
@@ -137,7 +136,7 @@ impl FileTransport {
                     let _ = changed;
                     return TerminalCause::Cancelled;
                 }
-                ready = self.resource.registration.ready(Interest::READABLE) => {
+                ready = self.resource.registration().ready(Interest::READABLE) => {
                     if let Err(error) = ready {
                         return failed(&error);
                     }
@@ -146,8 +145,8 @@ impl FileTransport {
             let mut bytes = vec![0; FILE_READ_QUANTUM];
             match self
                 .resource
-                .registration
-                .try_io(Interest::READABLE, |lease| read(lease, &mut bytes).map_err(errno_to_io))
+                .registration()
+                .try_io(Interest::READABLE, |lease| read(lease, &mut bytes).map_err(io::Error::from))
             {
                 Ok(0) => return TerminalCause::Eof,
                 Ok(length) => {
@@ -192,7 +191,7 @@ impl FileTransport {
                         let _ = changed;
                         return TerminalCause::Cancelled;
                     }
-                    ready = self.resource.registration.ready(Interest::WRITABLE) => {
+                    ready = self.resource.registration().ready(Interest::WRITABLE) => {
                         if let Err(error) = ready {
                             return failed(&error);
                         }
@@ -200,9 +199,10 @@ impl FileTransport {
                 }
                 match self
                     .resource
-                    .registration
-                    .try_io(Interest::WRITABLE, |lease| write(lease, pending.remaining()).map_err(errno_to_io))
-                {
+                    .registration()
+                    .try_io(Interest::WRITABLE, |lease| {
+                        write(lease, pending.remaining()).map_err(io::Error::from)
+                    }) {
                     Ok(0) => {
                         return TerminalCause::Failed(IoFailure::from_parts(io::ErrorKind::WriteZero, None));
                     }
@@ -236,10 +236,6 @@ impl FileTransport {
         }
         TerminalCause::Drained
     }
-}
-
-fn errno_to_io(error: Errno) -> io::Error {
-    io::Error::from_raw_os_error(error as i32)
 }
 
 fn failed(error: &io::Error) -> TerminalCause {
@@ -318,10 +314,10 @@ mod tests {
                         ..
                     } => bytes.extend_from_slice(&chunk),
                     FileDriverEvent::Done {
-                        error,
+                        result,
                         ..
                     } => {
-                        assert_eq!(error, None);
+                        assert!(result.is_ok(), "file read failed: {result:?}");
                         break;
                     }
                     FileDriverEvent::WriteProgress {
@@ -450,10 +446,10 @@ mod tests {
                     .expect("file write event channel closed")
                 {
                     FileDriverEvent::Done {
-                        error,
+                        result,
                         ..
                     } => {
-                        assert_eq!(error, None);
+                        assert!(result.is_ok(), "file write failed: {result:?}");
                         break;
                     }
                     FileDriverEvent::WriteProgress {

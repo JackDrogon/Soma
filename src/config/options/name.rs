@@ -7,11 +7,28 @@ use bstr::BString;
 /// A parsed option name and its optional canonical array key.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct OptionName {
-    pub(crate) name: BString,
-    pub(crate) key: Option<BString>,
+    name: BString,
+    key: Option<BString>,
 }
 
 impl OptionName {
+    /// The parsed or resolved option name, without its array key.
+    pub fn name(&self) -> &[u8] {
+        self.name
+            .as_slice()
+    }
+
+    /// The canonical array key, if the input selected an array item.
+    pub fn key(&self) -> Option<&[u8]> {
+        self.key
+            .as_ref()
+            .map(|key| key.as_slice())
+    }
+
+    pub(crate) fn into_parts(self) -> (BString, Option<BString>) {
+        (self.name, self.key)
+    }
+
     /// Splits `name[key]`, canonicalising a numeric array key.
     pub fn parse(text: &[u8]) -> Option<Self> {
         let text = c_string_bytes(text);
@@ -87,6 +104,33 @@ mod tests {
     use std::ffi::{CStr, CString};
 
     use super::*;
+
+    mod byte_names {
+        use super::*;
+
+        /// Given a raw user option with a numeric key, when resolved, then NUL ends the name and the key is canonical.
+        #[test]
+        fn user_names_preserve_bytes_and_canonicalize_keys_before_nul() {
+            // Given
+            let text = b"@\xff[0007]\0ignored[2]";
+            // When
+            let resolved = OptionName::resolve(text).unwrap();
+            // Then
+            assert_eq!(
+                resolved
+                    .name
+                    .as_slice(),
+                b"@\xff"
+            );
+            assert_eq!(
+                resolved
+                    .key
+                    .as_deref()
+                    .map(|key| key.as_slice()),
+                Some(b"7".as_slice())
+            );
+        }
+    }
 
     fn parsed(text: &CStr) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
         OptionName::parse(text.to_bytes()).map(|parsed| {

@@ -1,8 +1,17 @@
 use super::*;
+use crate::ui::prompt::PromptFlags;
 
 #[path = "tree.rs"]
 mod tree;
 pub use tree::*;
+
+/// Borrowed text and input mode for a tree-owned prompt.
+pub(crate) struct TreePromptSpec<'a> {
+    pub(crate) message: &'a [u8],
+    pub(crate) input: &'a [u8],
+    pub(crate) kind: PromptKind,
+    pub(crate) flags: PromptFlags,
+}
 
 /// Owns the mode-specific value represented by a tree node.
 #[derive(Clone)]
@@ -167,7 +176,7 @@ impl ModePane {
 }
 
 pub struct ModeTreeState {
-    zoomed: i32,
+    zoomed: Option<bool>,
     pane: ModePane,
     menu: &'static [(&'static [u8], Key)],
     sort_crit: SortCriteria,
@@ -176,7 +185,7 @@ pub struct ModeTreeState {
     cursor: TreeCursor,
     width: u32,
     height: u32,
-    screen: Rc<RefCell<Screen>>,
+    screen: Rc<RefCell<Option<Box<Screen>>>>,
     prompt: Option<Rc<RefCell<Prompt>>>,
     prompt_client: Option<Rc<StdCell<Option<crate::mux::model::ClientKey>>>>,
     prompt_cx: u32,
@@ -235,26 +244,24 @@ pub struct ModeTreeItem {
     tag: u64,
     name: BString,
     text: Option<BString>,
-    expanded: i32,
-    tagged: i32,
-    draw_as_parent: i32,
-    no_tag: i32,
-    align: i32,
+    expanded: bool,
+    tagged: bool,
+    draw_as_parent: bool,
+    no_tag: bool,
+    align: Align,
     children: Vec<TreeNodeId>,
 }
+#[derive(Clone, Copy)]
+enum SwapDirection {
+    Up,
+    Down,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModeTreePreviewMode {
     Off,
     Normal,
     Big,
 }
-pub const WINDOW_ZOOMED: i32 = 0x8;
-pub const MOUSE_MASK_BUTTONS: i32 = 195;
-pub const MOUSE_MASK_DRAG: i32 = 32;
-pub const MOUSE_BUTTON_1: i32 = 0;
-pub const PROMPT_SINGLE: i32 = 0x1;
-pub const PROMPT_NOFORMAT: i32 = 0x8;
-pub const PROMPT_ACCEPT: i32 = 0x20;
-pub const PROMPT_ISMODE: i32 = 0x800;
 pub const MODE_TREE_PREFIX_FORMAT: &CStr =
     c"#[fg=themelightgrey]#[bg=default]#[noacs]#{p/#{mode_tree_key_width}:#{?#{!=:#{mode_tree_key},},(#{mode_tree_key}),}}#{R:#{?mode_tree_parent_last,    ,#[acs]x#[fg=themelightgrey]#[bg=default]#[noacs]   },#{mode_tree_repeat}}#{?mode_tree_branch,#[acs]#{?mode_tree_last,mq,tq}+#[fg=themelightgrey]#[bg=default]#[noacs] ,}#{?mode_tree_has_children,#{?mode_tree_expanded,#[fg=themered]-#[fg=themelightgrey]#[bg=default]#[noacs] ,#[fg=themegreen]+#[fg=themelightgrey]#[bg=default]#[noacs] },#{?mode_tree_flat,,  }}";

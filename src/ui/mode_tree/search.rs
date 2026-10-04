@@ -25,10 +25,11 @@ pub(in crate::ui::mode_tree) struct TreeSearch {
     no_matches: bool,
 }
 
-pub(super) fn mode_tree_is_lowercase(value: &[u8]) -> i32 {
-    (!value
+// Smart case folds ASCII unless the pattern explicitly asks for an uppercase byte.
+fn is_lowercase(value: &[u8]) -> bool {
+    !value
         .iter()
-        .any(u8::is_ascii_uppercase)) as i32
+        .any(u8::is_ascii_uppercase)
 }
 
 impl TreeSearch {
@@ -143,7 +144,7 @@ impl TreeSearch {
                 .parent;
             while let Some(id) = parent {
                 let node = state.item_mut(id);
-                node.expanded = 1;
+                node.expanded = true;
                 parent = node.parent;
             }
             tag
@@ -175,13 +176,13 @@ impl TreeSearch {
                     .pattern = Some(BString::from(pattern));
                 state
                     .search
-                    .ignore_case = mode_tree_is_lowercase(pattern);
+                    .ignore_case = i32::from(is_lowercase(pattern));
             }
         }
         if input.is_some_and(|input| !input.is_empty()) {
             Self::set_result(context.core(), tree);
         }
-        if key.0 == PromptKeyResult::PROMPT_KEY_HANDLED.0 {
+        if key == PromptKeyResult::PROMPT_KEY_HANDLED {
             PromptResult::PROMPT_CONTINUE
         } else {
             PromptResult::PROMPT_CLOSE
@@ -203,7 +204,7 @@ impl TreeSearch {
             input.map(BString::from)
         };
         Self::refresh_filter(context.core(), tree);
-        if key.0 == PromptKeyResult::PROMPT_KEY_HANDLED.0 {
+        if key == PromptKeyResult::PROMPT_KEY_HANDLED {
             PromptResult::PROMPT_CONTINUE
         } else {
             PromptResult::PROMPT_CLOSE
@@ -228,16 +229,54 @@ impl TreeSearch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod callback_results {
+        use super::*;
+
+        /// Given empty search/filter input, when its key result changes, then only HANDLED keeps the prompt open.
+        #[test]
+        fn search_and_filter_continue_only_for_handled_edits() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            crate::command::test_support::initialize_options(&core);
+            let pane = crate::mux::window::test_support::pane(&core, crate::geometry::Size::default());
+            let mode = crate::mux::window::test_support::install_mode_screen(&core, pane, Screen::default());
+            let tree = crate::ui::mode_tree::test_support::tree();
+            tree.with_screen_mut(|screen| screen.init(&core, 20, 2, 0));
+            for key in [
+                PromptKeyResult::PROMPT_KEY_NOT_HANDLED,
+                PromptKeyResult::PROMPT_KEY_HANDLED,
+                PromptKeyResult::PROMPT_KEY_CLOSE,
+                PromptKeyResult::PROMPT_KEY_MOVE,
+            ] {
+                for input in [None, Some(b"".as_slice())] {
+                    let expected = if key == PromptKeyResult::PROMPT_KEY_HANDLED {
+                        PromptResult::PROMPT_CONTINUE
+                    } else {
+                        PromptResult::PROMPT_CLOSE
+                    };
+                    // When / Then
+                    core.modes()
+                        .with_mode(mode, |context| {
+                            assert!(TreeSearch::search_callback(context, &tree, input, key) == expected);
+                            assert!(TreeSearch::filter_callback(context, &tree, input, key) == expected);
+                        })
+                        .expect("live test mode");
+                }
+            }
+        }
+    }
+
     mod smart_case {
         use super::*;
         /// Given byte patterns, when smart case is chosen, then only ASCII uppercase disables folding.
         #[test]
         fn non_utf8_bytes_do_not_disable_ascii_case_folding() {
             // Given
-            let cases: [(&[u8], i32); 4] = [(b"", 1), (b"ab\xff", 1), (b"aB\xff", 0), (b"123", 1)];
+            let cases: [(&[u8], bool); 4] = [(b"", true), (b"ab\xff", true), (b"aB\xff", false), (b"123", true)];
             for (pattern, expected) in cases {
                 // When
-                let actual = mode_tree_is_lowercase(pattern);
+                let actual = is_lowercase(pattern);
                 // Then
                 assert_eq!(actual, expected, "pattern {pattern:?}");
             }

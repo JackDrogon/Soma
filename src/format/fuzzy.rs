@@ -1,6 +1,6 @@
 use crate::format::format_skip_bytes;
 use crate::platform::bytes::c_string_bytes;
-use crate::terminal::grid::grid_default_cell;
+use crate::terminal::grid::GRID_DEFAULT_CELL;
 use crate::terminal::style::{Align, Style, StyleHyperlinkStore};
 use crate::terminal::utf8::{Utf8Char, Utf8DecodeStatus, Utf8State};
 use bstr::BString;
@@ -20,15 +20,15 @@ struct FuzzyTerm<'a> {
     suffix: bool,
     text: &'a [u8],
 }
-pub const FUZZY_BONUS_EXACT: i32 = 1000 as i32;
-pub const FUZZY_BONUS_PREFIX: i32 = 200 as i32;
-pub const FUZZY_BONUS_SUFFIX: i32 = 100 as i32;
-pub const FUZZY_BONUS_START: i32 = 12 as i32;
-pub const FUZZY_BONUS_BOUNDARY: i32 = 8 as i32;
-pub const FUZZY_BONUS_CONSECUTIVE: i32 = 6 as i32;
-pub const FUZZY_PENALTY_LEADING: i32 = 1 as i32;
-pub const FUZZY_PENALTY_LEADING_MAX: i32 = 10 as i32;
-pub const FUZZY_PENALTY_GAP: i32 = 1 as i32;
+pub const FUZZY_BONUS_EXACT: i32 = 1000;
+pub const FUZZY_BONUS_PREFIX: i32 = 200;
+pub const FUZZY_BONUS_SUFFIX: i32 = 100;
+pub const FUZZY_BONUS_START: i32 = 12;
+pub const FUZZY_BONUS_BOUNDARY: i32 = 8;
+pub const FUZZY_BONUS_CONSECUTIVE: i32 = 6;
+pub const FUZZY_PENALTY_LEADING: i32 = 1;
+pub const FUZZY_PENALTY_LEADING_MAX: i32 = 10;
+pub const FUZZY_PENALTY_GAP: i32 = 1;
 fn fuzzy_is_boundary(character: &Utf8Char) -> bool {
     const BOUNDARY: &[u8] = b" -_/.:";
     if character.len() != 1 {
@@ -57,7 +57,7 @@ fn fuzzy_align(align: Align) -> Align {
     if align == Align::Default {
         return Align::Left;
     }
-    return align;
+    align
 }
 fn fuzzy_add(characters: &mut Vec<FuzzyCharacter>, align: Align, character: Utf8Char, widths: &mut [u32; 5]) {
     let align_index = align as usize;
@@ -97,7 +97,7 @@ fn fuzzy_scan(
     let mut characters = Vec::new();
     let mut widths = [0; 5];
     let mut current = Align::Left;
-    let default_cell = grid_default_cell;
+    let default_cell = GRID_DEFAULT_CELL;
     let mut style = Style::from(default_cell);
     let hash = Utf8Char::from_byte(b'#');
     let bracket = Utf8Char::from_byte(b'[');
@@ -156,9 +156,9 @@ fn fuzzy_column(
     Some(start[align] + character.offset - source[align])
 }
 fn fuzzy_score_positions(positions: &[usize], characters: &[FuzzyCharacter]) -> i32 {
-    let mut score: i32 = 0 as i32;
+    let mut score = 0;
     if positions.is_empty() {
-        return 0 as i32;
+        return 0;
     }
     if positions[0] == 0 {
         score += FUZZY_BONUS_START;
@@ -182,7 +182,7 @@ fn fuzzy_score_positions(positions: &[usize], characters: &[FuzzyCharacter]) -> 
     let span = positions[positions.len() - 1] - positions[0] + 1;
     let gap = span - positions.len();
     score -= gap as i32 * FUZZY_PENALTY_GAP;
-    return score;
+    score
 }
 fn fuzzy_match_fuzzy(
     token: &[Utf8Char],
@@ -488,16 +488,14 @@ pub(crate) fn fuzzy_match(
         matched.fill(0);
         let mut group_score = 0;
         let group = &pattern_bytes[start..index];
-        if fuzzy_match_group(utf8, group, &characters, fold, &mut group_score, &mut matched) {
-            if best_score.is_none_or(|current| group_score > current) {
-                best_score = Some(group_score);
-                best.copy_from_slice(&matched);
-            }
+        if fuzzy_match_group(utf8, group, &characters, fold, &mut group_score, &mut matched)
+            && best_score.is_none_or(|current| group_score > current)
+        {
+            best_score = Some(group_score);
+            best.copy_from_slice(&matched);
         }
     }
-    let Some(best_score) = best_score else {
-        return None;
-    };
+    let best_score = best_score?;
 
     let mut width_left = widths[Align::Left as usize];
     let mut width_centre = widths[Align::Centre as usize];
@@ -556,6 +554,43 @@ pub(crate) fn fuzzy_match(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::style::test_support::style_links;
+
+    mod alternatives {
+        use super::*;
+
+        /// Given equally scored exact alternatives, when matched, then the first alternative owns the highlights.
+        #[test]
+        fn equal_scores_keep_the_first_group() {
+            // Given
+            let utf8 = Utf8State::default();
+            let links = style_links();
+            let mut score = 0;
+
+            // When
+            let mask = fuzzy_match(&utf8, &links, b"'b | 'c", b"abc", 3, Some(&mut score)).unwrap();
+
+            // Then
+            assert_eq!(mask, [0b0000_0010]);
+            assert_eq!(score, 1004);
+        }
+
+        /// Given only nonmatching alternatives, when matched, then no mask is returned and the score is untouched.
+        #[test]
+        fn absent_groups_leave_the_score_untouched() {
+            // Given
+            let utf8 = Utf8State::default();
+            let links = style_links();
+            let mut score = 77;
+
+            // When
+            let mask = fuzzy_match(&utf8, &links, b"x | z", b"abc", 3, Some(&mut score));
+
+            // Then
+            assert_eq!(mask, None);
+            assert_eq!(score, 77);
+        }
+    }
 
     #[test]
     fn character_comparison_preserves_raw_byte_edges() {
@@ -573,7 +608,7 @@ mod tests {
     #[test]
     fn returns_owned_highlight_columns_and_score() {
         let utf8 = Utf8State::default();
-        let links = StyleHyperlinkStore::new();
+        let links = style_links();
         let mut score = 0;
         let mask = fuzzy_match(&utf8, &links, b"ac", b"abc", 3, Some(&mut score)).unwrap();
         assert_eq!(mask, [0b0000_0101]);

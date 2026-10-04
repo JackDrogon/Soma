@@ -1,52 +1,5 @@
 use super::*;
 
-#[cfg(test)]
-mod tests {
-    use crate::format::test_support::tree;
-
-    mod substitution {
-        use super::*;
-
-        /// Given non-UTF-8 input and replacement bytes, when substituting, then every unmatched byte survives.
-        #[test]
-        fn substitution_preserves_non_utf8_bytes() {
-            // Given
-            let core = crate::app::core::test_core();
-            let mut tree = tree(&core);
-            tree.add(b"raw", |message| message.bytes(b"a\xfea"));
-            // When
-            let result = tree.expand(b"#{s/a/\xff/:raw}");
-            // Then
-            assert_eq!(result, b"\xff\xfe\xff", "{result:?}");
-        }
-
-        /// Given two substitutions, when applied, then the second sees the first one's raw byte result.
-        #[test]
-        fn substitutions_run_in_modifier_order() {
-            // Given
-            let core = crate::app::core::test_core();
-            let mut tree = tree(&core);
-            tree.add(b"raw", |message| message.bytes(b"a\xff"));
-            // When
-            let result = tree.expand(b"#{s/a/b/;s/b/c/:raw}");
-            // Then
-            assert_eq!(result, b"c\xff", "{result:?}");
-        }
-
-        /// Given a malformed replacement and an existing prefix, when expanded, then the prefix is retained.
-        #[test]
-        fn missing_loop_target_retains_only_the_prefix() {
-            // Given
-            let core = crate::app::core::test_core();
-            let mut tree = tree(&core);
-            // When
-            let result = tree.expand(b"\xff#{W:missing}tail");
-            // Then
-            assert_eq!(result, b"\xff", "{result:?}");
-        }
-    }
-}
-
 // Keep syntax errors distinct from valid empty expansions; callers retain their output prefix.
 
 #[derive(Debug)]
@@ -61,7 +14,7 @@ impl std::fmt::Display for ExpandError {
 impl std::error::Error for ExpandError {}
 
 struct Replacement<'modifiers> {
-    flags: u64,
+    flags: ModifierFlags,
     criteria: SortCriteria,
     limit: i32,
     width: i32,
@@ -79,7 +32,7 @@ struct Replacement<'modifiers> {
 impl<'modifiers> Replacement<'modifiers> {
     fn parse(expander: &mut Expander<'_, '_>, list: &'modifiers [FormatModifier]) -> Self {
         let mut replacement = Self {
-            flags: 0,
+            flags: ModifierFlags::empty(),
             criteria: SortCriteria {
                 order: SortOrder::SORT_ORDER,
                 reversed: 0,
@@ -122,15 +75,15 @@ impl<'modifiers> Replacement<'modifiers> {
             let bit = match modifier.name() {
                 b"m" | b"<" | b">" | b"==" | b"!=" | b">=" | b"<=" => {
                     replacement.compare = Some(modifier);
-                    0
+                    ModifierFlags::empty()
                 }
                 b"||" | b"&&" => {
                     replacement.boolean = Some(modifier);
-                    0
+                    ModifierFlags::empty()
                 }
                 b"C" => {
                     replacement.search = Some(modifier);
-                    0
+                    ModifierFlags::empty()
                 }
                 b"s" => {
                     if modifier
@@ -142,7 +95,7 @@ impl<'modifiers> Replacement<'modifiers> {
                             .substitutions
                             .push(modifier);
                     }
-                    0
+                    ModifierFlags::empty()
                 }
                 b"e" => {
                     if (1..=3).contains(
@@ -152,7 +105,7 @@ impl<'modifiers> Replacement<'modifiers> {
                     ) {
                         replacement.expression = Some(modifier);
                     }
-                    0
+                    ModifierFlags::empty()
                 }
                 b"=" => {
                     if !modifier
@@ -167,7 +120,7 @@ impl<'modifiers> Replacement<'modifiers> {
                             .get(1)
                             .map(|marker| marker.as_slice());
                     }
-                    0
+                    ModifierFlags::empty()
                 }
                 b"p" => {
                     if !modifier
@@ -178,7 +131,7 @@ impl<'modifiers> Replacement<'modifiers> {
                             strtonum(flags, -i64::from(FORMAT_MAX_WIDTH), i64::from(FORMAT_MAX_WIDTH))
                                 .unwrap_or_default() as i32;
                     }
-                    0
+                    ModifierFlags::empty()
                 }
                 b"A" => {
                     if !modifier
@@ -187,44 +140,44 @@ impl<'modifiers> Replacement<'modifiers> {
                     {
                         replacement.cycle_count = strtonum(flags, 1, 100).unwrap_or(1) as u32;
                     }
-                    FORMAT_CYCLE
+                    ModifierFlags::CYCLE
                 }
-                b"!" => FORMAT_NOT as u64,
-                b"!!" => FORMAT_NOT_NOT as u64,
-                b"w" => FORMAT_WIDTH as u64,
-                b"l" => FORMAT_LITERAL as u64,
-                b"a" => FORMAT_CHARACTER as u64,
-                b"b" => FORMAT_BASENAME as u64,
-                b"d" => FORMAT_DIRNAME as u64,
-                b"n" => FORMAT_LENGTH as u64,
+                b"!" => ModifierFlags::NOT,
+                b"!!" => ModifierFlags::NOT_NOT,
+                b"w" => ModifierFlags::WIDTH,
+                b"l" => ModifierFlags::LITERAL,
+                b"a" => ModifierFlags::CHARACTER,
+                b"b" => ModifierFlags::BASENAME,
+                b"d" => ModifierFlags::DIRNAME,
+                b"n" => ModifierFlags::LENGTH,
                 b"c" => {
                     if flags.contains(&b'f') {
-                        replacement.flags |= FORMAT_COLOUR_ESC_FG as u64;
+                        replacement.flags |= ModifierFlags::COLOUR_ESC_FG;
                     }
                     if flags.contains(&b'b') {
-                        replacement.flags |= FORMAT_COLOUR_ESC_BG as u64;
+                        replacement.flags |= ModifierFlags::COLOUR_ESC_BG;
                     }
-                    FORMAT_COLOUR as u64
+                    ModifierFlags::COLOUR
                 }
                 b"I" => {
                     if flags.contains(&b'f') {
-                        replacement.flags |= FORMAT_CLIENT_TERMFEAT as u64;
+                        replacement.flags |= ModifierFlags::CLIENT_TERMFEAT;
                     }
                     if flags.contains(&b'c') {
-                        replacement.flags |= FORMAT_CLIENT_TERMCAP as u64;
+                        replacement.flags |= ModifierFlags::CLIENT_TERMCAP;
                     }
                     if flags.contains(&b'e') {
-                        replacement.flags |= FORMAT_CLIENT_ENVIRON as u64;
+                        replacement.flags |= ModifierFlags::CLIENT_ENVIRON;
                     }
-                    0
+                    ModifierFlags::empty()
                 }
                 b"t" => {
                     if flags.contains(&b'p') {
-                        replacement.flags |= FORMAT_PRETTY as u64;
+                        replacement.flags |= ModifierFlags::PRETTY;
                     } else if flags.contains(&b'r') {
-                        replacement.flags |= FORMAT_RELATIVE as u64;
+                        replacement.flags |= ModifierFlags::RELATIVE;
                     } else if flags.contains(&b'd') {
-                        replacement.flags |= FORMAT_DIFFERENCE;
+                        replacement.flags |= ModifierFlags::DIFFERENCE;
                     } else if flags.contains(&b'f')
                         && modifier
                             .arguments()
@@ -233,37 +186,37 @@ impl<'modifiers> Replacement<'modifiers> {
                     {
                         replacement.time_format = Some(expander.strip_bytes(modifier.argument(1)));
                     }
-                    FORMAT_TIMESTRING as u64
+                    ModifierFlags::TIME_STRING
                 }
                 b"q" => {
                     if modifier
                         .arguments()
                         .is_empty()
                     {
-                        FORMAT_QUOTE_SHELL as u64
+                        ModifierFlags::QUOTE_SHELL
                     } else if flags.contains(&b's') {
-                        FORMAT_QUOTE_SHELL_SQ as u64
+                        ModifierFlags::QUOTE_SHELL_SINGLE
                     } else if flags.contains(&b'e') || flags.contains(&b'h') {
-                        FORMAT_QUOTE_STYLE as u64
+                        ModifierFlags::QUOTE_STYLE
                     } else if flags.contains(&b'a') {
-                        FORMAT_QUOTE_ARGUMENTS as u64
+                        ModifierFlags::QUOTE_ARGUMENTS
                     } else {
-                        0
+                        ModifierFlags::empty()
                     }
                 }
-                b"E" => FORMAT_EXPAND as u64,
-                b"T" => FORMAT_EXPANDTIME as u64,
+                b"E" => ModifierFlags::EXPAND,
+                b"T" => ModifierFlags::EXPAND_TIME,
                 b"N" => {
                     if modifier
                         .arguments()
                         .is_empty()
                         || flags.contains(&b'w')
                     {
-                        FORMAT_WINDOW_NAME as u64
+                        ModifierFlags::WINDOW_NAME
                     } else if flags.contains(&b's') {
-                        FORMAT_SESSION_NAME as u64
+                        ModifierFlags::SESSION_NAME
                     } else {
-                        0
+                        ModifierFlags::empty()
                     }
                 }
                 b"S" | b"W" | b"P" | b"L" => {
@@ -302,10 +255,10 @@ impl<'modifiers> Replacement<'modifiers> {
                         .criteria
                         .reversed = i32::from(flags.contains(&b'r'));
                     match modifier.name() {
-                        b"S" => FORMAT_SESSIONS as u64,
-                        b"W" => FORMAT_WINDOWS as u64,
-                        b"P" => FORMAT_PANES as u64,
-                        _ => FORMAT_CLIENTS as u64,
+                        b"S" => ModifierFlags::SESSIONS,
+                        b"W" => ModifierFlags::WINDOWS,
+                        b"P" => ModifierFlags::PANES,
+                        _ => ModifierFlags::CLIENTS,
                     }
                 }
                 b"O" | b"V" => {
@@ -317,13 +270,13 @@ impl<'modifiers> Replacement<'modifiers> {
                         replacement.loop_flags = flags;
                     }
                     if modifier.name() == b"O" {
-                        FORMAT_OPTIONS as u64
+                        ModifierFlags::OPTIONS
                     } else {
-                        FORMAT_ENVIRON
+                        ModifierFlags::ENVIRON
                     }
                 }
-                b"R" => FORMAT_REPEAT as u64,
-                _ => 0,
+                b"R" => ModifierFlags::REPEAT,
+                _ => ModifierFlags::empty(),
             };
             replacement.flags |= bit;
         }
@@ -344,7 +297,7 @@ impl<'e, 'tree, 'core> ReplacementExpander<'e, 'tree, 'core> {
         }
     }
 
-    fn condition(&mut self, expression: &[u8], modifiers: u64, time_format: Option<&[u8]>) -> BString {
+    fn condition(&mut self, expression: &[u8], modifiers: ModifierFlags, time_format: Option<&[u8]>) -> BString {
         let mut remaining = &expression[1..];
         loop {
             let Some((condition, rest)) = self
@@ -430,6 +383,7 @@ impl<'e, 'tree, 'core> ReplacementExpander<'e, 'tree, 'core> {
     pub(super) fn replace(&mut self, key: &[u8], buffer: &mut Vec<u8>) -> Result<(), ExpandError> {
         let (list, offset) = modifiers::ModifierParser::new(self.expander).parse(key);
         let replacement = Replacement::parse(self.expander, &list);
+        let flags = replacement.flags;
         let input = &key[offset..];
         let mut value = match self.replacement_value(input, &replacement) {
             Ok(value) => value,
@@ -442,15 +396,15 @@ impl<'e, 'tree, 'core> ReplacementExpander<'e, 'tree, 'core> {
                 return Err(error);
             }
         };
-        if replacement.flags & FORMAT_EXPAND as u64 != 0 {
+        if flags.contains(ModifierFlags::EXPAND) {
             value = self
                 .expander
                 .expand_bytes(&value);
-        } else if replacement.flags & FORMAT_EXPANDTIME as u64 != 0 {
+        } else if flags.contains(ModifierFlags::EXPAND_TIME) {
             let mut state = self
                 .expander
                 .state();
-            state.flags |= FORMAT_EXPAND_TIME;
+            state.flags |= ExpandFlags::TIME;
             value = Expander::with_state(
                 self.expander
                     .tree_mut(),
@@ -465,7 +419,7 @@ impl<'e, 'tree, 'core> ReplacementExpander<'e, 'tree, 'core> {
             let replacement = self
                 .expander
                 .expand_bytes(substitution.argument(1));
-            value = format_sub(substitution, &value, &pattern, &replacement);
+            value = substitution.substitute(&value, &pattern, &replacement);
             self.expander
                 .log(b"format_replace", |message| {
                     message.bytes(b"substitute '");
@@ -531,7 +485,7 @@ impl<'e, 'tree, 'core> ReplacementExpander<'e, 'tree, 'core> {
                     message.bytes(&value);
                 });
         }
-        if replacement.flags & FORMAT_LENGTH as u64 != 0 {
+        if flags.contains(ModifierFlags::LENGTH) {
             value = composed_value(|message| write!(message, "{}", value.len()));
             self.expander
                 .log(b"format_replace", |message| {
@@ -539,7 +493,7 @@ impl<'e, 'tree, 'core> ReplacementExpander<'e, 'tree, 'core> {
                     message.bytes(&value);
                 });
         }
-        if replacement.flags & FORMAT_WIDTH as u64 != 0 {
+        if flags.contains(ModifierFlags::WIDTH) {
             let width = format_width(core.utf8(), &value);
             value = composed_value(|message| write!(message, "{width}"));
             self.expander
@@ -566,42 +520,43 @@ impl<'e, 'tree, 'core> ReplacementExpander<'e, 'tree, 'core> {
         replacement: &Replacement<'_>,
     ) -> Result<BString, ExpandError> {
         let flags = replacement.flags;
-        if flags & (FORMAT_CLIENT_TERMCAP | FORMAT_CLIENT_TERMFEAT | FORMAT_CLIENT_ENVIRON) as u64 != 0 {
+        if flags.intersects(
+            ModifierFlags::CLIENT_TERMCAP | ModifierFlags::CLIENT_TERMFEAT | ModifierFlags::CLIENT_ENVIRON,
+        ) {
             return Ok(self
                 .expander
                 .tree()
                 .with_target_client(|client| {
-                    if client
-                        .tty
-                        .term
-                        .is_none()
+                    if !client
+                        .tty()
+                        .has_term()
                         || client
-                            .flags
+                            .flags()
                             .intersects(crate::app::server_client::ClientFlags::UNATTACHED)
                     {
                         return BString::default();
                     }
                     let mut value = BString::default();
-                    if flags & FORMAT_CLIENT_TERMCAP as u64 != 0 {
-                        value = bool_value(tty_term_has_name(
+                    if flags.contains(ModifierFlags::CLIENT_TERMCAP) {
+                        value = bool_value(
                             client
-                                .tty
-                                .term(),
-                            input,
-                        ));
+                                .tty()
+                                .term()
+                                .has_name(input),
+                        );
                     }
-                    if flags & FORMAT_CLIENT_TERMFEAT as u64 != 0 {
+                    if flags.contains(ModifierFlags::CLIENT_TERMFEAT) {
                         value = bool_value(tty_feature_present(
                             client
-                                .tty
+                                .tty()
                                 .term(),
-                            client.flags,
+                            client.flags(),
                             input,
                         ));
                     }
-                    if flags & FORMAT_CLIENT_ENVIRON as u64 != 0 {
+                    if flags.contains(ModifierFlags::CLIENT_ENVIRON) {
                         value = client
-                            .environ
+                            .environ()
                             .find(input)
                             .and_then(|entry| entry.value())
                             .unwrap_or_default();
@@ -610,10 +565,10 @@ impl<'e, 'tree, 'core> ReplacementExpander<'e, 'tree, 'core> {
                 })
                 .unwrap_or_default());
         }
-        if flags & FORMAT_CYCLE != 0 {
+        if flags.contains(ModifierFlags::CYCLE) {
             return Ok(loops::LoopExpander::new(self.expander).cycle(input, replacement.cycle_count));
         }
-        if flags & FORMAT_LITERAL as u64 != 0 {
+        if flags.contains(ModifierFlags::LITERAL) {
             self.expander
                 .log(b"format_replace", |message| {
                     message.bytes(b"literal string is '");
@@ -624,7 +579,7 @@ impl<'e, 'tree, 'core> ReplacementExpander<'e, 'tree, 'core> {
                 .expander
                 .unescape_bytes(input));
         }
-        if flags & FORMAT_CHARACTER as u64 != 0 {
+        if flags.contains(ModifierFlags::CHARACTER) {
             let expanded = self
                 .expander
                 .expand_bytes(input);
@@ -633,18 +588,18 @@ impl<'e, 'tree, 'core> ReplacementExpander<'e, 'tree, 'core> {
                 Err(_) => BString::default(),
             });
         }
-        if flags & FORMAT_COLOUR as u64 != 0 {
+        if flags.contains(ModifierFlags::COLOUR) {
             let expanded = self
                 .expander
                 .expand_bytes(input);
-            if flags & (FORMAT_COLOUR_ESC_FG | FORMAT_COLOUR_ESC_BG) as u64 != 0 {
+            if flags.intersects(ModifierFlags::COLOUR_ESC_FG | ModifierFlags::COLOUR_ESC_BG) {
                 if expanded.eq_ignore_ascii_case(b"none") {
                     return Ok(BString::from(b"\x1b[0m"));
                 }
                 let Ok(colour) = Colour::try_from(expanded.as_slice()) else {
                     return Ok(BString::default());
                 };
-                let background = flags & FORMAT_COLOUR_ESC_BG as u64 != 0;
+                let background = flags.contains(ModifierFlags::COLOUR_ESC_BG);
                 let tree = self
                     .expander
                     .tree();
@@ -667,42 +622,42 @@ impl<'e, 'tree, 'core> ReplacementExpander<'e, 'tree, 'core> {
                 None => BString::default(),
             });
         }
-        if flags & FORMAT_SESSIONS as u64 != 0 {
+        if flags.contains(ModifierFlags::SESSIONS) {
             return loops::LoopExpander::new(self.expander)
                 .loop_sessions(input, &replacement.criteria)
                 .ok_or(ExpandError);
         }
-        if flags & FORMAT_WINDOWS as u64 != 0 {
+        if flags.contains(ModifierFlags::WINDOWS) {
             return loops::LoopExpander::new(self.expander)
                 .loop_windows(input, &replacement.criteria)
                 .ok_or(ExpandError);
         }
-        if flags & FORMAT_PANES as u64 != 0 {
+        if flags.contains(ModifierFlags::PANES) {
             return loops::LoopExpander::new(self.expander)
                 .loop_panes(input, &replacement.criteria)
                 .ok_or(ExpandError);
         }
-        if flags & FORMAT_CLIENTS as u64 != 0 {
+        if flags.contains(ModifierFlags::CLIENTS) {
             return loops::LoopExpander::new(self.expander)
                 .loop_clients(input, &replacement.criteria)
                 .ok_or(ExpandError);
         }
-        if flags & FORMAT_OPTIONS as u64 != 0 {
+        if flags.contains(ModifierFlags::OPTIONS) {
             return loops::LoopExpander::new(self.expander)
                 .loop_options(input, replacement.loop_flags)
                 .ok_or(ExpandError);
         }
-        if flags & FORMAT_ENVIRON != 0 {
+        if flags.contains(ModifierFlags::ENVIRON) {
             return loops::LoopExpander::new(self.expander)
                 .loop_environ(input, replacement.loop_flags)
                 .ok_or(ExpandError);
         }
-        if flags & FORMAT_WINDOW_NAME as u64 != 0 {
+        if flags.contains(ModifierFlags::WINDOW_NAME) {
             return loops::LoopExpander::new(self.expander)
                 .window_name(input)
                 .ok_or(ExpandError);
         }
-        if flags & FORMAT_SESSION_NAME as u64 != 0 {
+        if flags.contains(ModifierFlags::SESSION_NAME) {
             return Ok(loops::LoopExpander::new(self.expander).session_name(input));
         }
         if let Some(search) = replacement.search {
@@ -715,7 +670,7 @@ impl<'e, 'tree, 'core> ReplacementExpander<'e, 'tree, 'core> {
             )
             .search(search, &expanded));
         }
-        if flags & FORMAT_REPEAT as u64 != 0 {
+        if flags.contains(ModifierFlags::REPEAT) {
             let (value, count) = self
                 .expander
                 .expand_choice(input)
@@ -736,14 +691,14 @@ impl<'e, 'tree, 'core> ReplacementExpander<'e, 'tree, 'core> {
             }
             return Ok(repeated.into());
         }
-        if flags & FORMAT_NOT as u64 != 0 {
+        if flags.contains(ModifierFlags::NOT) {
             return Ok(bool_value(!format_true(
                 &self
                     .expander
                     .expand_bytes(input),
             )));
         }
-        if flags & FORMAT_NOT_NOT as u64 != 0 {
+        if flags.contains(ModifierFlags::NOT_NOT) {
             return Ok(bool_value(format_true(
                 &self
                     .expander
@@ -775,11 +730,10 @@ impl<'e, 'tree, 'core> ReplacementExpander<'e, 'tree, 'core> {
                     message.bytes(&right);
                 });
             if compare.name() == b"m" {
-                return Ok(format_match(
+                return Ok(compare.match_value(
                     self.expander
                         .tree()
                         .core(),
-                    compare,
                     &left,
                     &right,
                 ));
@@ -836,5 +790,150 @@ impl<'e, 'tree, 'core> ReplacementExpander<'e, 'tree, 'core> {
                 }
             });
         Ok(value.unwrap_or_default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::format::test_support::tree;
+
+    mod modifier_sets {
+        use super::*;
+
+        /// Given raw entries and combined modifiers, when expanded, then modifier selection and order stay intact.
+        #[test]
+        fn combined_modifiers_keep_byte_results_and_precedence() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let mut tree = tree(&core);
+            tree.add(b"path", |message| message.bytes(b"dir/a b"));
+            tree.add(b"nested", |message| message.bytes(b"#{path}"));
+            tree.add(b"calendar", |message| message.bytes(b"%% #{path}"));
+            tree.add(b"style", |message| message.bytes(b"#[]"));
+            tree.add(b"wide", |message| message.bytes("界".as_bytes()));
+            for (format, expected) in [
+                (b"#{b;d:path}".as_slice(), b".".as_slice()),
+                (b"#{b;q:path}", b"a\\ b"),
+                (b"#{b;q/s:path}", b"'a b'"),
+                (b"#{q/e:style}", b"##[]"),
+                (b"#{E:nested}", b"dir/a b"),
+                (b"#{T:calendar}", b"% dir/a b"),
+                (b"#{n:wide}", b"3"),
+                (b"#{w:wide}", b"2"),
+                (b"#{n;w:wide}", b"1"),
+                (b"#{l:path}", b"path"),
+                (b"#{a:65}", b"A"),
+                (b"#{c:#010203}", b"010203"),
+                (b"#{c/f:none}", b"\x1b[0m"),
+                (b"#{c/b:none}", b"\x1b[0m"),
+                (b"#{R:x,3}", b"xxx"),
+                (b"#{!:0}", b"1"),
+                (b"#{!!:0}", b"0"),
+                (b"#{!;!!:0}", b"1"),
+                (b"#{=3:path}", b"dir"),
+                (b"#{=-3:path}", b"a b"),
+                (b"#{p5;b:path}", b"a b  "),
+            ] {
+                // When
+                let result = tree.expand(format);
+                // Then
+                assert_eq!(result.as_slice(), expected, "format {format:?}");
+            }
+        }
+
+        /// Given a global environment with raw bytes, when the high-bit environment modifier loops, then bytes survive.
+        #[test]
+        fn environment_loop_keeps_high_bit_modifier_and_raw_values() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            core.global_environment()
+                .borrow_mut()
+                .set(b"RAW", b"value-\xff", false);
+            let mut tree = tree(&core);
+            // When
+            let result = tree.expand(b"#{V/g:#{environ_name}=#{environ_value};}");
+            // Then
+            assert_eq!(result, b"RAW=value-\xff;", "{result:?}");
+        }
+    }
+
+    mod client_terminal {
+        use super::*;
+        use crate::app::server_client::ClientFlags;
+        use crate::app::server_client::test_support::register_test_client_with_flags;
+        use crate::terminal::tty_term::TermCaps;
+
+        /// Given absent, attached and unattached terminal descriptions, when querying a capability,
+        /// then only an attached description supplies a value.
+        #[test]
+        fn capability_queries_require_an_attached_terminal_description() {
+            // Given
+            for (has_term, flags, expected) in [
+                (false, ClientFlags::empty(), b"|".as_slice()),
+                (true, ClientFlags::empty(), b"1|0"),
+                (true, ClientFlags::UNATTACHED, b"|"),
+            ] {
+                let core = crate::app::core::test_support::test_core();
+                let client = register_test_client_with_flags(&core, b"terminal", flags);
+                if has_term {
+                    let mut term = Box::new(TermCaps::new(None, b"test", None));
+                    term.apply(b"cup=cursor", false);
+                    core.with_registry_mut(|registry| {
+                        registry
+                            .client_mut(client)
+                            .unwrap()
+                            .tty_mut()
+                            .install_term(term)
+                    });
+                }
+                let mut tree = tree(&core);
+                tree.defaults_by_key(Some(client), None, None, None);
+
+                // When / Then
+                assert_eq!(tree.expand(b"#{I/c:cup}|#{I/c:missing}"), expected, "{has_term} {flags:?}");
+            }
+        }
+    }
+
+    mod substitution {
+        use super::*;
+
+        /// Given non-UTF-8 input and replacement bytes, when substituting, then every unmatched byte survives.
+        #[test]
+        fn substitution_preserves_non_utf8_bytes() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let mut tree = tree(&core);
+            tree.add(b"raw", |message| message.bytes(b"a\xfea"));
+            // When
+            let result = tree.expand(b"#{s/a/\xff/:raw}");
+            // Then
+            assert_eq!(result, b"\xff\xfe\xff", "{result:?}");
+        }
+
+        /// Given two substitutions, when applied, then the second sees the first one's raw byte result.
+        #[test]
+        fn substitutions_run_in_modifier_order() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let mut tree = tree(&core);
+            tree.add(b"raw", |message| message.bytes(b"a\xff"));
+            // When
+            let result = tree.expand(b"#{s/a/b/;s/b/c/:raw}");
+            // Then
+            assert_eq!(result, b"c\xff", "{result:?}");
+        }
+
+        /// Given a malformed replacement and an existing prefix, when expanded, then the prefix is retained.
+        #[test]
+        fn missing_loop_target_retains_only_the_prefix() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let mut tree = tree(&core);
+            // When
+            let result = tree.expand(b"\xff#{W:missing}tail");
+            // Then
+            assert_eq!(result, b"\xff", "{result:?}");
+        }
     }
 }

@@ -3,47 +3,56 @@
 #![allow(unsafe_code)]
 #![deny(unused_must_use)]
 
-use crate::platform::libc_bindings::{
-    _exit, IUTF8, STDERR_FILENO, STDIN_FILENO, TCSANOW, VERASE, cc_t, closefrom, tcflag_t, tcgetattr, tcsetattr,
-    termios,
-};
+use crate::process::_exit;
 use crate::process::ExecSignalState;
 use crate::process::exec::ChildExec;
-use std::mem;
+use crate::terminal::tty_driver::apply_termios;
+use rustix::stdio::stdin;
+use rustix::termios::{InputModes, OptionalActions, SpecialCodeIndex, Termios, tcgetattr};
 
 #[derive(Clone, Copy)]
 pub(crate) struct PaneSpawnData<'a> {
     pub(crate) exec: ChildExec<'a>,
-    pub(crate) session_cc: Option<[cc_t; 32]>,
-    pub(crate) backspace: cc_t,
+    pub(crate) session_termios: Option<&'a Termios>,
+    pub(crate) backspace: u8,
     pub(crate) signal_state: ExecSignalState,
 }
 
-// Every view borrows storage held by spawn_pane across fdforkpty. The child only
-// reads its COW copy, and reaches exec or _exit before any owner can drop.
+/// Runs the pane child from its installed PTY to `exec` (or `_exit`).
+///
+/// # Safety
+/// Call only in the child just forked, after `Pty::login` installed its standard descriptors.
+/// Every view in `spawn` must borrow storage the parent prepared before the fork
+/// (the child reads its copy-on-write image and never drops it), and the child
+/// must make only async-signal-safe calls: it does not allocate, lock or unwind.
 #[inline(never)]
 pub(crate) unsafe fn pane_child_exec(spawn: &PaneSpawnData<'_>) -> ! {
-    // SAFETY: forkpty supplied the child-owned standard descriptors. Borrowed
+    // SAFETY: Pty::login supplied the child-owned standard descriptors. Borrowed
     // spawn data stays immutable in the child's inherited COW storage. Termios,
     // signal and descriptor calls perform no Rust allocation or locking; every
     // failure _exits and no preparation owner or descriptor owner runs Drop.
-    let mut now = mem::zeroed::<termios>();
-    if tcgetattr(STDIN_FILENO, &raw mut now) != 0 {
+    // Use rustix's constant fd view, not stdio's lazy initialization after fork.
+    let stdin = stdin();
+    let Ok(mut now) = tcgetattr(stdin) else {
         _exit(1);
+    };
+    if let Some(session_termios) = spawn.session_termios {
+        now.special_codes = session_termios
+            .special_codes
+            .clone();
     }
-    if let Some(session_cc) = spawn.session_cc {
-        now.c_cc = session_cc;
-    }
-    now.c_cc[VERASE as usize] = spawn.backspace;
-    now.c_iflag |= IUTF8 as tcflag_t;
-    if tcsetattr(STDIN_FILENO, TCSANOW, &now) != 0 {
+    now.special_codes[SpecialCodeIndex::VERASE] = spawn.backspace;
+    now.input_modes
+        .insert(InputModes::IUTF8);
+    if apply_termios(stdin, OptionalActions::Now, &now).is_err() {
         _exit(1);
     }
 
     spawn
         .signal_state
         .reset_dispositions();
-    closefrom(STDERR_FILENO + 1);
+    // SAFETY: close_range is one async-signal-safe syscall.
+    let _ = unsafe { nix::libc::close_range(3, u32::MAX, 0) };
     spawn
         .signal_state
         .restore_mask();
@@ -55,7 +64,7 @@ pub(crate) unsafe fn pane_child_exec(spawn: &PaneSpawnData<'_>) -> ! {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::{CStr, CString};
+    use std::ffi::CString;
     use std::fs::File;
     use std::io::Read;
     use std::os::fd::AsRawFd;
@@ -64,32 +73,46 @@ mod tests {
     use std::process::Command;
     use std::time::Instant;
 
-    use nix::errno::Errno;
-    use nix::fcntl::{FcntlArg, OFlag, fcntl};
-    use nix::pty::{ForkptyResult, Winsize, forkpty};
+    use crate::platform::pty::open_pty;
     use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, SigmaskHow, Signal, raise, sigprocmask};
-    use nix::sys::termios::{InputFlags, SpecialCharacterIndices, tcgetattr};
     use nix::sys::wait::{WaitPidFlag, waitpid};
-    use nix::unistd::Pid;
+    use nix::unistd::{ForkResult, Pid, fork};
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+    use rustix::termios::Winsize;
 
     use crate::environment::Environment;
     use crate::process::exec::{ChildExec, PreparedExec};
-    use crate::process::preparation_faults::{
-        clear_preparation_allocation_failure, fail_preparation_allocation_at, preparation_allocation_count,
-    };
     use crate::process::tests::{
-        ALLOCATOR_FAILURE, CHILD_DEADLINE, ForkAllocatorTrapGuard, OwnedChild, SignalMaskGuard,
+        CHILD_DEADLINE, ForkAllocatorTrapGuard, OwnedChild, SignalMaskGuard,
         assert_parent_environment_unchanged, fork_allocator_trap_state, parent_environment_snapshot,
         set_environment_entry,
     };
     use crate::process::{
-        ExecSignalState, PreparationError, PreparedArgv, PreparedEnvironment, PreparedShellArgv0,
-        ProcessEnvironment,
+        ExecSignalState, PreparedArgv, PreparedEnvironment, PreparedShellArgv0, ProcessEnvironment,
     };
 
-    use super::{PaneSpawnData, pane_child_exec};
+    use super::*;
 
     const CHILD_TEST: &str = "process::pane::tests::pane_contract_child";
+    const CONTROL_CODES: [SpecialCodeIndex; 17] = [
+        SpecialCodeIndex::VINTR,
+        SpecialCodeIndex::VQUIT,
+        SpecialCodeIndex::VERASE,
+        SpecialCodeIndex::VKILL,
+        SpecialCodeIndex::VEOF,
+        SpecialCodeIndex::VTIME,
+        SpecialCodeIndex::VMIN,
+        SpecialCodeIndex::VSWTC,
+        SpecialCodeIndex::VSTART,
+        SpecialCodeIndex::VSTOP,
+        SpecialCodeIndex::VSUSP,
+        SpecialCodeIndex::VEOL,
+        SpecialCodeIndex::VREPRINT,
+        SpecialCodeIndex::VDISCARD,
+        SpecialCodeIndex::VWERASE,
+        SpecialCodeIndex::VLNEXT,
+        SpecialCodeIndex::VEOL2,
+    ];
     const EXPECTED_RESET_SIGNALS: [Signal; 11] = [
         Signal::SIGPIPE,
         Signal::SIGTSTP,
@@ -124,7 +147,6 @@ mod tests {
             "argc-many-raw",
             "termios-signals",
             "sigpipe-pre-exec",
-            "prep-failed",
             "cleanup-controls",
         ] {
             let executable = std::env::current_exe().expect("missing current unit-test executable");
@@ -178,7 +200,6 @@ mod tests {
             "argc-many-raw" => argc_many_raw_exec(),
             "termios-signals" => termios_and_signal_exec(),
             "sigpipe-pre-exec" => sigpipe_is_reset_before_exec(),
-            "prep-failed" => preparation_failures_exit_one(),
             "cleanup-controls" => postfork_unwind_and_timeout_cleanup(),
             unknown => panic!("unknown pane spawn case: {unknown}"),
         }
@@ -191,13 +212,13 @@ mod tests {
     fn base_spawn<'a>(exec: ChildExec<'a>) -> PaneSpawnData<'a> {
         PaneSpawnData {
             exec,
-            session_cc: None,
+            session_termios: None,
             backspace: 0x7f,
-            signal_state: ExecSignalState::with_mask(SigSet::empty()),
+            signal_state: ExecSignalState::prepare(SigSet::empty()),
         }
     }
 
-    // fdforkpty only forwards to forkpty; the typed result owns the parent's master.
+    // The parent owns the master and the child installs the slave before entering its trampoline.
     fn fork_in_pty<F>(mut spawn: PaneSpawnData<'_>, action: PaneChildAction, after_fork: F) -> (OwnedChild, File)
     where
         F: FnOnce(i32, i32),
@@ -207,7 +228,7 @@ mod tests {
             PaneChildAction::ProbeSigpipe => SigSet::empty(),
         };
         let mut signal_mask = SignalMaskGuard::block_all();
-        spawn.signal_state = ExecSignalState::with_mask(child_mask);
+        spawn.signal_state = ExecSignalState::prepare(child_mask);
         let _allocator_trap = ForkAllocatorTrapGuard::enable();
         let size = Winsize {
             ws_row: 24,
@@ -215,39 +236,49 @@ mod tests {
             ws_xpixel: 0,
             ws_ypixel: 0,
         };
-        // SAFETY: forkpty has no safe API. Child storage stays live and immutable;
+        let pty = open_pty(None, Some(size)).expect("open pane PTY");
+        // SAFETY: fork has no safe API. Child storage stays live and immutable;
         // both child branches only make async-signal-safe calls and never unwind,
         // allocate or drop parent-owned values before exec or _exit.
         let (pid, master) = unsafe {
-            match forkpty(Some(&size), None).expect("forkpty failed") {
-                ForkptyResult::Child => match action {
-                    PaneChildAction::Exec => pane_child_exec(&spawn),
-                    PaneChildAction::ProbeSigpipe => {
-                        spawn
-                            .signal_state
-                            .reset_dispositions();
-                        spawn
-                            .signal_state
-                            .restore_mask();
-                        if raise(Signal::SIGPIPE).is_err() {
-                            nix::libc::_exit(81);
-                        }
-                        nix::libc::_exit(82);
+            match fork().expect("fork failed") {
+                ForkResult::Child => {
+                    if pty
+                        .login()
+                        .is_err()
+                    {
+                        _exit(1);
                     }
-                },
-                ForkptyResult::Parent {
+                    match action {
+                        PaneChildAction::Exec => pane_child_exec(&spawn),
+                        PaneChildAction::ProbeSigpipe => {
+                            spawn
+                                .signal_state
+                                .reset_dispositions();
+                            spawn
+                                .signal_state
+                                .restore_mask();
+                            if raise(Signal::SIGPIPE).is_err() {
+                                nix::libc::_exit(81);
+                            }
+                            nix::libc::_exit(82);
+                        }
+                    }
+                }
+                ForkResult::Parent {
                     child,
-                    master,
-                } => (child.as_raw(), master),
+                } => {
+                    drop(pty.slave);
+                    (child.as_raw(), pty.master)
+                }
             }
         };
         let child = OwnedChild::new(pid);
         let file = File::from(master);
         after_fork(pid, file.as_raw_fd());
 
-        let flags = fcntl(&file, FcntlArg::F_GETFL).expect("failed to inspect pane PTY flags");
-        let flags = OFlag::from_bits_truncate(flags) | OFlag::O_NONBLOCK;
-        fcntl(&file, FcntlArg::F_SETFL(flags)).expect("failed to make pane PTY nonblocking");
+        let flags = fcntl_getfl(&file).expect("failed to inspect pane PTY flags") | OFlags::NONBLOCK;
+        fcntl_setfl(&file, flags).expect("failed to make pane PTY nonblocking");
         signal_mask.restore();
         (child, file)
     }
@@ -268,13 +299,11 @@ mod tests {
             match file.read(&mut buffer) {
                 Ok(0) => break,
                 Ok(count) => output.extend_from_slice(&buffer[..count]),
-                Err(error) if error.raw_os_error() == Some(Errno::EIO as i32) => break,
-                Err(error)
-                    if error.raw_os_error() == Some(Errno::EAGAIN as i32) && Instant::now() < deadline =>
-                {
+                Err(error) if error.raw_os_error() == Some(rustix::io::Errno::IO.raw_os_error()) => break,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }
-                Err(error) if error.raw_os_error() == Some(Errno::EAGAIN as i32) => {
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                     panic!("pane PTY did not close within {CHILD_DEADLINE:?}: {error}")
                 }
                 Err(error) => panic!("failed to read pane PTY: {error}"),
@@ -306,15 +335,15 @@ mod tests {
         .expect("probe path contains NUL");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
             .expect("failed to chmod login-shell probe");
-        let argv0 = prepare_shell_argv0(&path_c, true).expect("failed to prepare login argv0");
-        let argv0 = CStr::from_bytes_with_nul(&argv0.bytes).expect("prepared login argv0 contains NUL");
+        let argv0 = PreparedShellArgv0::prepare(&path_c, true);
+        let argv0 = argv0.as_c_str();
         assert_eq!(argv0.to_bytes(), format!("-wp3-pane-login-shell-{}", std::process::id()).as_bytes());
-        let argv = PreparedArgv::from_words(&[argv0]).unwrap();
+        let argv = PreparedArgv::from_words(&[argv0]);
         let environment = inherited_environment();
         let environment_view = environment.child_view();
-        let prepared_path = PreparedExec::prepare_path_for(path_c.as_c_str(), environment_view).unwrap();
+        let prepared_path = PreparedExec::prepare_path_for(path_c.as_c_str(), environment_view);
         let prepared_exec =
-            PreparedExec::prepare(argv.child_view(), environment_view, &prepared_path, c"/bin/sh").unwrap();
+            PreparedExec::prepare(argv.child_view(), environment_view, &prepared_path, c"/bin/sh");
         let spawn = base_spawn(ChildExec::borrowed(&prepared_exec));
         let result = run_in_pty(spawn);
         std::fs::remove_file(path).expect("failed to remove login-shell probe");
@@ -325,14 +354,14 @@ mod tests {
     fn argc_one_raw_exec() {
         let parent_environment = parent_environment_snapshot();
         let command = CString::new(b"printf 'argc-one-raw-\xff'".as_slice()).expect("raw command contains NUL");
-        let argv0 = prepare_shell_argv0(c"/bin/sh", false).expect("failed to prepare command argv0");
-        let argv0 = CStr::from_bytes_with_nul(&argv0.bytes).expect("prepared command argv0 contains NUL");
-        let argv = PreparedArgv::from_words(&[argv0, c"-c", &command]).unwrap();
+        let argv0 = PreparedShellArgv0::prepare(c"/bin/sh", false);
+        let argv0 = argv0.as_c_str();
+        let argv = PreparedArgv::from_words(&[argv0, c"-c", &command]);
         let environment = inherited_environment();
         let environment_view = environment.child_view();
-        let prepared_path = PreparedExec::prepare_path_for(c"/bin/sh", environment_view).unwrap();
+        let prepared_path = PreparedExec::prepare_path_for(c"/bin/sh", environment_view);
         let prepared_exec =
-            PreparedExec::prepare(argv.child_view(), environment_view, &prepared_path, c"/bin/sh").unwrap();
+            PreparedExec::prepare(argv.child_view(), environment_view, &prepared_path, c"/bin/sh");
         let spawn = base_spawn(ChildExec::borrowed(&prepared_exec));
         let result = run_in_pty(spawn);
         assert_eq!(exit_code(result.status), Some(0));
@@ -344,15 +373,14 @@ mod tests {
         let parent_environment = parent_environment_snapshot();
         let mut environment = Environment::default();
         set_environment_entry(&mut environment, b"PANE_PREPARED_RAW", Some(b"prepared-\xff"), false);
-        let prepared_environment =
-            PreparedEnvironment::prepare(&environment).expect("base pane environment preparation failed");
-        let argv0 = prepare_shell_argv0(c"/bin/sh", false).expect("failed to prepare command argv0");
-        let argv0 = CStr::from_bytes_with_nul(&argv0.bytes).expect("prepared command argv0 contains NUL");
-        let argv = PreparedArgv::from_words(&[argv0, c"-c", c"printf '%s' \"$PANE_PREPARED_RAW\""]).unwrap();
+        let prepared_environment = PreparedEnvironment::prepare(&environment);
+        let argv0 = PreparedShellArgv0::prepare(c"/bin/sh", false);
+        let argv0 = argv0.as_c_str();
+        let argv = PreparedArgv::from_words(&[argv0, c"-c", c"printf '%s' \"$PANE_PREPARED_RAW\""]);
         let environment_view = prepared_environment.child_view();
-        let prepared_path = PreparedExec::prepare_path_for(c"/bin/sh", environment_view).unwrap();
+        let prepared_path = PreparedExec::prepare_path_for(c"/bin/sh", environment_view);
         let prepared_exec =
-            PreparedExec::prepare(argv.child_view(), environment_view, &prepared_path, c"/bin/sh").unwrap();
+            PreparedExec::prepare(argv.child_view(), environment_view, &prepared_path, c"/bin/sh");
         let spawn = base_spawn(ChildExec::borrowed(&prepared_exec));
 
         let result = run_in_pty(spawn);
@@ -364,24 +392,16 @@ mod tests {
 
     fn argc_many_raw_exec() {
         let raw_argument = CString::new(b"argc-many-raw-\xfe".as_slice()).unwrap();
-        let argv = PreparedArgv::from_words(&[c"/bin/sh", c"-c", c"printf '%s' \"$1\"", c"sh", &raw_argument])
-            .expect("failed to prepare many argv");
+        let argv = PreparedArgv::from_words(&[c"/bin/sh", c"-c", c"printf '%s' \"$1\"", c"sh", &raw_argument]);
         let environment = inherited_environment();
         let environment_view = environment.child_view();
-        let prepared_path = PreparedExec::prepare_path_for(c"/bin/sh", environment_view).unwrap();
+        let prepared_path = PreparedExec::prepare_path_for(c"/bin/sh", environment_view);
         let prepared_exec =
-            PreparedExec::prepare(argv.child_view(), environment_view, &prepared_path, c"/bin/sh").unwrap();
+            PreparedExec::prepare(argv.child_view(), environment_view, &prepared_path, c"/bin/sh");
         let spawn = base_spawn(ChildExec::borrowed(&prepared_exec));
         let result = run_in_pty(spawn);
         assert_eq!(exit_code(result.status), Some(0));
         assert_eq!(result.output, b"argc-many-raw-\xfe");
-    }
-
-    // The production constructor is pointer-only; keep its synchronous copy at
-    // one borrowed boundary rather than dropping its coverage from the PTY tests.
-    fn prepare_shell_argv0(shell: &CStr, is_login: bool) -> Result<PreparedShellArgv0, PreparationError> {
-        // SAFETY: shell is a live CStr; preparation copies its bytes before returning.
-        unsafe { PreparedShellArgv0::prepare(shell.as_ptr(), is_login) }
     }
 
     fn termios_and_signal_exec() {
@@ -400,19 +420,42 @@ mod tests {
             &test_name,
             c"--nocapture",
             c"--test-threads=1",
-        ])
-        .expect("failed to prepare probe argv");
+        ]);
         let environment = inherited_environment();
         let environment = environment
             .child_view()
-            .with_variable(b"SOMA_PANE_EXEC_PROBE", b"1")
-            .expect("failed to prepare probe environment");
+            .with_variable(b"SOMA_PANE_EXEC_PROBE", b"1");
         let environment_view = environment.child_view();
-        let prepared_path = PreparedExec::prepare_path(argv.child_view(), environment_view).unwrap();
+        let prepared_path = PreparedExec::prepare_path_for(&executable, environment_view);
         let prepared_exec =
-            PreparedExec::prepare(argv.child_view(), environment_view, &prepared_path, c"/bin/sh").unwrap();
+            PreparedExec::prepare(argv.child_view(), environment_view, &prepared_path, c"/bin/sh");
         let mut spawn = base_spawn(ChildExec::borrowed(&prepared_exec));
-        spawn.session_cc = Some([0; 32]);
+        let pty = open_pty(None, None).unwrap();
+        let mut settings = tcgetattr(&pty.slave).unwrap();
+        settings
+            .input_modes
+            .remove(InputModes::IUTF8);
+        for index in CONTROL_CODES {
+            settings.special_codes[index] = 0;
+        }
+        settings.special_codes[SpecialCodeIndex::VINTR] = 0x13;
+        settings.special_codes[SpecialCodeIndex::VERASE] = 0x08;
+        let session = crate::mux::session::Session::create(
+            crate::mux::session::SessionInit {
+                prefix: None,
+                name: None,
+                cwd: None,
+                environment: Box::default(),
+                options: Box::new(crate::config::options::OptionStore::new(None)),
+                termios: Some(settings),
+            },
+            crate::mux::SessionId::new(0),
+            b"saved-terminal"
+                .as_slice()
+                .into(),
+            crate::mux::session::SessionTime::default(),
+        );
+        spawn.session_termios = session.tio();
         spawn.backspace = 0x7f;
         let mut original_mask = SigSet::empty();
         sigprocmask(SigmaskHow::SIG_SETMASK, Some(&SigSet::empty()), Some(&mut original_mask))
@@ -424,7 +467,12 @@ mod tests {
 
     fn sigpipe_is_reset_before_exec() {
         install_ignored_signal_fixture();
-        let spawn = base_spawn(ChildExec::failed());
+        let argv = PreparedArgv::from_words(&[c"/bin/true"]);
+        let environment = inherited_environment();
+        let environment_view = environment.child_view();
+        let path = PreparedExec::prepare_path_for(c"/bin/true", environment_view);
+        let exec = PreparedExec::prepare(argv.child_view(), environment_view, &path, c"/bin/sh");
+        let spawn = base_spawn(ChildExec::borrowed(&exec));
         let (mut child, _pty) = fork_in_pty(spawn, PaneChildAction::ProbeSigpipe, |_, _| {});
         let status = child.wait_exited();
         assert_eq!(status & 0x7f, Signal::SIGPIPE as i32, "SIGPIPE pre-exec probe status {status:#x}");
@@ -448,22 +496,40 @@ mod tests {
     }
 
     fn verify_exec_probe() {
+        let tty_name = std::fs::read_link("/proc/self/fd/0").expect("pane tty name");
+        assert_eq!(tty_name.parent(), Some(std::path::Path::new("/dev/pts")));
+        let terminal_number = tty_name
+            .file_name()
+            .unwrap()
+            .as_bytes();
+        assert!(
+            terminal_number
+                .iter()
+                .all(u8::is_ascii_digit),
+            "pane tty name: {tty_name:?}"
+        );
+        for descriptor in [1, 2] {
+            assert_eq!(
+                std::fs::read_link(format!("/proc/self/fd/{descriptor}")).unwrap(),
+                tty_name,
+                "pane standard descriptors must share the slave"
+            );
+        }
         let now = tcgetattr(std::io::stdin()).expect("failed to read child termios");
         assert!(
-            now.input_flags
-                .contains(InputFlags::IUTF8)
+            now.input_modes
+                .contains(InputModes::IUTF8),
+            "pane forces IUTF8 even when the saved session modes omit it"
         );
-        for (index, value) in now
-            .control_chars
-            .into_iter()
-            .enumerate()
-        {
-            let expected = if index == SpecialCharacterIndices::VERASE as usize {
+        for index in CONTROL_CODES {
+            let expected = if index == SpecialCodeIndex::VERASE {
                 0x7f
+            } else if index == SpecialCodeIndex::VINTR {
+                0x13
             } else {
                 0
             };
-            assert_eq!(value, expected, "unexpected c_cc[{index}]");
+            assert_eq!(now.special_codes[index], expected, "unexpected control code {index:?}");
         }
 
         let (ignored, caught) = signal_disposition_masks();
@@ -499,63 +565,15 @@ mod tests {
         (ignored.expect("missing ignored signal mask"), caught.expect("missing caught signal mask"))
     }
 
-    fn preparation_failures_exit_one() {
-        let parent_environment = parent_environment_snapshot();
-        let mut environment = Environment::default();
-        set_environment_entry(&mut environment, b"PANE_OOM", Some(b"selected"), false);
-        let prepared_environment =
-            PreparedEnvironment::prepare(&environment).expect("base pane environment preparation failed");
-        fail_preparation_allocation_at(0);
-        let selected_environment = prepared_environment
-            .with_pwd(c"/")
-            .ok();
-        let environment_allocations = preparation_allocation_count();
-        clear_preparation_allocation_failure();
-        assert!(selected_environment.is_none(), "selected environment OOM was not injected");
-        assert_eq!(environment_allocations, 1);
-        let environment_failure = base_spawn(ChildExec::failed());
-        assert_async_exit_one(environment_failure);
-
-        fail_preparation_allocation_at(0);
-        let prepared_argv = PreparedArgv::from_words(&[c"/bin/sh", c"-c"]).ok();
-        let argv_allocations = preparation_allocation_count();
-        clear_preparation_allocation_failure();
-        assert!(prepared_argv.is_none(), "argv OOM was not injected");
-        assert_eq!(argv_allocations, 1);
-        let argv_failure = base_spawn(ChildExec::failed());
-        assert_async_exit_one(argv_failure);
-
-        fail_preparation_allocation_at(0);
-        let prepared_argv0 = prepare_shell_argv0(c"/bin/sh", false).ok();
-        let argv0_allocations = preparation_allocation_count();
-        clear_preparation_allocation_failure();
-        assert!(prepared_argv0.is_none(), "command argv0 OOM was not injected");
-        assert_eq!(argv0_allocations, 1);
-        let single_argv0_failure = base_spawn(ChildExec::failed());
-        assert_async_exit_one(single_argv0_failure);
-
-        fail_preparation_allocation_at(0);
-        let prepared_login_argv0 = prepare_shell_argv0(c"/bin/sh", true).ok();
-        let login_argv0_allocations = preparation_allocation_count();
-        clear_preparation_allocation_failure();
-        assert!(prepared_login_argv0.is_none(), "login argv0 OOM was not injected");
-        assert_eq!(login_argv0_allocations, 1);
-        let login_argv0_failure = base_spawn(ChildExec::failed());
-        assert_async_exit_one(login_argv0_failure);
-
-        assert_parent_environment_unchanged(parent_environment);
-    }
-
     fn postfork_unwind_and_timeout_cleanup() {
-        let argv0 = prepare_shell_argv0(c"/bin/sh", false).expect("failed to prepare cleanup-control argv0");
-        let argv0 =
-            CStr::from_bytes_with_nul(&argv0.bytes).expect("prepared cleanup-control argv0 contains NUL");
-        let argv = PreparedArgv::from_words(&[argv0, c"-c", c"read release"]).unwrap();
+        let argv0 = PreparedShellArgv0::prepare(c"/bin/sh", false);
+        let argv0 = argv0.as_c_str();
+        let argv = PreparedArgv::from_words(&[argv0, c"-c", c"read release"]);
         let environment = inherited_environment();
         let environment_view = environment.child_view();
-        let prepared_path = PreparedExec::prepare_path_for(c"/bin/sh", environment_view).unwrap();
+        let prepared_path = PreparedExec::prepare_path_for(c"/bin/sh", environment_view);
         let prepared_exec =
-            PreparedExec::prepare(argv.child_view(), environment_view, &prepared_path, c"/bin/sh").unwrap();
+            PreparedExec::prepare(argv.child_view(), environment_view, &prepared_path, c"/bin/sh");
         let spawn = base_spawn(ChildExec::borrowed(&prepared_exec));
         let original_mask = current_signal_mask();
         let original_allocator_state = fork_allocator_trap_state();
@@ -614,10 +632,13 @@ mod tests {
         assert!(pid > 0, "cleanup control did not observe a child");
         assert!(fd >= 0, "cleanup control did not observe a PTY");
         let _fallback_child = OwnedChild::new(pid);
+        let error = waitpid(Pid::from_raw(pid), Some(WaitPidFlag::WNOHANG))
+            .map_err(std::io::Error::from)
+            .expect_err("child remained waitable after unwind");
         assert_eq!(
-            waitpid(Pid::from_raw(pid), Some(WaitPidFlag::WNOHANG)),
-            Err(Errno::ECHILD),
-            "child {pid} remained waitable after unwind"
+            error.raw_os_error(),
+            Some(rustix::io::Errno::CHILD.raw_os_error()),
+            "child {pid} was not reaped"
         );
         // A closed fd cannot become a BorrowedFd; observe the Linux fd table instead.
         let error = std::fs::symlink_metadata(format!("/proc/self/fd/{fd}"))
@@ -633,16 +654,5 @@ mod tests {
                 Err(_) => "non-string panic payload".to_owned(),
             },
         }
-    }
-
-    fn assert_async_exit_one(spawn: PaneSpawnData<'_>) {
-        let result = run_in_pty(spawn);
-        assert_eq!(exit_code(result.status), Some(1));
-        assert_ne!(exit_code(result.status), Some(ALLOCATOR_FAILURE));
-        assert!(
-            result
-                .output
-                .is_empty()
-        );
     }
 }

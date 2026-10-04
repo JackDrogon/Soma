@@ -2,236 +2,39 @@ use std::io::Write;
 
 use bstr::BString;
 
+use super::reply::ControlReplies;
 use crate::app::core::CoreState;
 use crate::app::log::LogBytes;
 use crate::app::server_client::{Client, ClientFlags};
 use crate::app::tmux::get_timer;
 use crate::mux::PaneId;
 use crate::mux::model::{ClientKey, PaneKey};
-use crate::mux::window::{Pane, PaneBufferOffset};
-use crate::platform::bytes::c_string_bytes;
-use crate::runtime::probe;
-
-use super::reply::{ControlReplies, control_log_precision};
-use super::state::{ControlBlock, ControlBlockKind, ControlPaneFlags, control_out_of_memory};
-
+use crate::mux::window::Pane;
 pub(super) const CONTROL_BUFFER_LOW: usize = 512;
 const CONTROL_BUFFER_HIGH: usize = 8192;
 const CONTROL_WRITE_MINIMUM: usize = 32;
-const CONTROL_MAXIMUM_AGE: u64 = 300000;
 pub const CONTROL_IGNORE_FLAGS: ClientFlags = ClientFlags::CONTROL_NO_OUTPUT.union(ClientFlags::UNATTACHED);
 
-enum AgedOutput {
+pub(super) enum AgedOutput {
     Paused,
     Exiting,
 }
 
-fn control_check_age(client: &mut Client, pane_id: PaneId) -> Option<AgedOutput> {
-    let sequence = client
-        .control_state()
-        .and_then(|state| state.pane(pane_id))
-        .and_then(|control_pane| {
-            control_pane
-                .blocks
-                .front()
-                .copied()
-        })?;
-    let block_time = client
-        .control_state()
-        .expect("control client missing state")
-        .block(sequence)
-        .created_at;
-    let now = get_timer();
-    if block_time >= now {
-        return None;
-    }
-    let age = now - block_time;
-    crate::log_debug!("control_check_age: {}: {pane_id} is {age} behind", LogBytes(client.name()));
-    if client
-        .flags
-        .intersects(ClientFlags::CONTROL_PAUSE_AFTER)
-    {
-        if age < u64::from(client.pause_age) {
-            return None;
-        }
-        client
-            .control_state_mut()
-            .expect("control client missing state")
-            .pane_mut(pane_id)
-            .expect("aged control pane is registered")
-            .flags
-            .insert(ControlPaneFlags::PAUSED);
-        let state = client
-            .control_state_mut()
-            .expect("control client missing state");
-        state.discard_pane_output(pane_id);
-        Some(AgedOutput::Paused)
-    } else {
-        if age < CONTROL_MAXIMUM_AGE {
-            return None;
-        }
-        client.exit_message = Some(BString::from(b"too far behind"));
-        client
-            .flags
-            .insert(ClientFlags::EXIT);
+fn check_output_age(client: &mut Client, pane_id: PaneId) -> Option<AgedOutput> {
+    let pause_age = client
+        .flags()
+        .contains(ClientFlags::CONTROL_PAUSE_AFTER)
+        .then(|| client.pause_age());
+    let (state, name, _) = client.control_state_with_identity()?;
+    let aged = state.check_age(pane_id, name, pause_age)?;
+    if matches!(aged, AgedOutput::Exiting) {
+        client.exit_with_message(BString::from(b"too far behind"));
         client
             .control_state_mut()
             .expect("control client missing state")
             .discard();
-        Some(AgedOutput::Exiting)
     }
-}
-
-fn control_write_output(core: &CoreState, client_key: ClientKey, pane_key: PaneKey) {
-    let snapshot = core.with_registry(|registry| {
-        let client = registry.client(client_key)?;
-        let pane = registry.pane(pane_key)?;
-        let state = client
-            .control_state()
-            .expect("control client missing state");
-        let queued = state
-            .pane(pane.id)
-            .map_or(pane.offset, |pane| pane.queued);
-        let offset = state
-            .pane(pane.id)
-            .map_or(pane.offset, |pane| pane.offset);
-        Some((
-            pane.id,
-            pane.offset,
-            pane.new_data(queued)
-                .len(),
-            pane.unread_len(queued),
-            pane.unread_len(offset),
-        ))
-    });
-    let Some((pane_id, pane_offset, new_size, queued_unread, offset_unread)) = snapshot else {
-        return;
-    };
-    let aged = core.with_registry_mut(|registry| {
-        let client = registry.client_mut(client_key)?;
-        if client
-            .flags
-            .intersects(CONTROL_IGNORE_FLAGS | ClientFlags::EXIT)
-        {
-            let registered = client
-                .control_state()
-                .is_some_and(|state| {
-                    state
-                        .pane(pane_id)
-                        .is_some()
-                });
-            if !registered {
-                return None;
-            }
-        } else {
-            let state = client
-                .control_state_mut()
-                .expect("control client missing state");
-            state.ensure_pane(pane_id, pane_offset);
-            if state
-                .pane(pane_id)
-                .expect("the control pane was just ensured")
-                .flags
-                .is_empty()
-            {
-                if let Some(aged) = control_check_age(client, pane_id) {
-                    return Some(aged);
-                }
-                let new_size = {
-                    let state = client
-                        .control_state_mut()
-                        .expect("control client missing state");
-                    let control_pane = state
-                        .pane_mut(pane_id)
-                        .expect("the control pane was just ensured");
-                    if new_size == 0 {
-                        return None;
-                    }
-                    control_pane
-                        .queued
-                        .advance(queued_unread, new_size);
-                    if control_pane
-                        .blocks
-                        .try_reserve(1)
-                        .is_err()
-                    {
-                        control_out_of_memory(size_of::<ControlBlock>());
-                    }
-                    new_size
-                };
-                let became_pending = {
-                    let state = client
-                        .control_state_mut()
-                        .expect("control client missing state");
-                    let sequence = state.append_block(ControlBlockKind::Output {
-                        remaining: new_size,
-                    });
-                    let control_pane = state
-                        .pane_mut(pane_id)
-                        .expect("the control pane was just ensured");
-                    control_pane
-                        .blocks
-                        .push_back(sequence);
-                    let became_pending = !control_pane.pending;
-                    if became_pending {
-                        state.queue_pending_pane(pane_id);
-                    }
-                    became_pending
-                };
-                crate::log_debug!(
-                    "control_write_output: {}: new output block of {new_size} for {}",
-                    LogBytes(client.name()),
-                    pane_id,
-                );
-                if became_pending {
-                    crate::log_debug!(
-                        "control_write_output: {}: {pane_id} now pending",
-                        LogBytes(client.name())
-                    );
-                }
-                control_request_encode(client);
-                return None;
-            }
-        }
-        crate::log_debug!("control_write_output: {}: ignoring pane {pane_id}", LogBytes(client.name()));
-        let state = client
-            .control_state_mut()
-            .expect("control client missing state");
-        let control_pane = state
-            .pane_mut(pane_id)
-            .expect("ignored output has a registered control pane");
-        control_pane
-            .offset
-            .advance(offset_unread, usize::MAX);
-        control_pane
-            .queued
-            .advance(queued_unread, usize::MAX);
-        None
-    });
-    if matches!(aged, Some(AgedOutput::Paused)) {
-        ControlReplies::new(core, client_key).notify_fmt(|line| write!(line, "%pause {pane_id}"));
-    }
-}
-
-pub(super) fn control_request_encode(client: &mut Client) {
-    let Some(state) = client.control_state_mut() else {
-        return;
-    };
-    match state
-        .output
-        .endpoint()
-    {
-        Some(endpoint) => endpoint
-            .borrow_mut()
-            .request_writable(),
-        None => state.encode_requested = true,
-    }
-}
-
-fn control_at_low_watermark(client: &Client) -> bool {
-    client
-        .control_state()
-        .is_some_and(|state| state.write_queue_bytes() <= CONTROL_BUFFER_LOW)
+    Some(aged)
 }
 
 /// Pane-output production and backpressure for one registered control client.
@@ -258,10 +61,11 @@ impl<'a> ControlOutputQueue<'a> {
             .with_registry(|registry| {
                 registry
                     .client(self.client)
-                    .is_some_and(control_at_low_watermark)
+                    .and_then(Client::control_state)
+                    .is_some_and(|state| state.write_queue_bytes() <= CONTROL_BUFFER_LOW)
             });
         if ready {
-            control_encode(self.core, self.client);
+            self.encode();
         }
     }
 
@@ -280,7 +84,7 @@ impl<'a> ControlOutputQueue<'a> {
                     return false;
                 };
                 session
-                    .windows
+                    .windows()
                     .values()
                     .any(|key| {
                         registry
@@ -291,48 +95,98 @@ impl<'a> ControlOutputQueue<'a> {
         if !linked {
             return;
         }
-        control_write_output(self.core, self.client, pane);
-    }
-}
-
-fn control_flush_all_blocks(client: &mut Client) {
-    let client_name = BString::from(client.name());
-    let client_pid = client
-        .pid
-        .as_raw();
-    let state = client
-        .control_state_mut()
-        .expect("control client missing state");
-    let probe_before = probe::measure(|| state.write_queue_bytes());
-    while let Some((sequence, block)) = state
-        .blocks
-        .front()
-    {
-        if !matches!(&block.kind, ControlBlockKind::Reply(_)) {
-            break;
-        }
-        let sequence = *sequence;
-        let block = state.remove_block(sequence);
-        let ControlBlockKind::Reply(line) = block.kind else {
-            unreachable!("the first block was checked as a reply")
+        let snapshot = self
+            .core
+            .with_registry(|registry| {
+                let client = registry.client(self.client)?;
+                let pane = registry.pane(pane)?;
+                let state = client
+                    .control_state()
+                    .expect("control client missing state");
+                let control_pane = state.pane(pane.id());
+                let queued = control_pane.map_or(*pane.output_offset(), |pane| pane.queued());
+                let offset = control_pane.map_or(*pane.output_offset(), |pane| pane.offset());
+                Some((
+                    pane.id(),
+                    *pane.output_offset(),
+                    pane.new_data(queued)
+                        .len(),
+                    pane.unread_len(queued),
+                    pane.unread_len(offset),
+                ))
+            });
+        let Some((pane_id, pane_offset, new_size, queued_unread, offset_unread)) = snapshot else {
+            return;
         };
-        let line_bytes = line.as_bytes();
-        let logged_line = c_string_bytes(&line_bytes[..control_log_precision(line_bytes.len()) as usize]);
-        crate::log_debug!(
-            "control_flush_all_blocks: {}: flushing line: {}",
-            LogBytes(&client_name),
-            LogBytes(logged_line),
-        );
-        state.queue_bytes(line_bytes);
-        state.queue_bytes(b"\n");
+        let aged = self
+            .core
+            .with_registry_mut(|registry| {
+                let client = registry.client_mut(self.client)?;
+                let ignored = client
+                    .flags()
+                    .intersects(CONTROL_IGNORE_FLAGS | ClientFlags::EXIT);
+                if ignored
+                    && !client
+                        .control_state()
+                        .is_some_and(|state| {
+                            state
+                                .pane(pane_id)
+                                .is_some()
+                        })
+                {
+                    return None;
+                }
+                let state = client
+                    .control_state_mut()
+                    .expect("control client missing state");
+                let control_pane = state.ensure_pane(pane_id, pane_offset);
+                if ignored
+                    || !control_pane
+                        .flags()
+                        .is_empty()
+                {
+                    control_pane.discard_new_data(offset_unread, queued_unread);
+                    crate::log_debug!(
+                        "control_write_output: {}: ignoring pane {pane_id}",
+                        LogBytes(client.name())
+                    );
+                    return None;
+                }
+                if let Some(aged) = check_output_age(client, pane_id) {
+                    return Some(aged);
+                }
+                if new_size == 0 {
+                    return None;
+                }
+                let became_pending = client
+                    .control_state_mut()
+                    .expect("control client missing state")
+                    .queue_pane_output(pane_id, queued_unread, new_size);
+                crate::log_debug!(
+                    "control_write_output: {}: new output block of {new_size} for {}",
+                    LogBytes(client.name()),
+                    pane_id,
+                );
+                if became_pending {
+                    crate::log_debug!(
+                        "control_write_output: {}: {pane_id} now pending",
+                        LogBytes(client.name())
+                    );
+                }
+                client
+                    .control_state_mut()
+                    .expect("control client missing state")
+                    .request_encode();
+                None
+            });
+        if matches!(aged, Some(AgedOutput::Paused)) {
+            ControlReplies::new(self.core, self.client).notify_fmt(|line| write!(line, "%pause {pane_id}"));
+        }
     }
-    probe::observe_control_queue(client_pid, "control_flush_all_blocks", probe_before, || {
-        state.write_queue_bytes()
-    });
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct OutputMessage {
+pub(super) struct OutputMessage {
     bytes: Vec<u8>,
 }
 
@@ -367,249 +221,197 @@ impl OutputMessage {
         }
     }
 
-    fn as_bytes(&self) -> &[u8] {
+    pub(super) fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
 
-    fn into_bytes(self) -> Vec<u8> {
+    pub(super) fn into_bytes(self) -> Vec<u8> {
         self.bytes
     }
 }
 
-fn control_append_data(
-    extended: bool,
-    mut offset: PaneBufferOffset,
-    age: u64,
-    message: Option<OutputMessage>,
-    pane: &Pane,
-    size: usize,
-) -> (OutputMessage, PaneBufferOffset) {
-    let mut message = message.unwrap_or_else(|| OutputMessage::new(pane.id, age, extended));
-    let new_data = pane.new_data(offset);
-    let new_size = new_data.len();
-    if new_size < size {
-        crate::fatalx!("not enough data: {new_size} < {size}");
-    }
-    message.extend(&new_data[..size]);
-    let unread = pane.unread_len(offset);
-    offset.advance(unread, size);
-    (message, offset)
-}
-
-fn control_write_data(client: &mut Client, message: OutputMessage) {
-    let client_name = BString::from(client.name());
-    let client_pid = client
-        .pid
-        .as_raw();
-    let state = client
-        .control_state_mut()
-        .expect("control client missing state");
-    let probe_before = probe::measure(|| state.write_queue_bytes());
-    let message_bytes = message.as_bytes();
-    let logged_message = c_string_bytes(&message_bytes[..control_log_precision(message_bytes.len()) as usize]);
-    crate::log_debug!("control_write_data: {}: {}", LogBytes(&client_name), LogBytes(logged_message),);
-    let mut bytes = message.into_bytes();
-    bytes.push(b'\n');
-    state.queue_bytes(&bytes);
-    probe::observe_control_queue(client_pid, "control_write_data", probe_before, || state.write_queue_bytes());
-}
-
-fn control_write_pending(core: &CoreState, client_key: ClientKey, pane_id: PaneId, limit: usize) -> bool {
-    let now = get_timer();
-    let pane = core.with_registry(|registry| {
-        let key = registry.client_pane_key(client_key, pane_id)?;
-        registry
-            .pane(key)?
-            .descriptor()?;
-        Some(key)
-    });
-    let Some(pane) = pane else {
-        core.with_registry_mut(|registry| {
-            let client = registry
-                .client_mut(client_key)
-                .expect("encoding client is registered");
-            client
-                .control_state_mut()
-                .expect("control client missing state")
-                .discard_pane_output(pane_id);
-            control_flush_all_blocks(client);
+impl ControlOutputQueue<'_> {
+    // One pane's budgeted turn preserves reply ordering between output blocks.
+    fn write_pending(&self, pane_id: PaneId, limit: usize) -> bool {
+        let core = self.core;
+        let client_key = self.client;
+        let now = get_timer();
+        let pane = core.with_registry(|registry| {
+            let key = registry.client_pane_key(client_key, pane_id)?;
+            registry
+                .pane(key)?
+                .descriptor()?;
+            Some(key)
         });
-        return false;
-    };
-    let mut message = None;
-    let mut used = 0;
-    while used != limit {
-        let next = core.with_registry(|registry| {
-            let client = registry.client(client_key)?;
-            let state = client.control_state()?;
-            let control_pane = state.pane(pane_id)?;
-            let sequence = *control_pane
-                .blocks
-                .front()?;
-            let block = state.block(sequence);
-            let ControlBlockKind::Output {
-                remaining,
-            } = block.kind
-            else {
-                unreachable!("a pane block always refers to output")
-            };
-            Some((
-                sequence,
-                remaining,
-                block.created_at,
-                control_pane.offset,
-                client
-                    .flags
-                    .intersects(ClientFlags::CONTROL_PAUSE_AFTER),
-            ))
-        });
-        let Some((sequence, block_size, created_at, offset, extended)) = next else {
-            break;
+        let Some(pane) = pane else {
+            core.with_registry_mut(|registry| {
+                let client = registry
+                    .client_mut(client_key)
+                    .expect("encoding client is registered");
+                let (state, name, pid) = client
+                    .control_state_with_identity()
+                    .expect("control client missing state");
+                state.discard_pane_output(pane_id);
+                state.flush_all_blocks(name, pid.as_raw());
+            });
+            return false;
         };
-        let aged = core.with_registry_mut(|registry| {
-            let client = registry
-                .client_mut(client_key)
-                .expect("encoding client is registered");
-            control_check_age(client, pane_id)
-        });
-        if let Some(aged) = aged {
-            if matches!(aged, AgedOutput::Paused) {
-                ControlReplies::new(core, client_key).notify_fmt(|line| write!(line, "%pause {pane_id}"));
+        let mut message = None;
+        let mut used = 0;
+        while used != limit {
+            let next = core.with_registry(|registry| {
+                let client = registry.client(client_key)?;
+                let state = client.control_state()?;
+                let control_pane = state.pane(pane_id)?;
+                let sequence = control_pane.first_block()?;
+                let block = state.block(sequence);
+                Some((
+                    sequence,
+                    block.output_size(),
+                    block.created_at(),
+                    control_pane.offset(),
+                    client
+                        .flags()
+                        .intersects(ClientFlags::CONTROL_PAUSE_AFTER),
+                ))
+            });
+            let Some((sequence, block_size, created_at, offset, extended)) = next else {
+                break;
+            };
+            let aged = core.with_registry_mut(|registry| {
+                let client = registry
+                    .client_mut(client_key)
+                    .expect("encoding client is registered");
+                check_output_age(client, pane_id)
+            });
+            if let Some(aged) = aged {
+                if matches!(aged, AgedOutput::Paused) {
+                    ControlReplies::new(core, client_key).notify_fmt(|line| write!(line, "%pause {pane_id}"));
+                }
+                message = None;
+                break;
             }
-            message = None;
-            break;
+            let age = now.saturating_sub(created_at);
+            core.with_registry(|registry| {
+                let client = registry.client(client_key).expect("encoding client is registered");
+                crate::log_debug!(
+                    "control_write_pending: {}: output block {block_size} (age {age}) for {pane_id} (used {used}/{limit})",
+                    LogBytes(client.name()),
+                );
+            });
+            let size = block_size.min(limit - used);
+            used += size;
+            let (output, offset) = core.with_registry(|registry| {
+                let pane = registry
+                    .pane(pane)
+                    .expect("pending output pane is registered");
+                let mut output = message
+                    .take()
+                    .unwrap_or_else(|| OutputMessage::new(pane.id(), age, extended));
+                let new_data = pane.new_data(offset);
+                let new_size = new_data.len();
+                if new_size < size {
+                    crate::fatalx!("not enough data: {new_size} < {size}");
+                }
+                output.extend(&new_data[..size]);
+                let mut offset = offset;
+                offset.advance(pane.unread_len(offset), size);
+                (output, offset)
+            });
+            message = Some(output);
+            core.with_registry_mut(|registry| {
+                let client = registry
+                    .client_mut(client_key)
+                    .expect("encoding client is registered");
+                let (state, name, pid) = client
+                    .control_state_with_identity()
+                    .expect("control client missing state");
+                if !state.consume_pane_output(pane_id, sequence, offset, size) {
+                    return;
+                }
+                if state.has_ready_reply() {
+                    // Replies still follow all pane bytes produced before their block.
+                    if let Some(message) = message.take() {
+                        state.write_data(name, pid.as_raw(), message);
+                    }
+                    state.flush_all_blocks(name, pid.as_raw());
+                }
+            });
         }
-        let age = now.saturating_sub(created_at);
-        core.with_registry(|registry| {
-            let client = registry.client(client_key).expect("encoding client is registered");
-            crate::log_debug!(
-                "control_write_pending: {}: output block {block_size} (age {age}) for {pane_id} (used {used}/{limit})",
-                LogBytes(client.name()),
-            );
-        });
-        let size = block_size.min(limit - used);
-        used += size;
-        let (output, offset) = core.with_registry(|registry| {
-            let pane = registry
-                .pane(pane)
-                .expect("pending output pane is registered");
-            control_append_data(extended, offset, age, message.take(), pane, size)
-        });
-        message = Some(output);
         core.with_registry_mut(|registry| {
             let client = registry
                 .client_mut(client_key)
                 .expect("encoding client is registered");
-            let state = client
-                .control_state_mut()
-                .expect("control client missing state");
-            state
-                .pane_mut(pane_id)
-                .expect("pending control pane is registered")
-                .offset = offset;
-            let ControlBlockKind::Output {
-                remaining,
-            } = &mut state
-                .block_mut(sequence)
-                .kind
-            else {
-                unreachable!("a pane block always refers to output")
-            };
-            *remaining -= size;
-            if *remaining != 0 {
-                return;
+            if let Some(message) = message {
+                let (state, name, pid) = client
+                    .control_state_with_identity()
+                    .expect("control client missing state");
+                state.write_data(name, pid.as_raw(), message);
             }
-            state
-                .pane_mut(pane_id)
-                .expect("pending control pane is registered")
-                .blocks
-                .pop_front()
-                .expect("the completed block is first for its pane");
-            state.remove_block(sequence);
-            if state
-                .blocks
-                .front()
-                .is_some_and(|(_, block)| matches!(block.kind, ControlBlockKind::Reply(_)))
-            {
-                // Replies still follow all pane bytes produced before their block.
-                if let Some(message) = message.take() {
-                    control_write_data(client, message);
-                }
-                control_flush_all_blocks(client);
-            }
-        });
+            client
+                .control_state()
+                .and_then(|state| state.pane(pane_id))
+                .is_some_and(|pane| {
+                    pane.first_block()
+                        .is_some()
+                })
+        })
     }
-    core.with_registry_mut(|registry| {
-        let client = registry
-            .client_mut(client_key)
-            .expect("encoding client is registered");
-        if let Some(message) = message {
-            control_write_data(client, message);
-        }
-        client
-            .control_state()
-            .and_then(|state| state.pane(pane_id))
-            .is_some_and(|pane| {
-                !pane
-                    .blocks
-                    .is_empty()
-            })
-    })
-}
 
-/// Encode pending pane output up to CONTROL_BUFFER_HIGH bytes in flight
-/// (upstream control_write_callback, minus the EV_WRITE enable/disable).
-fn control_encode(core: &CoreState, client_key: ClientKey) {
-    core.with_registry_mut(|registry| {
-        let client = registry
-            .client_mut(client_key)
-            .expect("encoding client is registered");
-        control_flush_all_blocks(client);
-    });
-    loop {
-        let limit = core.with_registry(|registry| {
-            let client = registry.client(client_key)?;
-            let state = client.control_state()?;
-            let queued = state.write_queue_bytes();
-            let pending_count = state
-                .pending_panes
-                .len();
-            if queued >= CONTROL_BUFFER_HIGH || pending_count == 0 {
-                return None;
-            }
-            let space = CONTROL_BUFFER_HIGH - queued;
-            crate::log_debug!(
-                "control_write_callback: {}: {space} bytes available, {pending_count} panes",
-                LogBytes(client.name()),
-            );
-            Some((space / pending_count / 3).max(CONTROL_WRITE_MINIMUM))
+    /// Encodes pending pane output up to CONTROL_BUFFER_HIGH bytes in flight.
+    /// This is the upstream write callback without EV_WRITE enable/disable.
+    fn encode(&self) {
+        let core = self.core;
+        let client_key = self.client;
+        core.with_registry_mut(|registry| {
+            let client = registry
+                .client_mut(client_key)
+                .expect("encoding client is registered");
+            let (state, name, pid) = client
+                .control_state_with_identity()
+                .expect("control client missing state");
+            state.flush_all_blocks(name, pid.as_raw());
         });
-        let Some(limit) = limit else { break };
-        let mut index = 0;
         loop {
-            let pane = core.with_registry(|registry| {
-                let state = registry
-                    .client(client_key)?
-                    .control_state()?;
-                if state.write_queue_bytes() >= CONTROL_BUFFER_HIGH {
+            let limit = core.with_registry(|registry| {
+                let client = registry.client(client_key)?;
+                let state = client.control_state()?;
+                let queued = state.write_queue_bytes();
+                let pending_count = state.pending_count();
+                if queued >= CONTROL_BUFFER_HIGH || pending_count == 0 {
                     return None;
                 }
-                state
-                    .pending_panes
-                    .get(index)
-                    .copied()
+                let space = CONTROL_BUFFER_HIGH - queued;
+                crate::log_debug!(
+                    "control_write_callback: {}: {space} bytes available, {pending_count} panes",
+                    LogBytes(client.name()),
+                );
+                Some((space / pending_count / 3).max(CONTROL_WRITE_MINIMUM))
             });
-            let Some(pane_id) = pane else { break };
-            if !control_write_pending(core, client_key, pane_id, limit) {
-                core.with_registry_mut(|registry| {
+            let Some(limit) = limit else { break };
+            let mut index = 0;
+            loop {
+                let pane = core.with_registry(|registry| {
                     let state = registry
-                        .client_mut(client_key)?
-                        .control_state_mut()?;
-                    state.remove_pending_pane(index);
-                    Some(())
+                        .client(client_key)?
+                        .control_state()?;
+                    if state.write_queue_bytes() >= CONTROL_BUFFER_HIGH {
+                        return None;
+                    }
+                    state.pending_pane(index)
                 });
-            } else {
-                index += 1;
+                let Some(pane_id) = pane else { break };
+                if !self.write_pending(pane_id, limit) {
+                    core.with_registry_mut(|registry| {
+                        let state = registry
+                            .client_mut(client_key)?
+                            .control_state_mut()?;
+                        state.remove_pending_pane(index);
+                        Some(())
+                    });
+                } else {
+                    index += 1;
+                }
             }
         }
     }
@@ -619,12 +421,11 @@ fn control_encode(core: &CoreState, client_key: ClientKey) {
 mod tests {
     use std::os::unix::net::UnixStream;
 
-    use super::{CONTROL_BUFFER_LOW, OutputMessage, control_at_low_watermark, control_flush_all_blocks};
+    use super::{CONTROL_BUFFER_LOW, ControlOutputQueue, OutputMessage};
     use crate::control::reply::ControlLine;
     use crate::control::state::ControlBlockKind;
     use crate::control::state::ControlState;
-    use crate::control::tests::control_client;
-    use crate::control::transport::control_create_write_target;
+    use crate::control::transport::ControlOutput;
     use crate::mux::PaneId;
     use crate::runtime::io::ModelLink;
 
@@ -648,7 +449,7 @@ mod tests {
 
     fn encode_with_queued(queued: usize) -> (bool, usize) {
         let (stream, _peer) = UnixStream::pair().expect("failed to create control output");
-        let output = control_create_write_target(stream.into(), ModelLink::Role);
+        let output = ControlOutput::from_descriptor(stream.into(), ModelLink::Role);
         let endpoint = output
             .endpoint()
             .expect("a socket must use the pollable endpoint");
@@ -656,22 +457,27 @@ mod tests {
             .borrow_mut()
             .write(&vec![b'o'; queued]);
         let mut state = ControlState::new();
-        state.output = output;
+        state.install_endpoints(None, output);
         let line = ControlLine::new(|writer| writer.bytes(b"%pause %7"));
         state.append_block(ControlBlockKind::Reply(line));
-        let mut client = control_client(state);
-        if control_at_low_watermark(&client) {
-            control_flush_all_blocks(&mut client);
-        }
-        let state = client
-            .control_state()
-            .expect("test client lost control state");
-        (
-            !state
-                .blocks
-                .is_empty(),
-            state.write_queue_bytes(),
-        )
+        let core = crate::app::core::test_support::test_core();
+        let key = crate::app::server_client::test_support::register_test_client(&core, b"control-alloc");
+        core.with_registry_mut(|registry| {
+            let client = registry
+                .client_mut(key)
+                .unwrap();
+            client.install_control_state(state);
+        });
+        ControlOutputQueue::new(&core, key).encode_at_low_watermark();
+        core.with_registry(|registry| {
+            let client = registry
+                .client(key)
+                .unwrap();
+            let state = client
+                .control_state()
+                .expect("test client lost control state");
+            (state.has_blocks(), state.write_queue_bytes())
+        })
     }
 
     #[test]
@@ -699,5 +505,32 @@ mod tests {
         message.extend(b"first");
         message.extend(b"\nsecond");
         assert_eq!(message.into_bytes(), b"%extended-output %42 1234 : first\\012second");
+    }
+
+    mod binary_output {
+        use super::*;
+
+        /// Given every byte value, when chunks are encoded, then only control bytes and backslash are escaped.
+        #[test]
+        fn chunk_boundaries_preserve_every_byte() {
+            // Given
+            let bytes: Vec<u8> = (0..=u8::MAX).collect();
+            let mut expected = b"%output %7 ".to_vec();
+            for &byte in &bytes {
+                if byte < b' ' || byte == b'\\' {
+                    expected.extend_from_slice(format!("\\{byte:03o}").as_bytes());
+                } else {
+                    expected.push(byte);
+                }
+            }
+
+            // When / Then
+            for split in [0, 1, 31, 32, 92, 128, 255, 256] {
+                let mut message = OutputMessage::new(PaneId::new(7), 0, false);
+                message.extend(&bytes[..split]);
+                message.extend(&bytes[split..]);
+                assert_eq!(message.into_bytes(), expected, "split {split}");
+            }
+        }
     }
 }

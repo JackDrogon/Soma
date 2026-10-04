@@ -34,8 +34,7 @@ impl CustomizeEnvironment<'_> {
         &self,
         title: &[u8],
         tag: u64,
-        scope: CustomizeScope,
-        owner: CustomizeOwner,
+        (scope, owner): CustomizeScopeOwner,
         tree: &mut FormatTree,
         filter: Option<&BStr>,
         target: &FindState,
@@ -69,7 +68,7 @@ impl CustomizeEnvironment<'_> {
         let top = self
             .mode
             .tree
-            .add(None, TreeItem::None, tag, title, None, 0);
+            .add(None, TreeItem::None, tag, title, None, false);
         self.mode
             .tree
             .disable_tag(top);
@@ -111,17 +110,13 @@ impl CustomizeEnvironment<'_> {
             } else {
                 name
             };
-            let text = match value {
-                Some(_) => Some(
-                    tree.expand(
-                        &self
-                            .mode
-                            .presentation
-                            .format(),
-                    ),
-                ),
-                None => None,
-            };
+            let text = value.map(|_| {
+                tree.expand(
+                    self.mode
+                        .presentation
+                        .format(),
+                )
+            });
             self.mode
                 .tree
                 .add(
@@ -131,7 +126,7 @@ impl CustomizeEnvironment<'_> {
                     &display_name,
                     text.as_ref()
                         .map(|value| value.as_ref() as &[u8]),
-                    0,
+                    false,
                 );
         }
     }
@@ -149,18 +144,16 @@ pub(super) fn window_customize_write_environment_value(
         Some(value) => {
             window_customize_write_value(ctx, cx, sx, sy, 0, value_label, |out| out.bytes(&value)) != 0
         }
-        None => ctx.write_text(cx, sx, sy, false, &grid_default_cell, |out| out.bytes(removed)),
+        None => ctx.write_text(cx, sx, sy, false, &GRID_DEFAULT_CELL, |out| out.bytes(removed)),
     }
 }
 
 impl CustomizeEnvironment<'_> {
     pub(super) fn draw_environment(&self, item: &CustomizeItem, ctx: &mut ScreenWriter<'_>, sx: u32, sy: u32) {
-        let cx = ctx
-            .screen
-            .cursor_x;
-        let cy = ctx
-            .screen
-            .cursor_y;
+        let cursor = ctx
+            .screen()
+            .cursor();
+        let (cx, cy) = (cursor.x, cursor.y);
         let mut target = FindState::default();
         if self
             .mode
@@ -187,40 +180,40 @@ impl CustomizeEnvironment<'_> {
         } else {
             b"session".as_slice()
         };
-        if !ctx.write_text(cx, sx, sy, false, &grid_default_cell, |out| {
+        if !ctx.write_text(cx, sx, sy, false, &GRID_DEFAULT_CELL, |out| {
             out.bytes(b"This is a ");
             out.bytes(scope);
             out.bytes(b" environment variable.");
         }) {
             return;
         }
-        if hidden {
-            if !ctx.write_text(
+        if hidden
+            && !ctx.write_text(
                 cx,
                 sx,
                 sy - (ctx
-                    .screen
-                    .cursor_y
+                    .screen()
+                    .cursor_y()
                     - cy),
                 false,
-                &grid_default_cell,
+                &GRID_DEFAULT_CELL,
                 |out| out.bytes(b"This variable is hidden."),
-            ) {
-                return;
-            }
+            )
+        {
+            return;
         }
         ctx.cursor_move(
             Some(cx),
             Some(
-                ctx.screen
-                    .cursor_y
+                ctx.screen()
+                    .cursor_y()
                     + 1,
             ),
             false,
         );
         if ctx
-            .screen
-            .cursor_y
+            .screen()
+            .cursor_y()
             >= cy + sy - 1
         {
             return;
@@ -230,8 +223,8 @@ impl CustomizeEnvironment<'_> {
             cx,
             sx,
             sy - (ctx
-                .screen
-                .cursor_y
+                .screen()
+                .cursor_y()
                 - cy),
             value,
             b"Variable value: ",
@@ -256,8 +249,8 @@ impl CustomizeEnvironment<'_> {
             cx,
             sx,
             sy - (ctx
-                .screen
-                .cursor_y
+                .screen()
+                .cursor_y()
                 - cy),
             parent_value,
             b"Global value: ",
@@ -335,7 +328,7 @@ pub(super) fn window_customize_set_environment(
     } else {
         b""
     };
-    let prompt = build_c_string_or_fatal(|out| {
+    let prompt = build_c_string(|out| {
         out.bytes(b"(");
         out.bytes(&item.name);
         out.bytes(space);
@@ -354,18 +347,17 @@ pub(super) fn window_customize_set_environment(
         .name
         .clone();
     let new_item = Rc::new(new_item);
-    let input = match input {
-        Some(input) => input,
-        None => BString::default(),
-    };
+    let input = input.unwrap_or_default();
     data.tree
         .set_prompt(
             core,
             client,
-            prompt.to_bytes(),
-            &input,
-            PromptKind::PROMPT_TYPE_COMMAND,
-            PROMPT_NOFORMAT,
+            TreePromptSpec {
+                message: prompt.to_bytes(),
+                input: &input,
+                kind: PromptKind::PROMPT_TYPE_COMMAND,
+                flags: PromptFlags::NO_FORMAT,
+            },
             Box::new(move |context, _tree, c, s, key| {
                 window_customize_prompt_callback(
                     context.core(),
@@ -398,7 +390,7 @@ pub(super) fn window_customize_add_environment_callback(
     }
     if let Some(name) = input.strip_prefix(b"-") {
         if name.is_empty() || name.contains(&b'=') {
-            status_message_set(core, client, -1, 1, 0, 0, |message| {
+            status_message_plain(core, client, |message| {
                 message.bytes(b"Bad environment variable: ");
                 message.bytes(input);
             });
@@ -413,7 +405,7 @@ pub(super) fn window_customize_add_environment_callback(
         {
             Some(separator) if separator != 0 => separator,
             _ => {
-                status_message_set(core, client, -1, 1, 0, 0, |message| {
+                status_message_plain(core, client, |message| {
                     message.bytes(b"Environment variable must be NAME=value")
                 });
                 return PromptResult::PROMPT_CLOSE;
@@ -454,10 +446,12 @@ pub(super) fn window_customize_add_environment(
         .set_prompt(
             core,
             client,
-            b"New environment: ",
-            b"",
-            PromptKind::PROMPT_TYPE_COMMAND,
-            PROMPT_NOFORMAT,
+            TreePromptSpec {
+                message: b"New environment: ",
+                input: b"",
+                kind: PromptKind::PROMPT_TYPE_COMMAND,
+                flags: PromptFlags::NO_FORMAT,
+            },
             Box::new(move |context, _tree, c, s, key| {
                 window_customize_prompt_callback(
                     context.core(),
@@ -473,6 +467,7 @@ pub(super) fn window_customize_add_environment(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::format::{FormatFlags, FormatTag};
     use std::ffi::CStr;
 
     mod listing {
@@ -482,7 +477,7 @@ mod tests {
         #[test]
         fn filtering_keeps_byte_order_and_cleared_entry_labels() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let owner = CustomizeOwner::new(CustomizeOwnerName::GlobalEnvironment);
             owner.with_environment_mut(&core, |environment| {
                 environment.set(b"Z", b"last", false);
@@ -497,18 +492,17 @@ mod tests {
                 weak: Weak::new(),
                 editor: None,
                 presentation: CustomizePresentation::new(None),
-                prompt_flags: 0,
+                prompt_flags: PromptFlags::empty(),
                 menu_items: [(b"", Key::NONE); 11],
                 fs: FindState::default(),
                 change: CustomizeChange::Unset,
             };
-            let mut format = FormatTree::new(&core, None, None, 0, 0);
+            let mut format = FormatTree::new(&core, None, None, FormatTag::None, FormatFlags::empty());
             // When
             CustomizeEnvironment::new(&core, &mode).build_environment(
                 b"Environment",
                 1,
-                CustomizeScope::GlobalEnvironment,
-                owner,
+                (CustomizeScope::GlobalEnvironment, owner),
                 &mut format,
                 Some(b"#{!=:#{environment_name},Z}".as_bstr()),
                 &FindState::default(),
@@ -525,6 +519,19 @@ mod tests {
 
     mod hidden_flags {
         use super::*;
+
+        /// Given a hidden variable, when edited to empty bytes, then it remains a set hidden entry.
+        #[test]
+        fn an_empty_value_is_not_a_cleared_entry() {
+            // Given
+            let mut environment = Environment::default();
+            environment.set(b"NAME", b"old", true);
+            // When
+            let (value, hidden) = edited_entry(&mut environment, c"NAME", false, b"");
+            // Then
+            assert_eq!(value.as_deref(), Some(b"".as_slice()));
+            assert!(hidden);
+        }
 
         /// Given a cleared hidden entry, when edited, then its live flag outranks the stale item snapshot.
         #[test]
@@ -552,10 +559,9 @@ mod tests {
         let entry = environment
             .find(name.to_bytes())
             .expect("the edit must leave an entry behind");
-        let value = match entry.value() {
-            Some(value) => Some(value.to_vec()),
-            None => None,
-        };
+        let value = entry
+            .value()
+            .map(|value| value.to_vec());
         (value, entry.is_hidden())
     }
 

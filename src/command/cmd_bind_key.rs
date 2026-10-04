@@ -9,13 +9,13 @@ use crate::command::arguments::ArgValue;
 use crate::command::cmd::CmdEntryFlags;
 use crate::command::cmd_parse::cmd_parse_from_arguments;
 pub use crate::config::key_string::Key;
-pub static cmd_bind_key_entry: CommandEntry = CommandEntry {
+pub static CMD_BIND_KEY_ENTRY: CommandEntry = CommandEntry {
     name: c"bind-key",
     alias: Some(c"bind"),
     args: ArgumentParseSpec {
         template: c"nrN:T:",
         lower: 1,
-        upper: -1,
+        upper: u32::MAX,
         cb: Some(cmd_bind_key_args_parse),
     },
     usage: c"[-nr] [-T key-table] [-N note] key [command [argument ...]]",

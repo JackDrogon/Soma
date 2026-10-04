@@ -13,7 +13,7 @@ pub(crate) use group::SessionGroups;
 pub use group_state::*;
 pub(crate) use records::SessionRecords;
 pub(crate) use records_mut::SessionRecordsMut;
-pub use selection::*;
+pub(crate) use selection::*;
 pub use sessions::*;
 pub use state::*;
 pub use time::SessionTime;
@@ -34,18 +34,26 @@ pub(super) mod tests {
     use super::fixtures::register_session;
 
     pub(crate) struct RegisteredSession {
-        pub(crate) _core: Arc<CoreState>,
-        pub(crate) key: SessionKey,
+        core: Arc<CoreState>,
+        key: SessionKey,
     }
 
     impl RegisteredSession {
         pub(crate) fn new(attached: u32) -> Self {
-            let core = CoreState::shared();
+            let core = crate::app::core::test_support::shared_core();
             let key = insert_session(&core, attached);
             Self {
-                _core: core,
+                core,
                 key,
             }
+        }
+
+        pub(crate) fn core(&self) -> &CoreState {
+            &self.core
+        }
+
+        pub(crate) fn key(&self) -> SessionKey {
+            self.key
         }
 
         pub(super) fn owner(&self) -> DeadlineOwner {
@@ -53,17 +61,17 @@ pub(super) mod tests {
         }
 
         pub(super) fn is_armed(&self) -> bool {
-            self._core
+            self.core
                 .is_armed(self.owner(), DeadlineKind::SessionLock)
         }
     }
 
     impl Drop for RegisteredSession {
         fn drop(&mut self) {
-            self._core
+            self.core
                 .remove_deadline_owner(self.owner());
             let _ = self
-                ._core
+                .core
                 .with_registry_mut(|registry| {
                     while let Some(pins) = registry.session_pins(self.key) {
                         if pins == 0 {
@@ -80,15 +88,15 @@ pub(super) mod tests {
 
     /// Adds the attachment and lock-order state used by session lifecycle tests.
     pub(super) fn insert_session(core: &CoreState, attached: u32) -> SessionKey {
-        let order = core
-            .allocate_deadline_order()
-            .unwrap();
+        let order = core.new_deadline_order();
         let key = register_session(core, 0, b"", 0);
         core.with_registry_mut(|registry| {
             let session = registry
                 .session_mut(key)
                 .unwrap();
-            session.attached = attached;
+            for _ in 0..attached {
+                session.note_attached_client();
+            }
             session.initialize_lock(order);
         });
         key
@@ -96,6 +104,40 @@ pub(super) mod tests {
 
     mod registration {
         use super::*;
+
+        /// Given an armed registered session, when its fixture drops, then the deadline and storage disappear.
+        #[test]
+        fn dropping_a_registered_session_releases_its_deadline_and_storage() {
+            // Given
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap();
+            let _entered = runtime.enter();
+            let fixture = RegisteredSession::new(1);
+            let core = Arc::clone(&fixture.core);
+            let key = fixture.key;
+            core.sessions()
+                .sync_lock(key, 30);
+            assert!(fixture.is_armed(), "session lock was not armed");
+
+            // When
+            drop(fixture);
+
+            // Then
+            assert!(
+                !core.is_armed(DeadlineOwner::Session(key), DeadlineKind::SessionLock),
+                "lock survived drop"
+            );
+            core.with_registry(|registry| {
+                assert!(
+                    registry
+                        .session(key)
+                        .is_none(),
+                    "session storage survived drop"
+                );
+            });
+        }
 
         /// Given detached and attached fixtures, when registered, then identity, lock order and zero pins agree.
         #[test]
@@ -106,13 +148,13 @@ pub(super) mod tests {
 
                 // When / Then
                 fixture
-                    ._core
+                    .core
                     .with_registry(|registry| {
                         let session = registry
                             .session(fixture.key)
                             .unwrap();
-                        assert_eq!(session.key, Some(fixture.key), "registered identity");
-                        assert_eq!(session.attached, attached, "attachment count");
+                        assert_eq!(session.key(), Some(fixture.key), "registered identity");
+                        assert_eq!(session.attached(), attached, "attachment count");
                         assert!(
                             session
                                 .lock_deadline_order()

@@ -16,15 +16,13 @@
 
 use std::io;
 
-use nix::errno::Errno;
-use nix::unistd::{read, write};
+use rustix::io::{read, write};
 use tokio::io::Interest;
 use tokio::sync::{mpsc, watch};
 
 use crate::runtime::channel::{self, Queued};
 use crate::runtime::flow::{
-    IoFailure, IoTaskExit, PendingWrite, ResourceEpoch, ResourceFlowProducer, TaskResiduals, TerminalCause,
-    TransitBytes,
+    IoFailure, IoTaskExit, PendingWrite, ResourceEpoch, ResourceFlowProducer, TerminalCause, TransitBytes,
 };
 use crate::runtime::io::{PollableTaskResource, TransportTaskResource};
 
@@ -65,6 +63,7 @@ pub(crate) enum JobDriverEvent {
 /// Every byte a job event carries is already witnessed by the transit buffer
 /// inside it, so the channel adds nothing of its own.
 impl Queued for JobDriverEvent {
+    #[cfg(soma_internal_resource_probe)]
     fn queued_payload(&self) -> (usize, usize) {
         (0, 0)
     }
@@ -232,14 +231,11 @@ impl JobTransport {
         IoTaskExit::new(
             self.source,
             self.producer
-                .read_fence(terminal),
-            self.producer
                 .write_fence(if self.write_closed {
                     TerminalCause::Drained
                 } else {
                     terminal
                 }),
-            TaskResiduals::default(),
         )
     }
 
@@ -391,7 +387,7 @@ impl JobTransport {
                     Ok(None) => return JobTerminalCause::Eof,
                     Err(error)
                         if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
-                    Err(error) if error.raw_os_error() == Some(Errno::EIO as i32) => {
+                    Err(error) if error.raw_os_error() == Some(rustix::io::Errno::IO.raw_os_error()) => {
                         return JobTerminalCause::Eof;
                     }
                     Err(error) => return terminal_from_error(&error),
@@ -434,8 +430,8 @@ impl JobTransport {
                 .expect("job stream task lost stream")
                 .try_read(&mut bytes)?,
             JobEndpoint::Pollable(resource) => resource
-                .registration
-                .try_io(Interest::READABLE, |lease| read(lease, &mut bytes).map_err(errno_to_io))?,
+                .registration()
+                .try_io(Interest::READABLE, |lease| read(lease, &mut bytes).map_err(io::Error::from))?,
         };
         if read == 0 {
             return Ok(None);
@@ -455,8 +451,10 @@ impl JobTransport {
                 .expect("job stream task lost stream")
                 .try_write(pending.remaining())?,
             JobEndpoint::Pollable(resource) => resource
-                .registration
-                .try_io(Interest::WRITABLE, |lease| write(lease, pending.remaining()).map_err(errno_to_io))?,
+                .registration()
+                .try_io(Interest::WRITABLE, |lease| {
+                    write(lease, pending.remaining()).map_err(io::Error::from)
+                })?,
         };
         if written == 0 {
             return Err(io::Error::new(io::ErrorKind::WriteZero, "job write made no progress"));
@@ -479,7 +477,7 @@ impl JobTransport {
             // its reader to free a slot instead of being probed with shrinking
             // writes for room left in its last page.
             JobEndpoint::Pollable(resource) => {
-                write(resource.as_fd(), pending.remaining()).map_err(errno_to_io)?
+                write(resource.as_fd(), pending.remaining()).map_err(io::Error::from)?
             }
         };
         if written == 0 {
@@ -515,7 +513,7 @@ async fn endpoint_readable(endpoint: &JobEndpoint) -> io::Result<()> {
                 .await
         }
         JobEndpoint::Pollable(resource) => resource
-            .registration
+            .registration()
             .ready(Interest::READABLE)
             .await
             .map(|_| ()),
@@ -532,15 +530,11 @@ async fn endpoint_writable(endpoint: &JobEndpoint) -> io::Result<()> {
                 .await
         }
         JobEndpoint::Pollable(resource) => resource
-            .registration
+            .registration()
             .ready(Interest::WRITABLE)
             .await
             .map(|_| ()),
     }
-}
-
-fn errno_to_io(error: Errno) -> io::Error {
-    io::Error::from_raw_os_error(error as i32)
 }
 
 pub(crate) fn terminal_from_error(error: &io::Error) -> JobTerminalCause {
@@ -556,21 +550,97 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
-    use nix::fcntl::{FcntlArg, OFlag, fcntl};
-    use nix::pty::openpty;
-    use nix::unistd::{pipe2, write};
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
     use rustix::net::sockopt::{set_socket_send_buffer_size, socket_send_buffer_size};
+    use rustix::pipe::{PipeFlags, fcntl_setpipe_size, pipe, pipe_with};
     use tokio::net::UnixStream;
     use tokio::task::LocalSet;
     use tokio::time::timeout;
 
     use super::*;
+    use crate::platform::pty::open_pty;
     use crate::runtime::build_current_thread;
     use crate::runtime::flow::{DataEntryReceiver, data_entry};
     use crate::runtime::io::{IoResources, ModelLink, UnregisteredResource};
 
     const CHILD_ENV: &str = "SOMA_WP7_JOB_TRANSPORT_CHILD";
     const TEST_TIMEOUT: Duration = Duration::from_secs(1);
+
+    mod io_outcomes {
+        use super::*;
+
+        /// Given a closed pipe reader, when a write fails, then the terminal cause keeps its kind and OS code.
+        #[test]
+        fn broken_pipe_keeps_the_original_error() {
+            // Given
+            let (reader, writer) = pipe().expect("pipe");
+            drop(reader);
+            // When
+            let error = write(&writer, b"tail")
+                .map_err(io::Error::from)
+                .unwrap_err();
+            // Then
+            assert_eq!(
+                terminal_from_error(&error),
+                JobTerminalCause::Failed(io::ErrorKind::BrokenPipe, Some(32))
+            );
+        }
+
+        /// Given binary socket output followed by close, when driven, then the tail arrives before one EOF.
+        #[test]
+        fn socket_tail_precedes_eof() {
+            use std::io::Write;
+
+            let runtime = build_current_thread().expect("job runtime");
+            runtime.block_on(async {
+                // Given
+                let (stream, mut peer) = StdUnixStream::pair().expect("socket pair");
+                peer.write_all(b"tail\0\xff")
+                    .expect("socket tail");
+                drop(peer);
+                let mut harness = stream_harness(stream);
+                // When
+                timeout(
+                    TEST_TIMEOUT,
+                    harness
+                        .transport
+                        .run(),
+                )
+                .await
+                .expect("socket EOF");
+                // Then
+                let mut bytes = Vec::new();
+                let mut terminals = 0;
+                while let Some(event) = harness
+                    .events
+                    .recv()
+                    .await
+                {
+                    match event {
+                        JobDriverEvent::Output {
+                            bytes: output,
+                            ..
+                        } => {
+                            assert_eq!(terminals, 0, "output followed EOF");
+                            bytes.extend_from_slice(&output);
+                        }
+                        JobDriverEvent::Terminal {
+                            cause,
+                            ..
+                        } => {
+                            terminals += 1;
+                            assert_eq!(cause, JobTerminalCause::Eof);
+                            assert_eq!(bytes, b"tail\0\xff");
+                        }
+                        JobDriverEvent::WriteProgress {
+                            ..
+                        } => panic!("read-only job wrote output"),
+                    }
+                }
+                assert_eq!(terminals, 1);
+            });
+        }
+    }
 
     struct TransportHarness {
         transport: JobTransport,
@@ -690,19 +760,14 @@ mod tests {
 
     async fn next_write_progress(data: &mut DataEntryReceiver) -> usize {
         timeout(TEST_TIMEOUT, async {
-            loop {
-                let fact = std::future::poll_fn(|context| data.poll_recv(context))
-                    .await
-                    .expect("JobTransport data route closed");
-                if let crate::runtime::flow::DataFact::Write(progress) = fact {
-                    return usize::try_from(
-                        progress
-                            .physical_offset()
-                            .get(),
-                    )
-                    .expect("test write offset");
-                }
-            }
+            let fact = std::future::poll_fn(|context| data.poll_recv(context))
+                .await
+                .expect("JobTransport data route closed");
+            usize::try_from(
+                fact.physical_offset
+                    .get(),
+            )
+            .expect("test write offset")
         })
         .await
         .expect("JobTransport made no write progress")
@@ -772,8 +837,8 @@ mod tests {
                 .transport
                 .current_write
                 .as_ref()
-                .map(PendingWrite::parts),
-            Some((&b"-pending-next"[..], 0)),
+                .map(PendingWrite::remaining),
+            Some(&b"-pending-next"[..]),
             "coalescing retained a prefix that was already written"
         );
     }
@@ -987,9 +1052,7 @@ mod tests {
                         },
                         fact = std::future::poll_fn(|context| harness.data.poll_recv(context)) => {
                             let fact = fact.expect("JobTransport data route closed");
-                            if let crate::runtime::flow::DataFact::Write(progress) = fact {
-                                write_progress = usize::try_from(progress.physical_offset().get()).expect("test write offset");
-                            }
+                            write_progress = usize::try_from(fact.physical_offset.get()).expect("test write offset");
                         }
                     }
                 }
@@ -1033,9 +1096,7 @@ mod tests {
                         }
                         fact = std::future::poll_fn(|context| harness.data.poll_recv(context)) => {
                             let fact = fact.expect("JobTransport data route closed");
-                            if let crate::runtime::flow::DataFact::Write(progress) = fact {
-                                write_progress = usize::try_from(progress.physical_offset().get()).expect("test write offset");
-                            }
+                            write_progress = usize::try_from(fact.physical_offset.get()).expect("test write offset");
                         }
                     }
                 }
@@ -1066,8 +1127,8 @@ mod tests {
         let runtime = build_current_thread().expect("failed to build JobTransport test runtime");
         let local = LocalSet::new();
         runtime.block_on(local.run_until(async {
-            let (reader, writer) = pipe2(OFlag::O_NONBLOCK).expect("failed to create pipe");
-            assert_eq!(fcntl(&writer, FcntlArg::F_SETPIPE_SZ(4096)).expect("failed to size pipe"), 4096);
+            let (reader, writer) = pipe_with(PipeFlags::NONBLOCK).expect("failed to create pipe");
+            assert_eq!(fcntl_setpipe_size(&writer, 4096).expect("failed to size pipe"), 4096);
             // One byte holds the pipe's only page: the kernel refuses a large
             // write and does not report the pipe writable until it is read.
             assert_eq!(write(&writer, b"x").expect("failed to occupy pipe"), 1);
@@ -1088,7 +1149,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
             let mut held = [0; 2];
             assert_eq!(
-                nix::unistd::read(&reader, &mut held).expect("failed to read pipe output"),
+                read(&reader, &mut held).expect("failed to read pipe output"),
                 1,
                 "the transport wrote into a pipe with no free slot"
             );
@@ -1097,7 +1158,7 @@ mod tests {
             let written = next_write_progress(&mut harness.data).await;
             assert_eq!(written, 4096, "a freed slot takes one whole page");
             let mut actual = vec![0; written + 1];
-            assert_eq!(nix::unistd::read(&reader, &mut actual).expect("failed to read pipe output"), written);
+            assert_eq!(read(&reader, &mut actual).expect("failed to read pipe output"), written);
             assert!(
                 actual[..written]
                     .iter()
@@ -1124,10 +1185,9 @@ mod tests {
         let runtime = build_current_thread().expect("failed to build JobTransport test runtime");
         let local = LocalSet::new();
         runtime.block_on(local.run_until(async {
-            let pty = openpty(None, None).expect("failed to create JobTransport PTY");
-            let flags = fcntl(&pty.master, FcntlArg::F_GETFL).expect("failed to read PTY master flags");
-            fcntl(&pty.master, FcntlArg::F_SETFL(OFlag::from_bits_truncate(flags) | OFlag::O_NONBLOCK))
-                .expect("failed to make PTY master nonblocking");
+            let pty = open_pty(None, None).expect("failed to create JobTransport PTY");
+            let flags = fcntl_getfl(&pty.master).expect("failed to read PTY master flags");
+            fcntl_setfl(&pty.master, flags | OFlags::NONBLOCK).expect("failed to make PTY master nonblocking");
 
             let tail = b"\0soma-pty-tail:\x01\x7f\x80\xff";
             let mut child = Command::new("/usr/bin/printf")

@@ -1,4 +1,3 @@
-use crate::terminal::tty::{Tty, TtyCode};
 use crate::terminal::utf8::Utf8Char;
 use std::slice;
 
@@ -84,83 +83,6 @@ static ACS_REVERSE_THREE_BYTES: [(&[u8], u8); 32] = [
     (b"\xE2\x95\xAC", b'n'),
 ];
 
-// Border pieces, indexed by the `CELL_*` cell type.
-
-static DOUBLE_BORDERS: [Utf8Char; 13] = [
-    Utf8Char::EMPTY,
-    Utf8Char::from_parts(b"\xE2\x95\x91", 1),
-    Utf8Char::from_parts(b"\xE2\x95\x90", 1),
-    Utf8Char::from_parts(b"\xE2\x95\x94", 1),
-    Utf8Char::from_parts(b"\xE2\x95\x97", 1),
-    Utf8Char::from_parts(b"\xE2\x95\x9A", 1),
-    Utf8Char::from_parts(b"\xE2\x95\x9D", 1),
-    Utf8Char::from_parts(b"\xE2\x95\xA6", 1),
-    Utf8Char::from_parts(b"\xE2\x95\xA9", 1),
-    Utf8Char::from_parts(b"\xE2\x95\xA0", 1),
-    Utf8Char::from_parts(b"\xE2\x95\xA3", 1),
-    Utf8Char::from_parts(b"\xE2\x95\xAC", 1),
-    Utf8Char::from_parts(b"\xC2\xB7", 1),
-];
-static HEAVY_BORDERS: [Utf8Char; 13] = [
-    Utf8Char::EMPTY,
-    Utf8Char::from_parts(b"\xE2\x94\x83", 1),
-    Utf8Char::from_parts(b"\xE2\x94\x81", 1),
-    Utf8Char::from_parts(b"\xE2\x94\x8F", 1),
-    Utf8Char::from_parts(b"\xE2\x94\x93", 1),
-    Utf8Char::from_parts(b"\xE2\x94\x97", 1),
-    Utf8Char::from_parts(b"\xE2\x94\x9B", 1),
-    Utf8Char::from_parts(b"\xE2\x94\xB3", 1),
-    Utf8Char::from_parts(b"\xE2\x94\xBB", 1),
-    Utf8Char::from_parts(b"\xE2\x94\xA3", 1),
-    Utf8Char::from_parts(b"\xE2\x94\xAB", 1),
-    Utf8Char::from_parts(b"\xE2\x95\x8B", 1),
-    Utf8Char::from_parts(b"\xC2\xB7", 1),
-];
-static ROUNDED_BORDERS: [Utf8Char; 13] = [
-    Utf8Char::EMPTY,
-    Utf8Char::from_parts(b"\xE2\x94\x82", 1),
-    Utf8Char::from_parts(b"\xE2\x94\x80", 1),
-    Utf8Char::from_parts(b"\xE2\x95\xAD", 1),
-    Utf8Char::from_parts(b"\xE2\x95\xAE", 1),
-    Utf8Char::from_parts(b"\xE2\x95\xB0", 1),
-    Utf8Char::from_parts(b"\xE2\x95\xAF", 1),
-    Utf8Char::from_parts(b"\xE2\x94\xB3", 1),
-    Utf8Char::from_parts(b"\xE2\x94\xBB", 1),
-    Utf8Char::from_parts(b"\xE2\x94\x9C", 1),
-    Utf8Char::from_parts(b"\xE2\x94\xA4", 1),
-    Utf8Char::from_parts(b"\xE2\x95\x8B", 1),
-    Utf8Char::from_parts(b"\xC2\xB7", 1),
-];
-
-/// The double-line border piece for a `CELL_*` cell type.
-#[inline]
-#[must_use]
-pub fn tty_acs_double_borders(cell_type: i32) -> &'static Utf8Char {
-    &DOUBLE_BORDERS[cell_type as usize]
-}
-
-/// The heavy-line border piece for a `CELL_*` cell type.
-#[inline]
-#[must_use]
-pub fn tty_acs_heavy_borders(cell_type: i32) -> &'static Utf8Char {
-    &HEAVY_BORDERS[cell_type as usize]
-}
-
-/// The rounded border piece for a `CELL_*` cell type.
-#[inline]
-#[must_use]
-pub fn tty_acs_rounded_borders(cell_type: i32) -> &'static Utf8Char {
-    &ROUNDED_BORDERS[cell_type as usize]
-}
-
-pub(crate) fn tty_acs_needed_for(terminal: &Tty, flags: crate::app::server_client::ClientFlags) -> bool {
-    let term = terminal.term();
-    if term.has(TtyCode::TTYC_U8) && term.number(TtyCode::TTYC_U8) == 0 {
-        return true;
-    }
-    !flags.intersects(crate::app::server_client::ClientFlags::UTF8)
-}
-
 /// What to send for alternate character set character `character`: the
 /// terminal's own mapping when it needs one, else the UTF-8 drawing. `None`
 /// when there is no mapping and the byte is sent as it is.
@@ -169,20 +91,6 @@ pub(crate) fn tty_acs_get(character: u8) -> Option<AcsDrawing> {
         .binary_search_by_key(&character, |&(key, _)| key)
         .ok()
         .map(|index| AcsDrawing::Utf8(ACS_UTF8[index].1))
-}
-
-pub(crate) fn tty_acs_get_for(
-    terminal: &Tty,
-    flags: crate::app::server_client::ClientFlags,
-    character: u8,
-) -> Option<AcsDrawing> {
-    if tty_acs_needed_for(terminal, flags) {
-        let mapped = terminal
-            .term()
-            .acs[character as usize];
-        return (mapped != 0).then_some(AcsDrawing::Terminal(mapped));
-    }
-    tty_acs_get(character)
 }
 
 /// Copies a terminal mapping so output need not retain a borrow of its terminal description.
@@ -232,6 +140,7 @@ pub fn tty_acs_reverse_get(character: &Utf8Char) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::tty::Tty;
 
     mod stored_reverse_lookup {
         use super::*;
@@ -249,16 +158,53 @@ mod tests {
 
     mod terminal_mapping {
         use super::*;
-        use crate::terminal::tty_term::{TermCaps, tty_term_apply};
+        use crate::terminal::tty_term::TermCaps;
+
+        /// Given a UTF-8 client without forced ACS, known drawings use UTF-8 and unknown bytes stay unmapped.
+        #[test]
+        fn utf8_clients_use_unicode_drawings_without_terminal_acs() {
+            let mut tty = Tty::new();
+            tty.install_term(Box::new(TermCaps::new(None, b"test", None)));
+            let flags = crate::app::server_client::ClientFlags::UTF8;
+
+            assert_eq!(
+                tty.acs_drawing(flags, b'q')
+                    .unwrap()
+                    .as_ref(),
+                "─".as_bytes()
+            );
+            assert!(
+                tty.acs_drawing(flags, b'Z')
+                    .is_none()
+            );
+        }
 
         /// A terminal whose U8 capability selects its own alternate character set.
         fn terminal() -> Tty {
             let mut tty = Tty::new();
-            let mut term = TermCaps::unregistered_for_test();
-            tty_term_apply(&mut term, b"U8=0", false);
-            term.acs[b'q' as usize] = b'x';
-            tty.term = Some(term);
+            let mut term = Box::new(TermCaps::new(None, b"test", None));
+            term.apply(b"U8=0:acsc=qx", false);
+            term.apply_overrides(&crate::terminal::terminfo::tparm::Variables::default(), &[]);
+            tty.install_term(term);
             tty
+        }
+
+        /// Given U8=0, when a UTF-8 client selects ACS, then the terminal still requires its own mapping.
+        #[test]
+        fn terminal_u8_zero_overrides_the_client_utf8_flag() {
+            // Given
+            let tty = terminal();
+            // When / Then
+            assert!(
+                tty.term()
+                    .needs_acs(crate::app::server_client::ClientFlags::UTF8)
+            );
+            assert_eq!(
+                tty.acs_drawing(crate::app::server_client::ClientFlags::UTF8, b'q')
+                    .expect("terminal mapping")
+                    .as_ref(),
+                b"x"
+            );
         }
 
         /// Given a terminal mapping, when selected, then its byte survives the description's retirement.
@@ -267,12 +213,10 @@ mod tests {
             // Given
             let mut tty = terminal();
             // When
-            let drawing = tty_acs_get_for(&tty, crate::app::server_client::ClientFlags::empty(), b'q')
+            let drawing = tty
+                .acs_drawing(crate::app::server_client::ClientFlags::empty(), b'q')
                 .expect("q is mapped by the terminal");
-            drop(
-                tty.term
-                    .take(),
-            );
+            drop(tty.take_term());
             // Then
             assert_eq!(drawing.as_ref(), b"x", "the selected byte does not borrow the retired description");
         }
@@ -284,7 +228,8 @@ mod tests {
             let tty = terminal();
             // When / Then
             assert!(
-                tty_acs_get_for(&tty, crate::app::server_client::ClientFlags::empty(), b'a').is_none(),
+                tty.acs_drawing(crate::app::server_client::ClientFlags::empty(), b'a')
+                    .is_none(),
                 "an absent terminal mapping is not UTF-8 fallback"
             );
         }

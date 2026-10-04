@@ -1,15 +1,15 @@
-#![allow(unsafe_code)]
-
 use super::*;
 
 /// Clipboard operations, borrowing the parser's pane or popup client and reply queue.
 pub(in crate::terminal::input) struct ClipboardRequests<'a> {
+    core: &'a CoreState,
     parser: &'a mut InputParser,
 }
 
 impl<'a> ClipboardRequests<'a> {
-    pub(in crate::terminal::input) fn new(parser: &'a mut InputParser) -> Self {
+    pub(in crate::terminal::input) fn new(core: &'a CoreState, parser: &'a mut InputParser) -> Self {
         Self {
+            core,
             parser,
         }
     }
@@ -17,9 +17,7 @@ impl<'a> ClipboardRequests<'a> {
     /// OSC 52 with `?`: answers with the top paste buffer, or asks the outer
     /// terminal, as `get-clipboard` says. `selection` is the first one named.
     pub(in crate::terminal::input) fn osc_52_reply(&mut self, selection: u8) {
-        let core = self
-            .parser
-            .core();
+        let core = self.core;
         let state = core
             .options(OptionOwner::Global)
             .number(b"get-clipboard");
@@ -38,7 +36,7 @@ impl<'a> ClipboardRequests<'a> {
                 let end = self
                     .parser
                     .input_end;
-                ReplyDispatch::new(self.parser)
+                ReplyDispatch::new(core, self.parser)
                     .add_request(InputRequestKind::INPUT_REQUEST_CLIPBOARD, end.0 as i32);
             }
         }
@@ -46,9 +44,7 @@ impl<'a> ClipboardRequests<'a> {
 
     /// OSC 52: sets the clipboard, when `set-clipboard` is `on`, or queries it.
     pub(in crate::terminal::input) fn osc_52(&mut self, payload: &[u8]) {
-        let core = self
-            .parser
-            .core();
+        let core = self.core;
         if core
             .options(OptionOwner::Global)
             .number(b"set-clipboard")
@@ -69,54 +65,40 @@ impl<'a> ClipboardRequests<'a> {
             .len()
             .div_ceil(4)
             * 3;
-        let mut decoded = Vec::new();
-        if decoded
-            .try_reserve_exact(capacity)
-            .is_err()
-        {
-            crate::fatal!(Errno::ENOMEM, "xmalloc: allocating {capacity} bytes");
-        }
         // The decoder needs initialized storage, as did the previous malloc adapter.
-        decoded.resize(capacity, 0);
+        let mut decoded = vec![0; capacity];
         let Some(length) = b64_pton(request.data, &mut decoded) else {
             return;
         };
         decoded.truncate(length);
 
-        // SAFETY: the remaining screen and TTY adapters use the live pane/popup owner
-        // bound at parser creation; no registry guard spans their synchronous output.
-        unsafe {
-            let pane_pointer = self
+        if let Some(pane) = self
+            .parser
+            .pane_key()
+        {
+            let mut writer = ScreenWriter::start_visible(core, pane);
+            // C narrows the clipboard length to u32 before writing to pane terminals.
+            let clipboard_length = length as u32 as usize;
+            let selections = c_string_bytes(&request.selections);
+            writer.set_selection(&request.selections[..=selections.len()], &decoded[..clipboard_length]);
+            writer.finish();
+            drop(writer);
+            Events::new(core).fire(Notification::PaneSetClipboard(NotificationData::for_pane_key(core, pane)));
+        } else {
+            let InputOwner::Screen {
+                client: Some(client),
+                ..
+            } = self
                 .parser
-                .pane();
-            if pane_pointer.is_null() {
-                let InputOwner::Screen {
-                    client: Some(client),
-                    ..
-                } = self
-                    .parser
-                    .owner
-                else {
-                    return;
-                };
-                dispatch_client_tty_output(
-                    core,
-                    client,
-                    TtyOutputCommand::Selection(c_string_bytes(&request.selections), &decoded),
-                );
-            } else {
-                let pane = &mut *pane_pointer;
-                let mut writer = ScreenWriter::start_pane(core, pane.model_key(), &mut *pane.screen());
-                // C narrows the clipboard length to u32 before writing to pane terminals.
-                let clipboard_length = length as u32 as usize;
-                let selections = c_string_bytes(&request.selections);
-                writer.set_selection(&request.selections[..=selections.len()], &decoded[..clipboard_length]);
-                writer.finish();
-                Events::new(core).fire(Notification::PaneSetClipboard(NotificationData::for_pane_key(
-                    core,
-                    pane.model_key(),
-                )));
-            }
+                .owner
+            else {
+                return;
+            };
+            dispatch_client_tty_output(
+                core,
+                client,
+                TtyOutputCommand::Selection(c_string_bytes(&request.selections), &decoded),
+            );
         }
         crate::app::paste::paste_add_bytes(core, None, decoded);
     }
@@ -132,34 +114,29 @@ impl<'a> ClipboardRequests<'a> {
         let mut encoded = Vec::new();
         if !data.is_empty() {
             // tmux refuses data whose encoding would not fit an int.
-            if data.len() >= INT_MAX as usize * 3 / 4 - 1 {
+            if data.len() >= i32::MAX as usize * 3 / 4 - 1 {
                 return;
             }
             let size = 4 * data
                 .len()
                 .div_ceil(3)
                 + 1;
-            if encoded
-                .try_reserve_exact(size)
-                .is_err()
-            {
-                crate::fatal!(Errno::ENOMEM, "xmalloc: allocating {size} bytes");
-            }
+            encoded.reserve_exact(size);
             encoded.resize(size, 0);
             let Some(length) = b64_ntop(data, &mut encoded) else {
                 return;
             };
             encoded.truncate(length);
         }
-        ReplyDispatch::new(self.parser).write_reply(b"\x1B]52;");
+        ReplyDispatch::new(self.core, self.parser).write_reply(b"\x1B]52;");
         if selection != 0 {
-            ReplyDispatch::new(self.parser).write_reply(&[selection]);
+            ReplyDispatch::new(self.core, self.parser).write_reply(&[selection]);
         }
-        ReplyDispatch::new(self.parser).write_reply(b";");
+        ReplyDispatch::new(self.core, self.parser).write_reply(b";");
         if !encoded.is_empty() {
-            ReplyDispatch::new(self.parser).write_reply(&encoded);
+            ReplyDispatch::new(self.core, self.parser).write_reply(&encoded);
         }
-        ReplyDispatch::new(self.parser).write_reply(end.terminator());
+        ReplyDispatch::new(self.core, self.parser).write_reply(end.terminator());
     }
 
     /// The outer terminal answered a clipboard request: passes the data on, and
@@ -170,9 +147,7 @@ impl<'a> ClipboardRequests<'a> {
         data: &[u8],
         selection: u8,
     ) {
-        let core = self
-            .parser
-            .core();
+        let core = self.core;
         let state = core
             .options(OptionOwner::Global)
             .number(b"get-clipboard");
@@ -183,15 +158,7 @@ impl<'a> ClipboardRequests<'a> {
             if data.is_empty() {
                 crate::fatalx!("xmalloc: zero size");
             }
-            let mut copy = Vec::new();
-            if copy
-                .try_reserve_exact(data.len())
-                .is_err()
-            {
-                crate::fatal!(Errno::ENOMEM, "xmalloc: allocating {} bytes", data.len());
-            }
-            copy.extend_from_slice(data);
-            crate::app::paste::paste_add_bytes(core, None, copy);
+            crate::app::paste::paste_add_bytes(core, None, data.to_vec());
         }
         // A clipboard request keeps the terminator of the query in its index.
         let end = if request.index == InputTerminator::INPUT_END_BEL.0 as i32 {
@@ -240,4 +207,107 @@ pub(in crate::terminal::input) fn parse_osc_52(payload: &[u8]) -> Option<Clipboa
         selections,
         data,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::terminal::input::test_support::PaneFixture;
+    use crate::terminal::screen::Screen;
+    use crate::terminal::tty::TtyFlags;
+
+    mod osc52 {
+        use super::*;
+
+        /// Given binary clipboard data, when a later base64 payload is malformed, then the saved bytes stay.
+        #[test]
+        fn malformed_base64_preserves_the_previous_binary_clipboard() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(1);
+            clipboard_terminal(&fixture);
+            fixture.parse(b"\x1b]52;c;AP8=\x1b\\");
+            let output = fixture.tty_bytes(0);
+            // When
+            fixture.parse(b"\x1b]52;c;!!!!\x1b\\");
+            // Then
+            assert_eq!(
+                paste_get_top(fixture.core())
+                    .unwrap()
+                    .data(),
+                b"\0\xff"
+            );
+            assert_eq!(fixture.tty_bytes(0), output, "invalid base64 produced clipboard output");
+        }
+
+        const GOLDEN_OSC52: &[u8] = b"S1;Mc;eA==;";
+        const GOLDEN_OSC52_MODE: &[u8] = b"S1;Mc;eA==;";
+
+        /// An attached terminal accepting clipboard writes from its pane.
+        fn clipboard_terminal(fixture: &PaneFixture) {
+            let core = fixture.core();
+            core.global_options()
+                .borrow_mut()
+                .set_number(b"set-clipboard", 2);
+            core.with_registry_mut(|registry| {
+                for key in registry.client_keys() {
+                    let tty = registry
+                        .client_mut(key)
+                        .unwrap()
+                        .tty_mut();
+                    tty.term_mut()
+                        .apply(b"Ms=M%p1%s;%p2%s;", false);
+                    tty.insert_flags(TtyFlags::STARTED);
+                }
+            });
+        }
+
+        /// Given an attached client, when OSC 52 sets the clipboard, then its TTY and paste buffer receive it.
+        #[test]
+        fn reaches_attached_clients() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(1);
+            clipboard_terminal(&fixture);
+
+            // When
+            fixture.parse(b"\x1b]52;c;eA==\x1b\\");
+
+            // Then
+            assert_eq!(fixture.tty_bytes(0), GOLDEN_OSC52, "OSC 52 TTY changed");
+            assert_eq!(
+                paste_get_top(fixture.core())
+                    .unwrap()
+                    .data(),
+                b"x"
+            );
+        }
+
+        /// Given a visible mode, when OSC 52 sets the clipboard, then selection output uses that screen.
+        #[test]
+        fn mode_screen_takes_the_selection() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(1);
+            clipboard_terminal(&fixture);
+            let mut screen = Screen::default();
+            screen.init(fixture.core(), 20, 5, 0);
+            crate::mux::window::test_support::install_mode_screen(fixture.core(), fixture.pane(), screen);
+
+            // When
+            fixture.parse(b"\x1b]52;c;eA==\x1b\\");
+
+            // Then
+            assert_eq!(fixture.tty_bytes(0), GOLDEN_OSC52_MODE, "mode OSC 52 TTY changed");
+            assert_eq!(
+                paste_get_top(fixture.core())
+                    .unwrap()
+                    .data(),
+                b"x"
+            );
+        }
+    }
 }

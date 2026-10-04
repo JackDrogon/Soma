@@ -1,5 +1,5 @@
 use crate::app::log::LogBytes;
-use crate::app::server_client::{server_client_clear_overlay, server_client_get_cwd};
+use crate::app::server_client::{ClientView, server_client_get_cwd};
 use crate::app::tmux::checkshell;
 use crate::config::key_string::Key;
 use crate::environment::Environment;
@@ -16,8 +16,8 @@ use crate::mux::model::ClientKey;
 use crate::process::job::JobCommand;
 use crate::terminal::style::RangeType;
 pub use crate::ui::menu::{BoxLines, Menu};
-use crate::ui::menu::{MenuItemSpec, menu_display};
-use crate::ui::popup::{PopupState, popup_display};
+use crate::ui::menu::{MenuFlags, MenuItemSpec, menu_display};
+use crate::ui::popup::{PopupFlags, PopupState, popup_display};
 
 pub use crate::command::arguments::{ArgumentParseKind, ArgumentParseSpec};
 pub use crate::command::cmd::CommandEntry;
@@ -26,20 +26,14 @@ pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 use crate::command::cmd::CmdEntryFlags;
 use crate::platform::compat::strtonum::{StrtonumError, strtonum};
 use crate::platform::is_c_space;
-pub use crate::platform::libc_bindings::UINT_MAX;
 
-pub const MENU_NOMOUSE: i32 = 0x1 as i32;
-pub const MENU_STAYOPEN: i32 = 0x4 as i32;
-pub const POPUP_CLOSEEXIT: i32 = 0x1 as i32;
-pub const POPUP_CLOSEEXITZERO: i32 = 0x2 as i32;
-pub const POPUP_CLOSEANYKEY: i32 = 0x4 as i32;
-pub static cmd_display_menu_entry: CommandEntry = CommandEntry {
+pub static CMD_DISPLAY_MENU_ENTRY: CommandEntry = CommandEntry {
     name: c"display-menu",
     alias: Some(c"menu"),
     args: ArgumentParseSpec {
         template: c"b:c:C:H:s:S:MOt:T:x:y:",
         lower: 1,
-        upper: -1,
+        upper: u32::MAX,
         cb: Some(cmd_display_menu_args_parse),
     },
     usage: c"[-MO] [-b border-lines] [-c target-client] [-C starting-choice] [-H selected-style] [-s style] [-S border-style] [-t target-pane] [-T title] [-x position] [-y position] name [key] [command] ...",
@@ -52,13 +46,13 @@ pub static cmd_display_menu_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK.union(CmdEntryFlags::CLIENT_C_FLAG),
     exec: cmd_display_menu_exec,
 };
-pub static cmd_display_popup_entry: CommandEntry = CommandEntry {
+pub static CMD_DISPLAY_POPUP_ENTRY: CommandEntry = CommandEntry {
     name: c"display-popup",
     alias: Some(c"popup"),
     args: ArgumentParseSpec {
         template: c"Bb:Cc:d:e:Eh:kNs:S:t:T:w:x:y:",
         lower: 0,
-        upper: -1,
+        upper: u32::MAX,
         cb: None,
     },
     usage: c"[-BCEkN] [-b border-lines] [-c target-client] [-d start-directory] [-e environment] [-h height] [-s style] [-S border-style] [-t target-pane] [-T title] [-w width] [-x position] [-y position] [shell-command [argument ...]]",
@@ -204,7 +198,7 @@ struct DisplayPosition {
     window: Size,
     pane: Rect<i32>,
     last: Point,
-    status_at: i32,
+    status_at: Option<u32>,
     status_lines: u32,
     status_position: u32,
     window_status: Option<Point>,
@@ -249,17 +243,17 @@ impl DisplayPosition {
                     .client(client)
                     .expect("display client is live");
                 let window_status = client
-                    .status
-                    .entries[..status_lines as usize]
+                    .status_line()
+                    .entries()[..status_lines as usize]
                     .iter()
                     .enumerate()
                     .find_map(|(row, entry)| {
                         let range = entry
-                            .ranges
+                            .ranges()
                             .iter()
                             .find(|range| {
                                 range.range_type == RangeType::Window
-                                    && range.range_argument == winlink.idx as u32
+                                    && range.range_argument == winlink.index() as u32
                             })?;
                         Some(Point {
                             x: range.start,
@@ -267,34 +261,17 @@ impl DisplayPosition {
                         })
                     });
                 (
-                    Size {
-                        width: window.sx,
-                        height: window.sy,
-                    },
+                    window.size(),
                     Rect {
-                        origin: Point {
-                            x: pane.xoff,
-                            y: pane.yoff,
-                        },
-                        size: Size {
-                            width: pane.sx,
-                            height: pane.sy,
-                        },
+                        origin: pane.position(),
+                        size: pane.size(),
                     },
-                    Point {
-                        x: window.menu_last_px,
-                        y: window.menu_last_py,
-                    },
-                    Size {
-                        width: client
-                            .tty
-                            .width,
-                        height: client
-                            .tty
-                            .height,
-                    },
+                    window.menu_last(),
                     client
-                        .tty
+                        .tty()
+                        .size(),
+                    client
+                        .tty()
                         .viewport()
                         .area,
                     window_status,
@@ -328,14 +305,15 @@ impl DisplayPosition {
         let mut format_tree = FormatTree::from_target(ctx.core(), ctx.item_id());
         let tree = &mut *format_tree;
         let lines = self.status_lines;
-        let top = if self.status_at == 0 { lines } else { 0 };
-        if self.status_at != -1 {
+        let top = if self.status_at == Some(0) { lines } else { 0 };
+        // A terminal size reply can make the popup height span u32, so adding status rows may wrap.
+        if self
+            .status_at
+            .is_some()
+        {
             if let Some(range) = self.window_status {
                 let row = if self.status_position == 0 {
-                    range
-                        .y
-                        .wrapping_add(1)
-                        .wrapping_add(height)
+                    (range.y + 1).wrapping_add(height)
                 } else {
                     (client.height - lines).wrapping_add(range.y)
                 };
@@ -493,7 +471,11 @@ impl DisplayPosition {
             .height;
         let mut format_tree = FormatTree::from_target(ctx.core(), ctx.item_id());
         let tree = &mut *format_tree;
-        if self.status_at != -1 && self.status_lines != 0 {
+        if self
+            .status_at
+            .is_some()
+            && self.status_lines != 0
+        {
             let row = if self.status_position == 0 {
                 height
             } else {
@@ -559,13 +541,16 @@ impl DisplayPosition {
                     .x
                     .wrapping_add(offset.x),
             );
-            let mouse_y = if mouse.status_at == 0 {
+            let mouse_y = if mouse.status_at == Some(0) {
                 if mouse.y >= mouse.status_lines {
                     i64::from(mouse.y) - i64::from(mouse.status_lines) + i64::from(offset.y)
                 } else {
                     i64::from(offset.y)
                 }
-            } else if mouse.status_at > 0 && mouse.y >= mouse.status_at as u32 {
+            } else if mouse
+                .bottom_status_row()
+                .is_some_and(|row| mouse.y >= row)
+            {
                 i64::from(
                     offset
                         .y
@@ -617,7 +602,7 @@ fn cmd_display_menu_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
         None => 0,
         Some(choice) if choice == b"-" => -1,
         Some(_) => arguments
-            .number(b'C', 0, UINT_MAX as i64)
+            .number(b'C', 0, i64::from(u32::MAX))
             .map_err(|cause| {
                 ctx.error_fmt(|message| {
                     message.bytes(b"starting choice ");
@@ -671,7 +656,7 @@ fn cmd_display_menu_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
         };
         menu.add_item(ctx.core(), spec, Some(ctx.item_id()), client, Some(target));
     }
-    if menu.count == 0 {
+    if menu.count() == 0 {
         return Ok(CmdFlow::Normal);
     }
 
@@ -680,8 +665,8 @@ fn cmd_display_menu_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
         ctx,
         arguments,
         Size {
-            width: menu.width + 4,
-            height: menu.count + 2,
+            width: menu.width() + 4,
+            height: menu.count() + 2,
         },
     );
     let lines = if let Some(value) = arguments.get(b'b') {
@@ -701,42 +686,45 @@ fn cmd_display_menu_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
                 });
                 CmdError
             })?;
-        BoxLines(choice as i32)
+        BoxLines::from_option(choice as i64)
     } else {
         BoxLines::BOX_LINES_DEFAULT
     };
-    let mut flags = 0;
+    let mut flags = MenuFlags::empty();
     if arguments.flag_count(b'O') != 0 {
-        flags |= MENU_STAYOPEN;
+        flags |= MenuFlags::STAY_OPEN;
     }
     if !event
         .m
         .valid
         && arguments.flag_count(b'M') == 0
     {
-        flags |= MENU_NOMOUSE;
+        flags |= MenuFlags::NO_MOUSE;
     }
     let _ = menu_display(
         ctx.core(),
         menu,
-        flags,
-        starting_choice,
-        Some(&event),
-        position.x,
-        position.y,
         client,
-        lines,
-        arguments
-            .get(b's')
-            .map(AsRef::as_ref),
-        arguments
-            .get(b'H')
-            .map(AsRef::as_ref),
-        arguments
-            .get(b'S')
-            .map(AsRef::as_ref),
-        Some(target),
-        None,
+        crate::ui::menu::MenuDisplayOptions {
+            flags,
+            starting_choice,
+            event: Some(&event),
+            position,
+            lines,
+            styles: [
+                arguments
+                    .get(b's')
+                    .map(AsRef::as_ref),
+                arguments
+                    .get(b'H')
+                    .map(AsRef::as_ref),
+                arguments
+                    .get(b'S')
+                    .map(AsRef::as_ref),
+            ],
+            target: Some(target),
+            callback: None,
+        },
     );
     Ok(CmdFlow::Normal)
 }
@@ -756,20 +744,14 @@ fn cmd_display_popup_exec(command: &Command, ctx: &mut crate::command::cmd_queue
             (
                 client.has_overlay(),
                 client
-                    .flags
+                    .flags()
                     .contains(crate::app::server_client::ClientFlags::CONTROL),
-                Size {
-                    width: client
-                        .tty
-                        .width,
-                    height: client
-                        .tty
-                        .height,
-                },
+                client
+                    .tty()
+                    .size(),
             )
         });
     let mut words: Vec<BString> = Vec::new();
-    let mut flags: i32 = -1;
     let mut lines: crate::ui::popup::BoxLines = crate::ui::popup::BoxLines::BOX_LINES_DEFAULT;
     let mut px: u32 = 0;
     let mut py: u32 = 0;
@@ -780,7 +762,7 @@ fn cmd_display_popup_exec(command: &Command, ctx: &mut crate::command::cmd_queue
     let mut cwd = BString::default();
     let mut shell_command: Option<BString> = None;
     if arguments.flag_count(b'C') != 0 {
-        server_client_clear_overlay(ctx.core(), client);
+        ClientView::new(ctx.core(), client).clear_overlay();
         return Ok(CmdFlow::Normal);
     }
     if control {
@@ -877,7 +859,7 @@ fn cmd_display_popup_exec(command: &Command, ctx: &mut crate::command::cmd_queue
                     .expect("popup-border-lines has a schema entry");
                 match definition.choice_index(value) {
                     Ok(choice) => {
-                        lines = crate::ui::popup::BoxLines(choice as i32);
+                        lines = BoxLines::from_option(choice as i64);
                     }
                     Err(error) => {
                         ctx.error_fmt(|message| {
@@ -896,26 +878,25 @@ fn cmd_display_popup_exec(command: &Command, ctx: &mut crate::command::cmd_queue
                 Some(format) => format_single_from_target(ctx.core(), ctx.item_id(), format),
                 None => BString::default(),
             };
-            if arguments.flag_count(b'N') != 0 || !modify {
-                flags = 0;
-            }
+            let mut flags = if arguments.flag_count(b'N') != 0 || !modify {
+                Some(PopupFlags::empty())
+            } else {
+                None
+            };
             let mut close_flags = match arguments.flag_count(b'E') {
-                0 => 0,
-                1 => POPUP_CLOSEEXIT,
-                _ => POPUP_CLOSEEXITZERO,
+                0 => PopupFlags::empty(),
+                1 => PopupFlags::CLOSE_EXIT,
+                _ => PopupFlags::CLOSE_EXIT_ZERO,
             };
             if arguments.flag_count(b'k') != 0 {
-                close_flags |= POPUP_CLOSEANYKEY;
+                close_flags |= PopupFlags::CLOSE_ANY_KEY;
             }
-            if close_flags != 0 {
-                if flags == -1 {
-                    flags = 0;
-                }
-                flags |= close_flags;
+            if !close_flags.is_empty() {
+                *flags.get_or_insert(PopupFlags::empty()) |= close_flags;
             }
             if modify {
                 PopupState::modify(
-                    ctx.core(),
+                    ctx.io(),
                     client,
                     Some(&title),
                     arguments
@@ -925,7 +906,7 @@ fn cmd_display_popup_exec(command: &Command, ctx: &mut crate::command::cmd_queue
                         .get(b'S')
                         .map(|value| value.as_ref()),
                     lines,
-                    if flags == -1 { None } else { Some(flags) },
+                    flags,
                 );
             } else {
                 let style = arguments
@@ -942,23 +923,30 @@ fn cmd_display_popup_exec(command: &Command, ctx: &mut crate::command::cmd_queue
                 let session = target.session_key();
                 let display_result = popup_display(
                     ctx.io(),
-                    flags,
-                    lines,
-                    item,
-                    px,
-                    py,
-                    w,
-                    h,
-                    environment.as_ref(),
-                    shell_command,
-                    Some(&cwd),
-                    Some(&title),
                     client,
-                    session,
-                    style,
-                    border_style,
+                    crate::ui::popup::PopupDisplayOptions {
+                        flags: flags.expect("new popups always set their close policy"),
+                        lines,
+                        item,
+                        area: crate::geometry::Rect {
+                            origin: crate::geometry::Point {
+                                x: px,
+                                y: py,
+                            },
+                            size: crate::geometry::Size {
+                                width: w,
+                                height: h,
+                            },
+                        },
+                        environment: environment.as_ref(),
+                        command: shell_command,
+                        cwd: Some(&cwd),
+                        title: Some(&title),
+                        session,
+                        styles: [style, border_style],
+                    },
                 );
-                if display_result == 0 {
+                if display_result {
                     return Ok(CmdFlow::Wait);
                 }
             }
@@ -971,6 +959,167 @@ fn cmd_display_popup_exec(command: &Command, ctx: &mut crate::command::cmd_queue
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod status_position {
+        use super::*;
+        use crate::app::driver::{RoleDriver, run_role};
+        use crate::app::server_client::{ClientFlags, test_support};
+        use crate::command::cmd::CmdList;
+        use crate::command::cmd_queue::{QueueState, QueueStateFlags, cmdq_get_command, cmdq_next};
+        use crate::config::options::{OPTIONS_TABLE, OptionScope};
+        use std::rc::Rc;
+
+        /// Given absent, top and bottom status lines, when a menu expands their row, then the position keeps tmux's values.
+        #[test]
+        fn status_row_alias_distinguishes_absent_top_and_bottom() {
+            run_role(|| async {
+                // Given
+                let owner = crate::app::core::test_support::test_core();
+                let core = owner.shared_state();
+                let mut driver = RoleDriver::start(owner).unwrap();
+                for definition in OPTIONS_TABLE {
+                    if definition
+                        .kind
+                        .is_command()
+                    {
+                        continue;
+                    }
+                    let store = if definition
+                        .scope
+                        .contains(OptionScope::SERVER)
+                    {
+                        core.global_options()
+                    } else if definition
+                        .scope
+                        .contains(OptionScope::SESSION)
+                    {
+                        core.global_session_options()
+                    } else {
+                        core.global_window_options()
+                    };
+                    store
+                        .borrow_mut()
+                        .set_default(&core, definition);
+                }
+                let session = test_support::session(&core, b"display-status");
+                let window = core
+                    .windows()
+                    .create_window(20, 5, 0, 0);
+                let pane = core
+                    .panes()
+                    .add(window, None, 0, Default::default());
+                crate::mux::layout::layout_init(&core, window, pane);
+                let link = core
+                    .sessions()
+                    .attach(session, window, 0)
+                    .unwrap();
+                let client = test_support::register_test_client_with_session(&core, b"display-client", session);
+                core.with_registry_mut(|registry| {
+                    registry
+                        .session_mut(session)
+                        .unwrap()
+                        .set_current_key(Some(link));
+                    registry
+                        .window_mut(window)
+                        .unwrap()
+                        .set_active(Some(pane));
+                    registry
+                        .client_mut(client)
+                        .unwrap()
+                        .tty_mut()
+                        .set_size(
+                            Size {
+                                width: 20,
+                                height: 6,
+                            },
+                            Size::default(),
+                        );
+                });
+                let mut target = crate::command::cmd_find::FindState::default();
+                target.fill_from_winlink(&core, link, FindFlags::empty());
+                for (hidden, position, lines, height, expected) in [
+                    (true, 0, 1, 6, 0),
+                    (false, 0, 1, 6, 3),
+                    (false, 1, 1, 6, 5),
+                    (false, 1, 2, 0, 5),
+                    (false, 1, 1, 0, 0),
+                ] {
+                    core.with_registry_mut(|registry| {
+                        let session = registry
+                            .session_mut(session)
+                            .unwrap();
+                        session.set_status_geometry(lines, position);
+                        session
+                            .options_mut()
+                            .set_number(b"status-position", i64::from(position));
+                        let client = registry
+                            .client_mut(client)
+                            .unwrap();
+                        client
+                            .tty_mut()
+                            .set_size(
+                                Size {
+                                    width: 20,
+                                    height,
+                                },
+                                Size::default(),
+                            );
+                        client.apply_flags(
+                            if hidden {
+                                ClientFlags::STATUS_OFF
+                            } else {
+                                ClientFlags::empty()
+                            },
+                            if hidden {
+                                ClientFlags::empty()
+                            } else {
+                                ClientFlags::STATUS_OFF
+                            },
+                        );
+                    });
+                    // When
+                    let list = CmdList::parse(
+                        &core,
+                        b"display-menu -M -x '#{popup_status_line_y}' -y 0 item a ''",
+                        None,
+                    )
+                    .unwrap_or_else(|error| {
+                        panic!(
+                            "{}",
+                            error
+                                .message()
+                                .to_string_lossy()
+                        )
+                    });
+                    let state = Rc::new(QueueState::new(&core, Some(&target), None, QueueStateFlags::NO_HOOKS));
+                    core.command_queues()
+                        .append(Some(client), cmdq_get_command(list, Some(state)));
+                    assert_eq!(cmdq_next(Some(client), &mut driver.io_context()), 1);
+                    // Then
+                    let area = core.with_registry(|registry| {
+                        registry
+                            .window(window)
+                            .unwrap()
+                            .menu()
+                            .unwrap()
+                            .area()
+                    });
+                    assert_eq!(
+                        area.origin
+                            .x,
+                        expected,
+                        "hidden {hidden}, status position {position}, lines {lines}, height {height}"
+                    );
+                }
+                crate::ui::menu::menu_close(&core, window);
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+    }
 
     mod positioning {
         use super::*;

@@ -33,8 +33,8 @@ impl<'a> ControlPaneOutput<'a> {
         self.core
             .with_registry_mut(|registry| {
                 let pane = registry.pane(pane)?;
-                let pane_id = pane.id;
-                let offset = pane.offset;
+                let pane_id = pane.id();
+                let offset = *pane.output_offset();
                 let state = registry
                     .client_mut(self.client)?
                     .control_state_mut()?;
@@ -48,16 +48,7 @@ impl<'a> ControlPaneOutput<'a> {
             let Some(control_pane) = state.pane_mut(pane_id) else {
                 return;
             };
-            if control_pane
-                .flags
-                .contains(ControlPaneFlags::OFF)
-            {
-                control_pane
-                    .flags
-                    .remove(ControlPaneFlags::OFF);
-                control_pane.offset = offset;
-                control_pane.queued = offset;
-            }
+            control_pane.resume(ControlPaneFlags::OFF, offset);
         });
     }
 
@@ -69,11 +60,7 @@ impl<'a> ControlPaneOutput<'a> {
             let control_pane = state
                 .pane_mut(pane_id)
                 .expect("the control pane was just ensured");
-            control_pane.offset = offset;
-            control_pane.queued = offset;
-            control_pane
-                .flags
-                .insert(ControlPaneFlags::OFF);
+            control_pane.turn_off(offset);
         });
     }
 
@@ -82,17 +69,9 @@ impl<'a> ControlPaneOutput<'a> {
         let resumed = self
             .update_pane(pane, |state, pane_id, offset| {
                 let control_pane = state.pane_mut(pane_id)?;
-                if !control_pane
-                    .flags
-                    .contains(ControlPaneFlags::PAUSED)
-                {
+                if !control_pane.resume(ControlPaneFlags::PAUSED, offset) {
                     return None;
                 }
-                control_pane
-                    .flags
-                    .remove(ControlPaneFlags::PAUSED);
-                control_pane.offset = offset;
-                control_pane.queued = offset;
                 Some(pane_id)
             })
             .flatten();
@@ -105,15 +84,9 @@ impl<'a> ControlPaneOutput<'a> {
         let paused = self
             .update_pane(pane, |state, pane_id, offset| {
                 let control_pane = state.ensure_pane(pane_id, offset);
-                if control_pane
-                    .flags
-                    .contains(ControlPaneFlags::PAUSED)
-                {
+                if !control_pane.pause() {
                     return None;
                 }
-                control_pane
-                    .flags
-                    .insert(ControlPaneFlags::PAUSED);
                 state.discard_pane_output(pane_id);
                 Some(pane_id)
             })
@@ -135,8 +108,7 @@ impl<'a> ControlPaneOutput<'a> {
             let control_pane = state
                 .pane_mut(pane_id)
                 .expect("the control pane was checked above");
-            control_pane.offset = offset;
-            control_pane.queued = offset;
+            control_pane.reset_offset(offset);
         });
     }
 
@@ -150,15 +122,15 @@ impl<'a> ControlPaneOutput<'a> {
                 let queue_bytes = state.map_or(0, ControlState::write_queue_bytes);
                 let pane_state = state
                     .and_then(|state| state.pane(pane))
-                    .map(|pane| (pane.offset, pane.flags));
+                    .map(|pane| (pane.offset(), pane.flags()));
                 Some((
                     client
-                        .flags
+                        .flags()
                         .intersects(ClientFlags::CONTROL_NO_OUTPUT),
                     state.is_some(),
                     pane_state,
                     client
-                        .pid
+                        .pid()
                         .as_raw(),
                     queue_bytes,
                 ))
@@ -203,6 +175,66 @@ impl<'a> ControlPaneOutput<'a> {
         PaneReadState {
             offset: Some(offset),
             blocked: queue_blocked,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mux::window::Pane;
+
+    mod cursor_transitions {
+        use super::*;
+
+        /// Given a paused pane whose output advances, when continued, then the cursor catches up only once.
+        #[test]
+        fn continuing_copies_the_live_cursor_and_notifies_once() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let client = crate::control::test_support::queued_client(&core);
+            let pane_id = PaneId::new(7);
+            let key = core.with_registry_mut(|registry| {
+                let mut pane = Box::new(Pane::empty());
+                pane.output_offset_mut()
+                    .used = 10;
+                let key = registry.insert_pane(pane);
+                registry
+                    .pane_mut(key)
+                    .unwrap()
+                    .bind(pane_id, key);
+                key
+            });
+            let output = ControlPaneOutput::new(&core, client);
+            output.pause_pane(key);
+            core.with_registry_mut(|registry| {
+                registry
+                    .pane_mut(key)
+                    .unwrap()
+                    .output_offset_mut()
+                    .used = 24
+            });
+
+            // When
+            output.continue_pane(key);
+            output.continue_pane(key);
+
+            // Then
+            let cursor = output.pane_offset(pane_id);
+            assert_eq!(
+                cursor
+                    .offset
+                    .unwrap()
+                    .used,
+                24,
+                "continued cursor"
+            );
+            assert!(!cursor.blocked, "continued pane is still blocked");
+            assert_eq!(
+                crate::control::test_support::replies(&core, client),
+                [b"%pause %7".to_vec(), b"%continue %7".to_vec()],
+                "transition notifications"
+            );
         }
     }
 }

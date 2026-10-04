@@ -1,12 +1,10 @@
 use crate::app::server_actions::ServerActions;
-use crate::app::server_client::server_client_remove_pane;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::CmdCtx;
 pub use crate::format::FormatTree;
-use crate::format::{FormatContext, format_true};
+use crate::format::{FormatContext, FormatFlags, FormatTag, format_true};
 use crate::mux::layout::layout_close_pane;
 use crate::mux::model::{PaneKey, SessionKey, WinLinkKey};
-use crate::mux::window::window_remove_pane;
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
@@ -14,8 +12,7 @@ pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 use crate::command::cmd::CmdEntryFlags;
 use bstr::BStr;
-pub const FORMAT_NONE: i32 = 0 as i32;
-pub static cmd_kill_pane_entry: CommandEntry = CommandEntry {
+pub static CMD_KILL_PANE_ENTRY: CommandEntry = CommandEntry {
     name: c"kill-pane",
     alias: Some(c"killp"),
     args: ArgumentParseSpec {
@@ -82,13 +79,14 @@ fn cmd_kill_pane_all(ctx: &CmdCtx<'_, '_>, filter: Option<&BStr>) -> CmdResult {
         let Some(id) = core.with_registry(|registry| {
             registry
                 .pane(pane)
-                .map(|pane| pane.id)
+                .map(|pane| pane.id())
         }) else {
             continue;
         };
-        server_client_remove_pane(core, id);
+        ServerActions::new(core).remove_pane(id);
         layout_close_pane(core, pane);
-        window_remove_pane(core, window_key, pane);
+        core.windows()
+            .remove_pane(window_key, pane);
     }
     ServerActions::new(core).redraw_window(window_key);
     Ok(CmdFlow::Normal)
@@ -108,8 +106,8 @@ fn cmd_kill_pane_filter(
         FormatContext::Jobs,
         ctx.client_key(),
         ctx.item_id(),
-        FORMAT_NONE,
-        0,
+        FormatTag::None,
+        FormatFlags::empty(),
     );
     tree.defaults_by_key(None, Some(session), Some(winlink), Some(pane));
     let expanded = tree.expand(filter);

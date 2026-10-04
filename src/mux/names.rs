@@ -1,213 +1,10 @@
-use crate::app::core::CoreState;
-use crate::app::log::LogBytes;
-use crate::app::server_actions::ServerActions;
 use crate::app::tmux::clean_name;
-use crate::command::cmd::cmd_stringify_words;
-use crate::config::options::{number as option_number, string as option_string};
-use crate::format::FormatTree;
-use crate::mux::model::WindowKey;
-use crate::mux::session::SessionTime;
-pub use crate::mux::window::Window;
-use crate::mux::window::window_set_name;
 use crate::platform::bytes::c_string_bytes;
-pub use crate::platform::libc_bindings::timeval;
-use crate::runtime::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
+use crate::terminal::utf8::Utf8State;
 use bstr::BString;
-use std::time::Duration;
-use tokio::time::Instant;
 pub const NAME_INTERVAL: i64 = 500_000;
-pub const FORMAT_WINDOW: u32 = 0x40000000;
-pub(crate) fn names_handle_due(window: &Window, due: DueDeadline) {
-    let Some(key) = window.key else {
-        return;
-    };
-    if due.owner != DeadlineOwner::Window(key) || due.kind != DeadlineKind::WindowName {
-        return;
-    }
-    crate::log_debug!(
-        "@{} name timer expired",
-        window
-            .id
-            .get()
-    );
-}
-fn name_time_expired(window: &Window, now: &timeval) -> i64 {
-    let mut offset = timeval {
-        tv_sec: now.tv_sec
-            - window
-                .name_time
-                .tv_sec,
-        tv_usec: now.tv_usec
-            - window
-                .name_time
-                .tv_usec,
-    };
-    if offset.tv_usec < 0 {
-        offset.tv_sec -= 1;
-        offset.tv_usec += 1_000_000;
-    }
-    if offset.tv_sec != 0 || offset.tv_usec > NAME_INTERVAL {
-        return 0;
-    }
-    NAME_INTERVAL - offset.tv_usec
-}
-pub fn check_window_name(core: &CoreState, key: WindowKey) {
-    let snapshot = core.with_registry(|registry| {
-        let window = registry
-            .window(key)
-            .expect("named window must be live");
-        let active = window.active_key()?;
-        let pane = registry
-            .pane(active)
-            .expect("active pane must be live");
-        Some((
-            window.id,
-            active,
-            pane.flags
-                .contains(crate::mux::window::PaneFlags::CHANGED),
-        ))
-    });
-    let Some((id, active, changed)) = snapshot else { return };
-    let owner = crate::config::options::OptionOwner::Window(key);
-    if option_number(core, owner, b"automatic-rename") == 0 {
-        return;
-    }
-    if !changed {
-        crate::log_debug!("@{} active pane not changed", id.get());
-        return;
-    }
-    crate::log_debug!("@{} active pane changed", id.get());
-    let sample = SessionTime::now();
-    let now = timeval {
-        tv_sec: sample.tv_sec,
-        tv_usec: sample.tv_usec,
-    };
-    let time_left = core.with_registry(|registry| {
-        name_time_expired(
-            registry
-                .window(key)
-                .expect("named window must be live"),
-            &now,
-        )
-    });
-    if time_left != 0 {
-        let deadline_owner = DeadlineOwner::Window(key);
-        if !core.is_armed(deadline_owner, DeadlineKind::WindowName) {
-            crate::log_debug!("@{} name timer queued ({} left)", id.get(), time_left);
-            let order = core.with_registry(|registry| {
-                registry
-                    .window(key)
-                    .expect("named window must be live")
-                    .name_deadline_order
-                    .expect("registered window has no name deadline order")
-            });
-            let deadline = Instant::now() + Duration::from_micros(time_left as u64);
-            if core
-                .try_arm(deadline_owner, DeadlineKind::WindowName, order, deadline)
-                .is_err()
-            {
-                crate::fatalx!("out of memory");
-            }
-        } else {
-            crate::log_debug!("@{} name timer already queued ({} left)", id.get(), time_left);
-        }
-        return;
-    }
-    core.with_registry_mut(|registry| {
-        registry
-            .window_mut(key)
-            .expect("named window must be live")
-            .name_time = now
-    });
-    core.disarm(DeadlineOwner::Window(key), DeadlineKind::WindowName);
-    core.with_registry_mut(|registry| {
-        registry
-            .pane_mut(active)
-            .expect("active pane must be live")
-            .flags
-            .remove(crate::mux::window::PaneFlags::CHANGED)
-    });
-    let new_name = format_window_name(core, key);
-    let has_new_name = core.with_registry(|registry| {
-        let window = registry
-            .window(key)
-            .expect("named window must be live");
-        if new_name.as_slice()
-            == window
-                .name
-                .as_slice()
-        {
-            crate::log_debug!("@{} name not changed (still {})", id.get(), LogBytes(&window.name));
-            return false;
-        }
-        crate::log_debug!("@{} new name {} (was {})", id.get(), LogBytes(&new_name), LogBytes(&window.name));
-        true
-    });
-    if has_new_name {
-        window_set_name(core, key, &new_name, true);
-        ServerActions::new(core).redraw_window_borders(key);
-        ServerActions::new(core).status_window(key);
-    }
-}
-pub fn default_window_name(core: &CoreState, key: WindowKey) -> BString {
-    let source = core.with_registry(|registry| {
-        let window = registry
-            .window(key)
-            .expect("named window must be live");
-        let Some(active) = window.active_key() else {
-            return BString::default();
-        };
-        let pane = registry
-            .pane(active)
-            .expect("active pane must be live");
-        let command = cmd_stringify_words(
-            pane.argv
-                .iter()
-                .map(|argument| argument.as_slice()),
-        );
-        if command.is_empty() {
-            pane.shell
-                .as_ref()
-                .expect("active pane has a shell")
-                .clone()
-        } else {
-            command
-        }
-    });
-    parse_window_name(&source)
-}
-fn format_window_name(core: &CoreState, key: WindowKey) -> BString {
-    let id = core.with_registry(|registry| {
-        registry
-            .window(key)
-            .expect("rename window disappeared")
-            .id
-    });
-    let mut format = FormatTree::new(core, None, None, (FORMAT_WINDOW | id.get()) as i32, 0);
-    let mode = core.with_registry(|registry| {
-        let window = registry
-            .window(key)
-            .expect("rename window disappeared");
-        let pane = registry
-            .pane(
-                window
-                    .active_key()
-                    .expect("rename window has no active pane"),
-            )
-            .expect("rename pane disappeared");
-        format.defaults_window(Some(window));
-        format.set_pane(Some(pane));
-        pane.current_mode_id()
-    });
-    if let Some(mode) = mode {
-        format.add_mode_defaults(mode);
-    }
-    let template =
-        option_string(core, crate::config::options::OptionOwner::Window(key), b"automatic-rename-format");
-    format.expand(&template)
-}
 /// Extracts a command name with tmux's quoting, prefix and absolute-path byte rules.
-pub(crate) fn parse_window_name(input: &[u8]) -> BString {
+pub(crate) fn parse_window_name(utf8: &Utf8State, input: &[u8]) -> BString {
     let input = c_string_bytes(input);
     let name = input
         .strip_prefix(b"\"")
@@ -247,20 +44,198 @@ pub(crate) fn parse_window_name(input: &[u8]) -> BString {
             None => b"/",
         };
     }
-    clean_name(name, false).unwrap_or_default()
+    clean_name(utf8, name, false).unwrap_or_default()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::deadline::{DeadlineKind, DeadlineOwner};
+    use jiff::Timestamp;
+
+    mod window_naming {
+        use super::*;
+
+        /// Given no command words, when naming a window, then the login-shell prefix and path are stripped.
+        #[test]
+        fn default_name_uses_the_active_panes_shell() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let pane = crate::mux::window::test_support::pane(&core, crate::geometry::Size::default());
+            let window = core.with_registry_mut(|registry| {
+                let pane = registry
+                    .pane_mut(pane)
+                    .unwrap();
+                pane.set_shell(BString::from(b"-/bin/sh"));
+                pane.window_key()
+                    .unwrap()
+            });
+
+            // When / Then
+            assert_eq!(
+                core.windows()
+                    .default_name(window),
+                b"sh",
+                "shell-derived window name"
+            );
+        }
+
+        /// Given an expired rename interval, when checking a changed pane, then the format becomes its name.
+        #[test]
+        fn automatic_rename_expands_the_format_without_retaining_a_registry_borrow() {
+            // Given
+            let fixture = crate::terminal::input::test_support::PaneFixture::new(0);
+            let core = fixture.core();
+            let window = core.with_registry_mut(|registry| {
+                let pane = registry
+                    .pane_mut(fixture.pane())
+                    .unwrap();
+                pane.insert_flags(crate::mux::window::PaneFlags::CHANGED);
+                let window = pane
+                    .window_key()
+                    .unwrap();
+                let owner = registry
+                    .window_mut(window)
+                    .unwrap();
+                owner.set_active_key(Some(fixture.pane()));
+                owner
+                    .options_mut()
+                    .set_number(b"automatic-rename", 1);
+                owner
+                    .options_mut()
+                    .set_string(b"automatic-rename-format", b"renamed-#{window_width}", false);
+                owner.touch_name_time(Timestamp::UNIX_EPOCH);
+                window
+            });
+
+            // When
+            core.windows()
+                .check_name(window);
+
+            // Then
+            core.with_registry(|registry| {
+                assert_eq!(
+                    registry
+                        .window(window)
+                        .unwrap()
+                        .name(),
+                    b"renamed-20"
+                );
+                assert!(
+                    !registry
+                        .pane(fixture.pane())
+                        .unwrap()
+                        .flags()
+                        .contains(crate::mux::window::PaneFlags::CHANGED)
+                );
+            });
+        }
+    }
+
+    mod rename_interval {
+        use super::*;
+
+        /// Given a changed active pane within the rename interval, when checked twice, then its timer stays armed.
+        #[test]
+        fn deferred_rename_arms_one_window_timer_without_clearing_the_pane_change() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let core = crate::app::core::test_support::test_core();
+            let pane = crate::mux::window::test_support::pane(&core, crate::geometry::Size::default());
+            let window = core.with_registry_mut(|registry| {
+                let pane = registry
+                    .pane_mut(pane)
+                    .unwrap();
+                pane.insert_flags(crate::mux::window::PaneFlags::CHANGED);
+                let window = pane
+                    .window_key()
+                    .unwrap();
+                let owner = registry
+                    .window_mut(window)
+                    .unwrap();
+                owner
+                    .options_mut()
+                    .set_number(b"automatic-rename", 1);
+                window
+            });
+
+            // When
+            for _ in 0..2 {
+                core.with_registry_mut(|registry| {
+                    registry
+                        .window_mut(window)
+                        .unwrap()
+                        .touch_name_time(Timestamp::now());
+                });
+                core.windows()
+                    .check_name(window);
+            }
+
+            // Then
+            assert!(core.is_armed(DeadlineOwner::Window(window), DeadlineKind::WindowName), "rename timer");
+            core.with_registry(|registry| {
+                let pane = registry
+                    .pane(pane)
+                    .unwrap();
+                assert!(
+                    pane.flags()
+                        .contains(crate::mux::window::PaneFlags::CHANGED),
+                    "a deferred rename keeps the active pane change"
+                );
+            });
+        }
+
+        /// Given a rename sample near a second boundary, when checked, then the interval keeps microseconds.
+        #[test]
+        fn elapsed_time_crosses_seconds_and_expires_at_the_exact_interval() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let mut window = crate::mux::window::test_support::window(&core, crate::geometry::Size::default());
+            window.touch_name_time(Timestamp::new(123, 800_000_000).unwrap());
+            let cases = [
+                (123, 800_000, 500_000),
+                (123, 800_001, 499_999),
+                (124, 0, 300_000),
+                (124, 299_999, 1),
+                (124, 300_000, 0),
+                (124, 300_001, 0),
+                (125, 0, 0),
+                (123, 799_999, 0),
+            ];
+            for (seconds, microseconds, expected) in cases {
+                // When
+                let remaining =
+                    window.name_time_remaining(Timestamp::new(seconds, microseconds * 1_000).unwrap());
+                // Then
+                assert_eq!(remaining, expected, "sample {seconds}.{microseconds:06}");
+            }
+        }
+    }
 
     mod command_names {
         use super::*;
+
+        /// Given UTF-8 commands, naming preserves interior characters and trims non-ASCII suffix bytes.
+        #[test]
+        fn four_byte_characters_follow_command_name_boundaries() {
+            // Given
+            let ctype = crate::terminal::utf8::tests::utf8_fixture();
+            let cases = [("exec /bin/w😀x arg", "w😀x"), ("\"w😀x arg\"", "w😀x"), ("w😀", "w")];
+
+            for (input, expected) in cases {
+                // When
+                let name = parse_window_name(ctype.utf8(), input.as_bytes());
+                // Then
+                assert_eq!(name.as_slice(), expected.as_bytes(), "input {input:?}");
+            }
+        }
 
         /// Given quoted commands, paths and byte suffixes, when naming a window, then C's byte rules are retained.
         #[test]
         fn quoting_prefixes_basename_and_trimming_match_c() {
             // Given
+            let core = crate::app::core::test_support::test_core();
             let cases: &[(&[u8], &[u8])] = &[
                 (b"vim", b"vim"),
                 (b"\"exec  -vim foo\"", b"vim"),
@@ -282,13 +257,14 @@ mod tests {
                 (b"///", b"/"),
                 (b"vim\xc3\xa9", b"vim"),
                 (b"\xc3\xa9", b""),
-                (b"\xc3\xa9x", b"\\303\\251x"),
+                // Printable under the UTF-8 `LC_CTYPE` tmux selects, so not octal-escaped.
+                (b"\xc3\xa9x", b"\xc3\xa9x"),
                 (b"\xffx", b""),
                 (b"vim\0ignored", b"vim"),
             ];
             for &(input, expected) in cases {
                 // When
-                let name = parse_window_name(input);
+                let name = parse_window_name(core.utf8(), input);
                 // Then
                 assert_eq!(name.as_slice(), expected, "input {input:?}");
             }

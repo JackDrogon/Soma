@@ -1,6 +1,7 @@
 use super::*;
 use crate::geometry::Point;
 use crate::mux::model::PaneKey;
+use crate::mux::window::WINDOW_PANE_NO_MODE;
 
 fn mouse_pane_target(tree: &FormatTree) -> Option<(PaneKey, Point, Option<i32>)> {
     let mut target = FindState::default();
@@ -14,7 +15,7 @@ fn mouse_pane_target(tree: &FormatTree) -> Option<(PaneKey, Point, Option<i32>)>
             let (x, y) = pane.mouse_position(tree.mouse(), false)?;
             let mode = pane
                 .current_mode_id()
-                .map(|_| window_pane_mode(pane));
+                .map(|_| pane.mode());
             Some((
                 key,
                 Point {
@@ -45,13 +46,12 @@ pub(super) fn format_cb_mouse_word(tree: &mut FormatTree) -> Option<BString> {
                 .pane(key)?
                 .base()
                 .grid();
-            super::super::text::grid_word(grid, &separators, position.x, grid.history_size + position.y).map(
-                |value| {
+            grid.word_at(&separators, position.x, grid.history_size() + position.y)
+                .map(|value| {
                     value
                         .into_bytes()
                         .into()
-                },
-            )
+                })
         })
 }
 
@@ -73,11 +73,12 @@ pub(super) fn format_cb_mouse_hyperlink(tree: &mut FormatTree) -> Option<BString
                 .pane(key)?
                 .base();
             let grid = screen.grid();
-            format_grid_hyperlink(grid, position.x, grid.history_size + position.y, screen).map(|value| {
-                value
-                    .into_bytes()
-                    .into()
-            })
+            grid.hyperlink_uri(position.x, grid.history_size() + position.y, screen.hyperlinks()?)
+                .map(|value| {
+                    value
+                        .into_bytes()
+                        .into()
+                })
         })
 }
 
@@ -99,11 +100,12 @@ pub(super) fn format_cb_mouse_line(tree: &mut FormatTree) -> Option<BString> {
                 .pane(key)?
                 .base()
                 .grid();
-            format_grid_line(grid, grid.history_size + position.y).map(|value| {
-                value
-                    .into_bytes()
-                    .into()
-            })
+            grid.line_text(grid.history_size() + position.y)
+                .map(|value| {
+                    value
+                        .into_bytes()
+                        .into()
+                })
         })
 }
 fn mouse_status_position(tree: &FormatTree) -> Option<(u32, u32)> {
@@ -112,18 +114,20 @@ fn mouse_status_position(tree: &FormatTree) -> Option<(u32, u32)> {
         .valid
         || !tree.with_target_client(|client| {
             client
-                .tty
-                .flags
+                .tty()
+                .flags()
                 .contains(TtyFlags::STARTED)
         })?
     {
         return None;
     }
     let mouse = tree.mouse();
-    let row = if mouse.status_at == 0 && mouse.y < mouse.status_lines {
+    let row = if mouse.status_at == Some(0) && mouse.y < mouse.status_lines {
         mouse.y
-    } else if mouse.status_at > 0 && mouse.y >= mouse.status_at as u32 {
-        mouse.y - mouse.status_at as u32
+    } else if let Some(status_at) = mouse.bottom_status_row()
+        && mouse.y >= status_at
+    {
+        mouse.y - status_at
     } else {
         return None;
     };
@@ -138,41 +142,27 @@ pub(super) fn format_cb_mouse_status_range(ft: &mut FormatTree) -> Option<BStrin
     let (column, row) = mouse_status_position(ft)?;
     let range = ft.with_target_client(|client| {
         let entry = client
-            .status
-            .entries
+            .status_line()
+            .entries()
             .get(row as usize)?;
         entry
-            .ranges
+            .ranges()
             .get_range(column)
             .copied()
     })??;
     match range.range_type {
-        RangeType::None => return None,
-        RangeType::Left => {
-            return Some(literal_value(b"left"));
-        }
-        RangeType::Right => {
-            return Some(literal_value(b"right"));
-        }
-        RangeType::Pane => {
-            return Some(literal_value(b"pane"));
-        }
-        RangeType::Window => {
-            return Some(literal_value(b"window"));
-        }
-        RangeType::Session => {
-            return Some(literal_value(b"session"));
-        }
-        RangeType::User => {
-            return Some(literal_value(
-                range
-                    .range_string
-                    .as_bytes(),
-            ));
-        }
-        RangeType::Control => {
-            return Some(literal_value(b"control"));
-        }
+        RangeType::None => None,
+        RangeType::Left => Some(literal_value(b"left")),
+        RangeType::Right => Some(literal_value(b"right")),
+        RangeType::Pane => Some(literal_value(b"pane")),
+        RangeType::Window => Some(literal_value(b"window")),
+        RangeType::Session => Some(literal_value(b"session")),
+        RangeType::User => Some(literal_value(
+            range
+                .range_string
+                .as_bytes(),
+        )),
+        RangeType::Control => Some(literal_value(b"control")),
     }
 }
 pub(super) fn format_cb_mouse_pane(tree: &mut FormatTree) -> Option<BString> {
@@ -187,7 +177,7 @@ pub(super) fn format_cb_mouse_pane(tree: &mut FormatTree) -> Option<BString> {
         return None;
     }
     let id = tree.with_model(target.pane_key(), ModelRegistry::pane, |pane| {
-        pane.id
+        pane.id()
             .get()
     })?;
     id_value('%', id)

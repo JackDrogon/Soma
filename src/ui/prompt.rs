@@ -1,12 +1,13 @@
 use crate::app::core::CoreState;
 use crate::app::paste::paste_get_top;
+use crate::command::cmd_find::FindFlags;
 pub use crate::command::cmd_find::FindState;
-use crate::command::cmd_find::{FindFlags, cmd_find_clear_state, cmd_find_copy_state};
 pub use crate::format::FormatTree;
 use crate::format::draw::{format_draw, format_width};
+use crate::format::{FormatFlags, FormatTag};
 use crate::mux::model::ClientKey;
 use crate::terminal::colour::Colour;
-use crate::terminal::grid::{Cell, CellAttributes, PackedUtf8Char, grid_default_cell};
+use crate::terminal::grid::{Cell, CellAttributes, GRID_DEFAULT_CELL, PackedUtf8Char};
 pub use crate::terminal::screen::CursorStyle;
 use crate::terminal::screen::ScreenMode;
 pub use crate::terminal::screen_write::ScreenWriter;
@@ -28,32 +29,32 @@ use crate::command::cmd::CMD_TABLE;
 
 pub use crate::config::key_string::Key;
 use crate::config::key_string::KeyModifiers;
-use crate::platform::bytes::{c_string_bytes, try_build_bytes};
+use crate::platform::bytes::{build_bytes, c_string_bytes};
 pub struct Prompt {
     string: BString,
     buffer: Vec<Utf8Char>,
-    pub state: FindState,
+    state: FindState,
     last: Option<BString>,
-    pub index: usize,
-    pub callbacks: PromptCallbacks,
+    index: usize,
+    callbacks: PromptCallbacks,
     alive: Rc<std::cell::Cell<bool>>,
-    pub message_format: BString,
+    message_format: BString,
     keys: PromptKeys,
-    pub word_separators: BString,
-    pub style: Cell,
-    pub command_style: Cell,
-    pub style_str: BString,
-    pub command_style_str: BString,
-    pub cstyle: CursorStyle,
-    pub command_cstyle: CursorStyle,
-    pub ccolour: Colour,
-    pub command_ccolour: Colour,
-    pub cmode: ScreenMode,
-    pub command_cmode: ScreenMode,
-    pub r#type: PromptKind,
-    pub flags: i32,
+    word_separators: BString,
+    style: Cell,
+    command_style: Cell,
+    style_str: BString,
+    command_style_str: BString,
+    cstyle: CursorStyle,
+    command_cstyle: CursorStyle,
+    ccolour: Colour,
+    command_ccolour: Colour,
+    cmode: ScreenMode,
+    command_cmode: ScreenMode,
+    r#type: PromptKind,
+    flags: PromptFlags,
     closed: bool,
-    pub hindex: [u32; 2],
+    hindex: [u32; 2],
     copied: Option<Vec<Utf8Char>>,
     completions: Completions,
 }
@@ -168,13 +169,12 @@ impl Prompt {
     }
 
     fn incremental_input(&self, prefix: u8) -> Vec<u8> {
-        try_build_bytes(|input| {
+        build_bytes(|input| {
             input.bytes(&[prefix]);
             for character in &self.buffer[..self.len()] {
                 input.bytes(character.as_bytes());
             }
         })
-        .unwrap_or_else(|_| crate::fatal!(nix::errno::Errno::ENOMEM, "xvasprintf"))
     }
 
     fn columns(&self, count: usize) -> u32 {
@@ -463,7 +463,11 @@ impl Prompt {
             }
             9 => return PromptEdit::Complete,
             8589934599 | 35184372088936 => {
-                if self.flags & PROMPT_BSPACE_EXIT != 0 && self.len() == 0 {
+                if self
+                    .flags
+                    .contains(PromptFlags::BACKSPACE_EXIT)
+                    && self.len() == 0
+                {
                     return PromptEdit::Cancel;
                 }
                 self.backspace()
@@ -512,11 +516,24 @@ impl Prompt {
             35184372088948 => self.transpose(),
             13 | 10 => return PromptEdit::Accept,
             27 | 35184372088923 | 35184372088931 | 35184372088935 => return PromptEdit::Cancel,
-            35184372088946 if self.flags & PROMPT_INCREMENTAL != 0 => return PromptEdit::Search(b'-'),
-            35184372088947 if self.flags & PROMPT_INCREMENTAL != 0 => return PromptEdit::Search(b'+'),
+            35184372088946
+                if self
+                    .flags
+                    .contains(PromptFlags::INCREMENTAL) =>
+            {
+                return PromptEdit::Search(b'-');
+            }
+            35184372088947
+                if self
+                    .flags
+                    .contains(PromptFlags::INCREMENTAL) =>
+            {
+                return PromptEdit::Search(b'+');
+            }
             35184372088946 | 35184372088947 => false,
             35184372088950 => {
-                self.flags |= PROMPT_QUOTENEXT;
+                self.flags
+                    .insert(PromptFlags::QUOTE_NEXT);
                 false
             }
             _ => return PromptEdit::Insert,
@@ -573,7 +590,11 @@ enum PromptTranslation {
 
 impl From<i32> for PromptKeys {
     fn from(value: i32) -> Self {
-        if value == MODEKEY_VI { Self::Vi } else { Self::Emacs }
+        if value == crate::terminal::screen::ModeKeys::Vi as i32 {
+            Self::Vi
+        } else {
+            Self::Emacs
+        }
     }
 }
 
@@ -583,7 +604,7 @@ impl Prompt {
         self.completions = Completions::default();
         let flags = self.flags;
         let history_type = self.r#type;
-        if flags & PROMPT_KEY != 0 {
+        if flags.contains(PromptFlags::KEY) {
             let name = key.name(core.utf8(), false);
             return self.callback_action(
                 Some(name.into()),
@@ -595,7 +616,7 @@ impl Prompt {
         let mut prefix = b'=';
         let mut result = PromptKeyResult::PROMPT_KEY_HANDLED;
         let mut insert = true;
-        if flags & PROMPT_NUMERIC != 0 {
+        if flags.contains(PromptFlags::NUMERIC) {
             if !(key >= Key::from_char('0') && key <= Key::from_char('9')) {
                 let input = self.input_bytes();
                 return self.callback_action(
@@ -604,7 +625,7 @@ impl Prompt {
                     PromptCallbackAction::Numeric,
                 );
             }
-        } else if flags & (PROMPT_SINGLE | PROMPT_QUOTENEXT) != 0 {
+        } else if flags.intersects(PromptFlags::SINGLE | PromptFlags::QUOTE_NEXT) {
             if key.base() == Key::BSPACE {
                 key = Key::from(0x7f);
             } else if u64::from(key.base()) > 0x7f {
@@ -619,7 +640,8 @@ impl Prompt {
                     key.base()
                 };
             }
-            self.flags &= !PROMPT_QUOTENEXT;
+            self.flags
+                .remove(PromptFlags::QUOTE_NEXT);
         } else {
             let translation = if self.keys == PromptKeys::Vi {
                 self.translate_key(key, &mut key, redraw)
@@ -739,7 +761,10 @@ impl Prompt {
                 character.set_width(2);
             }
             self.insert(&[character]);
-            if self.flags & PROMPT_SINGLE != 0 {
+            if self
+                .flags
+                .contains(PromptFlags::SINGLE)
+            {
                 if self.len() != 1 {
                     self.closed = true;
                     result = PromptKeyResult::PROMPT_KEY_CLOSE;
@@ -757,12 +782,21 @@ impl Prompt {
     }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct PromptKind(pub u32);
+pub struct PromptKind(u32);
 impl PromptKind {
     pub const PROMPT_TYPE_COMMAND: Self = Self(0);
     pub const PROMPT_TYPE_SEARCH: Self = Self(1);
     pub const PROMPT_TYPE_INVALID: Self = Self(255);
+
+    pub(crate) const HISTORY_KINDS: [Self; 2] = [Self::PROMPT_TYPE_COMMAND, Self::PROMPT_TYPE_SEARCH];
+
+    /// Only stored history kinds have a slot; INVALID never addresses history or navigation state.
+    pub(crate) fn history_index(self) -> Option<usize> {
+        match self {
+            Self::PROMPT_TYPE_COMMAND | Self::PROMPT_TYPE_SEARCH => Some(self.0 as usize),
+            _ => None,
+        }
+    }
 
     pub(crate) fn name(self) -> &'static CStr {
         match self {
@@ -794,8 +828,7 @@ pub struct PromptCallbacks {
     pub on_free: Option<Box<dyn FnOnce()>>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct PromptKeyResult(pub u32);
+pub struct PromptKeyResult(u32);
 impl PromptKeyResult {
     pub const PROMPT_KEY_NOT_HANDLED: Self = Self(0);
     pub const PROMPT_KEY_HANDLED: Self = Self(1);
@@ -803,8 +836,7 @@ impl PromptKeyResult {
     pub const PROMPT_KEY_MOVE: Self = Self(3);
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct PromptResult(pub u32);
+pub struct PromptResult(u32);
 impl PromptResult {
     pub const PROMPT_CONTINUE: Self = Self(0);
     pub const PROMPT_CLOSE: Self = Self(1);
@@ -827,127 +859,133 @@ pub struct PromptLayout {
     pub input_offset: u32,
     pub input_width: u32,
 }
-pub const MODEKEY_VI: i32 = 1 as i32;
-pub const PROMPT_SINGLE: i32 = 0x1 as i32;
-pub const PROMPT_NUMERIC: i32 = 0x2 as i32;
-pub const PROMPT_INCREMENTAL: i32 = 0x4 as i32;
-pub const PROMPT_NOFORMAT: i32 = 0x8 as i32;
-pub const PROMPT_KEY: i32 = 0x10 as i32;
-pub const PROMPT_ACCEPT: i32 = 0x20 as i32;
-pub const PROMPT_QUOTENEXT: i32 = 0x40 as i32;
-pub const PROMPT_BSPACE_EXIT: i32 = 0x80 as i32;
-pub const PROMPT_NOFREEZE: i32 = 0x100 as i32;
-pub const PROMPT_COMMANDMODE: i32 = 0x200 as i32;
-pub const PROMPT_ISPANE: i32 = 0x400 as i32;
-pub const PROMPT_ISMODE: i32 = 0x800 as i32;
-pub const PROMPT_EDITARROWS: i32 = 0x1000 as i32;
-fn prompt_flags_to_string(flags: i32) -> CString {
-    let mut names = Vec::new();
-    for (flag, name) in [
-        (PROMPT_SINGLE, "SINGLE"),
-        (PROMPT_NUMERIC, "NUMERIC"),
-        (PROMPT_INCREMENTAL, "INCREMENTAL"),
-        (PROMPT_NOFORMAT, "NOFORMAT"),
-        (PROMPT_KEY, "KEY"),
-        (PROMPT_ACCEPT, "ACCEPT"),
-        (PROMPT_QUOTENEXT, "QUOTENEXT"),
-        (PROMPT_BSPACE_EXIT, "BSPACE_EXIT"),
-        (PROMPT_NOFREEZE, "NOFREEZE"),
-        (PROMPT_COMMANDMODE, "COMMANDMODE"),
-        (PROMPT_ISPANE, "ISPANE"),
-        (PROMPT_ISMODE, "ISMODE"),
-        (PROMPT_EDITARROWS, "EDITARROWS"),
-    ] {
-        if flags & flag != 0 {
-            names.push(name);
-        }
+bitflags::bitflags! {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub(crate) struct PromptFlags: u16 {
+        const SINGLE = 0x1;
+        const NUMERIC = 0x2;
+        const INCREMENTAL = 0x4;
+        const NO_FORMAT = 0x8;
+        const KEY = 0x10;
+        const ACCEPT = 0x20;
+        const QUOTE_NEXT = 0x40;
+        const BACKSPACE_EXIT = 0x80;
+        const NO_FREEZE = 0x100;
+        const COMMAND_MODE = 0x200;
+        const IS_PANE = 0x400;
+        const IS_MODE = 0x800;
+        const EDIT_ARROWS = 0x1000;
     }
-    CString::new(names.join(",")).expect("prompt flag names contain no NUL")
 }
 
-/// Transfers callback ownership into the prompt.
-pub(crate) fn prompt_create(core: &CoreState, options: PromptOptions) -> Box<Prompt> {
-    let utf8 = core.utf8();
-    let mut prompt = Box::new(Prompt {
-        string: prompt_option_bytes(options.prompt),
-        buffer: utf8.characters(b""),
-        state: FindState::default(),
-        last: None,
-        index: 0,
-        callbacks: options
-            .callbacks
-            .expect("prompt callback missing"),
-        alive: Rc::new(std::cell::Cell::new(true)),
-        message_format: options
-            .message_format
-            .unwrap_or_default(),
-        keys: if options.vi_keys {
-            PromptKeys::Vi
+impl PromptFlags {
+    // Format consumers match the upstream names, independently of Rust identifiers.
+    fn format_names(self) -> CString {
+        let mut names = Vec::new();
+        for (flag, name) in [
+            (Self::SINGLE, "SINGLE"),
+            (Self::NUMERIC, "NUMERIC"),
+            (Self::INCREMENTAL, "INCREMENTAL"),
+            (Self::NO_FORMAT, "NOFORMAT"),
+            (Self::KEY, "KEY"),
+            (Self::ACCEPT, "ACCEPT"),
+            (Self::QUOTE_NEXT, "QUOTENEXT"),
+            (Self::BACKSPACE_EXIT, "BSPACE_EXIT"),
+            (Self::NO_FREEZE, "NOFREEZE"),
+            (Self::COMMAND_MODE, "COMMANDMODE"),
+            (Self::IS_PANE, "ISPANE"),
+            (Self::IS_MODE, "ISMODE"),
+            (Self::EDIT_ARROWS, "EDITARROWS"),
+        ] {
+            if self.contains(flag) {
+                names.push(name);
+            }
+        }
+        CString::new(names.join(",")).expect("prompt flag names contain no NUL")
+    }
+}
+
+impl Prompt {
+    /// Transfers callback ownership into a newly initialized prompt.
+    pub(crate) fn new(core: &CoreState, options: PromptOptions) -> Box<Self> {
+        let utf8 = core.utf8();
+        let (style, style_str, cstyle, ccolour, cmode) = options
+            .normal
+            .into_parts();
+        let (command_style, command_style_str, command_cstyle, command_ccolour, command_cmode) = options
+            .command
+            .into_parts();
+        let mut prompt = Box::new(Prompt {
+            string: prompt_option_bytes(options.prompt),
+            buffer: utf8.characters(b""),
+            state: FindState::default(),
+            last: None,
+            index: 0,
+            callbacks: options
+                .callbacks
+                .expect("prompt callback missing"),
+            alive: Rc::new(std::cell::Cell::new(true)),
+            message_format: options
+                .message_format
+                .unwrap_or_default(),
+            keys: if options.vi_keys {
+                PromptKeys::Vi
+            } else {
+                PromptKeys::Emacs
+            },
+            word_separators: options.word_separators,
+            style,
+            command_style,
+            style_str,
+            command_style_str,
+            cstyle,
+            command_cstyle,
+            ccolour,
+            command_ccolour,
+            cmode,
+            command_cmode,
+            r#type: options.kind,
+            flags: options.flags,
+            closed: false,
+            hindex: [0; 2],
+            copied: None,
+            completions: Completions::default(),
+        });
+        let mut formats = FormatTree::new(core, None, None, FormatTag::None, FormatFlags::empty());
+        if let Some(target) = options
+            .target
+            .as_ref()
+        {
+            formats.defaults_by_key(None, target.session_key(), target.winlink_key(), target.pane_key());
+            prompt
+                .state
+                .copy_from(target);
         } else {
-            PromptKeys::Emacs
-        },
-        word_separators: options.word_separators,
-        style: options
-            .normal
-            .style,
-        command_style: options
-            .command
-            .style,
-        style_str: options
-            .normal
-            .style_text,
-        command_style_str: options
-            .command
-            .style_text,
-        cstyle: options
-            .normal
-            .cursor,
-        command_cstyle: options
-            .command
-            .cursor,
-        ccolour: options
-            .normal
-            .cursor_colour,
-        command_ccolour: options
-            .command
-            .cursor_colour,
-        cmode: options
-            .normal
-            .cursor_mode,
-        command_cmode: options
-            .command
-            .cursor_mode,
-        r#type: options.kind,
-        flags: options.flags,
-        closed: false,
-        hindex: [0; 2],
-        copied: None,
-        completions: Completions::default(),
-    });
-    let mut formats = FormatTree::new_for_keys(core, crate::format::FormatContext::Jobs, None, None, 0, 0);
-    if let Some(target) = options
-        .target
-        .as_ref()
-    {
-        formats.defaults_by_key(None, target.session_key(), target.winlink_key(), target.pane_key());
-        cmd_find_copy_state(&mut prompt.state, target);
-    } else {
-        cmd_find_clear_state(&mut prompt.state, FindFlags::empty());
-        formats.defaults_by_key(None, None, None, None);
+            prompt
+                .state
+                .clear(FindFlags::empty());
+            formats.defaults_by_key(None, None, None, None);
+        }
+        let input_bytes = crate::platform::bytes::c_string_bytes(&options.input);
+        let input = if options
+            .flags
+            .contains(PromptFlags::NO_FORMAT)
+        {
+            BString::from(input_bytes)
+        } else {
+            formats.expand_time(input_bytes)
+        };
+        if options
+            .flags
+            .contains(PromptFlags::INCREMENTAL)
+        {
+            prompt.last = Some(prompt_option_bytes(input));
+        } else {
+            prompt.buffer = utf8.characters(&input);
+        }
+        prompt.index = prompt.len();
+        prompt
     }
-    let input_bytes = crate::platform::bytes::c_string_bytes(&options.input);
-    let input = if options.flags & PROMPT_NOFORMAT != 0 {
-        BString::from(input_bytes)
-    } else {
-        formats.expand_time(input_bytes)
-    };
-    if options.flags & PROMPT_INCREMENTAL != 0 {
-        prompt.last = Some(prompt_option_bytes(input));
-    } else {
-        prompt.buffer = utf8.characters(&input);
-    }
-    prompt.index = prompt.len();
-    prompt
 }
 impl Drop for Prompt {
     fn drop(&mut self) {
@@ -1016,7 +1054,10 @@ impl Prompt {
     }
 
     fn incremental_callback(&mut self, prefix: u8) -> Option<PromptCall> {
-        if self.flags & PROMPT_INCREMENTAL == 0 {
+        if !self
+            .flags
+            .contains(PromptFlags::INCREMENTAL)
+        {
             return None;
         }
         let input = self.incremental_input(prefix);
@@ -1169,11 +1210,14 @@ impl<'a, F: FnMut(&mut dyn FnMut(&mut Prompt))> PromptInput<'a, F> {
         }
     }
 }
-pub fn prompt_update(core: &CoreState, prompt: &mut Prompt, message: &[u8], input: &[u8]) {
-    let (target, no_format) = prompt.update_target();
-    prompt.set_message(message);
-    let input = prompt_update_input(core, &target, no_format, input);
-    prompt.update_input(core.utf8(), &input);
+impl Prompt {
+    /// Replaces the prompt message and input using its original format target and input policy.
+    pub(crate) fn update(&mut self, core: &CoreState, message: &[u8], input: &[u8]) {
+        let (target, no_format) = self.update_target();
+        self.set_message(message);
+        let input = prompt_update_input(core, &target, no_format, input);
+        self.update_input(core.utf8(), &input);
+    }
 }
 
 pub(crate) fn prompt_update_input(
@@ -1192,8 +1236,17 @@ pub(crate) fn prompt_update_input(
 }
 
 impl Prompt {
+    /// Whether input has closed this prompt, before its owner takes it away.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed
+    }
+
     pub(crate) fn update_target(&self) -> (FindState, bool) {
-        (self.state, self.flags & PROMPT_NOFORMAT != 0)
+        (
+            self.state,
+            self.flags
+                .contains(PromptFlags::NO_FORMAT),
+        )
     }
 
     pub(crate) fn set_message(&mut self, message: &[u8]) {
@@ -1206,9 +1259,6 @@ impl Prompt {
         self.closed = false;
         self.completions = Completions::default();
     }
-}
-pub fn prompt_closed(prompt: &Prompt) -> bool {
-    prompt.closed
 }
 fn prompt_redraw_character(
     writer: &mut ScreenWriter<'_>,
@@ -1246,21 +1296,26 @@ fn prompt_redraw_character(
 fn prompt_redraw_quote(
     quoted: bool,
     cursor: u32,
-    input_x: u32,
+    layout: &PromptLayout,
     writer: &mut ScreenWriter<'_>,
-    offset: u32,
-    visible_width: u32,
     width: &mut u32,
     cell: &mut Cell,
 ) -> bool {
     if quoted
-        && cursor >= offset
+        && cursor >= layout.input_offset
         && writer
-            .screen
-            .cursor_x
-            == input_x + cursor - offset
+            .screen()
+            .cursor_x()
+            == layout.input_x + cursor - layout.input_offset
     {
-        return prompt_redraw_character(writer, offset, visible_width, width, cell, &Utf8Char::from_byte(b'^'));
+        return prompt_redraw_character(
+            writer,
+            layout.input_offset,
+            layout.input_width,
+            width,
+            cell,
+            &Utf8Char::from_byte(b'^'),
+        );
     }
     true
 }
@@ -1354,7 +1409,7 @@ impl Prompt {
 }
 
 fn prompt_target_formats<'core>(core: &'core CoreState, target: &FindState) -> Box<FormatTree<'core>> {
-    let mut tree = FormatTree::new_for_keys(core, crate::format::FormatContext::Jobs, None, None, 0, 0);
+    let mut tree = FormatTree::new(core, None, None, FormatTag::None, FormatFlags::empty());
     if target.is_valid(core) {
         tree.defaults_by_key(None, target.session_key(), target.winlink_key(), target.pane_key());
     } else {
@@ -1366,7 +1421,9 @@ fn prompt_target_formats<'core>(core: &'core CoreState, target: &FindState) -> B
 fn prompt_format_tree<'core>(core: &'core CoreState, prompt: &PromptLayoutData<'_>) -> Box<FormatTree<'core>> {
     let mut tree = prompt_target_formats(core, &prompt.state);
     tree.add(b"prompt_input", |message| message.bytes(&prompt.input));
-    let flag_names = prompt_flags_to_string(prompt.flags);
+    let flag_names = prompt
+        .flags
+        .format_names();
     tree.add(b"prompt_flags", |message| message.bytes(flag_names.as_bytes()));
     tree.add(b"prompt_type", |message| {
         message.bytes(
@@ -1376,7 +1433,10 @@ fn prompt_format_tree<'core>(core: &'core CoreState, prompt: &PromptLayoutData<'
                 .to_bytes(),
         )
     });
-    if prompt.flags & PROMPT_COMMANDMODE != 0 {
+    if prompt
+        .flags
+        .contains(PromptFlags::COMMAND_MODE)
+    {
         tree.add(b"command_prompt", |message| message.bytes(b"1"));
     } else {
         tree.add(b"command_prompt", |message| message.bytes(b"0"));
@@ -1386,7 +1446,7 @@ fn prompt_format_tree<'core>(core: &'core CoreState, prompt: &PromptLayoutData<'
 struct PromptLayoutData<'a> {
     state: FindState,
     input: Vec<u8>,
-    flags: i32,
+    flags: PromptFlags,
     r#type: PromptKind,
     style: Cell,
     style_text: Cow<'a, [u8]>,
@@ -1413,7 +1473,10 @@ pub(crate) struct PreparedPrompt {
 
 impl Prompt {
     fn draw_data(&self, utf8: &Utf8State) -> PromptDrawing<'_> {
-        let cursor = if self.flags & PROMPT_COMMANDMODE != 0 {
+        let cursor = if self
+            .flags
+            .contains(PromptFlags::COMMAND_MODE)
+        {
             (self.command_cstyle, self.command_cmode, self.command_ccolour)
         } else {
             (self.cstyle, self.cmode, self.ccolour)
@@ -1452,7 +1515,10 @@ impl Prompt {
     }
 
     fn layout_data(&self, utf8: &Utf8State) -> PromptLayoutData<'_> {
-        let (style, style_text) = if self.flags & PROMPT_COMMANDMODE != 0 {
+        let (style, style_text) = if self
+            .flags
+            .contains(PromptFlags::COMMAND_MODE)
+        {
             (
                 self.command_style,
                 self.command_style_str
@@ -1520,7 +1586,7 @@ impl PromptLayoutData<'_> {
         *style = Style::from(cell);
         let expanded = tree.expand_time(&self.style_text);
         if core
-            .with_style_hyperlinks(|links| style.parse(links, grid_default_cell, &expanded))
+            .with_style_hyperlinks(|links| style.parse(links, GRID_DEFAULT_CELL, &expanded))
             .is_err()
         {
             *style = Style::from(cell);
@@ -1546,7 +1612,10 @@ impl PromptLayoutData<'_> {
         layout.label_width = format_width(core.utf8(), &expanded).min(area_width);
         let cursor = prompt.cursor;
         let mut input_width = prompt.input_width;
-        if prompt.flags & PROMPT_QUOTENEXT != 0 {
+        if prompt
+            .flags
+            .contains(PromptFlags::QUOTE_NEXT)
+        {
             input_width += 1;
         }
         let available = area_width - layout.label_width;
@@ -1614,21 +1683,10 @@ impl PromptDrawing<'_> {
         let area_x = drawing.area_x;
         let row = drawing.prompt_line;
         let area_width = drawing.area_width;
+        let (cursor_style, cursor_mode, cursor_colour) = self.cursor;
         writer
-            .screen
-            .default_cursor_style = self
-            .cursor
-            .0;
-        writer
-            .screen
-            .default_mode = self
-            .cursor
-            .1;
-        writer
-            .screen
-            .default_cursor_colour = self
-            .cursor
-            .2;
+            .screen_mut()
+            .set_cursor_defaults(cursor_style, cursor_mode, cursor_colour);
         let PreparedPrompt {
             expanded,
             layout,
@@ -1657,13 +1715,10 @@ impl PromptDrawing<'_> {
                 if !prompt_redraw_quote(
                     self.layout
                         .flags
-                        & PROMPT_QUOTENEXT
-                        != 0,
+                        .contains(PromptFlags::QUOTE_NEXT),
                     cursor,
-                    layout.input_x,
+                    &layout,
                     writer,
-                    layout.input_offset,
-                    layout.input_width,
                     &mut width,
                     &mut cell,
                 ) {
@@ -1683,13 +1738,10 @@ impl PromptDrawing<'_> {
             prompt_redraw_quote(
                 self.layout
                     .flags
-                    & PROMPT_QUOTENEXT
-                    != 0,
+                    .contains(PromptFlags::QUOTE_NEXT),
                 cursor,
-                layout.input_x,
+                &layout,
                 writer,
-                layout.input_offset,
-                layout.input_width,
                 &mut width,
                 &mut cell,
             );
@@ -1738,7 +1790,10 @@ impl Prompt {
         }
         // C's -1 means the whole buffer.
         let mut input_width = prompt.columns(prompt.len());
-        if prompt.flags & PROMPT_QUOTENEXT != 0 {
+        if prompt
+            .flags
+            .contains(PromptFlags::QUOTE_NEXT)
+        {
             input_width += 1;
         }
         let result = prompt.mouse_complete(
@@ -1837,12 +1892,14 @@ fn prompt_keypad_key(key: Key) -> Key {
         8589934638 => return Key::from_char('.'),
         _ => {}
     }
-    return key;
+    key
 }
 impl Prompt {
     fn translate_key(&mut self, key: Key, new_key: &mut Key, redraw: &mut i32) -> PromptTranslation {
-        let pr = self;
-        if !(*pr).flags & PROMPT_COMMANDMODE != 0 {
+        if !self
+            .flags
+            .contains(PromptFlags::COMMAND_MODE)
+        {
             match u64::from(key) {
                 35184372088929 | 35184372088931 | 35184372088933 | 35184372088935 | 35184372088936 | 9
                 | 35184372088939 | 35184372088942 | 35184372088944 | 35184372088948 | 35184372088949
@@ -1853,11 +1910,12 @@ impl Prompt {
                     return PromptTranslation::Edit;
                 }
                 27 | 35184372088923 => {
-                    (*pr).flags |= PROMPT_COMMANDMODE;
-                    if (*pr).index != 0 as usize {
-                        (*pr).index = (*pr).index - (1);
+                    self.flags
+                        .insert(PromptFlags::COMMAND_MODE);
+                    if self.index != 0 {
+                        self.index -= 1;
                     }
-                    *redraw = 1 as i32;
+                    *redraw = 1;
                     return PromptTranslation::Ignore;
                 }
                 _ => {}
@@ -1871,111 +1929,66 @@ impl Prompt {
                 return PromptTranslation::Edit;
             }
             65 | 73 | 67 | 115 | 97 => {
-                (*pr).flags &= !PROMPT_COMMANDMODE;
-                *redraw = 1 as i32;
+                self.flags
+                    .remove(PromptFlags::COMMAND_MODE);
+                *redraw = 1;
             }
             83 => {
-                (*pr).flags &= !PROMPT_COMMANDMODE;
-                *redraw = 1 as i32;
+                self.flags
+                    .remove(PromptFlags::COMMAND_MODE);
+                *redraw = 1;
                 *new_key = Key::from_char('u') | KeyModifiers::CTRL;
                 return PromptTranslation::Edit;
             }
             105 => {
-                (*pr).flags &= !PROMPT_COMMANDMODE;
-                *redraw = 1 as i32;
+                self.flags
+                    .remove(PromptFlags::COMMAND_MODE);
+                *redraw = 1;
                 return PromptTranslation::Ignore;
             }
             27 | 35184372088923 => return PromptTranslation::Ignore,
             _ => {}
         }
-        match u64::from(key) {
-            65 | 36 => {
-                *new_key = Key::END;
-                return PromptTranslation::Edit;
-            }
-            73 | 48 | 94 => {
-                *new_key = Key::HOME;
-                return PromptTranslation::Edit;
-            }
-            67 | 68 => {
-                *new_key = Key::from_char('k') | KeyModifiers::CTRL;
-                return PromptTranslation::Edit;
-            }
-            8589934599 | 88 => {
-                *new_key = Key::BSPACE;
-                return PromptTranslation::Edit;
-            }
-            98 => {
-                *new_key = Key::from_char('b') | KeyModifiers::META;
-                return PromptTranslation::Edit;
-            }
-            66 => {
-                *new_key = Key::from_char('B') | KeyModifiers::VI;
-                return PromptTranslation::Edit;
-            }
-            100 => {
-                *new_key = Key::from_char('u') | KeyModifiers::CTRL;
-                return PromptTranslation::Edit;
-            }
-            101 => {
-                *new_key = Key::from_char('e') | KeyModifiers::VI;
-                return PromptTranslation::Edit;
-            }
-            69 => {
-                *new_key = Key::from_char('E') | KeyModifiers::VI;
-                return PromptTranslation::Edit;
-            }
-            119 => {
-                *new_key = Key::from_char('w') | KeyModifiers::VI;
-                return PromptTranslation::Edit;
-            }
-            87 => {
-                *new_key = Key::from_char('W') | KeyModifiers::VI;
-                return PromptTranslation::Edit;
-            }
-            112 => {
-                *new_key = Key::from_char('y') | KeyModifiers::CTRL;
-                return PromptTranslation::Edit;
-            }
-            113 => {
-                *new_key = Key::from_char('c') | KeyModifiers::CTRL;
-                return PromptTranslation::Edit;
-            }
-            115 | 8589934613 | 120 => {
-                *new_key = Key::DC;
-                return PromptTranslation::Edit;
-            }
-            8589934620 | 106 => {
-                *new_key = Key::DOWN;
-                return PromptTranslation::Edit;
-            }
-            8589934621 | 104 => {
-                *new_key = Key::LEFT;
-                return PromptTranslation::Edit;
-            }
-            97 | 8589934622 | 108 => {
-                *new_key = Key::RIGHT;
-                return PromptTranslation::Edit;
-            }
-            8589934619 | 107 => {
-                *new_key = Key::UP;
-                return PromptTranslation::Edit;
-            }
+        *new_key = match u64::from(key) {
+            65 | 36 => Key::END,
+            73 | 48 | 94 => Key::HOME,
+            67 | 68 => Key::from_char('k') | KeyModifiers::CTRL,
+            8589934599 | 88 => Key::BSPACE,
+            98 => Key::from_char('b') | KeyModifiers::META,
+            66 => Key::from_char('B') | KeyModifiers::VI,
+            100 => Key::from_char('u') | KeyModifiers::CTRL,
+            101 => Key::from_char('e') | KeyModifiers::VI,
+            69 => Key::from_char('E') | KeyModifiers::VI,
+            119 => Key::from_char('w') | KeyModifiers::VI,
+            87 => Key::from_char('W') | KeyModifiers::VI,
+            112 => Key::from_char('y') | KeyModifiers::CTRL,
+            113 => Key::from_char('c') | KeyModifiers::CTRL,
+            115 | 8589934613 | 120 => Key::DC,
+            8589934620 | 106 => Key::DOWN,
+            8589934621 | 104 => Key::LEFT,
+            97 | 8589934622 | 108 => Key::RIGHT,
+            8589934619 | 107 => Key::UP,
             35184372088936 | 35184372088931 | 10 | 13 => return PromptTranslation::Edit,
-            _ => {}
-        }
-        return PromptTranslation::Ignore;
+            _ => return PromptTranslation::Ignore,
+        };
+        PromptTranslation::Edit
     }
 }
 impl Prompt {
     fn is_move_key(&self, key: Key) -> bool {
-        if self.flags & PROMPT_INCREMENTAL == 0 {
+        if !self
+            .flags
+            .contains(PromptFlags::INCREMENTAL)
+        {
             return false;
         }
         match u64::from(key) {
             8589934619 | 8589934620 | 8589934617 | 8589934616 => {}
             8589934621 | 8589934622 => {
-                if self.flags & PROMPT_EDITARROWS != 0 {
+                if self
+                    .flags
+                    .contains(PromptFlags::EDIT_ARROWS)
+                {
                     return false;
                 }
             }
@@ -1987,11 +2000,241 @@ impl Prompt {
 
 #[cfg(test)]
 mod tests {
+    mod lifecycle {
+        use super::super::*;
+
+        /// Given literal input with NUL, when created and updated, then text stops at NUL without format expansion.
+        #[test]
+        fn literal_input_preserves_format_text_and_nul_boundaries() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let options = PromptOptions {
+                flags: PromptFlags::NO_FORMAT,
+                input: BString::from(b"#{session_name}\0ignored".as_slice()),
+                callbacks: Some(PromptCallbacks {
+                    input: Some(Box::new(|_, _, _| PromptResult::PROMPT_CONTINUE)),
+                    on_free: None,
+                }),
+                ..PromptOptions::default()
+            };
+            // When
+            let mut prompt = Prompt::new(&core, options);
+            // Then
+            assert_eq!(prompt.len(), b"#{session_name}".len());
+            assert_eq!(prompt.index, prompt.len());
+            // When
+            prompt.update(&core, b"new\0ignored", b"#{window_name}\0ignored");
+            // Then
+            assert_eq!(prompt.string, b"new");
+            assert_eq!(prompt.len(), b"#{window_name}".len());
+            assert_eq!(prompt.index, prompt.len());
+        }
+    }
     use super::*;
+
+    mod kinds {
+        use super::*;
+
+        /// Given the stored history kinds, when indexed, then they keep command/search order and exclude INVALID.
+        #[test]
+        fn history_indices_follow_the_stored_kind_order() {
+            // Given
+            assert_eq!(
+                PromptKind::HISTORY_KINDS,
+                [PromptKind::PROMPT_TYPE_COMMAND, PromptKind::PROMPT_TYPE_SEARCH]
+            );
+            for (index, kind) in PromptKind::HISTORY_KINDS
+                .into_iter()
+                .enumerate()
+            {
+                // When / Then
+                assert_eq!(kind.history_index(), Some(index));
+            }
+            assert_eq!(PromptKind::PROMPT_TYPE_INVALID.history_index(), None);
+        }
+
+        /// Given history type names, when decoded, then only the exact command and search names are accepted.
+        #[test]
+        fn names_keep_their_exact_byte_boundary() {
+            // Given
+            for (name, expected) in [
+                (b"command".as_slice(), PromptKind::PROMPT_TYPE_COMMAND),
+                (b"search".as_slice(), PromptKind::PROMPT_TYPE_SEARCH),
+                (b"".as_slice(), PromptKind::PROMPT_TYPE_INVALID),
+                (b"Search".as_slice(), PromptKind::PROMPT_TYPE_INVALID),
+                (b"invalid".as_slice(), PromptKind::PROMPT_TYPE_INVALID),
+                (b"search\xff".as_slice(), PromptKind::PROMPT_TYPE_INVALID),
+            ] {
+                // When / Then
+                assert_eq!(PromptKind::from_name(name), expected, "name {name:?}");
+            }
+            assert_eq!(PromptKind::default(), PromptKind::PROMPT_TYPE_COMMAND);
+            assert_eq!(
+                PromptKind::PROMPT_TYPE_COMMAND
+                    .name()
+                    .to_bytes(),
+                b"command"
+            );
+            assert_eq!(
+                PromptKind::PROMPT_TYPE_SEARCH
+                    .name()
+                    .to_bytes(),
+                b"search"
+            );
+            assert_eq!(
+                PromptKind::PROMPT_TYPE_INVALID
+                    .name()
+                    .to_bytes(),
+                b"invalid"
+            );
+        }
+    }
+
+    mod callback_results {
+        use super::*;
+
+        /// Given an ordinary prompt, when accepted or cancelled, then its result follows the callback's closure choice.
+        #[test]
+        fn callback_results_control_closure_and_the_returned_key_result() {
+            let core = crate::app::core::test_support::test_core();
+            crate::command::test_support::initialize_options(&core);
+            for callback_result in [PromptResult::PROMPT_CONTINUE, PromptResult::PROMPT_CLOSE] {
+                for (key, expected_input) in
+                    [(Key::from_char('\r'), Some(b"value".as_slice())), (Key::from_char('\u{1b}'), None)]
+                {
+                    // Given
+                    let mut prompt = Prompt::new(
+                        &core,
+                        PromptOptions {
+                            input: BString::from("value"),
+                            flags: PromptFlags::NO_FORMAT,
+                            callbacks: Some(PromptCallbacks {
+                                input: Some(Box::new(move |_, input, result| {
+                                    assert_eq!(input, expected_input);
+                                    assert!(result == PromptKeyResult::PROMPT_KEY_CLOSE);
+                                    callback_result
+                                })),
+                                on_free: None,
+                            }),
+                            ..Default::default()
+                        },
+                    );
+                    let mut redraw = 0;
+                    // When
+                    let result = PromptInput::new(&core, |edit: &mut dyn FnMut(&mut Prompt)| edit(&mut prompt))
+                        .handle_key(key, &mut redraw);
+                    // Then
+                    let expected = if callback_result == PromptResult::PROMPT_CLOSE {
+                        PromptKeyResult::PROMPT_KEY_CLOSE
+                    } else {
+                        PromptKeyResult::PROMPT_KEY_HANDLED
+                    };
+                    assert!(result == expected);
+                    assert_eq!(prompt.is_closed(), callback_result == PromptResult::PROMPT_CLOSE);
+                }
+            }
+        }
+    }
+
+    mod vi_translation {
+        use super::*;
+
+        /// Given insertion mode, when Escape is followed by i, then the cursor retreats only on Escape.
+        #[test]
+        fn mode_switch_retreats_without_crossing_the_start() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            for (start, expected) in [(0, 0), (2, 1)] {
+                let mut prompt = prompt_fixture(&core);
+                prompt.set_input(core.utf8(), b"abc");
+                prompt.index = start;
+                let mut translated = Key::NONE;
+                let mut redraw = 0;
+
+                // When / Then
+                assert_eq!(
+                    prompt.translate_key(Key::from_char('\u{1b}'), &mut translated, &mut redraw),
+                    PromptTranslation::Ignore
+                );
+                assert_eq!(prompt.index, expected, "starting cursor {start}");
+                assert!(
+                    prompt
+                        .flags
+                        .contains(PromptFlags::COMMAND_MODE)
+                );
+                assert_eq!(redraw, 1);
+                redraw = 0;
+                assert_eq!(
+                    prompt.translate_key(Key::from_char('i'), &mut translated, &mut redraw),
+                    PromptTranslation::Ignore
+                );
+                assert_eq!(prompt.index, expected);
+                assert!(
+                    !prompt
+                        .flags
+                        .contains(PromptFlags::COMMAND_MODE)
+                );
+                assert_eq!(redraw, 1);
+            }
+        }
+    }
 
     mod drawing {
         use super::*;
         use crate::terminal::screen::Screen;
+
+        /// Given distinct prompt looks, when command mode toggles, then the drawing selects one complete look.
+        #[test]
+        fn mode_switch_selects_style_text_and_cursor_together() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let mut prompt = prompt_fixture(&core);
+            prompt.style = Cell::ZEROED;
+            prompt.style_str = BString::from(b"fg=red\xff".as_slice());
+            prompt.cstyle = CursorStyle::Underline;
+            prompt.cmode = ScreenMode::CURSOR_BLINKING;
+            prompt.ccolour = Colour::Unset;
+            prompt.command_style = Cell::default();
+            prompt.command_style_str = BString::from("fg=blue");
+            prompt.command_cstyle = CursorStyle::Bar;
+            prompt.command_cmode = ScreenMode::empty();
+            prompt.command_ccolour = Colour::Default;
+
+            // When / Then
+            let normal = prompt.drawing(core.utf8());
+            assert_eq!(
+                normal
+                    .layout
+                    .style,
+                Cell::ZEROED
+            );
+            assert_eq!(
+                normal
+                    .layout
+                    .style_text
+                    .as_ref(),
+                b"fg=red\xff"
+            );
+            assert_eq!(normal.cursor, (CursorStyle::Underline, ScreenMode::CURSOR_BLINKING, Colour::Unset));
+            prompt
+                .flags
+                .insert(PromptFlags::COMMAND_MODE);
+            let command = prompt.drawing(core.utf8());
+            assert_eq!(
+                command
+                    .layout
+                    .style,
+                Cell::default()
+            );
+            assert_eq!(
+                command
+                    .layout
+                    .style_text
+                    .as_ref(),
+                b"fg=blue"
+            );
+            assert_eq!(command.cursor, (CursorStyle::Bar, ScreenMode::empty(), Colour::Default));
+        }
 
         /// Given a wide input and a clipped prompt area, when drawn, then the cursor and cursor look survive.
         #[test]
@@ -2003,9 +2246,10 @@ mod tests {
             prompt.string = BString::from("x:");
             prompt.message_format = BString::from("#{message}");
             prompt.set_input(core.utf8(), "a界b".as_bytes());
-            prompt.flags = PROMPT_COMMANDMODE;
+            prompt.flags = PromptFlags::COMMAND_MODE;
             prompt.command_cstyle = CursorStyle::Bar;
             prompt.command_cmode = ScreenMode::CURSOR_BLINKING;
+            prompt.command_ccolour = Colour::Palette(6);
             let mut screen = Screen::default();
             screen.init(core, 10, 1, 0);
             let mut context = PromptDrawContext {
@@ -2021,11 +2265,13 @@ mod tests {
                 .draw_data(core.utf8())
                 .draw(core, &mut writer, &mut context);
             writer.finish();
+            drop(writer);
 
             // Then
             assert_eq!(context.cursor_x, 6);
-            assert_eq!(screen.default_cursor_style, CursorStyle::Bar);
-            assert_eq!(screen.default_mode, ScreenMode::CURSOR_BLINKING);
+            assert_eq!(screen.default_cursor_style(), CursorStyle::Bar);
+            assert_eq!(screen.default_mode(), ScreenMode::CURSOR_BLINKING);
+            assert_eq!(screen.default_cursor_colour(), Colour::Palette(6));
             assert_eq!(
                 screen
                     .grid()
@@ -2055,54 +2301,22 @@ mod tests {
         fn zero_defaults_keep_black_cursors_and_empty_cells() {
             // Given / When
             let options = PromptOptions::default();
+            let (normal_style, _, normal_cursor, normal_colour, normal_mode) = options
+                .normal
+                .clone()
+                .into_parts();
+            let (command_style, _, command_cursor, command_colour, command_mode) = options
+                .command
+                .clone()
+                .into_parts();
             // Then
-            assert_eq!(
-                (
-                    options
-                        .normal
-                        .style,
-                    options
-                        .command
-                        .style
-                ),
-                (Cell::ZEROED, Cell::ZEROED)
-            );
-            assert_eq!(
-                options
-                    .normal
-                    .cursor_colour,
-                Colour::Basic(AnsiColour::Black)
-            );
-            assert_eq!(
-                options
-                    .command
-                    .cursor_colour,
-                Colour::Basic(AnsiColour::Black)
-            );
-            assert_eq!(
-                (
-                    options
-                        .normal
-                        .cursor,
-                    options
-                        .command
-                        .cursor
-                ),
-                (CursorStyle::Default, CursorStyle::Default)
-            );
-            assert_eq!(
-                (
-                    options
-                        .normal
-                        .cursor_mode,
-                    options
-                        .command
-                        .cursor_mode
-                ),
-                (ScreenMode::empty(), ScreenMode::empty())
-            );
+            assert_eq!((normal_style, command_style), (Cell::ZEROED, Cell::ZEROED));
+            assert_eq!(normal_colour, Colour::Basic(AnsiColour::Black));
+            assert_eq!(command_colour, Colour::Basic(AnsiColour::Black));
+            assert_eq!((normal_cursor, command_cursor), (CursorStyle::Default, CursorStyle::Default));
+            assert_eq!((normal_mode, command_mode), (ScreenMode::empty(), ScreenMode::empty()));
             assert_eq!(options.kind, PromptKind::PROMPT_TYPE_COMMAND);
-            assert_eq!((options.flags, options.vi_keys), (0, false));
+            assert_eq!((options.flags, options.vi_keys), (PromptFlags::empty(), false));
             assert!(
                 options
                     .target
@@ -2124,7 +2338,7 @@ mod tests {
         #[test]
         fn option_values_keep_styles_cursor_modes_and_raw_bytes() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             {
                 let mut store = core
                     .global_session_options()
@@ -2160,7 +2374,7 @@ mod tests {
                 ..PromptOptions::from_options(&core, OptionOwner::GlobalSession)
             };
             // When
-            let prompt = prompt_create(&core, options);
+            let prompt = Prompt::new(&core, options);
             // Then
             assert_eq!(
                 prompt
@@ -2236,7 +2450,7 @@ mod tests {
             cmode: ScreenMode::empty(),
             command_cmode: ScreenMode::empty(),
             r#type: PromptKind::PROMPT_TYPE_COMMAND,
-            flags: 0,
+            flags: PromptFlags::empty(),
             closed: false,
             hindex: [0; 2],
             copied: None,
@@ -2385,10 +2599,38 @@ mod tests {
         assert_eq!(pasted[0].as_bytes(), "界".as_bytes());
     }
 
-    #[test]
-    fn flags_keep_the_upstream_order_without_a_trailing_comma() {
-        assert_eq!(prompt_flags_to_string(0).as_bytes(), b"");
-        assert_eq!(prompt_flags_to_string(PROMPT_SINGLE | PROMPT_COMMANDMODE).as_bytes(), b"SINGLE,COMMANDMODE");
+    mod flag_text {
+        use super::*;
+
+        /// Given prompt flags, when exposed to formats, then spelling and order match tmux.
+        #[test]
+        fn flags_keep_the_upstream_order_without_a_trailing_comma() {
+            // Given / When / Then
+            assert_eq!(
+                PromptFlags::empty()
+                    .format_names()
+                    .as_bytes(),
+                b""
+            );
+            assert_eq!(
+                (PromptFlags::SINGLE | PromptFlags::COMMAND_MODE)
+                    .format_names()
+                    .as_bytes(),
+                b"SINGLE,COMMANDMODE"
+            );
+            assert_eq!(PromptFlags::all().format_names().as_bytes(),
+                b"SINGLE,NUMERIC,INCREMENTAL,NOFORMAT,KEY,ACCEPT,QUOTENEXT,BSPACE_EXIT,NOFREEZE,COMMANDMODE,ISPANE,ISMODE,EDITARROWS");
+            for (flags, expected) in
+                [(PromptFlags::IS_PANE, b"ISPANE".as_slice()), (PromptFlags::IS_MODE, b"ISMODE")]
+            {
+                assert_eq!(
+                    flags
+                        .format_names()
+                        .as_bytes(),
+                    expected
+                );
+            }
+        }
     }
 
     #[test]
@@ -2413,11 +2655,11 @@ mod tests {
         #[test]
         fn key_and_numeric_callbacks_keep_their_distinct_results() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             for (flags, input, key, expected, bytes) in [
-                (PROMPT_KEY, b"".as_slice(), Key::UP, PromptKeyResult::PROMPT_KEY_CLOSE, b"Up".as_slice()),
+                (PromptFlags::KEY, b"".as_slice(), Key::UP, PromptKeyResult::PROMPT_KEY_CLOSE, b"Up".as_slice()),
                 (
-                    PROMPT_NUMERIC,
+                    PromptFlags::NUMERIC,
                     b"12".as_slice(),
                     Key::from_char('x'),
                     PromptKeyResult::PROMPT_KEY_NOT_HANDLED,
@@ -2443,10 +2685,10 @@ mod tests {
                 let result = PromptInput::new(&core, |edit: &mut dyn FnMut(&mut Prompt)| edit(&mut prompt))
                     .handle_key(key, &mut redraw);
                 // Then
-                assert!(result == expected, "flags {flags}");
-                assert_eq!(*observed.borrow(), bytes, "flags {flags}");
-                assert!(prompt.closed, "flags {flags}");
-                assert_eq!(redraw, 0, "flags {flags}");
+                assert!(result == expected, "flags {flags:?}");
+                assert_eq!(*observed.borrow(), bytes, "flags {flags:?}");
+                assert!(prompt.closed, "flags {flags:?}");
+                assert_eq!(redraw, 0, "flags {flags:?}");
             }
         }
 
@@ -2454,11 +2696,11 @@ mod tests {
         #[test]
         fn incremental_edits_and_moves_keep_their_callback_protocol() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let observed = Rc::new(std::cell::RefCell::new(Vec::new()));
             let capture = Rc::clone(&observed);
             let mut prompt = super::prompt_fixture(&core);
-            prompt.flags = PROMPT_INCREMENTAL;
+            prompt.flags = PromptFlags::INCREMENTAL;
             prompt.last = Some(BString::from("initial"));
             prompt
                 .callbacks
@@ -2492,7 +2734,7 @@ mod tests {
         #[test]
         fn a_key_callback_can_remove_the_visible_owner() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let owner = Rc::new(std::cell::RefCell::new(Some(Box::new(super::prompt_fixture(&core)))));
             let capture = Rc::clone(&owner);
             let freed = Rc::new(StdCell::new(false));
@@ -2502,7 +2744,7 @@ mod tests {
                 let prompt = slot
                     .as_mut()
                     .unwrap();
-                prompt.flags = PROMPT_KEY;
+                prompt.flags = PromptFlags::KEY;
                 prompt
                     .callbacks
                     .on_free = Some(Box::new(move || on_free.set(true)));

@@ -1,17 +1,18 @@
 use crate::app::core::CoreState;
+use crate::app::core::TermId;
+use crate::app::server_client::ClientFlags;
 use crate::mux::model::ClientKey;
 use crate::platform::compat::{strtonum::strtonum, unvis::strunvis, vis::strnvis};
 use crate::platform::fnmatch;
-use crate::terminal::terminfo::tparm::{Param, expand};
+use crate::terminal::terminfo::tparm::{Param, Variables, expand};
 pub use crate::terminal::tty::TtyCode;
-use crate::terminal::tty_features::{TerminalFeatures, tty_apply_features, tty_parse_features};
+use crate::terminal::tty_features::{TERM_FEATURES, TerminalFeatures, feature_bit, tty_get_features};
 use bstr::BString;
 use std::ffi::{CStr, CString};
-use std::ptr::NonNull;
 use std::sync::Weak;
 
 use crate::app::log::LogBytes;
-use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
+use crate::platform::compat::vis::VisFlags;
 
 bitflags::bitflags! {
     /// What a terminal supports beyond its capability strings (tmux `TERM_*`),
@@ -53,24 +54,29 @@ pub enum TermCapValue {
 /// The tty owns it in a [`Box`]; dropping it removes it from the list
 /// `show-messages -T` prints.
 pub struct TermCaps {
-    pub name: BString,
+    name: BString,
     client: Option<ClientKey>,
-    registry_owner: Option<Weak<CoreState>>,
+    /// The role whose `show-messages -T` list holds this terminal, and its entry there.
+    registration: Option<(Weak<CoreState>, TermId)>,
     /// Features applied so far, one bit per feature table index.
-    pub applied_features: TerminalFeatures,
+    applied_features: TerminalFeatures,
     /// ACS translation: `acs[c]` is the byte the terminal draws `c` with, or 0
     /// when `acsc` does not map `c`.
-    pub acs: [u8; 256],
-    pub flags: TermFlags,
+    acs: [u8; 256],
+    flags: TermFlags,
     capabilities: [TermCapValue; TERM_CAPABILITY_COUNT],
 }
 
 impl TermCaps {
-    fn new(client: Option<ClientKey>, name: &[u8], registry_owner: Option<Weak<CoreState>>) -> Self {
+    pub(crate) fn new(
+        client: Option<ClientKey>,
+        name: &[u8],
+        registration: Option<(Weak<CoreState>, TermId)>,
+    ) -> Self {
         Self {
             name: name.into(),
             client,
-            registry_owner,
+            registration,
             applied_features: TerminalFeatures::empty(),
             acs: [0; 256],
             flags: TermFlags::empty(),
@@ -78,9 +84,73 @@ impl TermCaps {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn unregistered_for_test() -> Box<Self> {
-        Box::new(Self::new(None, b"test", None))
+    /// The terminal name from its client's snapshot, without decoding its bytes.
+    pub fn name(&self) -> &[u8] {
+        &self.name
+    }
+
+    /// This terminal's entry in its role's `show-messages -T` list.
+    pub(crate) fn term_id(&self) -> Option<TermId> {
+        self.registration
+            .as_ref()
+            .map(|(_, term)| *term)
+    }
+
+    /// Support derived from capabilities, overrides and applied features.
+    pub fn flags(&self) -> TermFlags {
+        self.flags
+    }
+
+    /// Features already applied, so later updates do not apply them twice.
+    pub fn applied_features(&self) -> TerminalFeatures {
+        self.applied_features
+    }
+
+    /// The terminal's mapped ACS byte, absent when `acsc` does not map it.
+    pub fn acs_mapping(&self, character: u8) -> Option<u8> {
+        let mapped = self.acs[usize::from(character)];
+        (mapped != 0).then_some(mapped)
+    }
+
+    /// U8=0 requires the terminal's ACS mapping even for a UTF-8 client.
+    pub(crate) fn needs_acs(&self, flags: ClientFlags) -> bool {
+        self.number(TtyCode::TTYC_U8) == Some(0) || !flags.contains(ClientFlags::UTF8)
+    }
+
+    /// Applies new feature capabilities and flags, returning (changed, newly enabled UTF-8).
+    /// Changed capabilities need terminal overrides reapplied by the caller.
+    pub fn apply_features(&mut self, features: TerminalFeatures) -> (bool, bool) {
+        if features.is_empty() {
+            return (false, false);
+        }
+        crate::log_debug!("applying terminal features: {}", LogBytes(tty_get_features(features).to_bytes()));
+        let pending = features.difference(self.applied_features);
+        if pending.is_empty() {
+            return (false, false);
+        }
+        let mut enable_utf8 = false;
+        for (index, feature) in TERM_FEATURES
+            .iter()
+            .enumerate()
+        {
+            if !pending.contains(feature_bit(index)) {
+                continue;
+            }
+            let name = feature
+                .name()
+                .to_bytes();
+            crate::log_debug!("applying terminal feature: {}", LogBytes(name));
+            for capability in feature.capabilities() {
+                crate::log_debug!("adding capability: {}", LogBytes(capability.to_bytes()));
+                self.apply(capability.to_bytes(), true);
+            }
+            self.flags |= feature.flags();
+            if name == b"utf8" {
+                enable_utf8 = true;
+            }
+        }
+        self.applied_features |= features;
+        (true, enable_utf8)
     }
 
     pub(crate) fn client_name(&self, core: &CoreState) -> BString {
@@ -101,7 +171,7 @@ impl TermCaps {
     #[inline]
     #[must_use]
     pub fn capability(&self, code: TtyCode) -> &TermCapValue {
-        &self.capabilities[code.0 as usize]
+        &self.capabilities[code.index()]
     }
 
     /// Whether `code` holds a value.
@@ -118,17 +188,17 @@ impl TermCaps {
         match self.capability(code) {
             TermCapValue::Missing => c"",
             TermCapValue::String(value) => value,
-            _ => crate::fatalx!("not a string: {}", code.0),
+            _ => crate::fatalx!("not a string: {}", code.index()),
         }
     }
 
-    /// The number `code` holds, 0 when it is missing; fatal for other kinds.
+    /// The number `code` holds, absent when it is missing; fatal for other kinds.
     #[must_use]
-    pub fn number(&self, code: TtyCode) -> i32 {
+    pub fn number(&self, code: TtyCode) -> Option<i32> {
         match self.capability(code) {
-            TermCapValue::Missing => 0,
-            TermCapValue::Number(number) => *number,
-            _ => crate::fatalx!("not a number: {}", code.0),
+            TermCapValue::Missing => None,
+            TermCapValue::Number(number) => Some(*number),
+            _ => crate::fatalx!("not a number: {}", code.index()),
         }
     }
 
@@ -138,7 +208,7 @@ impl TermCaps {
         match self.capability(code) {
             TermCapValue::Missing => false,
             TermCapValue::Flag(flag) => *flag,
-            _ => crate::fatalx!("not a flag: {}", code.0),
+            _ => crate::fatalx!("not a flag: {}", code.index()),
         }
     }
 }
@@ -152,10 +222,10 @@ impl Drop for TermCaps {
                     .as_slice()
             )
         );
-        if let Some(owner) = &self.registry_owner
+        if let Some((owner, term)) = &self.registration
             && let Some(core) = owner.upgrade()
         {
-            core.deregister_term(NonNull::from(self));
+            core.deregister_term(*term);
         }
     }
 }
@@ -437,21 +507,14 @@ static TERM_CAPABILITIES: [TermCapDefinition; TERM_CAPABILITY_COUNT] = [
 ];
 
 /// The capability code named exactly `name`.
-fn capability_index(name: &[u8]) -> Option<usize> {
-    TERM_CAPABILITIES
-        .iter()
-        .position(|definition| {
-            definition
-                .name
-                .to_bytes()
-                == name
-        })
+fn capability_code(name: &[u8]) -> Option<TtyCode> {
+    TtyCode::all().find(|&code| capability_name(code) == name)
 }
 
 /// The terminfo name of `code`, for logs and `show-messages -T`.
 #[inline]
 fn capability_name(code: TtyCode) -> &'static [u8] {
-    TERM_CAPABILITIES[code.0 as usize]
+    TERM_CAPABILITIES[code.index()]
         .name
         .to_bytes()
 }
@@ -587,52 +650,57 @@ fn parse_override(field: &[u8]) -> (&[u8], Override) {
     }
 }
 
-/// Applies `terminal-overrides` style fields (`name`, `name@`, `name=value`,
-/// separated by `:`) to the description; unknown names are ignored. `quiet`
-/// leaves the fields out of the log.
-pub fn tty_term_apply(term: &mut TermCaps, capabilities: &[u8], quiet: bool) {
-    for field in OverrideFields::new(capabilities) {
-        if field.is_empty() {
-            continue;
-        }
-        let (name, change) = parse_override(&field);
-        if !quiet {
-            let term_name = LogBytes(
-                term.name
-                    .as_slice(),
-            );
-            match &change {
-                Override::Remove => {
-                    crate::log_debug!("{term_name} override: {}@", LogBytes(name));
-                }
-                Override::Set(value) if value.is_empty() => {
-                    crate::log_debug!("{term_name} override: {}", LogBytes(name));
-                }
-                Override::Set(value) => {
-                    crate::log_debug!("{term_name} override: {}={}", LogBytes(name), LogBytes(value))
+impl TermCaps {
+    /// Applies colon-separated overrides, ignoring unknown names and optionally suppressing their log.
+    pub fn apply(&mut self, capabilities: &[u8], quiet: bool) {
+        for field in OverrideFields::new(capabilities) {
+            if field.is_empty() {
+                continue;
+            }
+            let (name, change) = parse_override(&field);
+            if !quiet {
+                let term_name = LogBytes(
+                    self.name
+                        .as_slice(),
+                );
+                match &change {
+                    Override::Remove => {
+                        crate::log_debug!("{term_name} override: {}@", LogBytes(name), term_name = term_name)
+                    }
+                    Override::Set(value) if value.is_empty() => {
+                        crate::log_debug!("{term_name} override: {}", LogBytes(name), term_name = term_name);
+                    }
+                    Override::Set(value) => {
+                        crate::log_debug!(
+                            "{term_name} override: {}={}",
+                            LogBytes(name),
+                            LogBytes(value),
+                            term_name = term_name
+                        );
+                    }
                 }
             }
-        }
 
-        let Some(index) = capability_index(name) else {
-            continue;
-        };
-        let capability = &mut term.capabilities[index];
-        let Override::Set(value) = change else {
-            *capability = TermCapValue::Missing;
-            continue;
-        };
-        match TERM_CAPABILITIES[index].kind {
-            TermCapKind::String => {
-                *capability = TermCapValue::String(CString::new(value).expect("cut at its first NUL"));
-            }
-            TermCapKind::Number => {
-                // An override that is not a number leaves the value as it was.
-                if let Ok(number) = strtonum(&value, 0, i64::from(i32::MAX)) {
-                    *capability = TermCapValue::Number(number as i32);
+            let Some(index) = capability_code(name).map(TtyCode::index) else {
+                continue;
+            };
+            let capability = &mut self.capabilities[index];
+            let Override::Set(value) = change else {
+                *capability = TermCapValue::Missing;
+                continue;
+            };
+            match TERM_CAPABILITIES[index].kind {
+                TermCapKind::String => {
+                    *capability = TermCapValue::String(CString::new(value).expect("cut at its first NUL"));
                 }
+                TermCapKind::Number => {
+                    // An override that is not a number leaves the value as it was.
+                    if let Ok(number) = strtonum(&value, 0, i64::from(i32::MAX)) {
+                        *capability = TermCapValue::Number(number as i32);
+                    }
+                }
+                TermCapKind::Flag => *capability = TermCapValue::Flag(true),
             }
-            TermCapKind::Flag => *capability = TermCapValue::Flag(true),
         }
     }
 }
@@ -655,24 +723,20 @@ pub(crate) fn entries_for_terminal(core: &CoreState, name: &[u8], term_name: &[u
 /// VT100 line drawing, used when the terminal has no `acsc`.
 const DEFAULT_ACSC: &[u8] = b"a#j+k+l+m+n+o-p-q-r-s-t+u+v+w+x|y<z>~.";
 
-/// Applies the matching `terminal-overrides` entries, then recomputes what
-/// depends on the capabilities: the flags, the ACS table and `Ms`.
-pub fn tty_term_apply_overrides(core: &CoreState, term: &mut TermCaps) {
-    let entries = entries_for_terminal(
-        core,
-        b"terminal-overrides",
-        term.name
-            .as_slice(),
-    );
-    term.apply_overrides(&entries);
+impl TermCaps {
+    /// Applies matching configured overrides, then recomputes flags, ACS and `Ms`.
+    pub(crate) fn apply_configured_overrides(&mut self, core: &CoreState) {
+        let entries = entries_for_terminal(core, b"terminal-overrides", &self.name);
+        self.apply_overrides(core.tparm_variables(), &entries);
+    }
 }
 
 impl TermCaps {
     /// Applies a prepared option snapshot without borrowing the root during terminal mutation.
-    pub(crate) fn apply_overrides(&mut self, entries: &[Vec<u8>]) {
+    pub(crate) fn apply_overrides(&mut self, variables: &Variables, entries: &[Vec<u8>]) {
         let term = self;
         for rest in entries {
-            tty_term_apply(term, rest, false);
+            term.apply(rest, false);
         }
 
         let log_flag = |label: &str, flags: TermFlags, flag: TermFlags| {
@@ -713,40 +777,48 @@ impl TermCaps {
         }
         term.acs = mappings;
 
-        tty_term_validate(term);
+        // An empty expansion cannot set the clipboard, so do not advertise Ms.
+        if !matches!(term.capability(TtyCode::TTYC_MS), TermCapValue::String(_)) {
+            return;
+        }
+        if !term
+            .string_ss(variables, TtyCode::TTYC_MS, b"c", b"?")
+            .is_empty()
+        {
+            term.flags
+                .remove(TermFlags::INVALID_MS);
+            return;
+        }
+        crate::log_debug!("removing invalid Ms capability");
+        term.flags
+            .insert(TermFlags::INVALID_MS);
+        term.capabilities[TtyCode::TTYC_MS.index()] = TermCapValue::Missing;
     }
 }
 
-/// Drops `Ms` when it expands to nothing, so the clipboard is not set through it.
-fn tty_term_validate(term: &mut TermCaps) {
-    if !matches!(term.capability(TtyCode::TTYC_MS), TermCapValue::String(_)) {
-        return;
-    }
-    if !tty_term_string_ss(term, TtyCode::TTYC_MS, b"c", b"?").is_empty() {
-        term.flags
-            .remove(TermFlags::INVALID_MS);
-        return;
-    }
-    crate::log_debug!("removing invalid Ms capability");
-    term.flags
-        .insert(TermFlags::INVALID_MS);
-    term.capabilities[TtyCode::TTYC_MS.0 as usize] = TermCapValue::Missing;
-}
-/// The value a client's `name=value` capability entry gives its code.
-fn capability_value(definition: &TermCapDefinition, value: &[u8]) -> TermCapValue {
-    match definition.kind {
-        TermCapKind::String => {
-            TermCapValue::String(CString::new(strip_padding(value)).expect("a C string holds no NUL"))
-        }
-        TermCapKind::Number => match strtonum(value, 0, i64::from(i32::MAX)) {
-            Ok(number) => TermCapValue::Number(number as i32),
-            Err(error) => {
-                let capability = definition.name;
-                crate::log_debug!("{}: {}", LogBytes(capability.to_bytes()), LogBytes(error.as_bytes()));
-                TermCapValue::Missing
+impl TermCapDefinition {
+    /// Decodes a client's snapshot value according to this capability's kind.
+    fn parse_value(&self, value: &[u8]) -> TermCapValue {
+        match self.kind {
+            TermCapKind::String => {
+                TermCapValue::String(CString::new(strip_padding(value)).expect("a C string holds no NUL"))
             }
-        },
-        TermCapKind::Flag => TermCapValue::Flag(value.first() == Some(&b'1')),
+            TermCapKind::Number => match strtonum(value, 0, i64::from(i32::MAX)) {
+                Ok(number) => TermCapValue::Number(number as i32),
+                Err(error) => {
+                    crate::log_debug!(
+                        "{}: {}",
+                        LogBytes(
+                            self.name
+                                .to_bytes()
+                        ),
+                        LogBytes(error.as_bytes())
+                    );
+                    TermCapValue::Missing
+                }
+            },
+            TermCapKind::Flag => TermCapValue::Flag(value.first() == Some(&b'1')),
+        }
     }
 }
 
@@ -763,8 +835,8 @@ pub fn tty_term_create(
     capabilities: &[BString],
 ) -> Result<Box<TermCaps>, &'static CStr> {
     crate::log_debug!("adding term {}", LogBytes(name));
-    let mut term = Box::new(TermCaps::new(Some(client), name, Some(core.cleanup_token())));
-    core.register_term(NonNull::from(term.as_mut()));
+    let registration = (core.cleanup_token(), core.register_term());
+    let mut term = Box::new(TermCaps::new(Some(client), name, Some(registration)));
     let term_ref = term.as_mut();
 
     // Step 1: the client's snapshot. An entry without `=` names nothing, as
@@ -776,8 +848,8 @@ pub fn tty_term_create(
         else {
             continue;
         };
-        if let Some(index) = capability_index(&entry[..equals]) {
-            term_ref.capabilities[index] = capability_value(&TERM_CAPABILITIES[index], &entry[equals + 1..]);
+        if let Some(index) = capability_code(&entry[..equals]).map(TtyCode::index) {
+            term_ref.capabilities[index] = TERM_CAPABILITIES[index].parse_value(&entry[equals + 1..]);
         }
     }
 
@@ -787,12 +859,7 @@ pub fn tty_term_create(
             let client = registry
                 .client_mut(client)
                 .expect("identified client is live");
-            tty_parse_features(
-                features,
-                separators,
-                &mut client.term_features,
-                Some(&mut client.term_nofeatures),
-            )
+            client.add_terminal_features(features, separators)
         });
     };
     for rest in entries_for_terminal(core, b"terminal-features", name) {
@@ -805,7 +872,7 @@ pub fn tty_term_create(
             .client(client)
             .expect("identified client is live");
         let found = client
-            .environ
+            .environ()
             .find(b"COLORTERM");
         found.and_then(|entry| entry.value())
     });
@@ -822,7 +889,7 @@ pub fn tty_term_create(
     }
 
     // Step 3: overrides, then the capabilities tmux cannot work without.
-    tty_term_apply_overrides(core, term_ref);
+    term_ref.apply_configured_overrides(core);
     if !term_ref.has(TtyCode::TTYC_CLEAR) {
         return Err(c"terminal does not support clear");
     }
@@ -852,26 +919,22 @@ pub fn tty_term_create(
         let client = registry
             .client(client)
             .expect("identified client is live");
-        client
-            .term_features
-            .difference(client.term_nofeatures)
+        client.effective_features()
     });
-    let (changed, enable_utf8) = tty_apply_features(term_ref, features);
+    let (changed, enable_utf8) = term_ref.apply_features(features);
     if enable_utf8 {
         core.with_registry_mut(|registry| {
             let client = registry
                 .client_mut(client)
                 .expect("identified client is live");
-            client
-                .flags
-                .insert(crate::app::server_client::ClientFlags::UTF8)
+            client.mark_utf8()
         });
     }
     if changed {
-        tty_term_apply_overrides(core, term_ref);
+        term_ref.apply_configured_overrides(core);
     }
-    for code in 0..TERM_CAPABILITY_COUNT as u32 {
-        crate::log_debug!("{}{}", LogBytes(name), LogBytes(&tty_term_describe(term_ref, TtyCode(code))));
+    for code in TtyCode::all() {
+        crate::log_debug!("{}{}", LogBytes(name), LogBytes(&term_ref.describe(code)));
     }
     Ok(term)
 }
@@ -927,83 +990,331 @@ impl TermCaps {
     }
 }
 
-/// Whether the capability named exactly `name` holds a value; false for a
-/// name tmux does not know.
-#[must_use]
-pub fn tty_term_has_name(term: &TermCaps, name: &[u8]) -> bool {
-    capability_index(name).is_some_and(|index| term.has(TtyCode(index as u32)))
-}
+impl TermCaps {
+    /// Whether the exact capability name holds a value; false for unknown names.
+    #[must_use]
+    pub fn has_name(&self, name: &[u8]) -> bool {
+        capability_code(name).is_some_and(|code| self.has(code))
+    }
 
-/// The string `code` holds, expanded with `params`; empty (and logged) when
-/// it does not take them.
-fn expand_capability(term: &TermCaps, code: TtyCode, params: &[Param<'_>]) -> Vec<u8> {
-    expand(
-        term.string(code)
-            .to_bytes(),
-        params,
-    )
-    .unwrap_or_else(|| {
-        crate::log_debug!("could not expand {}", LogBytes(capability_name(code)));
-        Vec::new()
-    })
-}
+    /// Expands a capability, logging invalid parameters and returning no output on failure.
+    fn expand_capability(&self, variables: &Variables, code: TtyCode, params: &[Param<'_>]) -> Vec<u8> {
+        expand(
+            variables,
+            self.string(code)
+                .to_bytes(),
+            params,
+        )
+        .unwrap_or_else(|| {
+            crate::log_debug!("could not expand {}", LogBytes(capability_name(code)));
+            Vec::new()
+        })
+    }
 
-/// `code` expanded with one number.
-#[must_use]
-pub fn tty_term_string_i(term: &TermCaps, code: TtyCode, a: i32) -> Vec<u8> {
-    expand_capability(term, code, &[Param::Number(a)])
-}
+    /// `code` expanded with one number.
+    #[must_use]
+    pub(crate) fn string_i(&self, variables: &Variables, code: TtyCode, a: i32) -> Vec<u8> {
+        self.expand_capability(variables, code, &[Param::Number(a)])
+    }
 
-/// `code` expanded with two numbers.
-#[must_use]
-pub fn tty_term_string_ii(term: &TermCaps, code: TtyCode, a: i32, b: i32) -> Vec<u8> {
-    expand_capability(term, code, &[Param::Number(a), Param::Number(b)])
-}
+    /// `code` expanded with two numbers.
+    #[must_use]
+    pub(crate) fn string_ii(&self, variables: &Variables, code: TtyCode, a: i32, b: i32) -> Vec<u8> {
+        self.expand_capability(variables, code, &[Param::Number(a), Param::Number(b)])
+    }
 
-/// `code` expanded with three numbers.
-#[must_use]
-pub fn tty_term_string_iii(term: &TermCaps, code: TtyCode, a: i32, b: i32, c: i32) -> Vec<u8> {
-    expand_capability(term, code, &[Param::Number(a), Param::Number(b), Param::Number(c)])
-}
+    /// `code` expanded with three numbers.
+    #[must_use]
+    pub(crate) fn string_iii(&self, variables: &Variables, code: TtyCode, a: i32, b: i32, c: i32) -> Vec<u8> {
+        self.expand_capability(variables, code, &[Param::Number(a), Param::Number(b), Param::Number(c)])
+    }
 
-/// `code` expanded with one string.
-#[must_use]
-pub fn tty_term_string_s(term: &TermCaps, code: TtyCode, a: &[u8]) -> Vec<u8> {
-    expand_capability(term, code, &[Param::String(a)])
-}
+    /// `code` expanded with one string.
+    #[must_use]
+    pub(crate) fn string_s(&self, variables: &Variables, code: TtyCode, a: &[u8]) -> Vec<u8> {
+        self.expand_capability(variables, code, &[Param::String(a)])
+    }
 
-/// `code` expanded with two strings.
-#[must_use]
-pub fn tty_term_string_ss(term: &TermCaps, code: TtyCode, a: &[u8], b: &[u8]) -> Vec<u8> {
-    expand_capability(term, code, &[Param::String(a), Param::String(b)])
+    /// `code` expanded with two strings.
+    #[must_use]
+    pub(crate) fn string_ss(&self, variables: &Variables, code: TtyCode, a: &[u8], b: &[u8]) -> Vec<u8> {
+        self.expand_capability(variables, code, &[Param::String(a), Param::String(b)])
+    }
 }
 
 /// `show-messages -T` escapes at most this many bytes of a string value,
 /// less its terminator.
 const DESCRIBED_STRING_SIZE: usize = 128;
 
-/// One line of `show-messages -T`: the code, its name and its value. The
-/// longest line stays far below the 256 bytes tmux formatted it into.
-#[must_use]
-pub fn tty_term_describe(term: &TermCaps, code: TtyCode) -> Vec<u8> {
-    let mut description = format!("{:4}: ", code.0).into_bytes();
-    description.extend_from_slice(capability_name(code));
-    match term.capability(code) {
-        TermCapValue::Missing => description.extend_from_slice(b": [missing]"),
-        TermCapValue::String(value) => {
-            description.extend_from_slice(b": (string) ");
-            let (escaped, _) =
-                strnvis(value.to_bytes(), DESCRIBED_STRING_SIZE, VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL);
-            description.extend_from_slice(&escaped);
+impl TermCaps {
+    /// One bounded line of `show-messages -T`: the code, its name and its value.
+    #[must_use]
+    pub fn describe(&self, code: TtyCode) -> Vec<u8> {
+        let mut description = format!("{:4}: ", code.index()).into_bytes();
+        description.extend_from_slice(capability_name(code));
+        match self.capability(code) {
+            TermCapValue::Missing => description.extend_from_slice(b": [missing]"),
+            TermCapValue::String(value) => {
+                description.extend_from_slice(b": (string) ");
+                let (escaped, _) = strnvis(
+                    value.to_bytes(),
+                    DESCRIBED_STRING_SIZE,
+                    VisFlags::OCTAL | VisFlags::CSTYLE | VisFlags::TAB | VisFlags::NL,
+                );
+                description.extend_from_slice(&escaped);
+            }
+            TermCapValue::Number(number) => {
+                description.extend_from_slice(format!(": (number) {number}").as_bytes())
+            }
+            TermCapValue::Flag(flag) => description.extend_from_slice(format!(": (flag) {flag}").as_bytes()),
         }
-        TermCapValue::Number(number) => description.extend_from_slice(format!(": (number) {number}").as_bytes()),
-        TermCapValue::Flag(flag) => description.extend_from_slice(format!(": (flag) {flag}").as_bytes()),
+        description
     }
-    description
 }
 
 #[cfg(test)]
 mod tests {
+    mod capability_lookup {
+        use super::super::*;
+
+        /// Given known and unknown names, when queried, then only exact names with values are present.
+        #[test]
+        fn names_are_exact_and_unknown_capabilities_stay_missing() {
+            // Given
+            let mut term = TermCaps::new(None, b"lookup", None);
+            // When / Then
+            for (index, expected) in [
+                (36, b"  36: E3: [missing]".as_slice()),
+                (197, b" 197: op: [missing]"),
+                (225, b" 225: Sxl: [missing]"),
+            ] {
+                let code = TtyCode::all()
+                    .nth(index)
+                    .unwrap();
+                assert_eq!(term.describe(code), expected, "unnamed code {index}");
+            }
+            term.apply(b"setaf=foreground:setab=background:E3=erase:op=reset:Sxl", true);
+            // When / Then
+            for name in [b"setaf".as_slice(), b"setab", b"E3", b"op", b"Sxl"] {
+                assert!(term.has_name(name), "present capability {name:?}");
+            }
+            for name in [b"".as_slice(), b"SETAF", b"setaf\0", b"setaf\xff", b"bogus", b"colors"] {
+                assert!(!term.has_name(name), "missing capability {name:?}");
+            }
+            term.apply(b"setaf@:op@:bogus=1", true);
+            assert!(!term.has_name(b"setaf"), "removed foreground capability");
+            assert!(!term.has_name(b"op"), "removed unnamed capability");
+            assert!(!term.has_name(b"bogus"), "unknown override was accepted");
+        }
+    }
+
+    mod role_variables {
+        use super::super::*;
+        use crate::app::core::test_support::test_core;
+
+        /// Given two terminal descriptions, when one writes an uppercase variable, then the other reads it later.
+        #[test]
+        fn uppercase_variables_are_shared_between_terminal_expansions() {
+            // Given
+            let core = test_core();
+            let mut writer = TermCaps::new(None, b"writer", None);
+            writer.apply(b"setaf=%p1%PA", true);
+            let mut reader = TermCaps::new(None, b"reader", None);
+            reader.apply(b"setaf=%p1%Pa%gA%d", true);
+            // When
+            let written = writer.string_i(core.tparm_variables(), TtyCode::TTYC_SETAF, 73);
+            let read = reader.string_i(core.tparm_variables(), TtyCode::TTYC_SETAF, 0);
+            // Then
+            assert!(written.is_empty(), "variable assignment emitted bytes: {written:?}");
+            assert_eq!(read, b"73", "terminal descriptions did not share the role variable");
+        }
+
+        /// Given a saved uppercase variable, when parameter validation fails, then it remains unchanged.
+        #[test]
+        fn rejected_expansion_preserves_uppercase_variables() {
+            // Given
+            let core = test_core();
+            let mut term = TermCaps::new(None, b"validation", None);
+            term.apply(b"setaf=%p1%PA:cup=%{99}%PA%p1%d;%p2%d:setab=%p1%Pa%gA%d", true);
+            assert!(
+                term.string_i(core.tparm_variables(), TtyCode::TTYC_SETAF, 41)
+                    .is_empty()
+            );
+            // When
+            let rejected = term.string_i(core.tparm_variables(), TtyCode::TTYC_CUP, 1);
+            // Then
+            assert!(rejected.is_empty(), "invalid parameters emitted bytes: {rejected:?}");
+            assert_eq!(
+                term.string_i(core.tparm_variables(), TtyCode::TTYC_SETAB, 0),
+                b"41",
+                "rejected expansion changed role state"
+            );
+        }
+
+        /// Given a lowercase assignment, when another capability expands, then the lowercase value starts at zero.
+        #[test]
+        fn lowercase_variables_remain_local_to_each_expansion() {
+            // Given
+            let core = test_core();
+            let mut term = TermCaps::new(None, b"local", None);
+            term.apply(b"setaf=%p1%Pa:setab=%p1%Pb%ga%d", true);
+            // When
+            assert!(
+                term.string_i(core.tparm_variables(), TtyCode::TTYC_SETAF, 17)
+                    .is_empty()
+            );
+            // Then
+            assert_eq!(
+                term.string_i(core.tparm_variables(), TtyCode::TTYC_SETAB, 0),
+                b"0",
+                "lowercase variable survived expansion"
+            );
+        }
+
+        /// Given two role roots on one thread, when one saves a variable, then the other retains its own zero state.
+        #[test]
+        fn separate_roles_do_not_share_uppercase_variables() {
+            // Given
+            let first = test_core();
+            let second = test_core();
+            let mut term = TermCaps::new(None, b"roles", None);
+            term.apply(b"setaf=%p1%PA:setab=%p1%Pa%gA%d", true);
+            // When
+            assert!(
+                term.string_i(first.tparm_variables(), TtyCode::TTYC_SETAF, 29)
+                    .is_empty()
+            );
+            // Then
+            assert_eq!(
+                term.string_i(second.tparm_variables(), TtyCode::TTYC_SETAB, 0),
+                b"0",
+                "role state leaked"
+            );
+            assert_eq!(
+                term.string_i(first.tparm_variables(), TtyCode::TTYC_SETAB, 0),
+                b"29",
+                "role state was lost"
+            );
+        }
+    }
+
+    mod parameter_bytes {
+        use super::super::*;
+
+        /// Given binary string parameters, when expanded, then every non-NUL byte survives unchanged.
+        #[test]
+        fn string_parameters_preserve_non_utf8_bytes() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let mut term = TermCaps::new(None, b"binary", None);
+            term.apply(b"Hls=%p1%s|%p2%s:Cs=%p1%s", true);
+            // When / Then
+            assert_eq!(
+                term.string_ss(core.tparm_variables(), TtyCode::TTYC_HLS, b"\xff", b"\xfe"),
+                b"\xff|\xfe"
+            );
+            assert_eq!(term.string_s(core.tparm_variables(), TtyCode::TTYC_CS, b"\xff"), b"\xff");
+        }
+
+        /// Given a numeric capability, when supplied string parameters, then expansion fails without output.
+        #[test]
+        fn wrong_parameter_types_leave_output_empty() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let mut term = TermCaps::new(None, b"numeric", None);
+            term.apply(b"cup=%p1%d;%p2%d", true);
+            // When / Then
+            assert!(
+                term.string_ss(core.tparm_variables(), TtyCode::TTYC_CUP, b"x", b"y")
+                    .is_empty()
+            );
+            assert!(!term.has_name(b"unknown\xff"));
+        }
+    }
+
+    mod capability_state {
+        use super::super::*;
+
+        /// Given missing or explicit U8, when choosing ACS, then only explicit zero overrides UTF-8.
+        #[test]
+        fn missing_numeric_capabilities_do_not_imply_explicit_zero() {
+            // Given
+            let mut term = TermCaps::new(None, b"test", None);
+            // When / Then
+            assert_eq!(term.number(TtyCode::TTYC_U8), None, "missing U8 became a number");
+            assert!(!term.needs_acs(ClientFlags::UTF8), "missing U8 forced ACS");
+            assert!(term.needs_acs(ClientFlags::empty()), "non-UTF-8 client skipped ACS");
+            term.apply(b"U8=0", true);
+            assert_eq!(term.number(TtyCode::TTYC_U8), Some(0), "explicit zero became absent");
+            assert!(term.needs_acs(ClientFlags::UTF8), "explicit zero did not force ACS");
+            term.apply(b"U8=1", true);
+            assert_eq!(term.number(TtyCode::TTYC_U8), Some(1), "nonzero U8 changed");
+            assert!(!term.needs_acs(ClientFlags::UTF8), "nonzero U8 forced ACS");
+            term.apply(b"U8@", true);
+            assert_eq!(term.number(TtyCode::TTYC_U8), None, "removed U8 stayed numeric");
+            assert!(!term.needs_acs(ClientFlags::UTF8), "removed U8 forced ACS");
+        }
+
+        /// Given terminal capabilities, when overrides are applied, then flags and ACS reflect those bytes.
+        #[test]
+        fn capabilities_determine_flags_and_acs() {
+            // Given
+            let mut term = TermCaps::new(None, b"test", None);
+
+            // When
+            term.apply(b"am:setrgbf=F:setrgbb=B:acsc=qZ", true);
+            term.apply_overrides(&Variables::default(), &[]);
+
+            // Then
+            assert!(
+                term.flags()
+                    .contains(TermFlags::RGB_COLOURS),
+                "RGB capabilities were ignored"
+            );
+            assert!(
+                !term
+                    .flags()
+                    .contains(TermFlags::NO_AM),
+                "automatic margins were ignored"
+            );
+            assert_eq!(term.acs_mapping(b'q'), Some(b'Z'), "ACS mapping changed");
+            assert_eq!(term.acs_mapping(b'x'), None, "absent ACS mapping was invented");
+        }
+    }
+
+    mod feature_application {
+        use super::super::*;
+        use crate::terminal::tty_features::tty_parse_features;
+
+        /// Given RGB and UTF-8 features, when applied twice, then only the first application changes the terminal.
+        #[test]
+        fn repeated_features_preserve_capabilities_and_enable_utf8_once() {
+            // Given
+            let mut term = TermCaps::new(None, b"test\xff", None);
+            let mut features = TerminalFeatures::empty();
+            tty_parse_features(b"RGB,utf8", b",", &mut features, None);
+            // When / Then
+            assert_eq!(term.apply_features(features), (true, true), "first application");
+            assert!(
+                term.flags
+                    .contains(TermFlags::RGB_COLOURS),
+                "RGB flags missing"
+            );
+            let capability = term
+                .capability(TtyCode::TTYC_SETRGBF)
+                .clone();
+            assert_eq!(term.apply_features(features), (false, false), "repeated application");
+            assert_eq!(term.capability(TtyCode::TTYC_SETRGBF), &capability, "RGB capability changed");
+            assert_eq!(term.apply_features(TerminalFeatures::empty()), (false, false), "empty set");
+            assert_eq!(
+                term.name
+                    .as_slice(),
+                b"test\xff",
+                "terminal name bytes changed"
+            );
+        }
+    }
+
     mod identify_capabilities {
         use super::super::*;
 
@@ -1077,20 +1388,17 @@ mod tests {
         use crate::app::server::tests::message::global_options_guard;
         use crate::app::server_client::Client;
         use crate::config::options::OptionDef;
-        use crate::terminal::tty::{Tty, TtyCode};
+        use crate::mux::model::ClientKey;
+        use crate::terminal::terminfo::tparm::Variables;
+        use crate::terminal::tty::{TtyClientHandle, TtyCode};
         use crate::terminal::tty_features::{
-            TerminalFeatures, default_features, tty_apply_features, tty_feature_present, tty_get_features,
-            tty_parse_features,
+            TerminalFeatures, tty_feature_present, tty_get_features, tty_parse_features,
         };
 
-        use super::super::{
-            TERM_CAPABILITY_COUNT, TermCaps, tty_term_apply_overrides, tty_term_create, tty_term_describe,
-            tty_term_has_name, tty_term_string_i, tty_term_string_ii, tty_term_string_iii, tty_term_string_s,
-            tty_term_string_ss,
-        };
+        use super::super::{TermCaps, tty_term_create};
 
         /// The FNV-1a hash of the transcript the C-shaped `tty_term` produced.
-        const EXPECTED_TRANSCRIPT_HASH: u64 = 364_515_847_631_910_471;
+        const EXPECTED_TRANSCRIPT_HASH: u64 = 4_445_391_350_391_980_099;
 
         /// Set to a file path to keep the transcript for inspection.
         const TRANSCRIPT_ENV: &str = "SOMA_TTY_TERM_SNAPSHOT_TRANSCRIPT";
@@ -1306,42 +1614,46 @@ mod tests {
             ]
         }
 
-        type Expander = fn(&TermCaps, TtyCode) -> Vec<u8>;
+        type Expander = fn(&Variables, &TermCaps, TtyCode) -> Vec<u8>;
 
         /// Parameterised string capabilities and the arguments they are expanded with.
         fn expansions() -> Vec<(&'static str, TtyCode, Expander)> {
             vec![
-                ("cup 3 4", TtyCode::TTYC_CUP, |term, code| tty_term_string_ii(term, code, 3, 4)),
-                ("csr 0 23", TtyCode::TTYC_CSR, |term, code| tty_term_string_ii(term, code, 0, 23)),
-                ("setaf 1", TtyCode::TTYC_SETAF, |term, code| tty_term_string_i(term, code, 1)),
-                ("setaf 12", TtyCode::TTYC_SETAF, |term, code| tty_term_string_i(term, code, 12)),
-                ("setaf 200", TtyCode::TTYC_SETAF, |term, code| tty_term_string_i(term, code, 200)),
-                ("setab 3", TtyCode::TTYC_SETAB, |term, code| tty_term_string_i(term, code, 3)),
-                ("setrgbf 1 2 3", TtyCode::TTYC_SETRGBF, |term, code| tty_term_string_iii(term, code, 1, 2, 3)),
-                ("setrgbb 255 0 128", TtyCode::TTYC_SETRGBB, |term, code| {
-                    tty_term_string_iii(term, code, 255, 0, 128)
+                ("cup 3 4", TtyCode::TTYC_CUP, |vars, term, code| term.string_ii(vars, code, 3, 4)),
+                ("csr 0 23", TtyCode::TTYC_CSR, |vars, term, code| term.string_ii(vars, code, 0, 23)),
+                ("setaf 1", TtyCode::TTYC_SETAF, |vars, term, code| term.string_i(vars, code, 1)),
+                ("setaf 12", TtyCode::TTYC_SETAF, |vars, term, code| term.string_i(vars, code, 12)),
+                ("setaf 200", TtyCode::TTYC_SETAF, |vars, term, code| term.string_i(vars, code, 200)),
+                ("setab 3", TtyCode::TTYC_SETAB, |vars, term, code| term.string_i(vars, code, 3)),
+                ("setrgbf 1 2 3", TtyCode::TTYC_SETRGBF, |vars, term, code| {
+                    term.string_iii(vars, code, 1, 2, 3)
                 }),
-                ("Ms c YWJj", TtyCode::TTYC_MS, |term, code| tty_term_string_ss(term, code, b"c", b"YWJj")),
-                ("Cs red", TtyCode::TTYC_CS, |term, code| tty_term_string_s(term, code, b"red")),
-                ("Smulx 3", TtyCode::TTYC_SMULX, |term, code| tty_term_string_i(term, code, 3)),
-                ("Setulc 0x123456", TtyCode::TTYC_SETULC, |term, code| tty_term_string_i(term, code, 0x123456)),
-                ("Setulc1 5", TtyCode::TTYC_SETULC1, |term, code| tty_term_string_i(term, code, 5)),
-                ("Sync 1", TtyCode::TTYC_SYNC, |term, code| tty_term_string_i(term, code, 1)),
-                ("Sync 2", TtyCode::TTYC_SYNC, |term, code| tty_term_string_i(term, code, 2)),
-                ("Ss 4", TtyCode::TTYC_SS, |term, code| tty_term_string_i(term, code, 4)),
-                ("Hls id1 url", TtyCode::TTYC_HLS, |term, code| {
-                    tty_term_string_ss(term, code, b"id1", b"https://x")
+                ("setrgbb 255 0 128", TtyCode::TTYC_SETRGBB, |vars, term, code| {
+                    term.string_iii(vars, code, 255, 0, 128)
                 }),
-                ("Spb 1 50", TtyCode::TTYC_SPB, |term, code| tty_term_string_ii(term, code, 1, 50)),
-                ("Cmg 0 79", TtyCode::TTYC_CMG, |term, code| tty_term_string_ii(term, code, 0, 79)),
-                ("ech 5", TtyCode::TTYC_ECH, |term, code| tty_term_string_i(term, code, 5)),
-                ("indn 2", TtyCode::TTYC_INDN, |term, code| tty_term_string_i(term, code, 2)),
-                ("tsl", TtyCode::TTYC_TSL, |term, code| {
+                ("Ms c YWJj", TtyCode::TTYC_MS, |vars, term, code| term.string_ss(vars, code, b"c", b"YWJj")),
+                ("Cs red", TtyCode::TTYC_CS, |vars, term, code| term.string_s(vars, code, b"red")),
+                ("Smulx 3", TtyCode::TTYC_SMULX, |vars, term, code| term.string_i(vars, code, 3)),
+                ("Setulc 0x123456", TtyCode::TTYC_SETULC, |vars, term, code| {
+                    term.string_i(vars, code, 0x123456)
+                }),
+                ("Setulc1 5", TtyCode::TTYC_SETULC1, |vars, term, code| term.string_i(vars, code, 5)),
+                ("Sync 1", TtyCode::TTYC_SYNC, |vars, term, code| term.string_i(vars, code, 1)),
+                ("Sync 2", TtyCode::TTYC_SYNC, |vars, term, code| term.string_i(vars, code, 2)),
+                ("Ss 4", TtyCode::TTYC_SS, |vars, term, code| term.string_i(vars, code, 4)),
+                ("Hls id1 url", TtyCode::TTYC_HLS, |vars, term, code| {
+                    term.string_ss(vars, code, b"id1", b"https://x")
+                }),
+                ("Spb 1 50", TtyCode::TTYC_SPB, |vars, term, code| term.string_ii(vars, code, 1, 50)),
+                ("Cmg 0 79", TtyCode::TTYC_CMG, |vars, term, code| term.string_ii(vars, code, 0, 79)),
+                ("ech 5", TtyCode::TTYC_ECH, |vars, term, code| term.string_i(vars, code, 5)),
+                ("indn 2", TtyCode::TTYC_INDN, |vars, term, code| term.string_i(vars, code, 2)),
+                ("tsl", TtyCode::TTYC_TSL, |_, term, code| {
                     term.string(code)
                         .to_bytes()
                         .to_vec()
                 }),
-                ("smcup", TtyCode::TTYC_SMCUP, |term, code| {
+                ("smcup", TtyCode::TTYC_SMCUP, |_, term, code| {
                     term.string(code)
                         .to_bytes()
                         .to_vec()
@@ -1375,7 +1687,7 @@ mod tests {
             for registered in core.terms_newest_first() {
                 let term = terms
                     .iter()
-                    .find(|term| std::ptr::NonNull::from(term.as_ref()) == registered)
+                    .find(|term| term.term_id() == Some(registered))
                     .expect("registered terminal is owned by the corpus");
                 names.push(term_name(term));
             }
@@ -1384,60 +1696,43 @@ mod tests {
 
         struct Terminal<'a> {
             core: &'a CoreState,
-            tty: Box<Tty>,
+            client: ClientKey,
         }
 
         impl<'a> Terminal<'a> {
-            fn new(core: &'a CoreState, colorterm: Option<&CStr>) -> Self {
-                let core_handle = core.handle();
-                let mut client = Box::new(Client::empty());
-                client.name = Some(BString::from(b"snapshot"));
-                client.core_handle = Some(core_handle);
-                if let Some(value) = colorterm {
-                    client
-                        .environ
-                        .set(b"COLORTERM", value.to_bytes(), false);
-                }
-                let key = core
-                    .with_registry_mut(|registry| registry.try_insert_client(client))
-                    .unwrap_or_else(|_| panic!("test client registry is full"));
-                let mut tty = Box::new(Tty::new());
-                tty.set_client_identity(core_handle, key);
+            fn new(core: &'a CoreState) -> Self {
+                let key = crate::app::server_client::test_support::register_test_client(core, b"snapshot");
                 Self {
                     core,
-                    tty,
+                    client: key,
                 }
             }
 
             fn read_client<R>(&self, read: impl FnOnce(&Client) -> R) -> R {
-                self.tty
-                    .client_access(self.core)
-                    .read(read)
+                TtyClientHandle::new(self.core, self.client).read(read)
             }
 
             fn update_client<R>(&self, update: impl FnOnce(&mut Client) -> R) -> R {
-                self.tty
-                    .client_access(self.core)
-                    .update(update)
+                TtyClientHandle::new(self.core, self.client).update(update)
             }
         }
 
         fn render_term(out: &mut String, terminal: &mut Terminal, term: &TermCaps) {
-            let (client_features, client_no_features, client_flags) =
-                terminal.read_client(|client| (client.term_features, client.term_nofeatures, client.flags));
+            let (client_features, client_effective_features, client_flags) = terminal
+                .read_client(|client| (client.term_features(), client.effective_features(), client.flags()));
             let _ = writeln!(
                 out,
-                "term {} flags=0x{:x} applied=0x{:x} features=0x{:x} nofeatures=0x{:x} client_flags=0x{:x}",
+                "term {} flags=0x{:x} applied=0x{:x} features=0x{:x} effective=0x{:x} client_flags=0x{:x}",
                 term_name(term),
                 term_flags(term),
                 term.applied_features
                     .bits(),
                 client_features.bits(),
-                client_no_features.bits(),
+                client_effective_features.bits(),
                 client_flags.bits(),
             );
-            for code in 0..TERM_CAPABILITY_COUNT as u32 {
-                let _ = writeln!(out, "{}", escaped(&tty_term_describe(term, TtyCode(code))));
+            for code in TtyCode::all() {
+                let _ = writeln!(out, "{}", escaped(&term.describe(code)));
             }
             let _ = write!(out, "acs:");
             for (character, drawn) in term
@@ -1452,7 +1747,17 @@ mod tests {
             let _ = writeln!(out);
             for (label, code, expand) in expansions() {
                 if term.has(code) {
-                    let _ = writeln!(out, "expand {label}: {}", escaped(&expand(term, code)));
+                    let _ = writeln!(
+                        out,
+                        "expand {label}: {}",
+                        escaped(&expand(
+                            terminal
+                                .core
+                                .tparm_variables(),
+                            term,
+                            code
+                        ))
+                    );
                 }
             }
             let _ = write!(out, "has_name:");
@@ -1462,7 +1767,7 @@ mod tests {
                     " {}={}",
                     name.to_str()
                         .unwrap(),
-                    i32::from(tty_term_has_name(term, name.to_bytes()))
+                    i32::from(term.has_name(name.to_bytes()))
                 );
             }
             let _ = writeln!(out);
@@ -1502,9 +1807,7 @@ mod tests {
                 .collect();
             let mut term = match tty_term_create(
                 core,
-                terminal
-                    .tty
-                    .client_key(),
+                terminal.client,
                 case.name
                     .to_bytes(),
                 &capabilities,
@@ -1518,26 +1821,15 @@ mod tests {
             render_term(out, terminal, &term);
 
             let features = terminal.update_client(|client| {
-                tty_parse_features(
-                    b"sync,title@,utf8",
-                    b",",
-                    &mut client.term_features,
-                    Some(&mut client.term_nofeatures),
-                );
-                client
-                    .term_features
-                    .difference(client.term_nofeatures)
+                client.add_terminal_features(b"sync,title@,utf8", b",");
+                client.effective_features()
             });
-            let (changed, enable_utf8) = tty_apply_features(&mut term, features);
+            let (changed, enable_utf8) = term.apply_features(features);
             if enable_utf8 {
-                terminal.update_client(|client| {
-                    client
-                        .flags
-                        .insert(crate::app::server_client::ClientFlags::UTF8)
-                });
+                terminal.update_client(Client::mark_utf8);
             }
             if changed {
-                tty_term_apply_overrides(core, &mut term);
+                term.apply_configured_overrides(core);
             }
             let _ = writeln!(out, "-- update changed={} --", i32::from(changed));
             render_term(out, terminal, &term);
@@ -1560,15 +1852,10 @@ mod tests {
             ];
             for name in names {
                 for version in [0, 5] {
-                    let terminal = Terminal::new(core, None);
+                    let terminal = Terminal::new(core);
                     let features = terminal.update_client(|client| {
-                        default_features(
-                            name.to_bytes(),
-                            version,
-                            &mut client.term_features,
-                            &mut client.term_nofeatures,
-                        );
-                        client.term_features
+                        client.apply_default_features(name.to_bytes(), version);
+                        client.term_features()
                     });
                     let _ = writeln!(
                         out,
@@ -1647,15 +1934,24 @@ mod tests {
         #[test]
         fn corpus_transcript_matches_the_c_shaped_term() {
             let _guard = global_options_guard();
-            let core = crate::app::core::test_core();
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let owner = crate::app::core::test_support::test_core();
+            let core = owner.shared_state();
             install_options(&core);
+            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
 
             let mut transcript = String::new();
             let cases = corpus();
             let mut terminals: Vec<Terminal> = Vec::new();
             let mut terms = Vec::new();
             for case in &cases {
-                let mut terminal = Terminal::new(&core, case.colorterm);
+                let mut terminal = Terminal::new(&core);
+                if let Some(value) = case.colorterm {
+                    let entry = [b"COLORTERM=", value.to_bytes_with_nul()].concat();
+                    let key = terminal.client;
+                    crate::app::server_client::test_support::identify_environment(&mut driver, key, &entry);
+                }
                 let term = run(&core, &mut transcript, case, &mut terminal);
                 if let Some(term) = term {
                     terms.push(term);
@@ -1684,51 +1980,25 @@ mod tests {
             );
         }
 
-        /// DIFF.md: a snapshot entry without `=` and a cleared `COLORTERM` are
-        /// ignored, where C read past the entry's terminator or passed NULL on.
+        /// DIFF.md: a snapshot entry without `=` is ignored, where C read past the entry's terminator.
+        /// (A client environment never holds a cleared `COLORTERM`: identify stores only `name=value`.)
         #[test]
-        fn entries_without_equals_and_a_cleared_colorterm_are_ignored() {
+        fn entries_without_equals_are_ignored() {
             let _guard = global_options_guard();
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             install_options(&core);
 
-            let mut unset = Terminal::new(&core, None);
-            let mut cleared = Terminal::new(&core, None);
-            cleared.update_client(|client| {
-                client
-                    .environ
-                    .clear(b"COLORTERM")
-            });
-            let mut terms = Vec::new();
-            for terminal in [&mut unset, &mut cleared] {
-                let capabilities =
-                    [BString::from(b"colors"), BString::from(b"clear=x"), BString::from(b"cup=y")];
-                let term = tty_term_create(
-                    &core,
-                    terminal
-                        .tty
-                        .client_key(),
-                    c"no-equals".to_bytes(),
-                    &capabilities,
-                )
+            let terminal = Terminal::new(&core);
+            let capabilities = [BString::from(b"colors"), BString::from(b"clear=x"), BString::from(b"cup=y")];
+            let term = tty_term_create(&core, terminal.client, c"no-equals".to_bytes(), &capabilities)
                 .expect("terminal description");
-                assert!(!term.has(TtyCode::TTYC_COLORS));
-                assert!(term.has(TtyCode::TTYC_CLEAR));
-                terms.push(term);
-            }
-            let cleared_features = cleared.read_client(|client| client.term_features);
-            let unset_features = unset.read_client(|client| client.term_features);
-            assert_eq!(cleared_features, unset_features);
-
-            for term in terms {
-                drop(term);
-            }
-            drop(unset);
-            drop(cleared);
+            assert!(!term.has(TtyCode::TTYC_COLORS));
+            assert!(term.has(TtyCode::TTYC_CLEAR));
+            drop(term);
         }
     }
 
-    // `strip_padding`, `OverrideFields`, `tty_term_apply` and `tty_term_describe`
+    // `strip_padding`, `OverrideFields`, `TermCaps::apply` and `TermCaps::describe`
     // replaced the C-shaped buffer code after a differential run against it
     // (200,031 strip inputs, 150,032 override entries (fields,
     // offsets and the applied capabilities) and 93,600 described values, fixed
@@ -1737,12 +2007,7 @@ mod tests {
     mod padding_and_overrides {
         use std::ffi::CString;
 
-        use crate::terminal::tty::TtyCode;
-
-        use super::super::{
-            OverrideFields, TermCapValue, TermCaps, capability_index, strip_padding, tty_term_apply,
-            tty_term_describe,
-        };
+        use super::super::{OverrideFields, TermCapValue, TermCaps, capability_code, strip_padding};
 
         #[test]
         fn padding_delays_are_stripped_like_tmux() {
@@ -1797,11 +2062,11 @@ mod tests {
         fn overrides_set_remove_and_decode() {
             let mut term = TermCaps::new(None, b"override", None);
             let value = |term: &TermCaps, name: &[u8]| {
-                term.capability(TtyCode(capability_index(name).unwrap() as u32))
+                term.capability(capability_code(name).unwrap())
                     .clone()
             };
             let string = |bytes: &[u8]| TermCapValue::String(CString::new(bytes).unwrap());
-            tty_term_apply(&mut term, b"colors=88:smso=a\\000b:kf1=\\q:Tc:U8=abc:bogus=1:smul=\\E[4m", true);
+            term.apply(b"colors=88:smso=a\\000b:kf1=\\q:Tc:U8=abc:bogus=1:smul=\\E[4m", true);
             assert_eq!(value(&term, b"colors"), TermCapValue::Number(88));
             // A decoded NUL ends the value, as it ended the C string.
             assert_eq!(value(&term, b"smso"), string(b"a"));
@@ -1812,7 +2077,7 @@ mod tests {
             assert_eq!(value(&term, b"U8"), TermCapValue::Missing);
             assert_eq!(value(&term, b"smul"), string(b"\x1b[4m"));
 
-            tty_term_apply(&mut term, b"colors=-1:smso@:Tc@:acsc", true);
+            term.apply(b"colors=-1:smso@:Tc@:acsc", true);
             assert_eq!(value(&term, b"colors"), TermCapValue::Number(88));
             assert_eq!(value(&term, b"smso"), TermCapValue::Missing);
             assert_eq!(value(&term, b"Tc"), TermCapValue::Missing);
@@ -1824,7 +2089,9 @@ mod tests {
         fn describe_formats_each_kind() {
             let mut term = TermCaps::new(None, b"describe", None);
             let set = |term: &mut TermCaps, name: &[u8], value| {
-                term.capabilities[capability_index(name).unwrap()] = value;
+                term.capabilities[capability_code(name)
+                    .unwrap()
+                    .index()] = value;
             };
             set(&mut term, b"colors", TermCapValue::Number(-5));
             set(&mut term, b"am", TermCapValue::Flag(false));
@@ -1834,8 +2101,8 @@ mod tests {
             let long = CString::new(long).unwrap();
             set(&mut term, b"smso", TermCapValue::String(long));
             let describe = |name: &[u8]| {
-                let code = TtyCode(capability_index(name).unwrap() as u32);
-                String::from_utf8(tty_term_describe(&term, code)).unwrap()
+                let code = capability_code(name).unwrap();
+                String::from_utf8(term.describe(code)).unwrap()
             };
             assert_eq!(describe(b"acsc"), "   0: acsc: [missing]");
             assert_eq!(describe(b"colors"), "  13: colors: (number) -5");

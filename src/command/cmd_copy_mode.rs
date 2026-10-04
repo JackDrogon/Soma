@@ -1,22 +1,20 @@
 use crate::command::cmd::{CmdFlow, CmdResult, Command};
-use crate::mux::window::window_pane_set_mode;
 use std::ptr;
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 pub use crate::mux::window::WindowModeDescriptor;
-use crate::ui::window_clock::window_clock_mode;
+use crate::ui::window_clock::WINDOW_CLOCK_MODE;
 use crate::ui::window_copy::{
-    window_copy_mode, window_copy_pagedown, window_copy_pageup, window_copy_scroll,
+    WINDOW_COPY_MODE, window_copy_pagedown, window_copy_pageup, window_copy_scroll,
     window_copy_set_line_numbers, window_copy_start_drag,
 };
 
-const _: [*const WindowModeDescriptor; 2] = [&raw const window_clock_mode, &raw const window_copy_mode];
+const _: [&WindowModeDescriptor; 2] = [&WINDOW_CLOCK_MODE, &WINDOW_COPY_MODE];
 
 use crate::command::cmd::{CMD_TARGET_PANE_USAGE, CmdEntryFlags};
-use crate::mux::window::window_pane_reset_mode_all;
-pub static cmd_copy_mode_entry: CommandEntry = CommandEntry {
+pub static CMD_COPY_MODE_ENTRY: CommandEntry = CommandEntry {
     name: c"copy-mode",
     alias: None,
     args: ArgumentParseSpec {
@@ -39,7 +37,7 @@ pub static cmd_copy_mode_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK.union(CmdEntryFlags::READ_ONLY),
     exec: cmd_copy_mode_exec,
 };
-pub static cmd_clock_mode_entry: CommandEntry = CommandEntry {
+pub static CMD_CLOCK_MODE_ENTRY: CommandEntry = CommandEntry {
     name: c"clock-mode",
     alias: None,
     args: ArgumentParseSpec {
@@ -63,12 +61,12 @@ fn cmd_copy_mode_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
     let arguments = command.args();
     let mut target = *ctx.target();
     if arguments.flag_count(b'q') != 0 {
-        window_pane_reset_mode_all(
-            core,
-            target
-                .pane_key()
-                .expect("copy target has a pane"),
-        );
+        core.modes()
+            .reset_all(
+                target
+                    .pane_key()
+                    .expect("copy target has a pane"),
+            );
         return Ok(CmdFlow::Normal);
     }
     let (key, mut mouse) = ctx.input_event();
@@ -88,8 +86,9 @@ fn cmd_copy_mode_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
     let pane = target
         .pane_key()
         .expect("copy target has a pane");
-    if ptr::eq(command.entry(), &cmd_clock_mode_entry) {
-        window_pane_set_mode(core, pane, None, &window_clock_mode, Some(ctx.item_id()), None, None);
+    if ptr::eq(command.entry(), &CMD_CLOCK_MODE_ENTRY) {
+        core.modes()
+            .set_pane(pane, None, &WINDOW_CLOCK_MODE, Some(ctx.item_id()), None, None);
         return Ok(CmdFlow::Normal);
     }
     let source = if arguments.flag_count(b's') != 0 {
@@ -98,18 +97,12 @@ fn cmd_copy_mode_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
     } else {
         Some(pane)
     };
-    let line_numbers = i32::from(!key.is_mouse());
+    let line_numbers = !key.is_mouse();
     // Mode initialization gets its own mutable arguments, never an alias to the queued command.
     let mut mode_arguments = arguments.copy_with_template(core, &[]);
-    let started = window_pane_set_mode(
-        core,
-        pane,
-        source,
-        &window_copy_mode,
-        Some(ctx.item_id()),
-        None,
-        Some(&mut mode_arguments),
-    ) == 0;
+    let started = core
+        .modes()
+        .set_pane(pane, source, &WINDOW_COPY_MODE, Some(ctx.item_id()), None, Some(&mut mode_arguments));
     window_copy_set_line_numbers(core, pane, line_numbers);
     if started && arguments.flag_count(b'M') != 0 {
         window_copy_start_drag(core, ctx.client_key(), &mut mouse);
@@ -131,10 +124,10 @@ fn cmd_copy_mode_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
                 .expect("scrollbar client is live");
             (
                 client
-                    .tty
-                    .mouse_slider_mpos,
+                    .tty()
+                    .slider_grab(),
                 client
-                    .tty
+                    .tty()
                     .viewport()
                     .area
                     .origin

@@ -1,12 +1,11 @@
 use super::error::OptionError;
-use crate::command::cmd::CmdList;
+use crate::command::cmd::{CmdList, CmdListPrint};
 use crate::command::cmd_parse::ParseError;
 use crate::config::options::{OptionDef, OptionFlags, OptionKind};
-use crate::platform::bytes::{c_string_bytes, try_build_bytes};
+use crate::platform::bytes::{build_bytes, c_string_bytes};
 use crate::terminal::utf8::Utf8State;
 use bstr::{BStr, BString};
-use nix::errno::Errno;
-use std::collections::{BTreeMap, TryReserveError};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
 
@@ -90,20 +89,18 @@ impl OptionValue {
     /// Renders this stored value as owned bytes.
     pub(super) fn to_bytes(&self, utf8: &Utf8State, definition: Option<&OptionDef>, numeric: bool) -> BString {
         let Some(definition) = definition else {
-            return text_or_fatal(try_build_bytes(|message| message.bytes(self.string())), "xstrdup");
+            return owned_text(build_bytes(|message| message.bytes(self.string())));
         };
         match definition.kind {
-            OptionKind::String => {
-                text_or_fatal(try_build_bytes(|message| message.bytes(self.string())), "xstrdup")
-            }
+            OptionKind::String => owned_text(build_bytes(|message| message.bytes(self.string()))),
             OptionKind::Command => {
                 let command = self
                     .command()
                     .expect("command option is unset");
-                BString::from(command.print(0))
+                BString::from(command.print(CmdListPrint::empty()))
             }
             OptionKind::Flag if numeric => {
-                text_or_fatal(try_build_bytes(|message| write!(message, "{}", self.number())), "xvasprintf")
+                owned_text(build_bytes(|message| write!(message, "{}", self.number())))
             }
             _ => definition.format_number(utf8, self.number()),
         }
@@ -228,9 +225,8 @@ impl OptionArrayItem {
 }
 
 /// Returns completed option text or ends the process under the allocation policy it replaces.
-pub(super) fn text_or_fatal(built: Result<Vec<u8>, TryReserveError>, diagnostic: &str) -> BString {
-    // A refused reservation is the ENOMEM the C allocators reported.
-    let mut message = built.unwrap_or_else(|_| crate::fatal!(Errno::ENOMEM, "{diagnostic}"));
+/// Applies the first-NUL boundary shared by every option text renderer.
+pub(super) fn owned_text(mut message: Vec<u8>) -> BString {
     let visible_length = c_string_bytes(&message).len();
     message.truncate(visible_length);
     BString::from(message)
@@ -241,30 +237,19 @@ mod tests {
     mod options_string {
         //! Rendering options as text, against real `options` objects.
 
-        use crate::app::log::{log_add_level, log_open};
         use crate::app::server::tests::message::global_options_guard;
         use crate::config::key_string::Key;
+        use crate::config::options::store::test_support::empty_option;
         use crate::config::options::{OptionEntry, OptionStore};
-        use crate::platform::alloc_failure_harness::{
-            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root, run_child,
-        };
 
         use super::super::*;
-
-        const CHILD_ENV: &str = "SOMA_OPTIONS_STRING_ALLOC_CHILD";
-        const CHILD_TEST: &str = "config::options::value::tests::options_string::allocation_failure_child";
-        const LOG_PREFIX: &str = "tmux-options-string-";
-        const PROCEEDED: &str = "proceeded";
-
-        /// The value the copy path is armed against: long enough that its reservation
-        /// is not a size the fixture or the log also asks for.
-        const COPY_VALUE_LEN: usize = 4099;
 
         /// A table entry of one type, owned by the test rather than the options table.
         fn table_entry(name: &'static str, kind: OptionKind) -> OptionDef {
             OptionDef {
                 name,
                 kind,
+                default_string: Some(""),
                 ..OptionDef::UNSPECIFIED
             }
         }
@@ -274,8 +259,8 @@ mod tests {
             let _guard = global_options_guard();
             let mut options = Box::new(OptionStore::new(None));
             let definition = Box::leak(Box::new(table_entry("test-number", kind)));
-            let option = options.insert_empty(definition);
-            option.value = OptionValue::Number(number);
+            let option = empty_option(&mut options, definition);
+            option.set_number(b"test-number", number);
             let utf8 = Utf8State::default();
             let plain = option.to_bytes(&utf8, None, false);
             let numeric = option.to_bytes(&utf8, None, true);
@@ -284,18 +269,26 @@ mod tests {
 
         /// One string entry holding `value`, rendered as text.
         fn string_entry_text(value: &[u8]) -> BString {
-            string_entry_text_after(value, || {})
-        }
-
-        fn string_entry_text_after(value: &[u8], before_render: impl FnOnce()) -> BString {
             let _guard = global_options_guard();
             let stored = BString::from(value);
             let mut options = Box::new(OptionStore::new(None));
             let definition = Box::leak(Box::new(table_entry("test-string", OptionKind::String)));
-            let option = options.insert_empty(definition);
-            option.value = OptionValue::String(stored);
-            before_render();
+            let option = empty_option(&mut options, definition);
+            option.set_string(b"test-string", stored);
             option.to_bytes(&Utf8State::default(), None, false)
+        }
+
+        /// Given a long raw string, when rendered, then growth preserves bytes up to its first NUL.
+        #[test]
+        fn long_string_values_keep_their_visible_raw_bytes() {
+            // Given
+            let mut source = vec![0xff; 4099];
+            let expected = source.clone();
+            source.extend_from_slice(b"\0hidden");
+            // When
+            let rendered = string_entry_text(&source);
+            // Then
+            assert_eq!(rendered.as_slice(), expected);
         }
 
         /// A string array holding `elements` in the given key order, plus whatever the
@@ -306,7 +299,7 @@ mod tests {
             let mut table = table_entry("test-array", OptionKind::String);
             table.flags = OptionFlags::ARRAY;
             let definition = Box::leak(Box::new(table));
-            let option = options.insert_empty(definition);
+            let option = empty_option(&mut options, definition);
             for &(key, value) in elements {
                 if let Err(error) = option.array_set(&crate::app::core::CoreState::new(), key, value, false) {
                     panic!("options_array_set {key:?} failed: {:?}", error.message());
@@ -363,16 +356,16 @@ mod tests {
             let mut definition = table_entry("test-choice", OptionKind::Choice);
             definition.choices = &["first", "second"];
             let definition = Box::leak(Box::new(definition));
-            let option = options.insert_empty(definition);
-            option.value = OptionValue::Number(1);
+            let option = empty_option(&mut options, definition);
+            option.set_number(b"test-choice", 1);
             let text = option.to_bytes(&utf8, None, false);
             assert_eq!(text.as_slice(), b"second");
             drop(options);
 
             let mut options = Box::new(OptionStore::new(None));
             let definition = Box::leak(Box::new(table_entry("test-key", OptionKind::Key)));
-            let option = options.insert_empty(definition);
-            option.value = OptionValue::Number('a' as i64);
+            let option = empty_option(&mut options, definition);
+            option.set_number(b"test-key", 'a' as i64);
             let text = option.to_bytes(&utf8, None, false);
             assert_eq!(
                 text.as_slice(),
@@ -393,7 +386,7 @@ mod tests {
         #[test]
         fn command_options_print_through_the_c_printer() {
             let _guard = global_options_guard();
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let mut definition = table_entry("test-command", OptionKind::Command);
             definition.default_string = Some("display-message hi");
             let definition = Box::leak(Box::new(definition));
@@ -405,10 +398,9 @@ mod tests {
 
             let text = option.to_bytes(core.utf8(), None, false);
             let printed = option
-                .value
-                .command()
+                .required_command(b"test-command")
                 .expect("command option is set")
-                .print(0);
+                .print(CmdListPrint::empty());
             assert_eq!(text.as_slice(), printed, "the owned value must be the printer's text");
         }
 
@@ -467,151 +459,19 @@ mod tests {
             });
         }
 
-        /// The reservation the armed case refuses, taken from the same allocator the
-        /// writer uses rather than from the requested length.
-        fn reservation_size(bytes: usize) -> usize {
-            let mut probe = Vec::<u8>::new();
-            probe
-                .try_reserve(bytes)
-                .expect("probe reserve");
-            probe.capacity()
-        }
-
-        fn array_join_reservation_size() -> usize {
-            let mut probe = Vec::new();
-            for index in 0..3 {
-                if index != 0 {
-                    probe.push(b' ');
-                }
-                probe.extend_from_slice(ARRAY_ELEMENT);
-            }
-            probe.capacity()
-        }
-
+        /// Given long scalar and array values, when rendered, then their complete text is retained.
         #[test]
-        fn copy_allocation_failure_exits_like_xstrdup() {
-            // The copied branches are the ones C reached through `xstrdup`.
-            prove_fatal(
-                "options-string-copy",
-                reservation_size(COPY_VALUE_LEN),
-                "fatal: Cannot allocate memory: xstrdup",
-            );
-        }
-
-        #[test]
-        fn number_allocation_failure_exits_like_xvasprintf() {
-            // The formatted branches are the ones C reached through `xasprintf`.
-            prove_fatal(
-                "options-string-number",
-                reservation_size(
-                    i64::MIN
-                        .to_string()
-                        .len(),
-                ),
-                "fatal: Cannot allocate memory: xvasprintf",
-            );
-        }
-
-        #[test]
-        fn array_join_allocation_failure_exits_like_xvasprintf() {
-            prove_fatal(
-                "options-string-array",
-                array_join_reservation_size(),
-                "fatal: Cannot allocate memory: xvasprintf",
-            );
-        }
-
-        /// Negative control: the same child and the same payloads with only the refused
-        /// reservation removed, so the fatal exits above are attributable to the
-        /// injected failure rather than to the fixture.
-        #[test]
-        fn rendering_succeeds_without_the_injected_failure() {
-            let run_root = new_run_root("options-string-control");
-
-            let output = run_child(&run_root, CHILD_ENV, CHILD_TEST, reservation_size(COPY_VALUE_LEN), None);
-            let log = child_log(&run_root, LOG_PREFIX);
-
-            assert_eq!(
-                output
-                    .status
-                    .code(),
-                Some(0),
-                "control child did not finish normally: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
-                output.status,
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
-            );
-            assert!(
-                !log.contains("fatal:"),
-                "control child reported a fatal without an injected failure:\n{log}",
-            );
-            assert!(
-                run_root
-                    .join(PROCEEDED)
-                    .is_file(),
-                "control child never rendered the options",
-            );
-
-            std::fs::remove_dir_all(&run_root).expect("failed to clean options-string allocation directory");
-        }
-
-        fn prove_fatal(case: &str, fail_size: usize, expected_fatal: &str) {
-            let run_root = new_run_root(case);
-            let preload = compile_interposer(&run_root);
-
-            let output = run_child(&run_root, CHILD_ENV, CHILD_TEST, fail_size, Some(&preload));
-            let log = child_log(&run_root, LOG_PREFIX);
-
-            assert_eq!(
-                output
-                    .status
-                    .code(),
-                Some(1),
-                "{case} refused allocation did not exit like fatal: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
-                output.status,
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
-            );
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(
-                !stderr.contains("memory allocation of"),
-                "{case} aborted in the allocator instead of exiting like fatal:\n{stderr}",
-            );
-            assert_timestamped_fatal(&log, expected_fatal);
-            assert!(
-                !run_root
-                    .join(PROCEEDED)
-                    .exists(),
-                "{case} proceeded after a refused allocation",
-            );
-
-            std::fs::remove_dir_all(&run_root).expect("failed to clean options-string allocation directory");
-        }
-
-        /// Elements chosen so the joined length is distinctive, and so the join's own
-        /// buffer is the reservation the array case refuses.
-        const ARRAY_ELEMENT: &[u8] = b"0123456789012345678901234567890123456789012345678901234567890123";
-        const ARRAY_JOIN_LEN: usize = 64 * 3 + 2;
-
-        /// Same real options for the injected failures and the control. Arm after the
-        /// log and the fixtures are in place so the one-shot refusal hits a rendering
-        /// reservation rather than setup.
-        #[test]
-        fn allocation_failure_child() {
-            if std::env::var_os(CHILD_ENV).is_none() {
-                return;
-            }
-            log_add_level();
-            log_open(b"options-string");
-            // The payload itself is as long as the refused reservation, so it is built
-            // before arming: only a rendering allocation may meet the injected failure.
-            let payload = vec![b'v'; COPY_VALUE_LEN];
-            let copied = string_entry_text_after(&payload, arm_interposer);
+        fn rendering_retains_complete_scalar_and_array_values() {
+            // Given
+            const ARRAY_ELEMENT: &[u8] = b"0123456789012345678901234567890123456789012345678901234567890123";
+            let payload = vec![b'v'; 4099];
+            // When / Then
+            let copied = string_entry_text(&payload);
             assert_eq!(
                 copied
                     .as_slice()
                     .len(),
-                COPY_VALUE_LEN
+                payload.len()
             );
 
             let (number, _) = number_entry_text(OptionKind::Number, i64::MIN);
@@ -630,12 +490,10 @@ mod tests {
                         joined
                             .as_slice()
                             .len(),
-                        ARRAY_JOIN_LEN
+                        ARRAY_ELEMENT.len() * 3 + 2
                     );
                 },
             );
-
-            std::fs::write(PROCEEDED, b"1").expect("failed to record options-string progress");
         }
     }
 }

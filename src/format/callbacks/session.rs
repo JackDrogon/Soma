@@ -1,10 +1,12 @@
 use super::*;
 use crate::mux::model::SessionGroupKey;
+use crate::mux::window::WinLinkFlags;
 
-const ALERT_MARKERS: [(i32, u8); 3] = [(WINLINK_ACTIVITY, b'#'), (WINLINK_BELL, b'!'), (WINLINK_SILENCE, b'~')];
+const ALERT_MARKERS: [(WinLinkFlags, u8); 3] =
+    [(WinLinkFlags::ACTIVITY, b'#'), (WinLinkFlags::BELL, b'!'), (WinLinkFlags::SILENCE, b'~')];
 
 fn target_group(tree: &FormatTree) -> Option<SessionGroupKey> {
-    let session = tree.with_session(|session| session.key)??;
+    let session = tree.with_session(Session::key)??;
     tree.core()
         .with_registry(|registry| {
             registry
@@ -13,8 +15,8 @@ fn target_group(tree: &FormatTree) -> Option<SessionGroupKey> {
         })
 }
 
-fn target_links(tree: &FormatTree) -> Option<Vec<(i32, i32)>> {
-    let key = tree.with_session(|session| session.key)??;
+fn target_links(tree: &FormatTree) -> Option<Vec<(i32, WinLinkFlags)>> {
+    let key = tree.with_session(Session::key)??;
     Some(
         tree.core()
             .with_registry(|registry| {
@@ -22,13 +24,13 @@ fn target_links(tree: &FormatTree) -> Option<Vec<(i32, i32)>> {
                     .session(key)
                     .expect("target session disappeared");
                 session
-                    .windows
+                    .windows()
                     .values()
                     .map(|key| {
                         let link = registry
                             .winlink(*key)
                             .expect("session link disappeared");
-                        (link.idx, link.flags)
+                        (link.index(), link.flags())
                     })
                     .collect()
             }),
@@ -46,7 +48,7 @@ fn append_bounded_list(output: &mut Vec<u8>, bytes: &[u8]) {
 }
 
 pub(super) fn format_cb_session_attached_list(ft: &mut FormatTree) -> Option<BString> {
-    let session = ft.with_session(|session| session.key)??;
+    let session = ft.with_session(Session::key)??;
     let mut buffer = Vec::new();
     ft.core()
         .with_registry(|registry| {
@@ -62,15 +64,15 @@ pub(super) fn format_cb_session_attached_list(ft: &mut FormatTree) -> Option<BSt
                 }
             }
         });
-    return nonempty_value(&buffer);
+    nonempty_value(&buffer)
 }
 pub(super) fn format_cb_session_alert(ft: &mut FormatTree) -> Option<BString> {
     let links = target_links(ft)?;
     let mut alerts = Vec::with_capacity(3);
-    let mut alerted = 0;
+    let mut alerted = WinLinkFlags::empty();
     for (_, flags) in links {
         for (flag, byte) in ALERT_MARKERS {
-            if !alerted & flags & flag != 0 {
+            if (!alerted & flags).intersects(flag) {
                 alerts.push(byte);
                 alerted |= flag;
             }
@@ -81,7 +83,7 @@ pub(super) fn format_cb_session_alert(ft: &mut FormatTree) -> Option<BString> {
 pub(super) fn format_cb_session_alerts(ft: &mut FormatTree) -> Option<BString> {
     let mut alerts = Vec::new();
     for (index, flags) in target_links(ft)? {
-        if flags & WINLINK_ALERTFLAGS == 0 {
+        if !flags.intersects(WinLinkFlags::ALERTS) {
             continue;
         }
         if !alerts.is_empty() {
@@ -94,7 +96,7 @@ pub(super) fn format_cb_session_alerts(ft: &mut FormatTree) -> Option<BString> {
                 .as_bytes(),
         );
         for (flag, byte) in ALERT_MARKERS {
-            if flags & flag != 0 {
+            if flags.intersects(flag) {
                 append_bounded_list(&mut alerts, &[byte]);
             }
         }
@@ -106,7 +108,7 @@ pub(super) fn format_cb_session_stack(ft: &mut FormatTree) -> Option<BString> {
         (
             session.current_key(),
             session
-                .lastw
+                .last_windows()
                 .clone(),
         )
     })?;
@@ -123,7 +125,7 @@ pub(super) fn format_cb_session_stack(ft: &mut FormatTree) -> Option<BString> {
                 }
                 append_bounded_list(
                     &mut result,
-                    link.idx
+                    link.index()
                         .to_string()
                         .as_bytes(),
                 );
@@ -146,10 +148,10 @@ pub(super) fn format_cb_session_group_list(ft: &mut FormatTree) -> Option<BStrin
                 if !buffer.is_empty() {
                     buffer.push(b',');
                 }
-                buffer.extend_from_slice(&session.name);
+                buffer.extend_from_slice(session.name());
             }
         });
-    return nonempty_value(&buffer);
+    nonempty_value(&buffer)
 }
 pub(super) fn format_cb_session_group_attached_list(ft: &mut FormatTree) -> Option<BString> {
     let group = target_group(ft)?;
@@ -167,8 +169,8 @@ pub(super) fn format_cb_session_group_attached_list(ft: &mut FormatTree) -> Opti
                     continue;
                 };
                 if group
-                    .sessions
-                    .contains(&session)
+                    .session_keys()
+                    .any(|member| member == session)
                 {
                     if !buffer.is_empty() {
                         buffer.push(b',');
@@ -177,54 +179,54 @@ pub(super) fn format_cb_session_group_attached_list(ft: &mut FormatTree) -> Opti
                 }
             }
         });
-    return nonempty_value(&buffer);
+    nonempty_value(&buffer)
 }
 pub(super) fn format_cb_session_active(tree: &mut FormatTree) -> Option<BString> {
-    let session = tree.with_session(|session| session.key)?;
+    let session = tree.with_session(Session::key)?;
     let attached = tree.with_target_client(Client::session_key)?;
     number_value((session == attached) as u8)
 }
 pub(super) fn format_cb_session_activity_flag(tree: &mut FormatTree) -> Option<BString> {
     if tree.with_session(|session| {
         session
-            .windows
+            .windows()
             .is_empty()
     })? {
         return None;
     }
-    let flags = tree.with_winlink(|link| link.flags)?;
-    number_value((flags & WINLINK_ACTIVITY != 0) as u8)
+    let flags = tree.with_winlink(WinLink::flags)?;
+    number_value(flags.intersects(WinLinkFlags::ACTIVITY) as u8)
 }
 pub(super) fn format_cb_session_bell_flag(tree: &mut FormatTree) -> Option<BString> {
     let first = tree.with_session(|session| {
         session
-            .windows
+            .windows()
             .first_key_value()
             .map(|(_, key)| *key)
     })?;
-    let flags = tree.with_model(first, ModelRegistry::winlink, |link| link.flags)?;
-    number_value((flags & WINLINK_BELL != 0) as u8)
+    let flags = tree.with_model(first, ModelRegistry::winlink, WinLink::flags)?;
+    number_value(flags.intersects(WinLinkFlags::BELL) as u8)
 }
 pub(super) fn format_cb_session_silence_flag(tree: &mut FormatTree) -> Option<BString> {
     if tree.with_session(|session| {
         session
-            .windows
+            .windows()
             .is_empty()
     })? {
         return None;
     }
-    let flags = tree.with_winlink(|link| link.flags)?;
-    number_value((flags & WINLINK_SILENCE != 0) as u8)
+    let flags = tree.with_winlink(WinLink::flags)?;
+    number_value(flags.intersects(WinLinkFlags::SILENCE) as u8)
 }
 pub(super) fn format_cb_session_attached(tree: &mut FormatTree) -> Option<BString> {
-    tree.with_session(|session| number_value(session.attached))?
+    tree.with_session(|session| number_value(session.attached()))?
 }
 
 pub(super) fn format_cb_session_format(tree: &mut FormatTree) -> Option<BString> {
-    Some(bool_value(tree.target_kind() == FormatTargetKind::FORMAT_TYPE_SESSION))
+    Some(bool_value(tree.target_kind() == FormatTargetKind::Session))
 }
 pub(super) fn format_cb_session_group(ft: &mut FormatTree) -> Option<BString> {
-    ft.with_model(target_group(ft), ModelRegistry::group, |group| literal_value(&group.name))
+    ft.with_model(target_group(ft), ModelRegistry::group, |group| literal_value(group.name()))
 }
 pub(super) fn format_cb_session_group_attached(ft: &mut FormatTree) -> Option<BString> {
     let key = target_group(ft)?;
@@ -260,36 +262,32 @@ pub(super) fn format_cb_session_id(tree: &mut FormatTree) -> Option<BString> {
         id_value(
             '$',
             session
-                .id
+                .id()
                 .get(),
         )
     })?
 }
 
 pub(super) fn format_cb_session_many_attached(tree: &mut FormatTree) -> Option<BString> {
-    tree.with_session(|session| {
-        if session.attached > 1 as u32 {
-            return Some(literal_value(b"1"));
-        }
-        return Some(literal_value(b"0"));
-    })?
+    tree.with_session(|session| Some(bool_value(session.attached() > 1)))?
 }
 
 pub(super) fn format_cb_session_marked(tree: &mut FormatTree) -> Option<BString> {
-    let key = tree.with_session(|session| session.key)?;
-    Some(bool_value(
-        server_check_marked(tree.core()) != 0 && marked_pane_state(tree.core()).session_key() == key,
-    ))
+    let key = tree.with_session(Session::key)?;
+    let marked = tree
+        .core()
+        .server_state()
+        .marked_pane();
+    Some(bool_value(ServerActions::new(tree.core()).has_valid_mark() && marked.session_key() == key))
 }
 pub(super) fn format_cb_session_name(tree: &mut FormatTree) -> Option<BString> {
-    tree.with_session(|session| Some(literal_value(&session.name)))?
+    tree.with_session(|session| Some(literal_value(session.name())))?
 }
 
 pub(super) fn format_cb_session_path(tree: &mut FormatTree) -> Option<BString> {
     tree.with_session(|session| {
         session
-            .cwd
-            .as_ref()
+            .cwd()
             .map(|cwd| literal_value(cwd))
     })?
 }
@@ -297,29 +295,29 @@ pub(super) fn format_cb_session_path(tree: &mut FormatTree) -> Option<BString> {
 pub(super) fn format_cb_session_windows(tree: &mut FormatTree) -> Option<BString> {
     number_value(tree.with_session(|session| {
         session
-            .windows
+            .windows()
             .len()
     })?)
 }
 pub(super) fn format_cb_active_window_index(tree: &mut FormatTree) -> Option<BString> {
     let key = tree.with_session(Session::current_key)?;
-    number_value(tree.with_model(key, ModelRegistry::winlink, |link| link.idx)?)
+    number_value(tree.with_model(key, ModelRegistry::winlink, WinLink::index)?)
 }
 pub(super) fn format_cb_last_window_index(tree: &mut FormatTree) -> Option<BString> {
     let key = tree.with_session(|session| {
         session
-            .windows
+            .windows()
             .last_key_value()
             .map(|(_, key)| *key)
     })?;
-    number_value(tree.with_model(key, ModelRegistry::winlink, |link| link.idx)?)
+    number_value(tree.with_model(key, ModelRegistry::winlink, WinLink::index)?)
 }
 pub(super) fn format_cb_session_activity(tree: &mut FormatTree) -> Option<i64> {
     tree.with_session(|session| {
         Some(
             session
-                .activity_time
-                .tv_sec as i64,
+                .activity_time()
+                .as_second(),
         )
     })?
 }
@@ -328,8 +326,8 @@ pub(super) fn format_cb_session_created(tree: &mut FormatTree) -> Option<i64> {
     tree.with_session(|session| {
         Some(
             session
-                .creation_time
-                .tv_sec as i64,
+                .creation_time()
+                .as_second(),
         )
     })?
 }
@@ -338,8 +336,8 @@ pub(super) fn format_cb_session_last_attached(tree: &mut FormatTree) -> Option<i
     tree.with_session(|session| {
         Some(
             session
-                .last_attached_time
-                .tv_sec as i64,
+                .last_attached_time()
+                .as_second(),
         )
     })?
 }

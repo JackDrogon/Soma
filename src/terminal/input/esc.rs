@@ -50,15 +50,14 @@ impl<'a> EscDispatch<'a> {
         match command {
             EscCommand::Ris => {
                 self.parser
-                    .with_palette(|palette| {
+                    .with_palette(writer.core(), |palette| {
                         if let Some(palette) = palette {
                             palette.reset();
                         }
                     });
                 self.parser
                     .reset_cell();
-                let extended_keys = self
-                    .parser
+                let extended_keys = writer
                     .core()
                     .options(OptionOwner::Global)
                     .number(b"extended-keys")
@@ -72,23 +71,11 @@ impl<'a> EscDispatch<'a> {
                 writer.linefeed(false, background);
             }
             EscCommand::Hts => {
-                let grid = writer
-                    .screen
-                    .grid();
-                if writer
-                    .screen
-                    .cursor_x
-                    < grid.width
-                {
-                    writer
-                        .screen
-                        .tab_stops
-                        .set(
-                            writer
-                                .screen
-                                .cursor_x,
-                        );
-                }
+                let screen = writer.screen_mut();
+                let column = screen.cursor_x();
+                screen
+                    .tab_stops_mut()
+                    .set(column);
             }
             EscCommand::Ri => writer.reverse_index(background),
             EscCommand::Deckpam => writer.mode_set(ScreenMode::KEYPAD),

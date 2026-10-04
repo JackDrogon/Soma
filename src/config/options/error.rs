@@ -1,6 +1,6 @@
-use crate::platform::bytes::{ByteWriter, c_string_bytes, try_build_bytes};
+use super::value::owned_text;
+use crate::platform::bytes::{ByteWriter, build_bytes};
 use bstr::{BStr, BString};
-use nix::errno::Errno;
 use std::fmt;
 
 /// Why an option could not be set, found or scoped: the text tmux shows the user.
@@ -18,11 +18,9 @@ impl OptionError {
             .as_ref()
     }
 
-    /// Builds one message under the allocation policy of the `xasprintf` it replaces.
+    /// Builds one complete message with the first-NUL boundary tmux prints.
     pub(crate) fn new(build: impl FnOnce(&mut ByteWriter)) -> Self {
-        let mut message = try_build_bytes(build).unwrap_or_else(|_| crate::fatal!(Errno::ENOMEM, "xvasprintf"));
-        message.truncate(c_string_bytes(&message).len());
-        Self(BString::from(message))
+        Self(owned_text(build_bytes(build)))
     }
 
     /// `what: value`, the shape of most option errors.

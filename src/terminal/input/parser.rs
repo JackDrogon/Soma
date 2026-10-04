@@ -1,4 +1,5 @@
 use super::*;
+use std::ffi::CString;
 
 #[path = "apc.rs"]
 mod apc;
@@ -63,10 +64,7 @@ impl Default for InputOwner {
 /// character, so input may be split at any byte. Each collection keeps
 /// tmux's bound and marks the sequence for discard rather than growing past it.
 ///
-/// Owned by the pane, popup or copy-mode state in a stable-address [`Box`].
-/// Aligned to 64 so its allocation goes through
-/// `posix_memalign`, where the allocation-failure test refuses it.
-#[repr(align(64))]
+/// Owned by the role core in a [`Box`], with its lifetime bound to an [`InputParserHandle`].
 pub struct InputParser {
     owner: InputOwner,
     writer: WriterState,
@@ -90,49 +88,28 @@ pub struct InputParser {
 }
 
 impl InputParser {
-    #[cfg(test)]
-    pub(crate) fn capture_replies(&mut self) {
-        self.queue
-            .capture();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn record_replies(&mut self, record: fn(&[u8])) {
-        self.queue
-            .record_reply = Some(record);
-    }
-
-    #[allow(unsafe_code)]
-    pub(super) fn core(&self) -> &CoreState {
-        // SAFETY: the parser is registered with its originating role, which outlives the parser.
-        unsafe {
-            self.deadline_state()
-                .core
-                .state()
-        }
-    }
-
-    pub(super) fn window_key(&self) -> Option<crate::mux::model::WindowKey> {
+    pub(super) fn window_key(&self, core: &CoreState) -> Option<crate::mux::model::WindowKey> {
         let key = self.pane_key()?;
-        self.core()
-            .with_registry(|registry| {
-                let pane = registry
-                    .pane(key)
-                    .expect("input pane is registered");
-                pane.window_key()
-            })
+        core.with_registry(|registry| {
+            let pane = registry
+                .pane(key)
+                .expect("input pane is registered");
+            pane.window_key()
+        })
     }
 
-    pub(super) fn with_palette<R>(&mut self, change: impl FnOnce(Option<&mut ColourPalette>) -> R) -> R {
+    pub(super) fn with_palette<R>(
+        &mut self,
+        core: &CoreState,
+        change: impl FnOnce(Option<&mut ColourPalette>) -> R,
+    ) -> R {
         match &self.owner {
-            InputOwner::Pane(key) => self
-                .core()
-                .with_registry_mut(|registry| {
-                    let palette = registry
-                        .pane_mut(*key)
-                        .map(|pane| &mut pane.palette);
-                    change(palette)
-                }),
+            InputOwner::Pane(key) => core.with_registry_mut(|registry| {
+                let palette = registry
+                    .pane_mut(*key)
+                    .map(Pane::colour_palette_mut);
+                change(palette)
+            }),
             InputOwner::Screen {
                 palette,
                 ..
@@ -153,23 +130,20 @@ impl InputParser {
         }
     }
 
-    pub(super) fn arm_deadline(&self, kind: DeadlineKind, at: Instant) {
+    pub(super) fn arm_deadline(&self, core: &CoreState, kind: DeadlineKind, at: Instant) {
         let state = self.deadline_state();
         let (order, revision) = match kind {
             DeadlineKind::InputGround => (state.ground_order, &state.ground_revision),
             DeadlineKind::InputRequest => (state.request_order, &state.request_revision),
             _ => unreachable!("non-input deadline routed through input parser"),
         };
-        let armed = self
-            .core()
-            .try_arm(DeadlineOwner::Input(state.owner), kind, order, at);
-        revision.set(Some(armed.unwrap_or_else(|_| crate::fatalx!("out of memory"))));
+        let armed = core.arm(DeadlineOwner::Input(state.owner), kind, order, at);
+        revision.set(Some(armed));
     }
 
-    pub(super) fn cancel_deadline(&self, kind: DeadlineKind) {
+    pub(super) fn cancel_deadline(&self, core: &CoreState, kind: DeadlineKind) {
         let state = self.deadline_state();
-        self.core()
-            .disarm(DeadlineOwner::Input(state.owner), kind);
+        core.disarm(DeadlineOwner::Input(state.owner), kind);
         match kind {
             DeadlineKind::InputGround => state
                 .ground_revision
@@ -182,7 +156,7 @@ impl InputParser {
     }
 
     /// A sequence was left unfinished for too long: drop it and go back to ground.
-    pub(super) fn ground_timer_expired(&mut self) {
+    pub(super) fn ground_timer_expired(&mut self, core: &CoreState) {
         crate::log_debug!(
             "input_ground_timer_callback: {} expired",
             LogBytes(
@@ -191,29 +165,36 @@ impl InputParser {
                     .to_bytes()
             ),
         );
-        self.reset_sequence();
+        self.reset_sequence(core);
     }
 
-    pub(super) fn reset_sequence(&mut self) {
+    pub(super) fn reset_sequence(&mut self, core: &CoreState) {
         self.reset_cell();
-        self.clear();
+        self.clear(core);
         self.state = InputState::Ground;
         self.flags = InputFlags::empty();
     }
 
+    /// Takes captured replies in output order, leaving the capture buffer empty.
     pub(crate) fn take_replies(&mut self) -> Vec<u8> {
         self.queue
             .take_captured()
     }
 
-    pub(super) fn start_ground_timer(&self) {
-        self.arm_deadline(DeadlineKind::InputGround, Instant::now() + Duration::from_secs(5));
+    /// The bytes received since the parser last entered the ground state.
+    pub(crate) fn pending(&self) -> &[u8] {
+        self.since_ground
+            .as_bytes()
+    }
+
+    pub(super) fn start_ground_timer(&self, core: &CoreState) {
+        self.arm_deadline(core, DeadlineKind::InputGround, Instant::now() + Duration::from_secs(5));
     }
 
     /// Back to the default cell and ASCII sets; DECRC then restores this at the origin.
     pub(super) fn reset_cell(&mut self) {
         self.cell = InputCell {
-            cell: grid_default_cell,
+            cell: GRID_DEFAULT_CELL,
             ..InputCell::default()
         };
         // The saved mode is not reset, as in tmux.
@@ -229,12 +210,13 @@ impl InputParser {
 
     /// DECSC.
     pub(super) fn save_state(&mut self, writer: &mut ScreenWriter<'_>) {
-        let screen = &mut *writer.screen;
+        let screen = writer.screen();
+        let cursor = screen.cursor();
         self.saved = SavedCursor {
             cell: self.cell,
-            cursor_x: screen.cursor_x,
-            cursor_y: screen.cursor_y,
-            mode: screen.mode,
+            cursor_x: cursor.x,
+            cursor_y: cursor.y,
+            mode: screen.mode(),
         };
     }
 
@@ -298,17 +280,15 @@ impl InputParser {
                 self.set_state(writer, next);
             }
             if self.state != InputState::Ground {
-                drop(
-                    self.since_ground
-                        .append(::core::slice::from_ref(&byte)),
-                );
+                self.since_ground
+                    .append(&[byte]);
             }
         }
     }
 
     /// Forgets the sequence collected so far (entering ESC, CSI and the string states).
-    pub(super) fn clear(&mut self) {
-        self.cancel_deadline(DeadlineKind::InputGround);
+    pub(super) fn clear(&mut self, core: &CoreState) {
+        self.cancel_deadline(core, DeadlineKind::InputGround);
         self.params
             .clear();
         self.string_buffer
@@ -319,8 +299,8 @@ impl InputParser {
     }
 
     /// Entering ground: the sequence is over.
-    pub(super) fn ground(&mut self) {
-        self.cancel_deadline(DeadlineKind::InputGround);
+    pub(super) fn ground(&mut self, core: &CoreState) {
+        self.cancel_deadline(core, DeadlineKind::InputGround);
         self.since_ground
             .drain(usize::MAX);
         self.string_buffer
@@ -348,10 +328,8 @@ impl InputParser {
     }
 
     /// Appends the current byte to the string being collected (tmux `input_input`).
-    pub(super) fn input(&mut self) {
-        let buffer_size = self
-            .core()
-            .input_buffer_size();
+    pub(super) fn input(&mut self, core: &CoreState) {
+        let buffer_size = core.input_buffer_size();
         if !self
             .string_buffer
             .push(self.current_byte, buffer_size)
@@ -368,10 +346,10 @@ impl InputParser {
 
     /// Entering a DCS, OSC, APC or rename string: `function` names the tmux
     /// handler for the log. An unfinished string times out.
-    pub(super) fn enter_string(&mut self, function: &str) {
+    pub(super) fn enter_string(&mut self, core: &CoreState, function: &str) {
         crate::log_debug!("{function}");
-        self.clear();
-        self.start_ground_timer();
+        self.clear(core);
+        self.start_ground_timer(core);
         self.flags
             .remove(InputFlags::LAST);
     }
@@ -396,11 +374,11 @@ pub(crate) struct InputRequestId {
 }
 
 pub(super) struct InputRequest {
-    pub(super) client: Option<ClientKey>,
-    pub(super) request_type: InputRequestKind,
-    pub(super) created_at: u64,
-    pub(super) end: InputTerminator,
-    pub(super) index: i32,
+    client: Option<ClientKey>,
+    request_type: InputRequestKind,
+    created_at: u64,
+    end: InputTerminator,
+    index: i32,
     /// The complete reply an `INPUT_REQUEST_QUEUE` request holds back until the
     /// requests queued before it have been answered.
     ///
@@ -408,13 +386,33 @@ pub(super) struct InputRequest {
     /// from `input_request_reply`, whose data belongs to its caller, so it
     /// leaves this empty and nothing here can release the wrong payload.
     ///
-    /// [`OpaqueCString`] holds exactly the bytes `xvasprintf` used to produce.
-    pub(super) reply: Option<OpaqueCString>,
+    /// [`CString`] holds exactly the bytes `xvasprintf` used to produce.
+    reply: Option<CString>,
+}
+
+impl InputRequest {
+    pub(super) fn new(request_type: InputRequestKind) -> Self {
+        Self {
+            client: None,
+            request_type,
+            created_at: get_timer(),
+            end: InputTerminator::INPUT_END_ST,
+            index: 0,
+            reply: None,
+        }
+    }
+
+    pub(super) fn is_expired(&self, expired_before: u64) -> bool {
+        self.created_at < expired_before
+    }
+
+    pub(super) fn is_queued(&self) -> bool {
+        self.request_type == InputRequestKind::INPUT_REQUEST_QUEUE
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct InputTerminator(pub u32);
+pub struct InputTerminator(u32);
 impl InputTerminator {
     pub const INPUT_END_ST: Self = Self(0);
     pub const INPUT_END_BEL: Self = Self(1);
@@ -429,8 +427,7 @@ impl InputTerminator {
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct InputRequestKind(pub u32);
+pub struct InputRequestKind(u32);
 impl InputRequestKind {
     pub const INPUT_REQUEST_PALETTE: Self = Self(0);
     pub const INPUT_REQUEST_CLIPBOARD: Self = Self(1);
@@ -553,9 +550,9 @@ pub(super) enum CsiCommand {
 /// One row of a dispatch table: the final byte and the intermediates
 /// collected before it select `command` (tmux `struct input_table_entry`).
 pub(super) struct DispatchEntry<Command> {
-    pub(super) final_byte: u8,
-    pub(super) intermediates: &'static [u8],
-    pub(super) command: Command,
+    final_byte: u8,
+    intermediates: &'static [u8],
+    command: Command,
 }
 
 pub(super) const fn dispatch<Command>(
@@ -740,15 +737,16 @@ impl InputState {
     }
 
     /// Runs the handler for moving into the state (tmux `enter`).
-    pub(super) fn enter(self, parser: &mut InputParser, _writer: &mut ScreenWriter<'_>) {
+    pub(super) fn enter(self, parser: &mut InputParser, writer: &mut ScreenWriter<'_>) {
+        let core = writer.core();
         match self {
-            Self::Ground => parser.ground(),
-            Self::EscEnter | Self::CsiEnter => parser.clear(),
-            Self::DcsEnter => parser.enter_string("input_enter_dcs"),
-            Self::OscString => parser.enter_string("input_enter_osc"),
-            Self::ApcString => parser.enter_string("input_enter_apc"),
+            Self::Ground => parser.ground(core),
+            Self::EscEnter | Self::CsiEnter => parser.clear(core),
+            Self::DcsEnter => parser.enter_string(core, "input_enter_dcs"),
+            Self::OscString => parser.enter_string(core, "input_enter_osc"),
+            Self::ApcString => parser.enter_string(core, "input_enter_apc"),
             // tmux enters the strings it ignores (SOS, PM) through the rename handler.
-            Self::RenameString | Self::ConsumeSt => parser.enter_string("input_enter_rename"),
+            Self::RenameString | Self::ConsumeSt => parser.enter_string(core, "input_enter_rename"),
             Self::EscIntermediate
             | Self::CsiParameter
             | Self::CsiIntermediate
@@ -827,7 +825,7 @@ impl InputAction {
             Self::Parameter => parser.parameter(),
             Self::EscDispatch => EscDispatch::new(parser).esc_dispatch(writer),
             Self::CsiDispatch => CsiDispatch::new(parser).csi_dispatch(writer),
-            Self::CollectString => parser.input(),
+            Self::CollectString => parser.input(writer.core()),
             Self::DcsDispatch => DcsDispatch::new(parser).dcs_dispatch(writer),
             Self::EndBel => parser.end_bel(),
         }
@@ -1082,35 +1080,32 @@ mod transition_tables {
 }
 
 pub(super) struct InputDeadlineState {
-    pub(super) core: CoreHandle,
     cleanup: Weak<CoreState>,
-    pub(super) owner: InputDeadlineOwner,
-    pub(super) registered: std::cell::Cell<bool>,
-    pub(super) ground_order: DeadlineDispatchOrder,
-    pub(super) ground_revision: std::cell::Cell<Option<DeadlineRevision>>,
-    pub(super) request_order: DeadlineDispatchOrder,
-    pub(super) request_revision: std::cell::Cell<Option<DeadlineRevision>>,
+    owner: InputDeadlineOwner,
+    ground_order: DeadlineDispatchOrder,
+    ground_revision: std::cell::Cell<Option<DeadlineRevision>>,
+    request_order: DeadlineDispatchOrder,
+    request_revision: std::cell::Cell<Option<DeadlineRevision>>,
 }
 
-impl Drop for InputDeadlineState {
+/// Keeps a role-owned parser registered until its pane, popup or mode releases it.
+pub(crate) struct InputParserHandle {
+    owner: InputDeadlineOwner,
+    cleanup: Weak<CoreState>,
+}
+
+impl Drop for InputParserHandle {
     fn drop(&mut self) {
-        input_unregister_deadlines(self);
+        if let Some(core) = self
+            .cleanup
+            .upgrade()
+        {
+            core.remove_input_context(self.owner);
+        }
     }
 }
 
 impl InputParser {
-    pub(super) fn pane(&self) -> *mut Pane {
-        let Some(key) = self.pane_key() else {
-            return ptr::null_mut();
-        };
-        self.core()
-            .with_registry(|registry| {
-                registry
-                    .pane(key)
-                    .map_or(ptr::null_mut(), |pane| ptr::from_ref(pane).cast_mut())
-            })
-    }
-
     pub(super) fn request_id(&self, sequence: u64) -> InputRequestId {
         InputRequestId {
             owner: self
@@ -1148,34 +1143,36 @@ impl InputParser {
             .request_mut(id.sequence)
     }
 
-    pub(super) fn remove_request(&mut self, id: InputRequestId) -> InputRequest {
+    pub(super) fn remove_request(&mut self, core: &CoreState, id: InputRequestId) -> InputRequest {
         self.check_request_owner(id);
         let request = self
             .queue
             .remove(id.sequence);
         if let Some(client_key) = request.client {
-            self.core()
-                .with_registry_mut(|registry| {
-                    let client = registry
-                        .client_mut(client_key)
-                        .expect("input request client missing");
-                    let client_requests = &mut client.input_requests;
-                    let index = client_requests
-                        .iter()
-                        .position(|candidate| *candidate == id)
-                        .expect("input request missing from client");
-                    let _ = client_requests.remove(index);
-                });
+            core.with_registry_mut(|registry| {
+                let client = registry
+                    .client_mut(client_key)
+                    .expect("input request client missing");
+                let client_requests = client.input_requests_mut();
+                let index = client_requests
+                    .iter()
+                    .position(|candidate| *candidate == id)
+                    .expect("input request missing from client");
+                let _ = client_requests.remove(index);
+            });
         }
         request
     }
+}
+
+impl InputParserHandle {
+    pub(crate) fn owner(&self) -> InputDeadlineOwner {
+        self.owner
+    }
 
     /// A parser in the ground state, registered with `core` for its timers.
-    ///
-    /// Registration needs the final address, so the allocation is made
-    /// first; refusing it is fatal with the `xcalloc` diagnostic tmux gives.
-    pub(crate) fn new(core: &CoreState, owner: InputOwner) -> Box<Self> {
-        let mut parser = Box::try_new(Self {
+    pub(crate) fn new(core: &CoreState, owner: InputOwner) -> Self {
+        let parser = Box::new(InputParser {
             owner,
             writer: WriterState::default(),
             cell: InputCell::default(),
@@ -1190,31 +1187,35 @@ impl InputParser {
             queue: ReplyQueue::default(),
             deadline_state: None,
             since_ground: Buffer::new(),
-        })
-        .unwrap_or_else(|_| crate::fatal!(Errno::ENOMEM, "xcalloc: allocating {} bytes", size_of::<Self>()));
-        let (owner, orders) = core
-            .try_register_input_context(NonNull::from(parser.as_mut()))
-            .unwrap_or_else(|_| crate::fatalx!("out of memory"));
-        parser.deadline_state = Some(InputDeadlineState {
-            core: core.handle(),
-            cleanup: core.cleanup_token(),
-            owner,
-            registered: std::cell::Cell::new(true),
-            ground_order: orders[0],
-            ground_revision: std::cell::Cell::new(None),
-            request_order: orders[1],
-            request_revision: std::cell::Cell::new(None),
         });
-        parser.reset_sequence();
-        parser
+        let (owner, orders) = core.register_input_context(parser);
+        core.with_input_parser(owner, |parser| {
+            parser.deadline_state = Some(InputDeadlineState {
+                cleanup: core.cleanup_token(),
+                owner,
+                ground_order: orders[0],
+                ground_revision: std::cell::Cell::new(None),
+                request_order: orders[1],
+                request_revision: std::cell::Cell::new(None),
+            });
+            parser.reset_sequence(core);
+        })
+        .expect("new input parser is registered");
+        Self {
+            owner,
+            cleanup: core.cleanup_token(),
+        }
     }
 
     /// Creates a parser whose replies the caller collects instead of writing them to a pane.
-    pub(crate) fn new_bytes(core: &CoreState, owner: InputOwner) -> Box<Self> {
-        let mut parser = Self::new(core, owner);
-        parser
-            .queue
-            .capture();
+    pub(crate) fn new_bytes(core: &CoreState, owner: InputOwner) -> Self {
+        let parser = Self::new(core, owner);
+        core.with_input_parser(parser.owner(), |parser| {
+            parser
+                .queue
+                .capture()
+        })
+        .expect("new input parser is registered");
         parser
     }
 }
@@ -1223,18 +1224,23 @@ impl Drop for InputParser {
     /// tmux `input_free`: the timers go first so none fires into a parser
     /// being torn down, then the outstanding requests and the pane's
     /// synchronized-output state.
-    #[allow(unsafe_code)]
     fn drop(&mut self) {
-        // Refused Box allocation drops the not-yet-registered value before the fatal diagnostic.
+        // Registration can fail before the parser receives its deadline state.
         let Some(state) = &self.deadline_state else {
             return;
         };
-        input_unregister_deadlines(state);
+        let Some(core) = state
+            .cleanup
+            .upgrade()
+        else {
+            return;
+        };
+        core.remove_deadline_owner(DeadlineOwner::Input(state.owner));
         while let Some(id) = self.first_request_id() {
-            self.remove_request(id);
+            self.remove_request(&core, id);
         }
-        unsafe {
-            screen_write_stop_sync(self.pane());
+        if let Some(key) = self.pane_key() {
+            screen_write_stop_sync(&core, key);
         }
     }
 }
@@ -1256,33 +1262,21 @@ pub(crate) fn input_handle_deadline(core: &CoreState, due: DueDeadline) {
         }
         revision.set(None);
         match due.kind {
-            DeadlineKind::InputGround => parser.ground_timer_expired(),
-            DeadlineKind::InputRequest => ReplyDispatch::new(parser).request_timer_expired(),
+            DeadlineKind::InputGround => parser.ground_timer_expired(core),
+            DeadlineKind::InputRequest => ReplyDispatch::new(core, parser).request_timer_expired(),
             _ => unreachable!("non-input deadline dispatched to input parser"),
         }
     });
 }
 
-pub(super) fn input_unregister_deadlines(state: &InputDeadlineState) {
-    if state
-        .registered
-        .replace(false)
-        && let Some(core) = state
-            .cleanup
-            .upgrade()
-    {
-        core.remove_input_context(state.owner);
-    }
-}
-
 impl InputParser {
     /// Reads a pane option, or its global window default for a paneless parser.
-    pub(super) fn option_number(&self, name: &[u8]) -> i64 {
+    pub(super) fn option_number(&self, core: &CoreState, name: &[u8]) -> i64 {
         let owner = match self.pane_key() {
             Some(pane) => OptionOwner::Pane(pane),
             None => OptionOwner::GlobalWindow,
         };
-        option_number(self.core(), owner, name)
+        option_number(core, owner, name)
     }
 
     /// The byte being handled, as C's `%c` logged it.
@@ -1307,6 +1301,75 @@ pub fn input_set_buffer_size(core: &CoreState, buffer_size: usize) {
 
 #[cfg(test)]
 mod tests {
+    mod reply_terminators {
+        use super::super::*;
+
+        /// Given each string terminator, when a request is created, then replies keep ST and BEL bytes distinct.
+        #[test]
+        fn requests_default_to_st_and_terminators_keep_terminal_bytes() {
+            assert_eq!(InputTerminator::INPUT_END_ST.terminator(), b"\x1B\\");
+            assert_eq!(InputTerminator::INPUT_END_BEL.terminator(), b"\x07");
+            for kind in [
+                InputRequestKind::INPUT_REQUEST_PALETTE,
+                InputRequestKind::INPUT_REQUEST_CLIPBOARD,
+                InputRequestKind::INPUT_REQUEST_QUEUE,
+            ] {
+                let request = InputRequest::new(kind);
+                assert!(request.request_type == kind);
+                assert_eq!(
+                    request
+                        .end
+                        .terminator(),
+                    b"\x1B\\"
+                );
+                assert_eq!(request.is_queued(), kind == InputRequestKind::INPUT_REQUEST_QUEUE);
+            }
+        }
+    }
+
+    mod request_expiry {
+        use super::super::*;
+
+        /// Given each request kind at the cutoff, when expiry is queried, then the cutoff is strict and kind stays separate.
+        #[test]
+        fn cutoff_equality_is_not_expired_and_only_queue_requests_are_queued() {
+            // Given
+            let kinds = [
+                InputRequestKind::INPUT_REQUEST_QUEUE,
+                InputRequestKind::INPUT_REQUEST_PALETTE,
+                InputRequestKind::INPUT_REQUEST_CLIPBOARD,
+            ];
+            for kind in kinds {
+                let request = InputRequest::new(kind);
+                let created_at = request.created_at;
+                // When / Then
+                let queued = kind == InputRequestKind::INPUT_REQUEST_QUEUE;
+                assert!(!request.is_expired(created_at - 1), "before cutoff");
+                assert!(!request.is_expired(created_at), "equal cutoff");
+                assert!(request.is_expired(created_at + 1), "after cutoff");
+                assert_eq!(request.is_queued(), queued, "request kind changed");
+            }
+        }
+    }
+
+    mod dispatch_selection {
+        use super::super::*;
+
+        /// Given equal final bytes, when intermediates differ, then dispatch selects only an exact row.
+        #[test]
+        fn intermediates_distinguish_commands_with_the_same_final_byte() {
+            // Given
+            let cases = [(b"".as_slice(), Some(CsiCommand::Da)), (b">", Some(CsiCommand::DaTwo)), (b"?", None)];
+
+            for (intermediates, expected) in cases {
+                // When
+                let command = dispatch_lookup(&CSI_TABLE, b'c', intermediates);
+
+                // Then
+                assert_eq!(command, expected, "wrong dispatch for intermediates {intermediates:?}");
+            }
+        }
+    }
 
     mod parser_snapshot {
         //! What the parser does with a fixed corpus of byte streams, fed whole, one
@@ -1331,12 +1394,12 @@ mod tests {
         use crate::terminal::screen::Screen;
 
         use super::super::{
-            INPUT_BUF_DEFAULT_SIZE, InputOwner, InputParser, input_parse_screen, input_pending,
-            input_set_buffer_size, input_take_replies,
+            INPUT_BUF_DEFAULT_SIZE, InputOwner, InputParser, InputParserHandle, input_parse_screen,
+            input_set_buffer_size,
         };
 
-        /// The FNV-1a hash of the transcript the C-shaped parser produced.
-        const EXPECTED_TRANSCRIPT_HASH: u64 = 11_646_409_972_654_967_324;
+        /// The FNV-1a hash of the transcript the C-shaped parser produced under the UTF-8 `LC_CTYPE` tmux selects.
+        const EXPECTED_TRANSCRIPT_HASH: u64 = 12_376_553_167_427_386_749;
 
         /// Set to a file path to keep the transcript for inspection.
         const TRANSCRIPT_ENV: &str = "SOMA_INPUT_SNAPSHOT_TRANSCRIPT";
@@ -1641,41 +1704,38 @@ mod tests {
         }
 
         fn render_screen(out: &mut String, screen: &mut Screen, palette: &ColourPalette) {
+            let cursor = screen.cursor();
+            let (upper, lower) = screen.scroll_region();
             let _ = writeln!(
                 out,
                 "cursor {},{} mode {:#x} style {:?} colour {:?} region {}-{}",
-                screen.cursor_x,
-                screen.cursor_y,
+                cursor.x,
+                cursor.y,
                 screen
-                    .mode
+                    .mode()
                     .bits(),
-                screen.cursor_style,
-                screen.cursor_colour,
-                screen.scroll_upper,
-                screen.scroll_lower,
+                screen.cursor_style(),
+                screen.cursor_colour(),
+                upper,
+                lower,
             );
+            let progress = screen.progress_bar();
             let _ = writeln!(
                 out,
-                "title {} stack {} path {:?} progress {} {} tabs {:?}",
-                escaped(&screen.title),
-                screen
-                    .title_stack
-                    .len(),
-                screen.path,
-                screen
-                    .progress_bar
+                "title {} path {:?} progress {} {} tabs {:?}",
+                escaped(screen.title()),
+                screen.path(),
+                progress
                     .state
-                    .0,
-                screen
-                    .progress_bar
-                    .progress,
-                screen.tab_stops,
+                    .osc_parameter(),
+                progress.progress,
+                screen.tab_stops(),
             );
             let _ = writeln!(
                 out,
                 "palette fg {:?} bg {:?} entries {:?}",
-                palette.foreground,
-                palette.background,
+                palette.foreground(),
+                palette.background(),
                 (0..=255u8)
                     .filter_map(|index| palette
                         .get(Colour::Palette(index))
@@ -1683,14 +1743,14 @@ mod tests {
                     .collect::<Vec<_>>(),
             );
             let grid = screen.grid();
-            let lines = grid.history_size + grid.height;
+            let lines = grid.history_size() + grid.height();
             for y in 0..lines {
                 let line = grid.line(y);
-                let marks = line.marks;
+                let marks = line.marks();
                 let _ = write!(
                     out,
                     "{y:2} f{:x} m{},{},{},{},{} ",
-                    line.flags
+                    line.flags()
                         .bits(),
                     marks.prompt_column,
                     marks.command_column,
@@ -1698,7 +1758,7 @@ mod tests {
                     marks.output_end_column,
                     marks.exit_status,
                 );
-                for x in 0..grid.width {
+                for x in 0..grid.width() {
                     let cell = grid.cell(x, y);
                     render_cell(out, &cell);
                 }
@@ -1712,7 +1772,7 @@ mod tests {
             let mut screen = Screen::default();
             screen.init(core, 20, 5, 10);
             let palette = Rc::new(RefCell::new(ColourPalette::default()));
-            let mut parser = InputParser::new_bytes(
+            let handle = InputParserHandle::new_bytes(
                 core,
                 InputOwner::Screen {
                     palette: Some(Rc::clone(&palette)),
@@ -1720,30 +1780,34 @@ mod tests {
                 },
             );
 
-            let mut replies = Vec::new();
-            for chunk in split.chunks(&case.bytes) {
-                input_parse_screen(
-                    core,
-                    parser.as_mut(),
-                    &mut screen,
-                    None,
-                    crate::terminal::screen_write::WriterTarget::Detached,
-                    chunk,
-                );
-                replies.extend(input_take_replies(parser.as_mut()));
-            }
-
-            let mut out = String::new();
-            let _ = writeln!(
-                out,
-                "state {} pending {} replies {}",
-                state_name(&parser),
-                escaped(input_pending(&parser)),
-                escaped(&replies),
-            );
+            let mut out = core
+                .with_input_parser(handle.owner(), |parser| {
+                    let mut replies = Vec::new();
+                    for chunk in split.chunks(&case.bytes) {
+                        input_parse_screen(
+                            core,
+                            parser,
+                            &mut screen,
+                            None,
+                            crate::terminal::screen_write::WriterTarget::Detached,
+                            chunk,
+                        );
+                        replies.extend(parser.take_replies());
+                    }
+                    let mut out = String::new();
+                    let _ = writeln!(
+                        out,
+                        "state {} pending {} replies {}",
+                        state_name(parser),
+                        escaped(parser.pending()),
+                        escaped(&replies)
+                    );
+                    out
+                })
+                .unwrap();
             render_screen(&mut out, &mut screen, &palette.borrow());
 
-            drop(parser);
+            drop(handle);
             screen.free();
             input_set_buffer_size(core, INPUT_BUF_DEFAULT_SIZE);
             out
@@ -1798,7 +1862,7 @@ mod tests {
         fn corpus_transcript_matches_the_c_shaped_parser_for_every_split() {
             let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
             let _entered = runtime.enter();
-            let options = MessageLog::new(1000, 0);
+            let options = MessageLog::new(1000);
             let core = options.core();
             install_options(core);
 
@@ -1829,33 +1893,96 @@ mod tests {
     mod deadline_tests {
         use super::super::*;
 
+        /// Given a live parser, when each deadline is rearmed, then its stored revision matches only the new timer.
+        #[test]
+        fn rearming_stores_the_current_revision() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let core = crate::app::core::test_support::test_core();
+            let context = InputParserHandle::new(&core, InputOwner::default());
+            let owner = context.owner();
+            let now = Instant::now();
+            for kind in [DeadlineKind::InputGround, DeadlineKind::InputRequest] {
+                // When
+                let (previous, current) = core
+                    .with_input_parser(owner, |parser| {
+                        let state = parser.deadline_state();
+                        let revision = match kind {
+                            DeadlineKind::InputGround => &state.ground_revision,
+                            DeadlineKind::InputRequest => &state.request_revision,
+                            _ => unreachable!(),
+                        };
+                        parser.arm_deadline(&core, kind, now);
+                        let previous = revision
+                            .get()
+                            .unwrap();
+                        parser.arm_deadline(&core, kind, now + Duration::from_secs(1));
+                        (
+                            previous,
+                            revision
+                                .get()
+                                .unwrap(),
+                        )
+                    })
+                    .unwrap();
+
+                // Then
+                assert_ne!(previous, current, "revision unchanged for {kind:?}");
+                assert_eq!(core.pop_due(now, core.deadline_revision_cutoff()), None, "old timer remained due");
+                let due = core
+                    .pop_due(now + Duration::from_secs(1), core.deadline_revision_cutoff())
+                    .expect("rearmed parser deadline was not due");
+                assert_eq!(due.owner, DeadlineOwner::Input(owner), "wrong parser owner");
+                assert_eq!(due.kind, kind, "wrong parser deadline kind");
+                assert_eq!(due.revision, current, "stored revision differs from dispatched revision");
+            }
+        }
+
         #[test]
         fn parser_deadlines_rearm_cancel_and_drop_immediately() {
             let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
             let entered = runtime.enter();
-            let core = crate::app::core::test_core();
-            let context = InputParser::new(&core, InputOwner::default());
-            let state = context.deadline_state();
-            let owner = DeadlineOwner::Input(state.owner);
+            let core = crate::app::core::test_support::test_core();
+            let context = InputParserHandle::new(&core, InputOwner::default());
+            let input_owner = context.owner();
+            let owner = DeadlineOwner::Input(input_owner);
 
-            context.arm_deadline(DeadlineKind::InputGround, Instant::now() + Duration::from_secs(5));
-            assert_eq!(core.input_context_count(), 1);
-            assert_eq!(core.deadline_count(), 1);
+            core.with_input_parser(input_owner, |parser| {
+                parser.arm_deadline(&core, DeadlineKind::InputGround, Instant::now() + Duration::from_secs(5));
+            })
+            .unwrap();
+            assert_eq!(core.with_input_parser(input_owner, |_| ()), Some(()));
             assert!(core.is_armed(owner, DeadlineKind::InputGround));
 
-            context.arm_deadline(DeadlineKind::InputGround, Instant::now() + Duration::from_secs(6));
-            assert_eq!(core.deadline_count(), 1, "rearm inserted a stale record");
+            core.with_input_parser(input_owner, |parser| {
+                parser.arm_deadline(&core, DeadlineKind::InputGround, Instant::now() + Duration::from_secs(6));
+            })
+            .unwrap();
+            assert!(core.is_armed(owner, DeadlineKind::InputGround));
 
-            context.cancel_deadline(DeadlineKind::InputGround);
-            assert_eq!(core.deadline_count(), 0);
+            core.with_input_parser(input_owner, |parser| {
+                parser.cancel_deadline(&core, DeadlineKind::InputGround)
+            })
+            .unwrap();
+            assert!(!core.is_armed(owner, DeadlineKind::InputGround));
 
-            context.arm_deadline(DeadlineKind::InputGround, Instant::now() + Duration::from_secs(5));
-            context.arm_deadline(DeadlineKind::InputRequest, Instant::now() + Duration::from_micros(100_000));
-            assert_eq!(core.deadline_count(), 2);
+            core.with_input_parser(input_owner, |parser| {
+                parser.arm_deadline(&core, DeadlineKind::InputGround, Instant::now() + Duration::from_secs(5));
+                parser.arm_deadline(
+                    &core,
+                    DeadlineKind::InputRequest,
+                    Instant::now() + Duration::from_micros(100_000),
+                );
+            })
+            .unwrap();
+            assert!(core.is_armed(owner, DeadlineKind::InputGround));
+            assert!(core.is_armed(owner, DeadlineKind::InputRequest));
 
             drop(context);
-            assert_eq!(core.input_context_count(), 0);
-            assert_eq!(core.deadline_count(), 0, "parser drop retained driver deadlines");
+            assert_eq!(core.with_input_parser(input_owner, |_| ()), None);
+            assert!(!core.is_armed(owner, DeadlineKind::InputGround));
+            assert!(!core.is_armed(owner, DeadlineKind::InputRequest));
             drop(entered);
         }
 
@@ -1863,27 +1990,39 @@ mod tests {
         fn pane_popup_and_copy_parsers_have_distinct_owners_and_orders() {
             let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
             let entered = runtime.enter();
-            let core = crate::app::core::test_core();
-            let pane = InputParser::new(&core, InputOwner::default());
-            let popup = InputParser::new(&core, InputOwner::default());
-            let copy = InputParser::new(&core, InputOwner::default());
-            let pane_state = pane.deadline_state();
-            let popup_state = popup.deadline_state();
-            let copy_state = copy.deadline_state();
+            let core = crate::app::core::test_support::test_core();
+            let pane = InputParserHandle::new(&core, InputOwner::default());
+            let popup = InputParserHandle::new(&core, InputOwner::default());
+            let copy = InputParserHandle::new(&core, InputOwner::default());
+            let orders = |owner| {
+                core.with_input_parser(owner, |parser| {
+                    let state = parser.deadline_state();
+                    (state.ground_order, state.request_order)
+                })
+                .unwrap()
+            };
+            let pane_orders = orders(pane.owner());
+            let popup_orders = orders(popup.owner());
+            let copy_orders = orders(copy.owner());
 
-            assert_ne!(pane_state.owner, popup_state.owner);
-            assert_ne!(pane_state.owner, copy_state.owner);
-            assert_ne!(popup_state.owner, copy_state.owner);
-            assert_ne!(pane_state.ground_order, popup_state.ground_order);
-            assert_ne!(popup_state.ground_order, copy_state.ground_order);
-            assert_ne!(pane_state.request_order, popup_state.request_order);
-            assert_ne!(popup_state.request_order, copy_state.request_order);
-            assert_eq!(core.input_context_count(), 3);
+            assert_ne!(pane.owner(), popup.owner());
+            assert_ne!(pane.owner(), copy.owner());
+            assert_ne!(popup.owner(), copy.owner());
+            assert_ne!(pane_orders.0, popup_orders.0);
+            assert_ne!(popup_orders.0, copy_orders.0);
+            assert_ne!(pane_orders.1, popup_orders.1);
+            assert_ne!(popup_orders.1, copy_orders.1);
+            let owners = [pane.owner(), popup.owner(), copy.owner()];
+            for owner in owners {
+                assert_eq!(core.with_input_parser(owner, |_| ()), Some(()));
+            }
 
             drop(pane);
             drop(popup);
             drop(copy);
-            assert_eq!(core.input_context_count(), 0);
+            for owner in owners {
+                assert_eq!(core.with_input_parser(owner, |_| ()), None);
+            }
             drop(entered);
         }
 
@@ -1897,28 +2036,23 @@ mod tests {
             let mut fixture = ReplyFixture::new();
             fixture.parse(b"\x1b]0;partial");
             let core = fixture.core();
-            assert_ne!(
+            assert_ne!(fixture.with_parser(|_, parser| parser.state), InputState::Ground);
+            let owner = DeadlineOwner::Input(
                 fixture
                     .context
-                    .state,
-                InputState::Ground
+                    .owner(),
             );
-            assert_eq!(core.deadline_count(), 1);
+            assert!(core.is_armed(owner, DeadlineKind::InputGround));
 
             // When
             let due = core
-                .pop_due_for_test(Instant::now() + Duration::from_secs(6))
+                .pop_due(Instant::now() + Duration::from_secs(6), core.deadline_revision_cutoff())
                 .expect("ground deadline was not due");
             input_handle_deadline(core, due);
 
             // Then
-            assert_eq!(
-                fixture
-                    .context
-                    .state,
-                InputState::Ground
-            );
-            assert_eq!(core.deadline_count(), 0, "ground timeout remained armed");
+            assert_eq!(fixture.with_parser(|_, parser| parser.state), InputState::Ground);
+            assert!(!core.is_armed(owner, DeadlineKind::InputGround), "ground timeout remained armed");
             drop(fixture);
             drop(entered);
         }
@@ -1936,26 +2070,20 @@ mod tests {
                 let pane = registry
                     .pane(fixture.pane())
                     .unwrap();
-                let parser = pane
-                    .ictx
-                    .as_ref()
-                    .unwrap();
-                parser
-                    .deadline_state()
-                    .owner
+                pane.input_parser_owner()
+                    .unwrap()
             });
             core.with_input_parser(owner, |parser| {
-                parser.arm_deadline(DeadlineKind::InputGround, Instant::now())
+                parser.arm_deadline(core, DeadlineKind::InputGround, Instant::now())
             });
             let due = core
-                .pop_due_for_test(Instant::now() + Duration::from_secs(1))
+                .pop_due(Instant::now() + Duration::from_secs(1), core.deadline_revision_cutoff())
                 .expect("ground deadline was not due");
             let context = core.with_registry_mut(|registry| {
                 registry
                     .pane_mut(fixture.pane())
                     .unwrap()
-                    .ictx
-                    .take()
+                    .take_input_parser()
             });
             drop(context);
 
@@ -1963,8 +2091,8 @@ mod tests {
             input_handle_deadline(core, due);
 
             // Then
-            assert_eq!(core.input_context_count(), 0);
-            assert_eq!(core.deadline_count(), 0);
+            assert_eq!(core.with_input_parser(owner, |_| ()), None);
+            assert!(!core.is_armed(DeadlineOwner::Input(owner), DeadlineKind::InputGround));
             drop(fixture);
             drop(entered);
         }

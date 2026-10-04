@@ -1,17 +1,14 @@
 use crate::app::core::{CoreState, DeferredFree};
-use crate::app::server_client::{ClientFlags, server_client_how_many};
+use crate::app::server_actions::ServerActions;
+use crate::app::server_client::ClientFlags;
 pub use crate::format::FormatTree;
 use crate::format::draw::format_draw;
-use crate::format::{FormatContext, format_true};
+use crate::format::{FormatContext, FormatFlags, FormatTag, format_true};
 use crate::mux::model::ClientKey;
-use crate::mux::window::{
-    ModeCtx, ModeInitArgs, ModeKeyArgs, ModeStateScreen, WindowModeDescriptor, window_pane_reset_mode,
-};
+use crate::mux::window::{ModeCtx, ModeInitArgs, ModeKeyArgs, ModeStateScreen, WindowModeDescriptor};
 pub use crate::process::proc::MessageType;
-use crate::terminal::grid::grid_default_cell;
+use crate::terminal::grid::GRID_DEFAULT_CELL;
 pub use crate::terminal::screen::Screen;
-use crate::terminal::screen_write::{screen_write_hline, screen_write_vline};
-use crate::terminal::style::style_apply;
 use crate::terminal::tty_term::TermFlags;
 pub use crate::ui::menu::BoxLines;
 use crate::ui::mode_tree::{ModeTree, TreeDraw, TreeItem, TreeMode};
@@ -22,129 +19,24 @@ use std::{ffi::CStr, ptr, rc::Rc};
 
 pub use crate::config::key_string::Key;
 
-#[cfg(test)]
-mod tests {
-    use super::ClientModeItem;
-    use crate::app::server_client::Client;
-    use std::rc::Rc;
-
-    mod ordering {
-        use super::super::*;
-        use crate::app::server_client::Client;
-
-        /// Given attached clients and an unattached one, when listed, then only attached names are sorted.
-        #[test]
-        fn attached_names_sort_in_both_directions() {
-            // Given
-            let core = crate::app::core::test_core();
-            for (name, attached) in [(b"z".as_slice(), true), (b"a", true), (b"hidden", false)] {
-                let mut client = Box::new(Client::empty());
-                client.name = Some(BString::from(name));
-                client
-                    .flags
-                    .set(ClientFlags::ATTACHED, attached);
-                core.with_registry_mut(|registry| registry.try_insert_client(client))
-                    .unwrap_or_else(|_| panic!("test client registry is full"));
-            }
-            let mut criteria = SortCriteria {
-                order: SortOrder::SORT_NAME,
-                reversed: 0,
-                order_seq: &[],
-            };
-            for (reversed, expected) in [(0, [b"a", b"z"]), (1, [b"z", b"a"])] {
-                criteria.reversed = reversed;
-                // When
-                let clients = sort_get_clients(&core, &criteria);
-                let names: Vec<_> = core.with_registry(|registry| {
-                    clients
-                        .iter()
-                        .map(|key| {
-                            registry
-                                .client(*key)
-                                .unwrap()
-                                .name()
-                                .to_vec()
-                        })
-                        .collect()
-                });
-                // Then
-                assert_eq!(names, expected, "reversed {reversed}");
-            }
-        }
-    }
-
-    /// Given cloned tree rows, when each is released, then only the last clone returns the shared pin.
-    #[test]
-    fn tree_item_clones_share_one_client_pin() {
-        let core = crate::app::core::test_core();
-        let key = core.with_registry_mut(|registry| {
-            registry
-                .try_insert_client(Box::new(Client::empty()))
-                .unwrap_or_else(|_| panic!("test client"))
-        });
-        let initial = core.with_registry(|registry| {
-            registry
-                .client_pins(key)
-                .unwrap()
-        });
-        let item = Rc::new(ClientModeItem::new(&core, key));
-        let snapshot = Rc::clone(&item);
-        assert_eq!(core.with_registry(|registry| registry.client_pins(key)), Some(initial + 1));
-        drop(item);
-        assert_eq!(core.with_registry(|registry| registry.client_pins(key)), Some(initial + 1));
-        drop(snapshot);
-        assert_eq!(core.with_registry(|registry| registry.client_pins(key)), Some(initial));
-    }
-
-    mod cleanup {
-        use super::*;
-
-        /// Given a row retained beyond its root, when dropped, then cleanup never accesses the released registry.
-        #[test]
-        fn a_late_row_does_not_keep_its_root_alive() {
-            // Given
-            let core = crate::app::core::test_core();
-            let key = core.with_registry_mut(|registry| {
-                registry
-                    .try_insert_client(Box::new(Client::empty()))
-                    .unwrap_or_else(|_| panic!("test client"))
-            });
-            let item = ClientModeItem::new(&core, key);
-            let cleanup = item
-                .cleanup
-                .clone();
-            // When
-            drop(core);
-            drop(item);
-            // Then
-            assert!(
-                cleanup
-                    .upgrade()
-                    .is_none(),
-                "a client row retained its root"
-            );
-        }
-    }
-}
-
 pub struct ClientModeState {
-    pub tree: ModeTree,
-    pub format: BString,
-    pub key_format: BString,
-    pub command: BString,
-    pub hide_preview_this_pane: bool,
-    pub preview_is_info: bool,
+    tree: ModeTree,
+    format: BString,
+    key_format: BString,
+    command: BString,
+    hide_preview_this_pane: bool,
+    preview_is_info: bool,
 }
 
 impl ModeStateScreen for ClientModeState {
-    fn lend_screen(&self, read: &mut dyn FnMut(&Screen)) {
+    fn read_screen<R>(&self, read: impl FnOnce(&Screen) -> R) -> R {
         self.tree
-            .with_screen(read);
+            .with_screen(read)
     }
 
-    fn lend_screen_mut(&mut self, write: &mut dyn FnMut(&mut Screen)) {
+    fn with_screen_slot<R>(&mut self, access: impl FnOnce(&mut Option<Box<Screen>>) -> R) -> R {
         self.tree
-            .with_screen_mut(write);
+            .with_screen_slot(access)
     }
 }
 
@@ -187,14 +79,12 @@ impl Drop for ClientModeItem {
                 .with_registry_mut(|registry| registry.unpin_client(self.key))
                 .unwrap_or_else(|_| crate::fatalx!("failed to unpin client"));
             if remaining == 0 {
-                core.try_defer_free(DeferredFree::Client(self.key))
-                    .unwrap_or_else(|_| crate::fatalx!("client deferred free queue is full"));
+                core.defer_free(DeferredFree::Client(self.key));
             }
         }
     }
 }
 
-pub const FORMAT_NONE: i32 = 0 as i32;
 pub const WINDOW_CLIENT_DEFAULT_COMMAND: &CStr = c"detach-client -t '%%'";
 pub const WINDOW_CLIENT_DEFAULT_FORMAT: &CStr =
     c"#[fg=themelightgrey]#{t/p:client_activity}: session #[default]#{session_name}";
@@ -258,11 +148,11 @@ const WINDOW_CLIENT_MENU_ITEMS: [(&[u8], Key); 8] = [
     (b"", Key::NONE),
     (b"Cancel", Key::from_char('q')),
 ];
-pub static window_client_mode: WindowModeDescriptor = {
+pub static WINDOW_CLIENT_MODE: WindowModeDescriptor = {
     let mut descriptor = WindowModeDescriptor::native(
         c"client-mode",
         Some(c"#[fg=themelightgrey]#{t/p:client_activity}: session #[default]#{session_name}"),
-        0,
+        crate::ui::window_panes::WindowPanesFlags::empty(),
         window_client_init,
         window_client_mode_teardown,
     );
@@ -291,7 +181,7 @@ impl ClientModeState {
             let name = core.with_registry(|registry| {
                 let client = registry.client(key)?;
                 if client
-                    .flags
+                    .flags()
                     .intersects(ClientFlags::UNATTACHED)
                     || registry
                         .client_session(key)
@@ -304,20 +194,36 @@ impl ClientModeState {
             let Some(name) = name else { continue };
             let item = Rc::new(ClientModeItem::new(core, key));
             if let Some(filter) = filter {
-                let mut formats =
-                    FormatTree::new_for_keys(core, crate::format::FormatContext::Jobs, None, None, 0, 0);
+                let mut formats = FormatTree::new_for_keys(
+                    core,
+                    FormatContext::Jobs,
+                    None,
+                    None,
+                    FormatTag::None,
+                    FormatFlags::empty(),
+                );
                 formats.defaults_by_key(Some(key), None, None, None);
                 let expanded = formats.expand(filter);
                 if !format_true(&expanded) {
                     continue;
                 }
             }
-            let client = context.client_pointer(Some(key));
-            let mut formats =
-                FormatTree::new_for_keys(core, crate::format::FormatContext::Jobs, None, None, 0, 0);
+            let tag = core.with_registry(|registry| {
+                registry
+                    .client(key)
+                    .map_or(0, crate::ui::mode_tree::object_tag)
+            });
+            let mut formats = FormatTree::new_for_keys(
+                core,
+                FormatContext::Jobs,
+                None,
+                None,
+                FormatTag::None,
+                FormatFlags::empty(),
+            );
             formats.defaults_by_key(Some(key), None, None, None);
             let text = formats.expand(&format);
-            tree.add(None, TreeItem::Client(item), client.expose_provenance() as u64, &name, Some(&text), -1);
+            tree.add(None, TreeItem::Client(item), tag, &name, Some(&text), true);
         }
     }
 }
@@ -333,9 +239,9 @@ impl ClientModeItem {
             (
                 window.option_owner(),
                 client
-                    .tty
+                    .tty()
                     .term()
-                    .flags
+                    .flags()
                     .contains(TermFlags::INVALID_MS),
             )
         });
@@ -356,16 +262,16 @@ impl ClientModeItem {
             let expanded = ft.expand(format);
             draw.write(core, |writer| {
                 writer.cursor_move(Some(cursor.x), Some(cursor.y + rows), false);
-                format_draw(writer, &grid_default_cell, width, &expanded, None, false);
+                format_draw(writer, &GRID_DEFAULT_CELL, width, &expanded, None, false);
             });
             rows += 1;
         }
         if width > 14 && rows < height {
-            let mut gc = grid_default_cell;
-            style_apply(&mut gc, core.options(option_owner), b"tree-mode-border-style", None);
+            let mut gc = GRID_DEFAULT_CELL;
+            gc.apply_style(core.options(option_owner), b"tree-mode-border-style", None);
             draw.write(core, |writer| {
                 writer.cursor_move(Some(cursor.x + 14), Some(cursor.y + rows), false);
-                screen_write_vline(writer, height - rows, 0, 0, Some(&gc));
+                writer.vline(height - rows, false, false, Some(&gc));
             });
         }
     }
@@ -384,7 +290,7 @@ impl ClientModeItem {
         let selected = core.with_registry(|registry| {
             let client = registry.client(self.key)?;
             if client
-                .flags
+                .flags()
                 .intersects(ClientFlags::UNATTACHED)
             {
                 return None;
@@ -412,7 +318,7 @@ impl ClientModeItem {
         if lines >= height {
             lines = 0;
         }
-        let at = if status.at_line(self.key) == 0 { lines } else { 0 };
+        let at = if status.at_line(self.key) == Some(0) { lines } else { 0 };
         draw.write(core, |writer| writer.cursor_move(Some(x), Some(y + at), false));
         if let Some(pane_key) = pane_key {
             let preview_rows = height.checked_sub(2 + lines);
@@ -428,10 +334,10 @@ impl ClientModeItem {
             let border_y = if at != 0 { y + 2 } else { y + height - 1 - lines };
             writer.cursor_move(Some(x), Some(border_y), false);
         });
-        let mut gc = grid_default_cell;
-        style_apply(&mut gc, core.options(option_owner), b"tree-mode-border-style", None);
+        let mut gc = GRID_DEFAULT_CELL;
+        gc.apply_style(core.options(option_owner), b"tree-mode-border-style", None);
         draw.write(core, |writer| {
-            screen_write_hline(writer, width, 0, 0, BoxLines::BOX_LINES_DEFAULT, Some(&gc));
+            writer.hline(width, false, false, BoxLines::BOX_LINES_DEFAULT, Some(&gc));
             let status_y = if at != 0 { y } else { y + height - lines };
             writer.cursor_move(Some(x), Some(status_y), false);
         });
@@ -439,15 +345,21 @@ impl ClientModeItem {
             let client = registry
                 .client(self.key)
                 .expect("preview client is pinned");
-            let status = &client.status;
-            draw.write(core, |writer| writer.fast_copy(&status.screen, 0, 0, width, lines));
+            let status = client.status_line();
+            draw.write(core, |writer| writer.fast_copy(status.base_screen(), 0, 0, width, lines));
         });
     }
 }
 impl ClientModeItem {
     fn key(&self, context: &mut ModeCtx<'_>, key_format: &BStr, line: u32) -> Key {
-        let mut formats =
-            FormatTree::new_for_keys(context.core(), FormatContext::Jobs, None, None, FORMAT_NONE, 0);
+        let mut formats = FormatTree::new_for_keys(
+            context.core(),
+            FormatContext::Jobs,
+            None,
+            None,
+            FormatTag::None,
+            FormatFlags::empty(),
+        );
         formats.defaults_by_key(Some(self.key), None, None, None);
         formats.add(b"line", |message| write!(message, "{line}"));
         let expanded = formats.expand(key_format);
@@ -695,10 +607,109 @@ fn window_client_mode_key(context: &mut ModeCtx<'_>, arguments: ModeKeyArgs<'_>)
         }
         _ => {}
     }
-    if finished || server_client_how_many(context.core()) == 0 {
-        window_pane_reset_mode(context.core(), context.pane_key());
+    if finished || ServerActions::new(context.core()).attached_client_count() == 0 {
+        context
+            .core()
+            .modes()
+            .reset_pane(context.pane_key());
     } else {
         tree.draw(core);
         tree.mark_redraw(core);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ClientModeItem;
+    use crate::app::server_client::test_support::register_test_client;
+    use std::rc::Rc;
+
+    mod ordering {
+        use super::super::*;
+        use crate::app::server_client::test_support::register_test_client_with_flags;
+
+        /// Given attached clients and an unattached one, when listed, then only attached names are sorted.
+        #[test]
+        fn attached_names_sort_in_both_directions() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            for (name, attached) in [(b"z".as_slice(), true), (b"a", true), (b"hidden", false)] {
+                let flags = if attached {
+                    ClientFlags::ATTACHED
+                } else {
+                    ClientFlags::empty()
+                };
+                register_test_client_with_flags(&core, name, flags);
+            }
+            let mut criteria = SortCriteria {
+                order: SortOrder::SORT_NAME,
+                reversed: 0,
+                order_seq: &[],
+            };
+            for (reversed, expected) in [(0, [b"a", b"z"]), (1, [b"z", b"a"])] {
+                criteria.reversed = reversed;
+                // When
+                let clients = sort_get_clients(&core, &criteria);
+                let names: Vec<_> = core.with_registry(|registry| {
+                    clients
+                        .iter()
+                        .map(|key| {
+                            registry
+                                .client(*key)
+                                .unwrap()
+                                .name()
+                                .to_vec()
+                        })
+                        .collect()
+                });
+                // Then
+                assert_eq!(names, expected, "reversed {reversed}");
+            }
+        }
+    }
+
+    /// Given cloned tree rows, when each is released, then only the last clone returns the shared pin.
+    #[test]
+    fn tree_item_clones_share_one_client_pin() {
+        let core = crate::app::core::test_support::test_core();
+        let key = register_test_client(&core, b"shared-pin");
+        let initial = core.with_registry(|registry| {
+            registry
+                .client_pins(key)
+                .unwrap()
+        });
+        let item = Rc::new(ClientModeItem::new(&core, key));
+        let snapshot = Rc::clone(&item);
+        assert_eq!(core.with_registry(|registry| registry.client_pins(key)), Some(initial + 1));
+        drop(item);
+        assert_eq!(core.with_registry(|registry| registry.client_pins(key)), Some(initial + 1));
+        drop(snapshot);
+        assert_eq!(core.with_registry(|registry| registry.client_pins(key)), Some(initial));
+    }
+
+    mod cleanup {
+        use super::*;
+
+        /// Given a row retained beyond its root, when dropped, then cleanup never accesses the released registry.
+        #[test]
+        fn a_late_row_does_not_keep_its_root_alive() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let key = register_test_client(&core, b"late-row");
+            let item = ClientModeItem::new(&core, key);
+            let cleanup = item
+                .cleanup
+                .clone();
+            // When
+            drop(core);
+            drop(item);
+            // Then
+            assert!(
+                cleanup
+                    .upgrade()
+                    .is_none(),
+                "a client row retained its root"
+            );
+        }
     }
 }

@@ -86,6 +86,27 @@ mod tests {
         use super::super::*;
         use crate::terminal::input::INPUT_BUF_DEFAULT_SIZE;
 
+        /// Given the default limit, when an OSC fills its allocation, then the final byte stays reserved for NUL.
+        #[test]
+        fn default_limit_accepts_one_mib_minus_the_terminator() {
+            // Given
+            let mut string = InputStringBuffer::default();
+            // When
+            for _ in 0..1_048_575 {
+                assert!(string.push(b'x', INPUT_BUF_DEFAULT_SIZE), "default buffer refused a payload byte");
+            }
+            // Then
+            assert!(!string.push(b'y', INPUT_BUF_DEFAULT_SIZE), "default buffer exceeded one MiB");
+            assert_eq!(string.len(), 1_048_575, "refused byte changed the payload");
+            assert_eq!(
+                string
+                    .as_c_str()
+                    .to_bytes(),
+                string.as_bytes(),
+                "the final NUL was lost"
+            );
+        }
+
         /// Given initial space, when doubling would exceed the limit, then the payload stops before its NUL.
         #[test]
         fn growth_limit_preserves_the_terminated_prefix() {

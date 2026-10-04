@@ -1,5 +1,3 @@
-#![allow(unsafe_code)]
-
 use super::*;
 
 /// Copy-mode orchestration. State borrows end before redraw, jobs or pane writes.
@@ -14,26 +12,83 @@ impl<'a, 'c> CopyCtx<'a, 'c> {
         }
     }
 
+    /// Appends view output before redrawing the rows changed by its literal or terminal parser.
+    pub(super) fn append_line(&mut self, parse: bool, build: impl FnOnce(&mut ByteWriter)) {
+        let message = build_bytes(build);
+        let message = c_string_bytes(&message);
+        let state = self
+            .mode
+            .state::<CopyModeState>();
+        let (old_cursor_y, history_size, cursor_y) = {
+            let mut data = state.borrow_mut();
+            data.append_view_line(
+                self.mode
+                    .core(),
+                self.mode
+                    .id(),
+                message,
+                parse,
+            )
+        };
+        if history_size != 0 {
+            window_copy_redraw_lines_ctx(self.mode, 0, 1);
+        }
+        // Parsed output can move above the old cursor through an escape sequence.
+        window_copy_redraw_lines_ctx(self.mode, old_cursor_y, (cursor_y + 1).wrapping_sub(old_cursor_y));
+    }
+
+    /// Resolves mouse coordinates in the target copy mode before moving its cursor.
+    pub(super) fn move_mouse(&mut self, mouse: &MouseEvent) {
+        let core = self
+            .mode
+            .core();
+        let target = core.with_registry(|registry| {
+            crate::command::target_finder::TargetFinder::new(registry).mouse_pane_target(mouse)
+        });
+        let Some((pane, _, _)) = target else { return };
+        let target = core.with_registry(|registry| {
+            let pane = registry.pane(pane)?;
+            Some((selection::mouse_target_mode(pane)?, pane.mouse_position(mouse, false)?))
+        });
+        let Some((mode_id, (column, row))) = target else { return };
+        window_copy_dispatch(core, mode_id, |context| {
+            let state = context.state::<CopyModeState>();
+            let column = {
+                let data = state.borrow();
+                let backing = data.backing();
+                data.cursor_unoffset(
+                    backing.grid(),
+                    context.core(),
+                    context.window_owner(),
+                    column,
+                    data.screen()
+                        .grid()
+                        .width(),
+                )
+            };
+            window_copy_update_cursor_ctx(context, column, row);
+        });
+    }
+
+    fn mode_keys(&self) -> ModeKeys {
+        ModeKeys::from(option_number(
+            self.mode
+                .core(),
+            self.mode
+                .window_owner(),
+            b"mode-keys",
+        ))
+    }
+
     pub(super) fn write_pane<R>(
         &mut self,
         write: impl FnOnce(&mut ModeCtx<'_>, &mut ScreenWriter<'_>) -> R,
     ) -> R {
-        let core = self
-            .mode
-            .core();
-        // SAFETY: the active mode keeps its pane and screen alive for this synchronous write. The pane
-        // reference ends before output can re-enter the registry, and callers hold no mode-state borrow.
-        let screen = unsafe {
-            let pane = &*self
-                .mode
-                .pane();
-            &mut *pane.screen()
-        };
-        let mut writer = ScreenWriter::start_pane(
-            core,
+        let mut writer = ScreenWriter::start_visible(
+            self.mode
+                .core(),
             self.mode
                 .pane_key(),
-            screen,
         );
         let result = write(self.mode, &mut writer);
         writer.finish();
@@ -69,17 +124,7 @@ impl<'a, 'c> CopyCtx<'a, 'c> {
             | CopyMotion::NextWordEnd(_)
             | CopyMotion::PreviousWord {
                 ..
-            } => {
-                // SAFETY: the active mode keeps its pane and window live for option reads.
-
-                option_number(
-                    self.mode
-                        .core(),
-                    self.mode
-                        .window_owner(),
-                    b"mode-keys",
-                ) == i64::from(MODEKEY_VI)
-            }
+            } => self.mode_keys() == ModeKeys::Vi,
             _ => false,
         };
         let movement = {
@@ -88,7 +133,7 @@ impl<'a, 'c> CopyCtx<'a, 'c> {
                 .state::<CopyModeState>();
             let data = state.borrow();
             // SAFETY: the mode owns the backing screen throughout this state borrow.
-            let backing = &*data.backing;
+            let backing = data.backing();
             data.cursor_motion(backing.grid(), motion, vi_mode)
         };
         self.copy_acquire_cursor(movement, no_reset);
@@ -112,31 +157,19 @@ impl<'a, 'c> CopyCtx<'a, 'c> {
         let swap_end = {
             let data = state.borrow();
             // SAFETY: the mode owns the backing screen throughout this state borrow.
-            let backing = &*data.backing;
+            let backing = data.backing();
             data.should_swap_line_end(backing.grid(), top)
         };
         if swap_end {
             self.copy_other_end();
         }
-        let vi_mode = if top {
-            false
-        } else {
-            // SAFETY: the active mode keeps its pane and window live for option reads.
-
-            option_number(
-                self.mode
-                    .core(),
-                self.mode
-                    .window_owner(),
-                b"mode-keys",
-            ) == i64::from(MODEKEY_VI)
-        };
+        let vi_mode = !top && self.mode_keys() == ModeKeys::Vi;
         let (old_scroll, search_regex) = {
             let mut data = state.borrow_mut();
             data.move_to_history_edge(top, vi_mode)
         };
         if let Some(search_regex) = search_regex {
-            window_copy_search_marks_ctx(self.mode, None, search_regex, 1);
+            window_copy_search_marks_ctx(self.mode, None, search_regex, true);
         }
         window_copy_update_selection_ctx(self.mode, true, false);
         if state
@@ -144,13 +177,14 @@ impl<'a, 'c> CopyCtx<'a, 'c> {
             .history_offset()
             != old_scroll
         {
-            window_pane_scrollbar_show(
-                self.mode
-                    .core(),
-                self.mode
-                    .pane_key(),
-                true,
-            );
+            self.mode
+                .core()
+                .panes()
+                .show_scrollbar(
+                    self.mode
+                        .pane_key(),
+                    true,
+                );
         }
     }
 
@@ -161,14 +195,14 @@ impl<'a, 'c> CopyCtx<'a, 'c> {
         let (column, row) = {
             let data = state.borrow();
             // SAFETY: the mode owns the backing screen throughout this state borrow.
-            let backing = &*data.backing;
+            let backing = data.backing();
             data.paragraph_position(backing.grid(), forward)
         };
         window_copy_scroll_to_ctx(self.mode, column, row, 0);
     }
 
     pub(super) fn copy_goto_line(&mut self, text: &BStr) {
-        let Ok(line) = strtonum(text, -1, INT_MAX.into()) else {
+        let Ok(line) = strtonum(text, -1, i32::MAX.into()) else {
             return;
         };
         let absolute = {
@@ -211,17 +245,7 @@ impl<'a, 'c> CopyCtx<'a, 'c> {
     }
 
     pub(super) fn copy_other_end(&mut self) {
-        let vi_mode = {
-            // SAFETY: the active mode keeps its pane and window alive during option reads.
-
-            option_number(
-                self.mode
-                    .core(),
-                self.mode
-                    .window_owner(),
-                b"mode-keys",
-            ) == i64::from(MODEKEY_VI)
-        };
+        let vi_mode = self.mode_keys() == ModeKeys::Vi;
         let state = self
             .mode
             .state::<CopyModeState>();
@@ -236,17 +260,7 @@ impl<'a, 'c> CopyCtx<'a, 'c> {
     }
 
     pub(super) fn copy_rectangle(&mut self, enabled: bool) {
-        let vi_mode = {
-            // SAFETY: the active mode keeps its pane and window alive during option reads.
-
-            option_number(
-                self.mode
-                    .core(),
-                self.mode
-                    .window_owner(),
-                b"mode-keys",
-            ) == i64::from(MODEKEY_VI)
-        };
+        let vi_mode = self.mode_keys() == ModeKeys::Vi;
         let state = self
             .mode
             .state::<CopyModeState>();
@@ -274,7 +288,7 @@ impl<'a, 'c> CopyCtx<'a, 'c> {
         let (cursor, selection_position) = {
             let data = state.borrow();
             // SAFETY: the mode owns the backing screen throughout this state borrow.
-            let backing = &*data.backing;
+            let backing = data.backing();
             let grid = backing.grid();
             let position = data.mouse_selection_position(
                 grid,
@@ -290,9 +304,9 @@ impl<'a, 'c> CopyCtx<'a, 'c> {
                     .core(),
                 owner,
                 mouse_x,
-                data.screen
+                data.screen()
                     .grid()
-                    .width,
+                    .width(),
             );
             ((column, mouse_y), position)
         };
@@ -312,7 +326,7 @@ impl<'a, 'c> CopyCtx<'a, 'c> {
                     window_copy_update_cursor_ctx(self.mode, column, row);
                     let data = state.borrow();
                     // SAFETY: the mode owns the backing screen throughout this state borrow.
-                    let backing = &*data.backing;
+                    let backing = data.backing();
                     (column, row) = data
                         .word_drag_cursor(backing.grid())
                         .expect("word drag has separators");
@@ -352,16 +366,16 @@ impl<'a, 'c> CopyCtx<'a, 'c> {
         let (column, old_cursor, height) = {
             let data = state.borrow();
             // SAFETY: the mode owns the backing screen throughout this state borrow.
-            let backing = &*data.backing;
+            let backing = data.backing();
             let column = data.cursor_unoffset(
                 backing.grid(),
                 self.mode
                     .core(),
                 owner,
                 mouse_x,
-                data.screen
+                data.screen()
                     .grid()
-                    .width,
+                    .width(),
             );
             (
                 column,
@@ -371,9 +385,9 @@ impl<'a, 'c> CopyCtx<'a, 'c> {
                     data.position()
                         .y,
                 ),
-                data.screen
+                data.screen()
                     .grid()
-                    .height,
+                    .height(),
             )
         };
         window_copy_update_cursor_ctx(self.mode, column, mouse_y);
@@ -402,14 +416,11 @@ impl<'a, 'c> CopyCtx<'a, 'c> {
                     && scroll_exit
                     && data.history_offset() == 0
                     && data
-                        .screen
-                        .sel
+                        .screen()
+                        .selection()
                         .is_none(),
-                (data
-                    .searchmark
-                    .is_some()
-                    && data.timeout == 0)
-                    .then_some(data.searchregex),
+                data.search()
+                    .rescan_regex(),
             )
         };
         if end_of_line {
@@ -419,16 +430,17 @@ impl<'a, 'c> CopyCtx<'a, 'c> {
             return true;
         }
         if let Some(search_regex) = search_regex {
-            window_copy_search_marks_ctx(self.mode, None, search_regex, 1);
+            window_copy_search_marks_ctx(self.mode, None, search_regex, true);
         }
         window_copy_update_selection_ctx(self.mode, true, false);
-        window_pane_scrollbar_show(
-            self.mode
-                .core(),
-            self.mode
-                .pane_key(),
-            true,
-        );
+        self.mode
+            .core()
+            .panes()
+            .show_scrollbar(
+                self.mode
+                    .pane_key(),
+                true,
+            );
         window_copy_redraw_screen_ctx(self.mode);
         false
     }
@@ -451,24 +463,25 @@ impl<'a, 'c> CopyCtx<'a, 'c> {
                 .pane(pane)
                 .expect("scrollbar mode pane is registered");
             ScrollbarDrag {
-                height: pane.sy,
-                top: pane.yoff as u32,
-                slider_height: pane.sb_slider_h,
+                height: pane
+                    .size()
+                    .height,
+                top: pane
+                    .position()
+                    .y as u32,
+                slider_height: pane
+                    .scrollbar_slider()
+                    .1,
                 grab_position: slider_mouse_position,
             }
         });
-        let Some((offset, size)) = window_copy_get_current_offset(
-            self.mode
-                .core(),
-            self.mode
-                .id(),
-        ) else {
-            return;
-        };
-        let delta = drag.scroll_delta((offset, size), mouse_y, tty_y_offset);
         let state = self
             .mode
             .state::<CopyModeState>();
+        let (offset, size) = state
+            .borrow()
+            .current_offset();
+        let delta = drag.scroll_delta((offset, size), mouse_y, tty_y_offset);
         let end_of_line = {
             let mut data = state.borrow_mut();
             data.scrollbar_scroll(delta)
@@ -482,60 +495,47 @@ impl<'a, 'c> CopyCtx<'a, 'c> {
                 scroll_exit
                     && data.history_offset() == 0
                     && data
-                        .screen
-                        .sel
+                        .screen()
+                        .selection()
                         .is_none(),
-                (data
-                    .searchmark
-                    .is_some()
-                    && data.timeout == 0)
-                    .then_some(data.searchregex),
+                data.search()
+                    .rescan_regex(),
             )
         };
         if exit_mode {
-            window_pane_reset_mode(
-                self.mode
-                    .core(),
-                self.mode
-                    .pane_key(),
-            );
+            self.mode
+                .core()
+                .modes()
+                .reset_pane(
+                    self.mode
+                        .pane_key(),
+                );
             return;
         }
         if let Some(search_regex) = search_regex {
-            window_copy_search_marks_ctx(self.mode, None, search_regex, 1);
+            window_copy_search_marks_ctx(self.mode, None, search_regex, true);
         }
         window_copy_update_selection_view_ctx(self.mode, true, false);
-        window_pane_scrollbar_show(
-            self.mode
-                .core(),
-            self.mode
-                .pane_key(),
-            true,
-        );
+        self.mode
+            .core()
+            .panes()
+            .show_scrollbar(
+                self.mode
+                    .pane_key(),
+                true,
+            );
         window_copy_redraw_screen_ctx(self.mode);
     }
 
     pub(super) fn copy_jump(&mut self, jump: CopyJump) {
-        let one_more = if jump == CopyJump::ToBackward {
-            // SAFETY: the active mode keeps its pane and window alive during option reads.
-
-            option_number(
-                self.mode
-                    .core(),
-                self.mode
-                    .window_owner(),
-                b"mode-keys",
-            ) != i64::from(MODEKEY_VI)
-        } else {
-            false
-        };
+        let one_more = jump == CopyJump::ToBackward && self.mode_keys() != ModeKeys::Vi;
         let state = self
             .mode
             .state::<CopyModeState>();
         let movement = {
             let data = state.borrow();
             // SAFETY: the mode owns the backing screen throughout this state borrow.
-            let backing = &*data.backing;
+            let backing = data.backing();
             data.jump_movement(
                 backing.grid(),
                 data.jump()
@@ -616,7 +616,7 @@ impl<'a, 'c> CopyCtx<'a, 'c> {
         let (start, count) = {
             let data = state.borrow();
             // SAFETY: the mode owns the backing screen throughout this state borrow.
-            let backing = &*data.backing;
+            let backing = data.backing();
             data.selection_redraw_rows(backing.grid(), old_y)
         };
         window_copy_redraw_lines_ctx(self.mode, start, count);
@@ -682,24 +682,13 @@ impl<'a, 'c> CopyCtx<'a, 'c> {
     }
 
     pub(super) fn copy_selection_bytes(&self) -> Option<Vec<u8>> {
-        let keys = {
-            // SAFETY: the active mode keeps its pane and window alive during option reads.
-
-            // C narrows this option to int before comparing the key mode.
-            option_number(
-                self.mode
-                    .core(),
-                self.mode
-                    .window_owner(),
-                b"mode-keys",
-            ) as i32
-        };
+        let keys = self.mode_keys();
         let state = self
             .mode
             .state::<CopyModeState>();
         let data = state.borrow();
         // SAFETY: the mode owns the backing screen throughout this state borrow.
-        let backing = &*data.backing;
+        let backing = data.backing();
         data.selection_bytes(backing.grid(), keys)
     }
 
@@ -729,11 +718,10 @@ impl<'a, 'c> CopyCtx<'a, 'c> {
                     .expect("mode pane disappeared during copy");
                 if line_numbers_active
                     && pane
-                        .flags
+                        .flags()
                         .contains(crate::mux::window::PaneFlags::REDRAW)
                 {
-                    pane.flags
-                        .remove(crate::mux::window::PaneFlags::REDRAW);
+                    pane.remove_flags(crate::mux::window::PaneFlags::REDRAW);
                     crate::mux::window::PaneFlags::REDRAW
                 } else {
                     crate::mux::window::PaneFlags::empty()
@@ -751,8 +739,7 @@ impl<'a, 'c> CopyCtx<'a, 'c> {
                             .pane_key(),
                     )
                     .expect("mode pane disappeared during copy");
-                pane.flags
-                    .insert(redraw);
+                pane.insert_flags(redraw);
             });
             Events::new(core).fire(Notification::PaneSetClipboard(NotificationData::for_pane_key(
                 core,
@@ -837,5 +824,61 @@ impl<'a, 'c> CopyCtx<'a, 'c> {
         let buffer = self.copy_selection_bytes();
         job::CopyJobStart::schedule(self.mode, session, command, buffer.as_deref());
         buffer
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mux::window::PaneFlags;
+    use crate::terminal::input::test_support::PaneFixture;
+
+    mod redraw {
+        use super::*;
+
+        const GOLDEN_COPY_REDRAW: &[u8] = b"S1;C1;1;ZF0;                    C1;16;Z[0/0]";
+
+        /// Given copy-dependent styles, when redrawing the position line, then formatting can read mode state.
+        #[test]
+        fn redraw_formats_read_mode_state() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(1);
+            let core = fixture.core();
+            let pane = fixture.pane();
+            let mut arguments = Args::default();
+            assert!(
+                core.modes()
+                    .set_pane(pane, Some(pane), &WINDOW_COPY_MODE, None, None, Some(&mut arguments))
+            );
+            core.with_registry_mut(|registry| {
+                let pane = registry
+                    .pane_mut(pane)
+                    .unwrap();
+                pane.options_mut()
+                    .set_string(b"window-style", b"fg=#{copy_cursor_x}", false);
+                pane.remove_flags(PaneFlags::REDRAW);
+                pane.insert_flags(PaneFlags::STYLECHANGED);
+                for key in registry.client_keys() {
+                    registry
+                        .client_mut(key)
+                        .unwrap()
+                        .apply_flags(
+                            crate::app::server_client::ClientFlags::empty(),
+                            crate::app::server_client::ClientFlags::ALL_REDRAW,
+                        );
+                }
+            });
+
+            // When
+            window_copy_with_current_mode(core, pane, |context| window_copy_redraw_lines_ctx(context, 0, 1))
+                .expect("copy mode remains live");
+
+            // Then
+            assert_eq!(fixture.tty_bytes(0), GOLDEN_COPY_REDRAW, "copy redraw TTY changed");
+            core.modes()
+                .reset_pane(pane);
+        }
     }
 }

@@ -1,21 +1,19 @@
 use crate::app::core::CoreState;
 use crate::app::file::{ClientFileEvent, ClientFiles, write_file_error};
 use crate::app::log::LogBytes;
-use crate::app::server_client::{
-    ClientFlags, server_client_add_ref, server_client_get_cwd, server_client_unref,
-};
+use crate::app::server_client::{ClientFlags, ClientView, server_client_get_cwd};
 use crate::command::cmd::{CmdError, Command};
-use crate::command::cmd_queue::{QueueItemBatch, QueueItemId};
+use crate::command::cmd_parse::CmdParseFlags;
+use crate::command::cmd_queue::{QueueItemBatch, QueueItemId, RetainedClient};
 use crate::command::command_queues::CommandQueues;
 use crate::config::cfg::{ConfigLoadFailed, ConfigState, cfg_print_causes_by_id, load_cfg_from_buffer};
 use crate::format::format_single_from_target;
 use crate::mux::model::ClientKey;
-use crate::platform::bytes::{build_c_string_or_fatal, c_string_bytes};
+use crate::platform::bytes::{build_c_string, c_string_bytes};
 use crate::platform::osdep_linux::{GlobError, glob_matches};
-use std::ffi::CStr;
 
 use bstr::{BStr, BString};
-use nix::errno::Errno;
+use std::io;
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
@@ -24,27 +22,25 @@ pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 struct SourceFileState {
     item: QueueItemId,
     client: Option<ClientKey>,
-    flags: i32,
+    _client_pin: Option<RetainedClient>,
+    flags: CmdParseFlags,
     after: QueueItemId,
     /// A file failed to load; the client's exit status reports it.
     failed: bool,
     current: usize,
     files: Vec<BString>,
 }
-pub const CMD_PARSE_QUIET: i32 = 0x1;
-pub const CMD_PARSE_PARSEONLY: i32 = 0x2;
-pub const CMD_PARSE_VERBOSE: i32 = 0x8;
 
 pub const CMD_SOURCE_FILE_DEPTH_LIMIT: usize = 50;
 use crate::command::cmd::{CmdEntryFlags, CmdFlow, CmdResult};
 use crate::command::cmd_queue::CommandState;
-pub static cmd_source_file_entry: CommandEntry = CommandEntry {
+pub static CMD_SOURCE_FILE_ENTRY: CommandEntry = CommandEntry {
     name: c"source-file",
     alias: Some(c"source"),
     args: ArgumentParseSpec {
         template: c"t:Fnqv",
         lower: 1,
-        upper: -1,
+        upper: u32::MAX,
         cb: None,
     },
     usage: c"[-Fnqv] [-t target-pane] path ...",
@@ -57,11 +53,6 @@ pub static cmd_source_file_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_source_file_exec,
 };
-fn cmd_source_file_free_data(core: &CoreState, data: SourceFileState) {
-    if let Some(client) = data.client {
-        server_client_unref(core, client);
-    }
-}
 fn cmd_source_file_complete_cb(
     item: QueueItemId,
     data: SourceFileState,
@@ -73,8 +64,7 @@ fn cmd_source_file_complete_cb(
             let client = registry
                 .client_mut(key)
                 .expect("source-file retains its client");
-            client.source_file_depth -= 1;
-            client.source_file_depth
+            client.leave_source_file()
         });
         crate::log_debug!("cmd_source_file_complete_cb: depth now {depth}");
     } else {
@@ -82,12 +72,11 @@ fn cmd_source_file_complete_cb(
         crate::log_debug!("cmd_source_file_complete_cb: depth now {depth}");
     }
     cfg_print_causes_by_id(core, item);
-    cmd_source_file_free_data(core, data);
+    drop(data);
     Ok(CmdFlow::Normal)
 }
 fn cmd_source_file_complete(core: &CoreState, data: SourceFileState) {
     if !core.with_config_state(ConfigState::is_finished) {
-        cmd_source_file_free_data(core, data);
         return;
     }
     if data.failed
@@ -101,7 +90,7 @@ fn cmd_source_file_complete(core: &CoreState, data: SourceFileState) {
                 .session_key()
                 .is_none()
             {
-                client.retval = 1;
+                client.set_exit_status(1);
             }
         });
     }
@@ -115,7 +104,7 @@ fn cmd_source_file_complete(core: &CoreState, data: SourceFileState) {
 fn cmd_source_file_done(
     core: &CoreState,
     path: &BStr,
-    result: Result<&[u8], Errno>,
+    result: io::Result<&[u8]>,
     mut data: SourceFileState,
 ) -> usize {
     let item = data.item;
@@ -125,7 +114,7 @@ fn cmd_source_file_done(
     if let Err(error) = result {
         CommandQueues::new(core)
             .item(item)
-            .error_fmt(|message| write_file_error(message, error, path));
+            .error_fmt(|message| write_file_error(message, &error, path));
     } else if let Ok(buffer) = result
         && !buffer.is_empty()
     {
@@ -187,7 +176,8 @@ fn cmd_source_file_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
     let mut data = SourceFileState {
         item: ctx.item_id(),
         client: ctx.client_key(),
-        flags: 0,
+        _client_pin: None,
+        flags: CmdParseFlags::empty(),
         after: ctx.item_id(),
         failed: false,
         current: 0,
@@ -202,14 +192,13 @@ fn cmd_source_file_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
                 let client = registry
                     .client_mut(key)
                     .expect("queued client disappeared");
-                if client.source_file_depth >= CMD_SOURCE_FILE_DEPTH_LIMIT {
+                if client.source_file_depth() >= CMD_SOURCE_FILE_DEPTH_LIMIT {
                     return None;
                 }
-                client.source_file_depth += 1;
                 Some((
-                    client.source_file_depth,
+                    client.enter_source_file(),
                     client
-                        .flags
+                        .flags()
                         .contains(ClientFlags::CONTROL),
                 ))
             });
@@ -218,7 +207,8 @@ fn cmd_source_file_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
             return Err(CmdError);
         };
         crate::log_debug!("cmd_source_file_exec: depth now {depth}");
-        server_client_add_ref(ctx.core(), key);
+        ClientView::new(ctx.core(), key).retain();
+        data._client_pin = Some(RetainedClient::from_retained(ctx.core(), key));
         control
     } else {
         let depth = ctx
@@ -232,13 +222,14 @@ fn cmd_source_file_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
         false
     };
     if arguments.flag_count(b'q') != 0 {
-        data.flags |= CMD_PARSE_QUIET;
+        data.flags |= CmdParseFlags::QUIET;
     }
     if arguments.flag_count(b'n') != 0 {
-        data.flags |= CMD_PARSE_PARSEONLY;
+        data.flags |= CmdParseFlags::PARSE_ONLY;
     }
-    if !control_client && (arguments.flag_count(b'v') != 0 || command.parse_flags() & CMD_PARSE_VERBOSE != 0) {
-        data.flags |= CMD_PARSE_VERBOSE;
+    let parse_flags = command.parse_flags();
+    if !control_client && (arguments.flag_count(b'v') != 0 || parse_flags.contains(CmdParseFlags::VERBOSE)) {
+        data.flags |= CmdParseFlags::VERBOSE;
     }
     let current_directory = server_client_get_cwd(ctx.core(), client, None);
     let cwd = cmd_source_file_quote_for_glob(&current_directory);
@@ -259,20 +250,20 @@ fn cmd_source_file_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
             // Absolute paths are used as given; relative paths join the quoted cwd.
             // `%s` stopped at the first NUL, and so does the C string builder.
             let pattern = if path.first() == Some(&b'/') {
-                build_c_string_or_fatal(|output| output.bytes(path))
+                build_c_string(|output| output.bytes(path))
             } else {
-                let relative = build_c_string_or_fatal(|output| output.bytes(path));
-                build_c_string_or_fatal(|output| {
+                let relative = build_c_string(|output| output.bytes(path));
+                build_c_string(|output| {
                     output.bytes(&cwd);
                     output.bytes(b"/");
                     output.bytes(relative.as_bytes());
                 })
             };
             crate::log_debug!("cmd_source_file_exec: {}", LogBytes::new(pattern.as_bytes()));
-            if let Err(error) = data.append_glob_matches(&pattern)
-                && (error != Errno::ENOENT || data.flags & CMD_PARSE_QUIET == 0)
+            if let Err(error) = data.append_glob_matches(pattern.as_bytes())
+                && (error.kind() != io::ErrorKind::NotFound || (data.flags & CmdParseFlags::QUIET).is_empty())
             {
-                ctx.error_fmt(|message| write_file_error(message, error, path));
+                ctx.error_fmt(|message| write_file_error(message, &error, path));
                 retval = Err(CmdError);
             }
         }
@@ -319,13 +310,11 @@ impl SourceFileState {
             .push(path);
     }
 
-    /// Maps the C glob classes to source-file's existing printed errors without changing pending files.
-    fn append_glob_matches(&mut self, pattern: &CStr) -> Result<(), Errno> {
+    /// Keeps source-file's existing printed errors without changing pending files on a failed expansion.
+    fn append_glob_matches(&mut self, pattern: &[u8]) -> io::Result<()> {
         let paths = match glob_matches(pattern) {
             Ok(paths) => paths,
-            Err(GlobError::NoMatch) => return Err(Errno::ENOENT),
-            Err(GlobError::NoSpace) => return Err(Errno::ENOMEM),
-            Err(GlobError::Other) => return Err(Errno::EINVAL),
+            Err(GlobError::NoMatch) => return Err(io::Error::from(rustix::io::Errno::NOENT)),
         };
         for path in paths {
             self.add_path(path);
@@ -337,6 +326,257 @@ impl SourceFileState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod parse_options {
+        use super::*;
+
+        /// Given a config assignment and command, when sourced with -n, then neither changes the environment.
+        #[test]
+        fn parse_only_does_not_commit_assignments_or_commands() {
+            source_parse_only(false, false);
+        }
+
+        /// Given a config command, when sourced with -nv, then its source line prints without execution.
+        #[test]
+        fn verbose_parse_only_prints_the_source_line() {
+            source_parse_only(true, false);
+        }
+
+        /// Given a verbose parent command, when it sources with -n, then the child inherits verbose output.
+        #[test]
+        fn parse_only_inherits_verbose_from_the_parent() {
+            source_parse_only(false, true);
+        }
+
+        /// Sources a real local file through the queue and deferred file completion.
+        fn source_parse_only(verbose: bool, inherited_verbose: bool) {
+            crate::app::driver::run_role(|| async {
+                // Given
+                let owner = crate::app::core::test_support::test_core();
+                crate::command::test_support::initialize_options(&owner);
+                let root = owner.shared_state();
+                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("_ref/tmp")
+                    .join(format!("source-parse-options-{}", std::process::id()));
+                std::fs::create_dir_all(&directory).unwrap();
+                let path = directory.join("input.conf");
+                std::fs::write(&path, b"SOURCE_PIN=assignment\nset-environment -g SOURCE_PIN command\n")
+                    .unwrap();
+                let core = root.as_ref();
+                let session = crate::app::server_client::test_support::session(core, b"source-flags");
+                let window = core
+                    .windows()
+                    .create_window(300, 24, 0, 0);
+                let pane = core
+                    .panes()
+                    .add(window, None, 0, Default::default());
+                core.with_registry_mut(|registry| {
+                    registry
+                        .window_mut(window)
+                        .unwrap()
+                        .set_active(Some(pane))
+                });
+                crate::mux::layout::layout_init(core, window, pane);
+                let link = core
+                    .sessions()
+                    .attach(session, window, 0)
+                    .unwrap();
+                core.with_registry_mut(|registry| {
+                    registry
+                        .session_mut(session)
+                        .unwrap()
+                        .set_current_key(Some(link))
+                });
+                let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+                let client = crate::app::server_client::create_client_from_fd(core, socket.into(), &mut driver);
+                core.with_registry_mut(|registry| {
+                    registry
+                        .client_mut(client)
+                        .unwrap()
+                        .apply_flags(ClientFlags::ATTACHED, ClientFlags::empty());
+                });
+                ClientView::new(core, client).set_session(Some(session));
+                {
+                    let mut io = driver.io_context();
+                    crate::config::cfg::test_support::finish_loading(&mut io);
+                    let core = io.core();
+                    core.global_environment()
+                        .borrow_mut()
+                        .set(b"SOURCE_PIN", b"original", false);
+                    let source =
+                        format!("source-file -n{} '{}'", if verbose { "v" } else { "" }, path.display());
+                    let mut input = crate::command::cmd_parse::CommandParseInput {
+                        flags: if inherited_verbose {
+                            CmdParseFlags::VERBOSE
+                        } else {
+                            CmdParseFlags::empty()
+                        },
+                        ..Default::default()
+                    };
+                    let list = crate::command::cmd::CmdList::parse(core, source.as_bytes(), Some(&mut input))
+                        .unwrap_or_else(|error| panic!("{:?}", error.message()));
+                    core.command_queues()
+                        .append(Some(client), crate::command::cmd_queue::cmdq_get_command(list, None));
+
+                    // When
+                    crate::command::cmd_queue::cmdq_next(Some(client), &mut io);
+                }
+                crate::app::file::file_dispatch(&mut driver, &mut 16);
+                {
+                    let mut io = driver.io_context();
+                    crate::command::cmd_queue::cmdq_next(Some(client), &mut io);
+
+                    // Then
+                    let core = io.core();
+                    let environment = core
+                        .global_environment()
+                        .borrow();
+                    assert_eq!(
+                        environment
+                            .find(b"SOURCE_PIN")
+                            .unwrap()
+                            .value(),
+                        Some(BString::from("original"))
+                    );
+                    let expected = format!("{}:2: set-environment -g SOURCE_PIN command", path.display());
+                    let lines = core.with_registry(|registry| {
+                        registry
+                            .pane(pane)
+                            .unwrap()
+                            .with_screen(|screen| {
+                                (0..24)
+                                    .filter_map(|y| {
+                                        screen
+                                            .grid()
+                                            .line_text(y)
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                    });
+                    assert_eq!(
+                        lines
+                            .iter()
+                            .any(|line| line
+                                .to_bytes()
+                                .windows(expected.len())
+                                .any(|bytes| bytes == expected.as_bytes())),
+                        verbose || inherited_verbose,
+                        "verbose output expected: {expected}; screen: {lines:?}"
+                    );
+                }
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+                std::fs::remove_dir_all(directory).unwrap();
+            })
+            .unwrap();
+        }
+
+        /// Given a missing source path, when run without quiet, then its error is reported.
+        #[test]
+        fn a_missing_path_is_reported() {
+            source_missing_path(false);
+        }
+
+        /// Given a missing source path, when run with quiet, then its error is suppressed.
+        #[test]
+        fn quiet_skips_missing_glob_paths_without_a_message() {
+            source_missing_path(true);
+        }
+
+        // One role driver per test process: each case runs in its own test.
+        fn source_missing_path(quiet: bool) {
+            {
+                crate::app::driver::run_role(|| async {
+                    // Given
+                    let owner = crate::app::core::test_support::test_core();
+                    crate::command::test_support::initialize_options(&owner);
+                    let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                    let mut io = driver.io_context();
+                    crate::config::cfg::test_support::finish_loading(&mut io);
+                    let messages_before = crate::app::server_actions::ServerActions::new(io.core())
+                        .messages_newest_first()
+                        .len();
+                    let source = if quiet {
+                        b"source-file -q /nonexistent-soma-source-flags/missing.conf".as_slice()
+                    } else {
+                        b"source-file /nonexistent-soma-source-flags/missing.conf".as_slice()
+                    };
+                    let list = crate::command::cmd::CmdList::parse(io.core(), source, None)
+                        .unwrap_or_else(|error| panic!("{:?}", error.message()));
+                    io.core()
+                        .command_queues()
+                        .append(None, crate::command::cmd_queue::cmdq_get_command(list, None));
+
+                    // When
+                    crate::command::cmd_queue::cmdq_next(None, &mut io);
+
+                    // Then
+                    let messages =
+                        crate::app::server_actions::ServerActions::new(io.core()).messages_newest_first();
+                    let texts: Vec<_> = messages
+                        .iter()
+                        .map(|message| &message.text)
+                        .collect();
+                    assert_eq!(
+                        messages.len(),
+                        messages_before + 1 + usize::from(!quiet),
+                        "quiet={quiet}: {texts:?}"
+                    );
+                    assert_eq!(
+                        messages
+                            .last()
+                            .unwrap()
+                            .text,
+                        [b"command: ".as_slice(), source].concat()
+                    );
+                    if !quiet {
+                        let message = &messages[0];
+                        assert_eq!(
+                            message.text,
+                            b"message: No such file or directory: /nonexistent-soma-source-flags/missing.conf"
+                        );
+                    }
+                    driver
+                        .shutdown()
+                        .await
+                        .unwrap();
+                })
+                .unwrap();
+            }
+        }
+    }
+
+    mod completion {
+        use super::*;
+
+        /// Given an unfinished config load, when source completion is discarded, then its extra client pin drops.
+        #[test]
+        fn unfinished_config_completion_releases_the_client() {
+            // Given
+            let core = crate::app::core::test_support::shared_core();
+            let client = crate::app::server_client::test_support::register_test_client(&core, b"source");
+            ClientView::new(&core, client).retain();
+            let item = crate::command::cmd_queue::test_support::completed_item();
+            let data = SourceFileState {
+                item,
+                client: Some(client),
+                _client_pin: Some(RetainedClient::from_retained(&core, client)),
+                flags: CmdParseFlags::empty(),
+                after: item,
+                failed: false,
+                current: 0,
+                files: Vec::new(),
+            };
+            assert_eq!(core.with_registry(|registry| registry.client_pins(client)), Some(2));
+            // When
+            cmd_source_file_complete(&core, data);
+            // Then
+            assert_eq!(core.with_registry(|registry| registry.client_pins(client)), Some(1));
+        }
+    }
 
     mod glob_paths {
         use super::*;
@@ -360,18 +600,19 @@ mod tests {
             for name in [b"z.conf".as_slice(), b"a.conf", b"raw-\xff.conf", b".hidden.conf", b"literal*.txt"] {
                 std::fs::write(root.join(std::ffi::OsStr::from_bytes(name)), b"").unwrap();
             }
-            let item = QueueItemId::from_raw(1);
+            let item = crate::command::cmd_queue::test_support::completed_item();
             let mut state = SourceFileState {
                 item,
                 client: None,
-                flags: 0,
+                _client_pin: None,
+                flags: CmdParseFlags::empty(),
                 after: item,
                 failed: false,
                 current: 0,
                 files: Vec::new(),
             };
             let pattern = |suffix: &[u8]| {
-                build_c_string_or_fatal(|out| {
+                build_c_string(|out| {
                     out.bytes(
                         root.as_os_str()
                             .as_bytes(),
@@ -381,7 +622,11 @@ mod tests {
                 })
             };
             // When
-            assert_eq!(state.append_glob_matches(&pattern(b"*.conf")), Ok(()));
+            assert!(
+                state
+                    .append_glob_matches(pattern(b"*.conf").as_bytes())
+                    .is_ok()
+            );
             // Then
             let expected: Vec<BString> = [b"a.conf".as_slice(), b"raw-\xff.conf", b"z.conf"]
                 .iter()
@@ -394,7 +639,11 @@ mod tests {
                 })
                 .collect();
             assert_eq!(state.files, expected);
-            assert_eq!(state.append_glob_matches(&pattern(b"literal\\*.txt")), Ok(()));
+            assert!(
+                state
+                    .append_glob_matches(pattern(b"literal\\*.txt").as_bytes())
+                    .is_ok()
+            );
             assert_eq!(
                 state
                     .files
@@ -408,7 +657,13 @@ mod tests {
             let count = state
                 .files
                 .len();
-            assert_eq!(state.append_glob_matches(&pattern(b"missing*")), Err(Errno::ENOENT));
+            assert_eq!(
+                state
+                    .append_glob_matches(pattern(b"missing*").as_bytes())
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::NotFound
+            );
             assert_eq!(
                 state
                     .files

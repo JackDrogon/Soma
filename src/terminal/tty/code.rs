@@ -1,8 +1,17 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct TtyCode(pub u32);
+pub struct TtyCode(u32);
 
 impl TtyCode {
+    /// Index in the terminal capability table and its descriptions.
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+
+    /// Every table code in order, including those without a named constant.
+    pub fn all() -> impl ExactSizeIterator<Item = Self> {
+        (0..crate::terminal::tty_term::TERM_CAPABILITY_COUNT as u32).map(Self)
+    }
+
     pub const TTYC_ACSC: Self = Self(0);
     pub const TTYC_AM: Self = Self(1);
     pub const TTYC_AX: Self = Self(2);
@@ -234,4 +243,48 @@ impl TtyCode {
     pub const TTYC_U8: Self = Self(231);
     pub const TTYC_VPA: Self = Self(232);
     pub const TTYC_XT: Self = Self(233);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::terminal::tty_term::TERM_CAPABILITY_COUNT;
+
+    mod table_indices {
+        use super::*;
+
+        /// Given named capabilities, when used as table indices, then their fixed numbers remain unchanged.
+        #[test]
+        fn named_capabilities_keep_their_table_indices() {
+            // Given
+            let cases = [
+                (TtyCode::TTYC_ACSC, 0),
+                (TtyCode::TTYC_COLORS, 13),
+                (TtyCode::TTYC_SETAF, 208),
+                (TtyCode::TTYC_XT, 233),
+            ];
+            // When / Then
+            for (code, expected) in cases {
+                assert_eq!(code.index(), expected, "table index for {code:?}");
+            }
+        }
+
+        /// Given the whole capability table, when listed, then unnamed codes keep their slots too.
+        #[test]
+        fn table_order_includes_capabilities_without_named_constants() {
+            // Given
+            let count = TERM_CAPABILITY_COUNT;
+            // When
+            let codes: Vec<_> = TtyCode::all().collect();
+            // Then
+            assert_eq!(codes.len(), 234, "terminal capability count");
+            assert_eq!(codes.len(), count, "table size matches its codes");
+            for (index, code) in codes
+                .iter()
+                .enumerate()
+            {
+                assert_eq!(code.index(), index, "contiguous table order");
+            }
+        }
+    }
 }

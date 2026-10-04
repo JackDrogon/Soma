@@ -1,67 +1,5 @@
 use super::*;
 
-pub fn server_client_update_theme_colours(core: &CoreState, client: Option<ClientKey>) {
-    let Some(client) = client else { return };
-    let option = option_number(core, OptionOwner::Global, b"theme");
-    if option == 1 {
-        core.with_registry_mut(|registry| {
-            let client = registry
-                .client_mut(client)
-                .expect("theme client disappeared");
-            for theme_colour in ThemeColour::ALL {
-                client.theme_colours[theme_colour.index()] = Colour::Basic(theme_colour.terminal_colour());
-            }
-        });
-        return;
-    }
-    let mut tree = FormatTree::new_no_jobs(core, Some(client), None, FORMAT_NONE, FORMAT_NOJOBS);
-    tree.defaults(Some(client), None, None, None);
-    let (mut theme, background) = core.with_registry(|registry| {
-        let client = registry
-            .client(client)
-            .expect("theme client disappeared");
-        (
-            client.theme,
-            client
-                .tty
-                .bg,
-        )
-    });
-    if theme == ClientTheme::THEME_UNKNOWN {
-        theme = background.map_or(ClientTheme::THEME_UNKNOWN, Colour::background_theme);
-    }
-    if option == 2 {
-        theme = ClientTheme::THEME_LIGHT;
-    } else if option == 3 {
-        theme = ClientTheme::THEME_DARK;
-    }
-    for theme_colour in ThemeColour::ALL {
-        core.with_registry_mut(|registry| {
-            registry
-                .client_mut(client)
-                .expect("theme client disappeared")
-                .theme_colours[theme_colour.index()] = Colour::Default;
-        });
-        let option_name = theme_colour
-            .option_name(theme)
-            .to_bytes();
-        let value = option_string(core, OptionOwner::Global, option_name);
-        let expanded = tree.expand(&value);
-        let colour = Colour::try_from(expanded.as_slice());
-        // A theme colour cannot be defined as another theme colour.
-        if let Ok(colour) = colour
-            && !matches!(colour, Colour::Theme(_))
-        {
-            core.with_registry_mut(|registry| {
-                registry
-                    .client_mut(client)
-                    .expect("theme client disappeared")
-                    .theme_colours[theme_colour.index()] = colour;
-            });
-        }
-    }
-}
-
 /// Title and theme effects for a registered client, without retaining its storage across callbacks.
 pub(super) struct ClientAppearance<'a> {
     core: &'a CoreState,
@@ -87,7 +25,7 @@ impl<'a> ClientAppearance<'a> {
                 .expect("title client is not attached")
         });
         let template = option_string(core, OptionOwner::Session(session), b"set-titles-string");
-        let mut tree = FormatTree::new(core, Some(self.key), None, FORMAT_NONE, 0);
+        let mut tree = FormatTree::new(core, Some(self.key), None, FormatTag::None, FormatFlags::empty());
         tree.defaults(Some(self.key), None, None, None);
         let expanded = tree.expand_time(&template);
         let title = BString::from(c_string_bytes(&expanded));
@@ -106,7 +44,7 @@ impl<'a> ClientAppearance<'a> {
             let title = client
                 .title
                 .insert(title);
-            Some(build_c_string_or_fatal(|writer| writer.bytes(title)))
+            Some(build_c_string(|writer| writer.bytes(title)))
         });
         if let Some(title) = terminal_title {
             dispatch_client_tty_output(
@@ -133,7 +71,7 @@ impl<'a> ClientAppearance<'a> {
             client.theme = theme;
             old_theme
         });
-        let notification = client_notification(core, self.key);
+        let notification = ClientView::new(core, self.key).notification();
         Events::new(core).fire(if theme == ClientTheme::THEME_LIGHT {
             Notification::ClientLightTheme(notification)
         } else {
@@ -150,13 +88,13 @@ impl<'a> ClientAppearance<'a> {
             return;
         };
         if changed {
-            server_client_update_theme_colours(core, Some(self.key));
+            ClientView::new(core, self.key).update_theme_colours();
             let opened = core.with_registry(|registry| {
                 registry
                     .client(self.key)
                     .expect("theme client disappeared")
-                    .tty
-                    .flags
+                    .tty()
+                    .flags()
                     .contains(TtyFlags::OPENED)
             });
             if opened {
@@ -180,11 +118,37 @@ mod tests {
     mod reports {
         use super::*;
 
+        /// Given the terminal theme option, when refreshed, then all theme colours use their terminal slots.
+        #[test]
+        fn terminal_theme_selects_basic_colours() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let key = crate::control::test_support::queued_client(&core);
+            let definition = crate::config::options::OptionDef::find(b"theme").unwrap();
+            core.global_options()
+                .borrow_mut()
+                .set_default(&core, definition);
+            core.global_options()
+                .borrow_mut()
+                .set_number(b"theme", 1);
+            // When
+            ClientView::new(&core, key).update_theme_colours();
+            // Then
+            core.with_registry(|registry| {
+                let client = registry
+                    .client(key)
+                    .unwrap();
+                for colour in ThemeColour::ALL {
+                    assert_eq!(client.theme_colours[colour.index()], Colour::Basic(colour.terminal_colour()));
+                }
+            });
+        }
+
         /// Given an unchanged theme and a stopped terminal, when reported again, then no redraw is requested.
         #[test]
         fn repeated_theme_keeps_existing_colours_and_redraw_flags() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let key = crate::control::test_support::queued_client(&core);
             core.with_registry_mut(|registry| {
                 let client = registry
@@ -213,8 +177,7 @@ mod tests {
                     "repeated report requested redraw"
                 );
             });
-            core.command_state()
-                .discard_global_queue();
+            crate::command::cmd_queue::test_support::drain_global_queue(core);
         }
     }
 }

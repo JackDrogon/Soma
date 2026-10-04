@@ -72,7 +72,17 @@ pub(super) fn window_customize_store_option(
             }
         }
         let result = core.with_style_hyperlinks(|links| {
-            parsed.set_from_text(core, links, definition, name_bytes, Some(value), false, None)
+            parsed.set_from_text(
+                core,
+                links,
+                definition,
+                name_bytes,
+                crate::config::options::OptionTextUpdate {
+                    value: Some(value),
+                    append: false,
+                    inherited_number: None,
+                },
+            )
         });
         if let Err(error) = result {
             return Some(Err(error));
@@ -108,34 +118,38 @@ pub(super) fn window_customize_store_option(
             return Some(option.array_set(core, key, value, false));
         }
         let mut index = 0;
-        while index < INT_MAX as u32
+        while index < i32::MAX as u32
             && option
                 .array_item_at(index)
                 .is_none()
         {
             index += 1;
         }
-        let key = build_c_string_or_fatal(|out| write!(out, "{index}"));
+        let key = build_c_string(|out| write!(out, "{index}"));
         Some(option.array_set(core, key.as_bytes(), value, false))
     })
 }
 
-pub(super) fn window_customize_set_option_value(core: &CoreState, item: &CustomizeItem, value: &[u8]) -> bool {
-    let owner = item.owner;
-    let result = window_customize_store_option(core, owner, &item.name, item.array_key(), value);
-    if !matches!(result, Some(Ok(()))) {
-        return false;
+impl CustomizeOptions<'_> {
+    /// Commits valid editor text and registers user hooks before notifying option dependents.
+    pub(super) fn set_value(&self, item: &CustomizeItem, value: &[u8]) -> bool {
+        let core = self.core;
+        let owner = item.owner;
+        let result = window_customize_store_option(core, owner, &item.name, item.array_key(), value);
+        if !matches!(result, Some(Ok(()))) {
+            return false;
+        }
+        if item.option_type == CustomizeOptionKind::Hooks
+            && item
+                .name
+                .first()
+                == Some(&b'@')
+        {
+            crate::events::Events::new(core).add_hook(&item.name);
+        }
+        OptionChanges::new(core).push(&item.name);
+        true
     }
-    if item.option_type == CustomizeOptionKind::Hooks
-        && item
-            .name
-            .first()
-            == Some(&b'@')
-    {
-        crate::events::Events::new(core).add_hook(&item.name);
-    }
-    window_customize_push_option_changes(core, &item.name);
-    true
 }
 pub(super) fn window_customize_option_editable(
     core: &CoreState,
@@ -172,10 +186,8 @@ pub(super) fn window_customize_option_is_changed(
         return true;
     }
     let name = option.name();
-    if name.first() == Some(&b'@') {
-        if crate::events::Events::new(core).is_hook_event(name) {
-            return true;
-        }
+    if name.first() == Some(&b'@') && crate::events::Events::new(core).is_hook_event(name) {
+        return true;
     }
     if definition
         .flags
@@ -197,10 +209,10 @@ pub(super) fn window_customize_option_is_changed(
 }
 
 pub(super) struct CustomizeArraySnapshot {
-    pub(super) key: BString,
-    pub(super) value: BString,
-    pub(super) tag: u64,
-    pub(super) changed: bool,
+    key: BString,
+    value: BString,
+    tag: u64,
+    changed: bool,
 }
 
 pub(super) struct CustomizeOptionSnapshot {
@@ -245,8 +257,12 @@ pub(super) fn window_customize_snapshot_option(
         let is_monitor = entry
             .monitor()
             .is_some();
-        let (fire_count, fire_time) = if is_monitor {
-            (hooks_monitor_get_fire_count(core, entry), hooks_monitor_get_fire_time(core, entry))
+        let (fire_count, fire_time) = if let Some(monitor) = entry.monitor() {
+            let subscription = monitor.subscription(core);
+            (
+                subscription.map_or(0, |monitor| monitor.fire_count(entry.name())),
+                subscription.map_or(0, |monitor| monitor.fire_time(entry.name())),
+            )
         } else {
             (entry.fire_count(), entry.fire_time())
         };
@@ -260,7 +276,7 @@ pub(super) fn window_customize_snapshot_option(
         let mut array = Vec::with_capacity(array_keys.len());
         for key in array_keys {
             let item = entry.array_item(&key);
-            let key_string = build_c_string_or_fatal(|output| output.bytes(&key));
+            let key_string = build_c_string(|output| output.bytes(&key));
             array.push(CustomizeArraySnapshot {
                 value: entry.to_bytes(core.utf8(), Some(key_string.to_bytes()), false),
                 changed: !compare_defaults || window_customize_option_is_changed(core, entry, Some(&key)),
@@ -355,8 +371,7 @@ impl CustomizeOptions<'_> {
                     .clone(),
             );
             let text = tree.expand(
-                &self
-                    .mode
+                self.mode
                     .presentation
                     .format(),
             );
@@ -368,7 +383,7 @@ impl CustomizeOptions<'_> {
                     array_item.tag,
                     &display_name,
                     Some(&text),
-                    -1,
+                    true,
                 );
             count += 1;
         }
@@ -379,8 +394,7 @@ impl CustomizeOptions<'_> {
     pub(super) fn build_option(
         &self,
         mut top: TreeNodeId,
-        scope: CustomizeScope,
-        option: CustomizeOptionSnapshot,
+        (scope, option): (CustomizeScope, CustomizeOptionSnapshot),
         tree: &mut FormatTree,
         filter: Option<&BStr>,
         target: &FindState,
@@ -459,8 +473,7 @@ impl CustomizeOptions<'_> {
         } else {
             Some(
                 tree.expand(
-                    &self
-                        .mode
+                    self.mode
                         .presentation
                         .format(),
                 ),
@@ -487,7 +500,7 @@ impl CustomizeOptions<'_> {
                 expanded_text
                     .as_ref()
                     .map(|value| value.as_ref() as &[u8]),
-                0,
+                false,
             );
         if !is_array {
             return 1;
@@ -536,8 +549,10 @@ pub(super) fn window_customize_resolve_option(
 impl CustomizeOptions<'_> {
     pub(super) fn build_options(
         &self,
-        title: &[u8],
-        tag: u64,
+        CustomizeGroup {
+            title,
+            tag,
+        }: CustomizeGroup<'_>,
         owners: &[CustomizeScopeOwner],
         tree: &mut FormatTree,
         filter: Option<&BStr>,
@@ -547,7 +562,7 @@ impl CustomizeOptions<'_> {
         let top = self
             .mode
             .tree
-            .add(None, TreeItem::None, tag, title, None, 0);
+            .add(None, TreeItem::None, tag, title, None, false);
         self.mode
             .tree
             .disable_tag(top);
@@ -567,7 +582,7 @@ impl CustomizeOptions<'_> {
                     .hides_defaults(),
             )
             .expect("customize option name has no owner");
-            count += self.build_option(top, scope, option, tree, filter, target, option_type);
+            count += self.build_option(top, (scope, option), tree, filter, target, option_type);
         }
         if self
             .mode
@@ -630,8 +645,8 @@ pub(super) fn window_customize_set_option_callback(
         return PromptResult::PROMPT_CLOSE;
     };
     if let Err(error) = result {
-        let text = window_customize_error_text(&error);
-        status_message_set(core, client, -1, 1, 0, 0, |message| message.bytes(&text));
+        let text = option_error_text(&error);
+        status_message_plain(core, client, |message| message.bytes(&text));
         return PromptResult::PROMPT_CLOSE;
     }
     if item.option_type == CustomizeOptionKind::Hooks
@@ -642,7 +657,7 @@ pub(super) fn window_customize_set_option_callback(
     {
         crate::events::Events::new(core).add_hook(&item.name);
     }
-    window_customize_push_option_changes(core, &item.name);
+    OptionChanges::new(core).push(&item.name);
     snapshot
         .tree
         .rebuild(core);
@@ -655,7 +670,7 @@ pub(super) fn window_customize_set_option_callback(
     PromptResult::PROMPT_CLOSE
 }
 /// Why an edit was refused, as the status line shows it: first letter capitalised.
-pub(super) fn window_customize_error_text(error: &OptionError) -> Vec<u8> {
+fn option_error_text(error: &OptionError) -> Vec<u8> {
     let mut text = error
         .message()
         .to_vec();
@@ -692,25 +707,27 @@ pub(super) fn window_customize_add_option_callback(
         value = &value[1..];
     }
     if name_length == 0 || value.is_empty() {
-        status_message_set(core, client, -1, 1, 0, 0, |message| {
-            message.bytes(b"User option must be @name value")
-        });
+        status_message_plain(core, client, |message| message.bytes(b"User option must be @name value"));
         return PromptResult::PROMPT_CLOSE;
     }
     let matched = OptionName::resolve(&input[..name_length]);
     // Only a user option without an array key can be added here.
-    let name = match matched {
-        Ok(OptionName {
-            name,
-            key: None,
-        }) if OptionName::is_user(&name) => name,
+    let name = match &matched {
+        Ok(name)
+            if name
+                .key()
+                .is_none()
+                && OptionName::is_user(name.name()) =>
+        {
+            name.name()
+        }
         _ => {
             let what: &[u8] = if item.option_type == CustomizeOptionKind::Hooks {
                 b"hook"
             } else {
                 b"option"
             };
-            status_message_set(core, client, -1, 1, 0, 0, |message| {
+            status_message_plain(core, client, |message| {
                 message.bytes(b"User ");
                 message.bytes(what);
                 message.bytes(b" name must start with @");
@@ -720,12 +737,12 @@ pub(super) fn window_customize_add_option_callback(
     };
     item.owner
         .with_options_mut(core, |options| {
-            options.set_string(&name, value, false);
+            options.set_string(name, value, false);
         });
     if item.option_type == CustomizeOptionKind::Hooks {
-        crate::events::Events::new(core).add_hook(&name);
+        crate::events::Events::new(core).add_hook(name);
     }
-    window_customize_push_option_changes(core, &name);
+    OptionChanges::new(core).push(name);
     snapshot
         .tree
         .rebuild(core);
@@ -763,10 +780,12 @@ pub(super) fn window_customize_add_option(
         .set_prompt(
             core,
             client,
-            prompt,
-            b"@",
-            PromptKind::PROMPT_TYPE_COMMAND,
-            PROMPT_NOFORMAT,
+            TreePromptSpec {
+                message: prompt,
+                input: b"@",
+                kind: PromptKind::PROMPT_TYPE_COMMAND,
+                flags: PromptFlags::NO_FORMAT,
+            },
             Box::new(move |context, _tree, c, s, key| {
                 window_customize_prompt_callback(
                     context.core(),
@@ -880,7 +899,7 @@ pub(super) fn window_customize_set_option(
         } else {
             b""
         };
-        let prompt = build_c_string_or_fatal(|out| {
+        let prompt = build_c_string(|out| {
             out.bytes(b"(");
             out.bytes(name);
             if is_array {
@@ -909,10 +928,12 @@ pub(super) fn window_customize_set_option(
             .set_prompt(
                 core,
                 client,
-                prompt.to_bytes(),
-                &option.value,
-                PromptKind::PROMPT_TYPE_COMMAND,
-                PROMPT_NOFORMAT,
+                TreePromptSpec {
+                    message: prompt.to_bytes(),
+                    input: &option.value,
+                    kind: PromptKind::PROMPT_TYPE_COMMAND,
+                    flags: PromptFlags::NO_FORMAT,
+                },
                 Box::new(move |context, _tree, c, s, key| {
                     window_customize_prompt_callback(
                         context.core(),
@@ -971,11 +992,11 @@ pub(super) fn window_customize_set_array_key_callback(
         return PromptResult::PROMPT_CLOSE;
     };
     if let Err(error) = result {
-        let text = window_customize_error_text(&error);
-        status_message_set(core, client, -1, 1, 0, 0, |message| message.bytes(&text));
+        let text = option_error_text(&error);
+        status_message_plain(core, client, |message| message.bytes(&text));
         return PromptResult::PROMPT_CLOSE;
     }
-    window_customize_push_option_changes(core, name);
+    OptionChanges::new(core).push(name);
     snapshot
         .tree
         .rebuild(core);
@@ -1000,7 +1021,7 @@ pub(super) fn window_customize_set_array_key(
     {
         return;
     }
-    let prompt = build_c_string_or_fatal(|out| {
+    let prompt = build_c_string(|out| {
         out.bytes(b"(");
         out.bytes(&item.name);
         out.bytes(b"[");
@@ -1029,11 +1050,14 @@ pub(super) fn window_customize_set_array_key(
         .set_prompt(
             core,
             client,
-            prompt.to_bytes(),
-            item.array_key()
-                .unwrap(),
-            PromptKind::PROMPT_TYPE_COMMAND,
-            PROMPT_NOFORMAT,
+            TreePromptSpec {
+                message: prompt.to_bytes(),
+                input: item
+                    .array_key()
+                    .unwrap(),
+                kind: PromptKind::PROMPT_TYPE_COMMAND,
+                flags: PromptFlags::NO_FORMAT,
+            },
             Box::new(move |context, _tree, c, s, key| {
                 window_customize_prompt_callback(
                     context.core(),
@@ -1054,7 +1078,7 @@ pub(super) fn window_customize_unset_environment(
     if data.check_item(core, item, None) == 0 {
         return;
     }
-    let owner = (*item).owner;
+    let owner = item.owner;
     let name = item
         .name
         .as_slice();
@@ -1065,7 +1089,7 @@ pub(super) fn window_customize_unset_environment(
     }) {
         return;
     }
-    let current = (*data)
+    let current = data
         .tree
         .current_item()
         .customize();
@@ -1073,77 +1097,217 @@ pub(super) fn window_customize_unset_environment(
         .as_ref()
         .is_some_and(|current| ptr::eq(current.as_ref(), item))
     {
-        (*data)
-            .tree
+        data.tree
             .up(false);
     }
     owner.with_environment_mut(core, |environment| environment.unset(name));
 }
-pub(super) fn window_customize_unset_option(core: &CoreState, data: &CustomizeModeState, item: &CustomizeItem) {
-    if data.check_item(core, item, None) == 0 {
-        return;
-    }
-    let owner = (*item).owner;
-    let name = item
-        .name
-        .as_slice();
-    let array_key = item.array_key();
-    let Some(option) = window_customize_snapshot_option(core, owner, name, array_key, false) else {
-        return;
-    };
-    if item
-        .array_key
-        .is_some()
-        && (*data)
-            .tree
-            .current_item()
-            .customize()
-            .as_ref()
-            .is_some_and(|current| ptr::eq(current.as_ref(), item))
-    {
-        (*data)
-            .tree
-            .up(false);
-    }
-    let prepared = if owner.is_global_options() && array_key.is_none() {
-        option
-            .definition
-            .map(|definition| definition.default_command(core))
-    } else {
-        None
-    };
-    owner.with_options_mut(core, |options| {
-        let _ = options.unset(core, name, array_key, prepared);
-    });
-}
-pub(super) fn window_customize_reset_option(core: &CoreState, data: &CustomizeModeState, item: &CustomizeItem) {
-    if data.check_item(core, item, None) == 0 {
-        return;
-    }
-    if item
-        .array_key
-        .is_some()
-    {
-        return;
-    }
-    let name = item
-        .name
-        .as_slice();
-    let mut owner = Some((*item).owner);
-    while let Some(current) = owner {
-        owner = current.parent(core);
-        let Some(option) = window_customize_snapshot_option(core, current, name, None, false) else {
-            continue;
+impl CustomizeOptions<'_> {
+    /// Unsets one option or array entry, restoring the schema default for a global scalar.
+    pub(super) fn unset(&self, item: &CustomizeItem) {
+        let core = self.core;
+        let data = self.mode;
+        if data.check_item(core, item, None) == 0 {
+            return;
+        }
+        let owner = item.owner;
+        let name = item
+            .name
+            .as_slice();
+        let array_key = item.array_key();
+        let Some(option) = window_customize_snapshot_option(core, owner, name, array_key, false) else {
+            return;
         };
-        let prepared = if current.is_global_options() {
+        if item
+            .array_key
+            .is_some()
+            && data
+                .tree
+                .current_item()
+                .customize()
+                .as_ref()
+                .is_some_and(|current| ptr::eq(current.as_ref(), item))
+        {
+            data.tree
+                .up(false);
+        }
+        let prepared = if owner.is_global_options() && array_key.is_none() {
             option
                 .definition
                 .map(|definition| definition.default_command(core))
         } else {
             None
         };
-        current.with_options_mut(core, |options| {
-            let _ = options.unset(core, name, None, prepared);
+        owner.with_options_mut(core, |options| {
+            let _ = options.unset(core, name, array_key, prepared);
         });
+    }
+    /// Removes overrides through the owner hierarchy without resetting an individual array entry.
+    pub(super) fn reset(&self, item: &CustomizeItem) {
+        let core = self.core;
+        let data = self.mode;
+        if data.check_item(core, item, None) == 0 {
+            return;
+        }
+        if item
+            .array_key
+            .is_some()
+        {
+            return;
+        }
+        let name = item
+            .name
+            .as_slice();
+        let mut owner = Some(item.owner);
+        while let Some(current) = owner {
+            owner = current.parent(core);
+            let Some(option) = window_customize_snapshot_option(core, current, name, None, false) else {
+                continue;
+            };
+            let prepared = if current.is_global_options() {
+                option
+                    .definition
+                    .map(|definition| definition.default_command(core))
+            } else {
+                None
+            };
+            current.with_options_mut(core, |options| {
+                let _ = options.unset(core, name, None, prepared);
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod editing {
+        use super::*;
+
+        /// Given a live server option row, when edited, unset or reset, then parsing and schema defaults stay intact.
+        #[test]
+        fn edits_reject_invalid_numbers_and_restore_server_defaults() {
+            // Given
+            let fixture = crate::terminal::input::test_support::PaneFixture::new(0);
+            let core = fixture.core();
+            let pane = fixture.pane();
+            core.with_registry_mut(|registry| {
+                let window = registry
+                    .pane(pane)
+                    .unwrap()
+                    .window_key()
+                    .unwrap();
+                registry
+                    .window_mut(window)
+                    .unwrap()
+                    .set_active_key(Some(pane));
+            });
+            let default = core
+                .options(crate::config::options::OptionOwner::Global)
+                .number(b"escape-time");
+            let mut target = FindState::default();
+            let session = core.with_registry(|registry| {
+                registry
+                    .first_session_key()
+                    .unwrap()
+            });
+            target.fill_from_session(core, session, FindFlags::empty());
+            assert!(target.is_valid(core), "customize mode needs a complete target");
+            let mut arguments = crate::command::arguments::Args::default();
+            assert!(
+                core.modes()
+                    .set_pane(pane, None, &WINDOW_CUSTOMIZE_MODE, None, Some(&target), Some(&mut arguments))
+            );
+            let mode = core.with_registry(|registry| {
+                registry
+                    .pane(pane)
+                    .unwrap()
+                    .current_mode_id()
+                    .unwrap()
+            });
+            core.modes()
+                .with_mode(mode, |context| {
+                    let state = context.state::<CustomizeModeState>();
+                    let snapshot = state
+                        .borrow()
+                        .callback_snapshot();
+                    let option = window_customize_snapshot_option(
+                        core,
+                        CustomizeOwner::new(CustomizeOwnerName::Server),
+                        b"escape-time",
+                        None,
+                        false,
+                    )
+                    .unwrap();
+                    let group = (3u64 << 62) | ((OPTIONS_TABLE_SERVER << 1) as u64) | 1;
+                    // A group opens an add prompt; an option row is not an add target.
+                    assert!(
+                        snapshot
+                            .tree
+                            .set_current(group),
+                        "server option group is visible"
+                    );
+                    assert!(snapshot.add_current(core, None), "group selection must open a prompt");
+                    assert!(
+                        snapshot
+                            .tree
+                            .has_prompt()
+                    );
+                    snapshot
+                        .tree
+                        .clear_prompt();
+                    snapshot
+                        .tree
+                        .expand(core, group);
+                    assert!(
+                        snapshot
+                            .tree
+                            .set_current(option.tag),
+                        "server option row is visible"
+                    );
+                    assert!(!snapshot.add_current(core, None), "an option row cannot add another row");
+                    assert!(
+                        !snapshot
+                            .tree
+                            .has_prompt()
+                    );
+                    let item = snapshot
+                        .tree
+                        .current_item()
+                        .customize()
+                        .unwrap();
+                    let options = CustomizeOptions::new(core, &snapshot);
+                    // When / Then
+                    assert!(options.set_value(&item, b"42"));
+                    assert_eq!(
+                        core.options(crate::config::options::OptionOwner::Global)
+                            .number(b"escape-time"),
+                        42
+                    );
+                    assert!(!options.set_value(&item, b"invalid"));
+                    assert_eq!(
+                        core.options(crate::config::options::OptionOwner::Global)
+                            .number(b"escape-time"),
+                        42
+                    );
+                    options.unset(&item);
+                    assert_eq!(
+                        core.options(crate::config::options::OptionOwner::Global)
+                            .number(b"escape-time"),
+                        default
+                    );
+                    assert!(options.set_value(&item, b"43"));
+                    options.reset(&item);
+                    assert_eq!(
+                        core.options(crate::config::options::OptionOwner::Global)
+                            .number(b"escape-time"),
+                        default
+                    );
+                })
+                .unwrap();
+            core.modes()
+                .reset_pane(pane);
+        }
     }
 }

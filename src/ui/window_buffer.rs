@@ -2,15 +2,12 @@ use crate::app::core::CoreState;
 use crate::app::paste::{paste_free_bytes, paste_get, paste_is_empty, paste_replace_bytes};
 pub use crate::command::cmd_find::FindState;
 pub use crate::format::FormatTree;
-use crate::format::{FormatContext, format_true};
+use crate::format::{FormatContext, FormatFlags, FormatTag, format_true};
 pub use crate::mux::spawn::SpawnEditorState;
-use crate::mux::spawn::{spawn_cancel_editor, spawn_editor, spawn_get_editor_pid};
-use crate::mux::window::{
-    ModeCtx, ModeInitArgs, ModeKeyArgs, ModeStateScreen, WindowModeDescriptor, window_pane_reset_mode,
-};
-use crate::terminal::grid::grid_default_cell;
+use crate::mux::spawn::{spawn_cancel_editor, spawn_editor};
+use crate::mux::window::{ModeCtx, ModeInitArgs, ModeKeyArgs, ModeStateScreen, WindowModeDescriptor};
+use crate::terminal::grid::GRID_DEFAULT_CELL;
 pub use crate::terminal::screen::Screen;
-use crate::terminal::utf8::strvis_bytes;
 use crate::ui::mode_tree::{ModeTree, TreeDraw, TreeItem, TreeMode};
 use crate::ui::sort::sort_get_buffers;
 pub use crate::ui::sort::{SortCriteria, SortOrder};
@@ -26,38 +23,37 @@ use crate::platform::bytes::c_string_bytes;
 
 pub struct BufferModeState {
     weak: Weak<RefCell<BufferModeState>>,
-    pub fs: FindState,
-    pub tree: ModeTree,
-    pub editor: Option<Box<SpawnEditorState>>,
-    pub command: BString,
-    pub format: BString,
-    pub key_format: BString,
+    fs: FindState,
+    tree: ModeTree,
+    editor: Option<Box<SpawnEditorState>>,
+    command: BString,
+    format: BString,
+    key_format: BString,
 }
 
 impl ModeStateScreen for BufferModeState {
-    fn lend_screen(&self, read: &mut dyn FnMut(&Screen)) {
+    fn read_screen<R>(&self, read: impl FnOnce(&Screen) -> R) -> R {
         self.tree
-            .with_screen(read);
+            .with_screen(read)
     }
 
-    fn lend_screen_mut(&mut self, write: &mut dyn FnMut(&mut Screen)) {
+    fn with_screen_slot<R>(&mut self, access: impl FnOnce(&mut Option<Box<Screen>>) -> R) -> R {
         self.tree
-            .with_screen_mut(write);
+            .with_screen_slot(access)
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct BufferModeItem {
-    pub name: BString,
-    pub order: u32,
+    name: BString,
+    order: u32,
 }
 pub struct BufferEditState {
     mode: Weak<RefCell<BufferModeState>>,
     name: BString,
     order: u32,
 }
-pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_OCTAL, VIS_TAB};
-pub const FORMAT_NONE: i32 = 0 as i32;
+use crate::platform::compat::vis::VisFlags;
 pub const WINDOW_BUFFER_DEFAULT_COMMAND: &CStr = c"paste-buffer -p -b '%%'";
 pub const WINDOW_BUFFER_DEFAULT_FORMAT: &CStr = c"#{t/p:buffer_created}: #{buffer_sample}";
 pub const WINDOW_BUFFER_DEFAULT_KEY_FORMAT: &CStr =
@@ -75,11 +71,11 @@ const WINDOW_BUFFER_MENU_ITEMS: [(&[u8], Key); 11] = [
     (b"", Key::NONE),
     (b"Cancel", Key::from_char('q')),
 ];
-pub static window_buffer_mode: WindowModeDescriptor = {
+pub static WINDOW_BUFFER_MODE: WindowModeDescriptor = {
     let mut descriptor = WindowModeDescriptor::native(
         c"buffer-mode",
         Some(c"#{t/p:buffer_created}: #{buffer_sample}"),
-        0,
+        crate::ui::window_panes::WindowPanesFlags::empty(),
         window_buffer_init,
         window_buffer_mode_teardown,
     );
@@ -117,8 +113,14 @@ impl BufferModeState {
             let Some(buffer) = paste_get(core, &item.name) else {
                 continue;
             };
-            let mut format_tree =
-                FormatTree::new_for_keys(core, FormatContext::Jobs, None, None, FORMAT_NONE, 0);
+            let mut format_tree = FormatTree::new_for_keys(
+                core,
+                FormatContext::Jobs,
+                None,
+                None,
+                FormatTag::None,
+                FormatFlags::empty(),
+            );
             format_tree.defaults_by_key(None, target.session_key(), target.winlink_key(), target.pane_key());
             format_tree.defaults_paste_buffer(&buffer);
             if let Some(filter) = filter {
@@ -128,7 +130,7 @@ impl BufferModeState {
                 }
             }
             let text = format_tree.expand(&format);
-            tree.add(None, TreeItem::Buffer(Rc::clone(&item)), item.order as u64, &item.name, Some(&text), -1);
+            tree.add(None, TreeItem::Buffer(Rc::clone(&item)), item.order as u64, &item.name, Some(&text), true);
         }
     }
 }
@@ -141,17 +143,18 @@ impl BufferModeItem {
         let lines = buffer
             .data()
             .split(|byte| *byte == b'\n');
+        let utf8 = core.utf8();
         for (row, line) in lines
             .take(height as usize)
             .enumerate()
         {
-            let escaped = strvis_bytes(line, VIS_OCTAL | VIS_CSTYLE | VIS_TAB);
+            let escaped = utf8.strvis(line, VisFlags::OCTAL | VisFlags::CSTYLE | VisFlags::TAB);
             if escaped.is_empty() {
                 continue;
             }
             draw.write(core, |writer| {
                 writer.cursor_move(Some(cursor.x), Some(cursor.y + row as u32), false);
-                writer.nputs(width as isize, &grid_default_cell, |out| out.bytes(&escaped));
+                writer.nputs(width as isize, &GRID_DEFAULT_CELL, |out| out.bytes(&escaped));
             });
         }
     }
@@ -176,19 +179,20 @@ impl BufferModeItem {
         let Some(buffer) = paste_get(core, &self.name) else {
             return Key::NONE;
         };
-        let mut formats = FormatTree::new_for_keys(core, FormatContext::Jobs, None, None, FORMAT_NONE, 0);
+        let mut formats = FormatTree::new_for_keys(
+            core,
+            FormatContext::Jobs,
+            None,
+            None,
+            FormatTag::None,
+            FormatFlags::empty(),
+        );
         formats.defaults_by_key(None, None, None, None);
         formats.defaults_by_key(None, target.session_key(), target.winlink_key(), target.pane_key());
         formats.defaults_paste_buffer(&buffer);
         formats.add(b"line", |message| write!(message, "{line}"));
         let expanded = formats.expand(key_format);
         Key::from_name(core.utf8(), &expanded).unwrap_or(Key::UNKNOWN)
-    }
-}
-fn window_buffer_sort(sort: &mut SortCriteria) {
-    sort.order_seq = &WINDOW_BUFFER_ORDER_SEQUENCE;
-    if sort.order == SortOrder::SORT_END {
-        sort.order = WINDOW_BUFFER_ORDER_SEQUENCE[0];
     }
 }
 const WINDOW_BUFFER_HELP_LINES: [&[u8]; 7] = [
@@ -312,7 +316,7 @@ impl TreeMode for BufferModeState {
     }
 
     fn sort(_context: &mut ModeCtx<'_>, _tree: &ModeTree, sort: &mut SortCriteria) {
-        window_buffer_sort(sort);
+        sort.set_order_sequence(&WINDOW_BUFFER_ORDER_SEQUENCE);
     }
 
     fn help(_context: &mut ModeCtx<'_>, _tree: &ModeTree) -> Option<crate::ui::mode_tree::ModeTreeHelp> {
@@ -362,7 +366,7 @@ fn window_buffer_mode_update(context: &mut ModeCtx<'_>, _args: ()) {
             state
                 .editor
                 .as_deref()
-                .map(|editor| spawn_get_editor_pid(Some(editor))),
+                .map(SpawnEditorState::pid),
         )
     };
     tree.rebuild(context.core());
@@ -433,7 +437,7 @@ fn window_buffer_edit_close_cb(core: &CoreState, mut replacement: Vec<u8>, edit:
                 state
                     .editor
                     .as_deref()
-                    .map(|editor| spawn_get_editor_pid(Some(editor))),
+                    .map(SpawnEditorState::pid),
             )
         };
         tree.rebuild(core);
@@ -552,7 +556,8 @@ fn window_buffer_mode_key(context: &mut ModeCtx<'_>, arguments: ModeKeyArgs<'_>)
         }
     }
     if finished || paste_is_empty(core) {
-        window_pane_reset_mode(core, context.pane_key());
+        core.modes()
+            .reset_pane(context.pane_key());
     } else {
         tree.draw(core);
         let editor_pid = {
@@ -560,7 +565,7 @@ fn window_buffer_mode_key(context: &mut ModeCtx<'_>, arguments: ModeKeyArgs<'_>)
             state
                 .editor
                 .as_deref()
-                .map(|editor| spawn_get_editor_pid(Some(editor)))
+                .map(SpawnEditorState::pid)
         };
         tree.draw_waiting(core, editor_pid);
         tree.mark_redraw(core);
@@ -578,7 +583,7 @@ mod tests {
         #[test]
         fn preserves_binary_bytes_and_original_newline_policy() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             for (old, expected) in [(b"old".as_slice(), b"new\0\xff".as_slice()), (b"old\n", b"new\0\xff\n")] {
                 crate::app::paste::paste_set_bytes(&core, old.to_vec(), Some(b"edit")).unwrap();
                 let order = paste_get(&core, b"edit")
@@ -606,7 +611,7 @@ mod tests {
         #[test]
         fn stale_order_cannot_overwrite_a_recreated_buffer() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             crate::app::paste::paste_set_bytes(&core, b"old".to_vec(), Some(b"edit")).unwrap();
             let order = paste_get(&core, b"edit")
                 .unwrap()
@@ -634,7 +639,7 @@ mod tests {
         #[test]
         fn empty_completion_does_not_replace_the_buffer() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             crate::app::paste::paste_set_bytes(&core, b"old".to_vec(), Some(b"edit")).unwrap();
             let order = paste_get(&core, b"edit")
                 .unwrap()
@@ -664,7 +669,7 @@ mod tests {
         #[test]
         fn name_search_keeps_empty_and_nul_terminated_patterns() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             crate::app::paste::paste_set_bytes(&core, b"x\0Y\xff".to_vec(), Some(b"BUFFER")).unwrap();
             let item = BufferModeItem {
                 name: BString::from("BUFFER"),
@@ -691,7 +696,7 @@ mod tests {
         #[test]
         fn size_ties_follow_names_in_both_directions() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             for (name, bytes) in [(b"z".as_slice(), b"x".as_slice()), (b"a", b"y"), (b"m", b"zz")] {
                 crate::app::paste::paste_set_bytes(&core, bytes.to_vec(), Some(name)).unwrap();
             }

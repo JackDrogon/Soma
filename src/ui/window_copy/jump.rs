@@ -219,6 +219,7 @@ pub(super) fn window_copy_cmd_jump_to_mark(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::grid::test_support::standalone_grid;
 
     mod saved_target {
         use super::*;
@@ -258,9 +259,9 @@ mod tests {
         #[test]
         fn exchanging_a_mark_twice_canonicalizes_the_view() {
             // Given
-            let mut grid = Grid::standalone(8, 7, 0);
-            grid.history_size = 4;
-            grid.height = 3;
+            let mut grid = standalone_grid(8, 7, 0);
+            grid.set_history_size(4);
+            grid.set_height(3);
             let (_core, mut state) = state::test_support::backed_state(&grid);
             state
                 .cursor_mut()
@@ -361,7 +362,7 @@ mod tests {
 
     #[test]
     fn jump_target_keeps_a_four_byte_character() {
-        let _ctype = crate::terminal::utf8::tests::utf8_ctype();
+        let _ctype = crate::terminal::utf8::tests::utf8_fixture();
         let character = CopyJump::character(
             _ctype.utf8(),
             "😀x"
@@ -375,7 +376,7 @@ mod tests {
 
     #[test]
     fn jump_target_decodes_only_the_first_c_string_character() {
-        let ctype = crate::terminal::utf8::tests::utf8_ctype();
+        let ctype = crate::terminal::utf8::tests::utf8_fixture();
         for text in [
             b"xyz".as_slice(),
             "éx".as_bytes(),
@@ -430,9 +431,9 @@ mod tests {
 
     #[test]
     fn marks_exchange_history_and_visible_positions() {
-        let mut grid = Grid::standalone(8, 7, 0);
-        grid.history_size = 4;
-        grid.height = 3;
+        let mut grid = standalone_grid(8, 7, 0);
+        grid.set_history_size(4);
+        grid.set_height(3);
         let (_core, mut state) = state::test_support::backed_state(&grid);
         state
             .cursor_mut()
@@ -527,12 +528,11 @@ mod tests {
 
     #[test]
     fn jump_movement_crosses_a_wrapped_history_boundary_without_moving_on_failure() {
-        let mut grid = Grid::standalone(4, 3, 0);
-        grid.history_size = 1;
-        grid.height = 2;
+        let mut grid = standalone_grid(4, 3, 0);
+        grid.set_history_size(1);
+        grid.set_height(2);
         grid.line_mut(0)
-            .flags
-            .insert(LineFlags::WRAPPED);
+            .insert_flags(LineFlags::WRAPPED);
         grid.set_cell(
             1,
             0,
@@ -567,7 +567,7 @@ mod tests {
 
     #[test]
     fn jump_and_jump_to_preserve_wrapped_line_offsets() {
-        let mut grid = Grid::standalone(4, 2, 0);
+        let mut grid = standalone_grid(4, 2, 0);
         for (row, bytes) in [(0, b"abxa"), (1, b"bcxd")] {
             for (column, &byte) in bytes
                 .iter()
@@ -584,8 +584,7 @@ mod tests {
             }
         }
         grid.line_mut(0)
-            .flags
-            .insert(LineFlags::WRAPPED);
+            .insert_flags(LineFlags::WRAPPED);
         let target = Utf8Char::from_byte(b'x');
         let mut state = CopyModeState::default();
         assert_eq!(state.jump_position(&grid, &target, CopyJump::Forward, false), Some((2, 0)));
@@ -606,8 +605,7 @@ mod tests {
         assert_eq!(state.jump_position(&grid, &target, CopyJump::Backward, false), Some((2, 0)));
         assert_eq!(state.jump_position(&grid, &target, CopyJump::ToBackward, false), Some((3, 0)));
         grid.line_mut(0)
-            .flags
-            .remove(LineFlags::WRAPPED);
+            .remove_flags(LineFlags::WRAPPED);
         assert_eq!(state.jump_position(&grid, &target, CopyJump::Backward, false), None);
     }
 }

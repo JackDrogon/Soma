@@ -19,56 +19,42 @@ pub(in crate::ui::mode_tree) struct TreeItems {
     max_depth: u32,
 }
 
-pub(super) fn mode_tree_find_item<'a>(
-    items: &'a BTreeMap<TreeNodeId, ModeTreeItem>,
-    roots: &[TreeNodeId],
-    tag: u64,
-) -> Option<&'a ModeTreeItem> {
-    for id in roots {
-        let item = &items[id];
-        if item.tag == tag {
-            return Some(item);
-        }
-        if let Some(found) = mode_tree_find_item(items, &item.children, tag) {
-            return Some(found);
-        }
-    }
-    None
-}
-
-pub(super) fn mode_tree_restore_state(
-    saved: Option<&ModeTreeItem>,
-    preserve_tagged: bool,
-    initial_expanded: i32,
-) -> (i32, i32) {
-    match saved {
-        Some(saved) if preserve_tagged => (saved.expanded, saved.tagged),
-        Some(saved) => (saved.expanded, 0),
-        None if initial_expanded == -1 => (1, 0),
-        None => (initial_expanded, 0),
-    }
-}
-
-pub(super) fn mode_tree_remove_item(items: &mut BTreeMap<TreeNodeId, ModeTreeItem>, target: TreeNodeId) {
-    let item = items
-        .remove(&target)
-        .expect("mode tree item must belong to the tree");
-    for child in item.children {
-        mode_tree_remove_item(items, child);
-    }
-}
-
-pub(super) fn mode_tree_collect_items(
-    items: &BTreeMap<TreeNodeId, ModeTreeItem>,
-    roots: &[TreeNodeId],
-    collected: &mut Vec<TreeNodeId>,
-) {
-    for id in roots {
-        collected.push(*id);
-        mode_tree_collect_items(items, &items[id].children, collected);
-    }
-}
 impl TreeItems {
+    fn find_saved_item(&self, roots: &[TreeNodeId], tag: u64) -> Option<&ModeTreeItem> {
+        for id in roots {
+            let item = &self.saved_nodes[id];
+            if item.tag == tag {
+                return Some(item);
+            }
+            if let Some(found) = self.find_saved_item(&item.children, tag) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    fn remove_subtree(&mut self, target: TreeNodeId) {
+        let item = self
+            .nodes
+            .remove(&target)
+            .expect("mode tree item must belong to the tree");
+        for child in item.children {
+            self.remove_subtree(child);
+        }
+    }
+
+    fn collect_nodes(&self, roots: &[TreeNodeId], collected: &mut Vec<TreeNodeId>) {
+        for id in roots {
+            collected.push(*id);
+            self.collect_nodes(
+                &self
+                    .item(*id)
+                    .children,
+                collected,
+            );
+        }
+    }
+
     pub(in crate::ui::mode_tree) fn item(&self, id: TreeNodeId) -> &ModeTreeItem {
         self.nodes
             .get(&id)
@@ -98,7 +84,7 @@ impl TreeItems {
             self.nodes
                 .len(),
         );
-        mode_tree_collect_items(&self.nodes, &self.roots, &mut nodes);
+        self.collect_nodes(&self.roots, &mut nodes);
         nodes
     }
 
@@ -109,7 +95,7 @@ impl TreeItems {
                 .children
                 .clone();
             self.item_mut(*id)
-                .tagged = 0;
+                .tagged = false;
             self.clear_tagged(&children);
         }
     }
@@ -121,20 +107,23 @@ impl TreeItems {
         tag: u64,
         name: &[u8],
         text: Option<&[u8]>,
-        expanded: i32,
+        expanded: bool,
     ) -> TreeNodeId {
         let text_log = match text {
             Some(text) => c_string_bytes(text),
             None => b"",
         };
         crate::log_debug!("mode_tree_add: {tag}, {} {}", LogBytes(c_string_bytes(name)), LogBytes(text_log));
-        let saved = mode_tree_find_item(&self.saved_nodes, &self.saved_roots, tag);
+        let saved = self.find_saved_item(&self.saved_roots, tag);
         let preserve_tagged = parent.is_none_or(|parent| {
             self.item(parent)
                 .expanded
-                != 0
         });
-        let (item_expanded, item_tagged) = mode_tree_restore_state(saved, preserve_tagged, expanded);
+        let (item_expanded, item_tagged) = match saved {
+            Some(saved) if preserve_tagged => (saved.expanded, saved.tagged),
+            Some(saved) => (saved.expanded, false),
+            None => (expanded, false),
+        };
         let id = TreeNodeId(self.next_node_id);
         self.next_node_id += 1;
         let item = ModeTreeItem {
@@ -149,9 +138,9 @@ impl TreeItems {
             text: text.map(BString::from),
             expanded: item_expanded,
             tagged: item_tagged,
-            draw_as_parent: 0,
-            no_tag: 0,
-            align: 0,
+            draw_as_parent: false,
+            no_tag: false,
+            align: Align::Default,
             children: Vec::new(),
         };
         self.nodes
@@ -179,7 +168,7 @@ impl TreeItems {
             self.roots
                 .retain(|id| *id != item);
         }
-        mode_tree_remove_item(&mut self.nodes, item);
+        self.remove_subtree(item);
     }
 
     pub(super) fn clear_nodes(&mut self) {
@@ -241,7 +230,7 @@ impl TreeItems {
         node.line = line;
         (
             line,
-            node.expanded != 0,
+            node.expanded,
             node.children
                 .clone(),
             node.itemdata
@@ -295,7 +284,6 @@ impl TreeItems {
             .filter(|line| {
                 self.item(line.item)
                     .tagged
-                    != 0
             })
             .count() as u32
     }
@@ -305,10 +293,11 @@ impl TreeItems {
             .iter()
             .filter_map(|line| {
                 let item = self.item(line.item);
-                (item.tagged != 0).then(|| {
-                    item.itemdata
-                        .clone()
-                })
+                item.tagged
+                    .then(|| {
+                        item.itemdata
+                            .clone()
+                    })
             })
             .collect()
     }
@@ -319,6 +308,76 @@ mod tests {
     use bstr::BString;
     use std::collections::BTreeMap;
 
+    mod rebuild_state {
+        use super::*;
+
+        /// Given an initial expansion request, when a row is rebuilt, then saved state overrides every request.
+        #[test]
+        fn saved_expansion_overrides_both_open_requests_and_closed_requests() {
+            for requested in [true, false, true] {
+                for saved in [None, Some(false), Some(true)] {
+                    // Given
+                    let mut items = TreeItems::default();
+                    if let Some(expanded) = saved {
+                        items.add(None, TreeItem::None, 7, b"row", None, expanded);
+                        items.begin_rebuild();
+                    }
+                    // When
+                    let row = items.add(None, TreeItem::None, 7, b"row", None, requested);
+                    let (_, expanded, _, _) = items.push_line(row, 0, true, 1);
+                    // Then
+                    assert_eq!(expanded, saved.unwrap_or(requested), "saved={saved:?}, request={requested}");
+                }
+            }
+        }
+
+        /// Given a tagged child under an expanded parent, when rebuilt under a collapsed parent,
+        /// then expansion survives, the hidden tag clears and removing the parent drops its subtree.
+        #[test]
+        fn rebuilding_restores_expansion_but_not_hidden_tags() {
+            // Given
+            let mut items = TreeItems::default();
+            let parent = items.add(None, TreeItem::None, 1, b"parent", None, true);
+            let child = items.add(Some(parent), TreeItem::None, 2, b"child", None, true);
+            items
+                .item_mut(child)
+                .tagged = true;
+            let sibling = items.add(None, TreeItem::None, 3, b"sibling", None, false);
+            assert_eq!(items.snapshot_nodes(), [parent, child, sibling]);
+
+            // When
+            items.begin_rebuild();
+            let parent = items.add(None, TreeItem::None, 1, b"parent", None, false);
+            items
+                .item_mut(parent)
+                .expanded = false;
+            let child = items.add(Some(parent), TreeItem::None, 2, b"child", None, false);
+            let sibling = items.add(None, TreeItem::None, 3, b"sibling", None, true);
+            items.finish_rebuild();
+
+            // Then
+            assert_eq!(
+                (
+                    items
+                        .item(child)
+                        .expanded,
+                    items
+                        .item(child)
+                        .tagged
+                ),
+                (true, false)
+            );
+            assert!(
+                !items
+                    .item(sibling)
+                    .expanded
+            );
+            assert_eq!(items.snapshot_nodes(), [parent, child, sibling]);
+            items.remove(parent);
+            assert_eq!(items.snapshot_nodes(), [sibling]);
+        }
+    }
+
     mod callbacks {
         use super::*;
 
@@ -326,7 +385,7 @@ mod tests {
         fn tree() -> ModeTree {
             let tree = test_support::tree();
             for tag in 0..3 {
-                let node = tree.add(None, TreeItem::None, tag, b"node", None, 0);
+                let node = tree.add(None, TreeItem::None, tag, b"node", None, false);
                 tree.0
                     .borrow_mut()
                     .items
@@ -339,7 +398,7 @@ mod tests {
         #[test]
         fn tag_keys_keep_the_selected_row_and_clear_all_tags() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let tree = tree();
             tree.set_current(1);
             let mut key = Key::from_char('t');
@@ -374,7 +433,7 @@ mod tests {
                 .nodes
                 .values_mut()
             {
-                node.tagged = 1;
+                node.tagged = true;
             }
             let mut called = 0;
             // When
@@ -451,7 +510,7 @@ mod tests {
                 .nodes
                 .values_mut()
             {
-                item.tagged = 1;
+                item.tagged = true;
             }
             let mut visits = 0;
             // When
@@ -487,11 +546,11 @@ mod tests {
             tag,
             name: BString::default(),
             text: None,
-            expanded: 0,
-            tagged: 0,
-            draw_as_parent: 0,
-            no_tag: 0,
-            align: 0,
+            expanded: false,
+            tagged: false,
+            draw_as_parent: false,
+            no_tag: false,
+            align: Align::Default,
             children: Vec::new(),
         }
     }
@@ -522,30 +581,56 @@ mod tests {
         items
             .get_mut(&child)
             .unwrap()
-            .expanded = 1;
+            .expanded = true;
         items
             .get_mut(&child)
             .unwrap()
-            .tagged = 1;
+            .tagged = true;
         let roots = [root, sibling];
 
-        let found = mode_tree_find_item(&items, &roots, 9).unwrap();
-        assert!(std::ptr::eq(found, &items[&child]));
-        assert_eq!((found.expanded, found.tagged), (1, 1));
-        assert!(mode_tree_find_item(&items, &roots, 99).is_none());
-        assert!(mode_tree_find_item(&items, &[], 9).is_none());
+        let items = TreeItems {
+            saved_nodes: items,
+            saved_roots: roots.to_vec(),
+            ..TreeItems::default()
+        };
+        let found = items
+            .find_saved_item(&items.saved_roots, 9)
+            .unwrap();
+        assert!(std::ptr::eq(found, &items.saved_nodes[&child]));
+        assert_eq!((found.expanded, found.tagged), (true, true));
+        assert!(
+            items
+                .find_saved_item(&items.saved_roots, 99)
+                .is_none()
+        );
+        assert!(
+            items
+                .find_saved_item(&[], 9)
+                .is_none()
+        );
     }
 
     #[test]
     fn saved_state_preserves_expansion_and_visible_tags() {
-        let mut saved = item(9);
-        saved.expanded = 1;
-        saved.tagged = 1;
-
-        assert_eq!(mode_tree_restore_state(Some(&saved), true, 0), (1, 1));
-        assert_eq!(mode_tree_restore_state(Some(&saved), false, 0), (1, 0));
-        assert_eq!(mode_tree_restore_state(None, true, -1), (1, 0));
-        assert_eq!(mode_tree_restore_state(None, true, 0), (0, 0));
+        for (has_saved, preserve_tagged, expanded, expected) in [
+            (true, true, false, (true, true)),
+            (true, false, false, (true, false)),
+            (false, true, true, (true, false)),
+            (false, true, false, (false, false)),
+        ] {
+            let mut items = TreeItems::default();
+            if has_saved {
+                let saved = items.add(None, TreeItem::None, 9, b"saved", None, true);
+                items
+                    .item_mut(saved)
+                    .tagged = true;
+                items.begin_rebuild();
+            }
+            let parent = (!preserve_tagged).then(|| items.add(None, TreeItem::None, 1, b"parent", None, false));
+            let restored = items.add(parent, TreeItem::None, 9, b"saved", None, expanded);
+            let restored = items.item(restored);
+            assert_eq!((restored.expanded, restored.tagged), expected);
+        }
     }
 
     #[test]
@@ -560,11 +645,16 @@ mod tests {
         let roots = [root, sibling];
         let expected = vec![root, child, grandchild, sibling];
         let mut collected = Vec::new();
+        let items = TreeItems {
+            nodes: items,
+            roots: roots.to_vec(),
+            ..TreeItems::default()
+        };
 
-        mode_tree_collect_items(&items, &roots, &mut collected);
+        items.collect_nodes(&items.roots, &mut collected);
         assert_eq!(collected, expected);
         collected.clear();
-        mode_tree_collect_items(&items, &[], &mut collected);
+        items.collect_nodes(&[], &mut collected);
         assert!(collected.is_empty());
     }
 
@@ -586,12 +676,35 @@ mod tests {
         let child = TreeNodeId(20);
         let mut items = BTreeMap::from([(first, item(1)), (target, item(2)), (last, item(3))]);
         add_child(&mut items, target, child, 20);
+        let mut items = TreeItems {
+            nodes: items,
+            ..TreeItems::default()
+        };
 
-        mode_tree_remove_item(&mut items, target);
+        items.remove_subtree(target);
 
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[&first].tag, 1);
-        assert_eq!(items[&last].tag, 3);
-        assert!(!items.contains_key(&child));
+        assert_eq!(
+            items
+                .nodes
+                .len(),
+            2
+        );
+        assert_eq!(
+            items
+                .item(first)
+                .tag,
+            1
+        );
+        assert_eq!(
+            items
+                .item(last)
+                .tag,
+            3
+        );
+        assert!(
+            !items
+                .nodes
+                .contains_key(&child)
+        );
     }
 }

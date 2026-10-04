@@ -1,16 +1,15 @@
 use crate::app::core::CoreState;
 use crate::app::log::LogBytes;
 use crate::command::arguments::ArgValue;
-use crate::command::cmd::{CmdList, Command, cmd_get_alias};
+use crate::command::cmd::{CmdList, CmdListPrint, Command, cmd_get_alias};
 use crate::command::cmd_find::FindFlags;
 pub use crate::command::cmd_find::FindState;
 use crate::command::cmd_queue::{QueueItemId, QueueState, cmdq_get_command};
 use crate::command::command_queues::CommandQueues;
-use crate::format::{FormatTree, format_true};
+use crate::format::{FormatFlags, FormatTag, FormatTree, format_true};
 use crate::platform::account;
-use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal, c_string_bytes};
-use crate::platform::ctype;
-pub use crate::platform::libc_bindings::EOF;
+use crate::platform::bytes::{ByteWriter, build_c_string, c_string_bytes};
+use crate::terminal::utf8::Utf8Char;
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString};
 use std::fs::File;
@@ -54,9 +53,21 @@ impl From<ParseError> for CString {
     }
 }
 
+bitflags::bitflags! {
+    /// Shared command and configuration parsing rules, with tmux's bit values.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub(crate) struct CmdParseFlags: u32 {
+        const QUIET = 0x1;
+        const PARSE_ONLY = 0x2;
+        const NO_ALIAS = 0x4;
+        const VERBOSE = 0x8;
+        const ONE_GROUP = 0x10;
+    }
+}
+
 #[derive(Clone, Default)]
-pub struct CommandParseInput {
-    pub flags: i32,
+pub(crate) struct CommandParseInput {
+    pub flags: CmdParseFlags,
     pub file: Option<BString>,
     pub line: u32,
     pub queue_item: Option<(crate::app::core::CoreHandle, QueueItemId)>,
@@ -68,7 +79,7 @@ pub struct CommandParseInput {
 /// Borrowed parser context over owned source bytes and registry keys.
 /// Only flags and the source line are written back to that public input.
 struct ParserInput<'a> {
-    flags: i32,
+    flags: CmdParseFlags,
     file: Option<&'a [u8]>,
     line: u32,
     queue_item: Option<QueueItemId>,
@@ -147,16 +158,16 @@ impl FileInput {
         }
     }
 
-    /// The next character, or `EOF`: `getc`.
-    fn next_character(&mut self) -> i32 {
+    /// The next byte, or end of input, with `getc`'s read-error behaviour.
+    fn next_character(&mut self) -> Option<u8> {
         if let Some(byte) = self
             .pushed_back
             .pop()
         {
-            return i32::from(byte);
+            return Some(byte);
         }
         if self.at_end {
-            return EOF;
+            return None;
         }
         match self
             .reader
@@ -164,26 +175,23 @@ impl FileInput {
         {
             Ok([]) => {
                 self.at_end = true;
-                EOF
+                None
             }
             Ok([byte, ..]) => {
                 let byte = *byte;
                 self.reader
                     .consume(1);
-                i32::from(byte)
+                Some(byte)
             }
-            Err(_) => EOF,
+            Err(_) => None,
         }
     }
 
-    /// Returns `character` to the input: `ungetc`, which ignores `EOF` and
-    /// keeps only the low byte of anything else.
-    fn push_back(&mut self, character: i32) {
-        if character == EOF {
-            return;
-        }
+    /// Returns a byte to the input; end of input is not pushed back.
+    fn push_back(&mut self, character: Option<u8>) {
+        let Some(byte) = character else { return };
         self.pushed_back
-            .push(character as u8);
+            .push(byte);
         self.at_end = false;
     }
 }
@@ -260,31 +268,18 @@ enum QuoteState {
     SingleQuotes,
 }
 
-#[allow(non_camel_case_types)]
-pub type yy_state_t = yytype_int8;
-#[allow(non_camel_case_types)]
-pub type yytype_int8 = i8;
+/// A grammar symbol number of the generated LALR tables.
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-#[allow(non_camel_case_types)]
-pub struct yysymbol_kind_t(pub i32);
-impl yysymbol_kind_t {
+pub struct YySymbolKind(pub i32);
+impl YySymbolKind {
     pub const YYSYMBOL_YYEOF: Self = Self(0);
-    pub const YYSYMBOL_YYerror: Self = Self(1);
+    pub const YYSYMBOL_YYERROR: Self = Self(1);
     pub const YYSYMBOL_YYUNDEF: Self = Self(2);
 }
-#[allow(non_camel_case_types)]
-pub type yy_state_fast_t = i32;
-pub const CMD_PARSE_PARSEONLY: i32 = 0x2;
-pub const CMD_PARSE_NOALIAS: i32 = 0x4;
-pub const CMD_PARSE_VERBOSE: i32 = 0x8;
-pub const CMD_PARSE_ONEGROUP: i32 = 0x10;
-pub const FORMAT_NONE: i32 = 0;
-pub const FORMAT_NOJOBS: i32 = 0x4;
-pub const CMD_PARSE_MAX_ENVIRON_LEN: i32 = 16384;
+const MAX_ENVIRONMENT_LEN: usize = 16384;
 pub const YYEMPTY: i32 = -2;
 pub const YYEOF: i32 = 0;
-pub const YYerror: i32 = 256;
+pub const YYERROR: i32 = 256;
 pub const YYUNDEF: i32 = 257;
 pub const ERROR: i32 = 258;
 pub const HIDDEN: i32 = 259;
@@ -297,9 +292,9 @@ pub const TOKEN: i32 = 265;
 pub const EQUALS: i32 = 266;
 /// Builds one parser diagnostic: `file:line: message` with a file, otherwise
 /// just `message`, the bytes the C `xasprintf` path produced (see
-/// [`build_c_string_or_fatal`] for the NUL cut and the fatal allocation).
+/// [`build_c_string`] for the NUL cut).
 fn cmd_parse_get_error(file: Option<&[u8]>, line: u32, build: impl FnOnce(&mut ByteWriter)) -> ParseError {
-    ParseError(build_c_string_or_fatal(|writer| {
+    ParseError(build_c_string(|writer| {
         if let Some(file) = file {
             writer.bytes(c_string_bytes(file));
             write!(writer, ":{line}: ");
@@ -308,17 +303,16 @@ fn cmd_parse_get_error(file: Option<&[u8]>, line: u32, build: impl FnOnce(&mut B
     }))
 }
 
-/// Under `CMD_PARSE_VERBOSE`, prints one line's commands to the item that
-/// asked for the parse.
+/// Prints each source line's commands to its queue item when verbose parsing is enabled.
 impl ParserInput<'_> {
     fn print_commands(&self, list: &CmdList) {
         let Some(item) = self.queue_item else {
             return;
         };
-        if self.flags & CMD_PARSE_VERBOSE == 0 {
+        if (self.flags & CmdParseFlags::VERBOSE).is_empty() {
             return;
         }
-        let printed = list.print(0);
+        let printed = list.print(CmdListPrint::empty());
         CommandQueues::new(self.core())
             .item(item)
             .print_fmt(|message| {
@@ -335,274 +329,15 @@ pub const YYFINAL: i32 = 20;
 pub const YYLAST: i32 = 104;
 pub const YYNTOKENS: i32 = 16;
 pub const YYMAXUTOK: i32 = 266;
-static yytranslate: [yytype_int8; 267] = [
-    0 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    12 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    13 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    14 as yytype_int8,
-    2 as yytype_int8,
-    15 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    1 as yytype_int8,
-    2 as yytype_int8,
-    3 as yytype_int8,
-    4 as yytype_int8,
-    5 as yytype_int8,
-    6 as yytype_int8,
-    7 as yytype_int8,
-    8 as yytype_int8,
-    9 as yytype_int8,
-    10 as yytype_int8,
-    11 as yytype_int8,
+static YYTRANSLATE: [i8; 267] = [
+    0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 12, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 13, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 14, 2, 15, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
 ];
 /// Parses `source` into commands, or gives the first diagnostic.
 impl<'a, 'input> ParseContext<'a, 'input> {
@@ -623,82 +358,11 @@ impl<'a, 'input> ParseContext<'a, 'input> {
     }
 }
 pub const YYPACT_NINF: i32 = -32;
-static yypact: [yytype_int8; 75] = [
-    49 as yytype_int8,
-    3 as yytype_int8,
-    14 as yytype_int8,
-    -32 as yytype_int8,
-    33 as yytype_int8,
-    49 as yytype_int8,
-    29 as yytype_int8,
-    47 as yytype_int8,
-    60 as yytype_int8,
-    -32 as yytype_int8,
-    4 as yytype_int8,
-    -32 as yytype_int8,
-    35 as yytype_int8,
-    -32 as yytype_int8,
-    -32 as yytype_int8,
-    -32 as yytype_int8,
-    -32 as yytype_int8,
-    -32 as yytype_int8,
-    -32 as yytype_int8,
-    -32 as yytype_int8,
-    -32 as yytype_int8,
-    68 as yytype_int8,
-    -32 as yytype_int8,
-    83 as yytype_int8,
-    81 as yytype_int8,
-    38 as yytype_int8,
-    5 as yytype_int8,
-    17 as yytype_int8,
-    -32 as yytype_int8,
-    -32 as yytype_int8,
-    -32 as yytype_int8,
-    81 as yytype_int8,
-    -32 as yytype_int8,
-    83 as yytype_int8,
-    71 as yytype_int8,
-    -32 as yytype_int8,
-    14 as yytype_int8,
-    -32 as yytype_int8,
-    38 as yytype_int8,
-    38 as yytype_int8,
-    -32 as yytype_int8,
-    -1 as yytype_int8,
-    -32 as yytype_int8,
-    -32 as yytype_int8,
-    81 as yytype_int8,
-    40 as yytype_int8,
-    -32 as yytype_int8,
-    -32 as yytype_int8,
-    76 as yytype_int8,
-    86 as yytype_int8,
-    -32 as yytype_int8,
-    -1 as yytype_int8,
-    -32 as yytype_int8,
-    32 as yytype_int8,
-    58 as yytype_int8,
-    38 as yytype_int8,
-    -32 as yytype_int8,
-    84 as yytype_int8,
-    -32 as yytype_int8,
-    81 as yytype_int8,
-    81 as yytype_int8,
-    88 as yytype_int8,
-    -32 as yytype_int8,
-    -32 as yytype_int8,
-    -32 as yytype_int8,
-    32 as yytype_int8,
-    -32 as yytype_int8,
-    79 as yytype_int8,
-    62 as yytype_int8,
-    81 as yytype_int8,
-    -32 as yytype_int8,
-    -32 as yytype_int8,
-    -32 as yytype_int8,
-    79 as yytype_int8,
-    -32 as yytype_int8,
+static YYPACT: [i8; 75] = [
+    49, 3, 14, -32, 33, 49, 29, 47, 60, -32, 4, -32, 35, -32, -32, -32, -32, -32, -32, -32, -32, 68, -32, 83,
+    81, 38, 5, 17, -32, -32, -32, 81, -32, 83, 71, -32, 14, -32, 38, 38, -32, -1, -32, -32, 81, 40, -32, -32,
+    76, 86, -32, -1, -32, 32, 58, 38, -32, 84, -32, 81, 81, 88, -32, -32, -32, 32, -32, 79, 62, 81, -32, -32,
+    -32, 79, -32,
 ];
 /// Logs every word as `prefix command:argument: word`; a block's commands
 /// are logged under their own `prefix command:argument`.
@@ -728,114 +392,20 @@ fn cmd_parse_log_commands(commands: &[ParseCommand], prefix: &[u8]) {
                     crate::log_debug!(
                         "{} {command_index}:{argument_index}: {}",
                         LogBytes(prefix),
-                        LogBytes(&list.print(0))
+                        LogBytes(&list.print(CmdListPrint::empty()))
                     );
                 }
             }
         }
     }
 }
-static yydefact: [yytype_int8; 75] = [
-    2 as yytype_int8,
-    0 as yytype_int8,
-    0 as yytype_int8,
-    15 as yytype_int8,
-    0 as yytype_int8,
-    3 as yytype_int8,
-    0 as yytype_int8,
-    0 as yytype_int8,
-    32 as yytype_int8,
-    7 as yytype_int8,
-    13 as yytype_int8,
-    8 as yytype_int8,
-    9 as yytype_int8,
-    27 as yytype_int8,
-    31 as yytype_int8,
-    16 as yytype_int8,
-    10 as yytype_int8,
-    11 as yytype_int8,
-    12 as yytype_int8,
-    17 as yytype_int8,
-    1 as yytype_int8,
-    0 as yytype_int8,
-    4 as yytype_int8,
-    33 as yytype_int8,
-    6 as yytype_int8,
-    13 as yytype_int8,
-    0 as yytype_int8,
-    28 as yytype_int8,
-    5 as yytype_int8,
-    43 as yytype_int8,
-    44 as yytype_int8,
-    6 as yytype_int8,
-    34 as yytype_int8,
-    41 as yytype_int8,
-    6 as yytype_int8,
-    18 as yytype_int8,
-    0 as yytype_int8,
-    20 as yytype_int8,
-    13 as yytype_int8,
-    13 as yytype_int8,
-    35 as yytype_int8,
-    0 as yytype_int8,
-    30 as yytype_int8,
-    29 as yytype_int8,
-    6 as yytype_int8,
-    0 as yytype_int8,
-    45 as yytype_int8,
-    42 as yytype_int8,
-    0 as yytype_int8,
-    0 as yytype_int8,
-    21 as yytype_int8,
-    0 as yytype_int8,
-    19 as yytype_int8,
-    0 as yytype_int8,
-    39 as yytype_int8,
-    13 as yytype_int8,
-    37 as yytype_int8,
-    0 as yytype_int8,
-    46 as yytype_int8,
-    6 as yytype_int8,
-    6 as yytype_int8,
-    0 as yytype_int8,
-    23 as yytype_int8,
-    36 as yytype_int8,
-    40 as yytype_int8,
-    0 as yytype_int8,
-    47 as yytype_int8,
-    6 as yytype_int8,
-    25 as yytype_int8,
-    6 as yytype_int8,
-    38 as yytype_int8,
-    22 as yytype_int8,
-    26 as yytype_int8,
-    6 as yytype_int8,
-    24 as yytype_int8,
+static YYDEFACT: [i8; 75] = [
+    2, 0, 0, 15, 0, 3, 0, 0, 32, 7, 13, 8, 9, 27, 31, 16, 10, 11, 12, 17, 1, 0, 4, 33, 6, 13, 0, 28, 5, 43, 44,
+    6, 34, 41, 6, 18, 0, 20, 13, 13, 35, 0, 30, 29, 6, 0, 45, 42, 0, 0, 21, 0, 19, 0, 39, 13, 37, 0, 46, 6, 6,
+    0, 23, 36, 40, 0, 47, 6, 25, 6, 38, 22, 26, 6, 24,
 ];
-static yypgoto: [yytype_int8; 22] = [
-    -32 as yytype_int8,
-    -32 as yytype_int8,
-    -23 as yytype_int8,
-    -5 as yytype_int8,
-    -32 as yytype_int8,
-    59 as yytype_int8,
-    -32 as yytype_int8,
-    -32 as yytype_int8,
-    -32 as yytype_int8,
-    -8 as yytype_int8,
-    -31 as yytype_int8,
-    -30 as yytype_int8,
-    -9 as yytype_int8,
-    -32 as yytype_int8,
-    -18 as yytype_int8,
-    -4 as yytype_int8,
-    74 as yytype_int8,
-    75 as yytype_int8,
-    50 as yytype_int8,
-    70 as yytype_int8,
-    -32 as yytype_int8,
-    -32 as yytype_int8,
-];
+static YYPGOTO: [i8; 22] =
+    [-32, -32, -23, -5, -32, 59, -32, -32, -32, -8, -31, -30, -9, -32, -18, -4, 74, 75, 50, 70, -32, -32];
 /// Builds `command` through its alias, if its name has one, into `pr`.
 /// The commands `command` expands to as an alias, or `None` when there is no
 /// alias to expand.
@@ -844,7 +414,7 @@ static yypgoto: [yytype_int8; 22] = [
 /// its last command, and aliases are not expanded again inside it.
 impl ParseCommand {
     fn expand_alias(&mut self, input: &mut ParserInput<'_>) -> Option<Result<CmdList, ParseError>> {
-        if input.flags & CMD_PARSE_NOALIAS != 0 {
+        if !(input.flags & CmdParseFlags::NO_ALIAS).is_empty() {
             return None;
         }
         // A command without a name word builds to nothing.
@@ -881,299 +451,28 @@ impl ParseCommand {
                     .drain(1..),
             );
         cmd_parse_log_commands(&commands, b"cmd_parse_expand_alias");
-        input.flags |= CMD_PARSE_NOALIAS;
+        input.flags |= CmdParseFlags::NO_ALIAS;
         let built = input.build_commands(commands);
-        input.flags &= !CMD_PARSE_NOALIAS;
+        input.flags &= !CmdParseFlags::NO_ALIAS;
         Some(built)
     }
 }
-static yydefgoto: [yytype_int8; 22] = [
-    0 as yytype_int8,
-    4 as yytype_int8,
-    5 as yytype_int8,
-    6 as yytype_int8,
-    18 as yytype_int8,
-    19 as yytype_int8,
-    7 as yytype_int8,
-    8 as yytype_int8,
-    9 as yytype_int8,
-    10 as yytype_int8,
-    38 as yytype_int8,
-    39 as yytype_int8,
-    40 as yytype_int8,
-    11 as yytype_int8,
-    51 as yytype_int8,
-    12 as yytype_int8,
-    13 as yytype_int8,
-    14 as yytype_int8,
-    41 as yytype_int8,
-    32 as yytype_int8,
-    33 as yytype_int8,
-    46 as yytype_int8,
+static YYDEFGOTO: [i8; 22] = [0, 4, 5, 6, 18, 19, 7, 8, 9, 10, 38, 39, 40, 11, 51, 12, 13, 14, 41, 32, 33, 46];
+static YYTABLE: [i8; 105] = [
+    21, 34, 25, 48, 49, 35, 26, 37, 44, 2, 55, 35, 36, 37, 15, 3, 24, 25, 27, 25, 61, 26, 2, 16, 17, 50, 45,
+    -13, 3, 21, 25, 25, 56, 20, 53, 54, 67, 68, 49, 57, 37, 22, 62, 2, 63, 27, 73, 25, 27, 3, 72, 65, 22, 1, 2,
+    58, 70, 23, 71, -13, 3, -6, 21, 21, 74, 36, 1, 2, 21, 36, -14, 27, -13, 3, -6, 1, 2, 35, 36, 37, 28, -13, 3,
+    1, 2, 1, 2, 37, 59, -13, 3, -13, 3, 29, 30, 52, 28, 31, 60, 66, 69, 42, 43, 47, 64,
 ];
-static yytable: [yytype_int8; 105] = [
-    21 as yytype_int8,
-    34 as yytype_int8,
-    25 as yytype_int8,
-    48 as yytype_int8,
-    49 as yytype_int8,
-    35 as yytype_int8,
-    26 as yytype_int8,
-    37 as yytype_int8,
-    44 as yytype_int8,
-    2 as yytype_int8,
-    55 as yytype_int8,
-    35 as yytype_int8,
-    36 as yytype_int8,
-    37 as yytype_int8,
-    15 as yytype_int8,
-    3 as yytype_int8,
-    24 as yytype_int8,
-    25 as yytype_int8,
-    27 as yytype_int8,
-    25 as yytype_int8,
-    61 as yytype_int8,
-    26 as yytype_int8,
-    2 as yytype_int8,
-    16 as yytype_int8,
-    17 as yytype_int8,
-    50 as yytype_int8,
-    45 as yytype_int8,
-    -13 as yytype_int8,
-    3 as yytype_int8,
-    21 as yytype_int8,
-    25 as yytype_int8,
-    25 as yytype_int8,
-    56 as yytype_int8,
-    20 as yytype_int8,
-    53 as yytype_int8,
-    54 as yytype_int8,
-    67 as yytype_int8,
-    68 as yytype_int8,
-    49 as yytype_int8,
-    57 as yytype_int8,
-    37 as yytype_int8,
-    22 as yytype_int8,
-    62 as yytype_int8,
-    2 as yytype_int8,
-    63 as yytype_int8,
-    27 as yytype_int8,
-    73 as yytype_int8,
-    25 as yytype_int8,
-    27 as yytype_int8,
-    3 as yytype_int8,
-    72 as yytype_int8,
-    65 as yytype_int8,
-    22 as yytype_int8,
-    1 as yytype_int8,
-    2 as yytype_int8,
-    58 as yytype_int8,
-    70 as yytype_int8,
-    23 as yytype_int8,
-    71 as yytype_int8,
-    -13 as yytype_int8,
-    3 as yytype_int8,
-    -6 as yytype_int8,
-    21 as yytype_int8,
-    21 as yytype_int8,
-    74 as yytype_int8,
-    36 as yytype_int8,
-    1 as yytype_int8,
-    2 as yytype_int8,
-    21 as yytype_int8,
-    36 as yytype_int8,
-    -14 as yytype_int8,
-    27 as yytype_int8,
-    -13 as yytype_int8,
-    3 as yytype_int8,
-    -6 as yytype_int8,
-    1 as yytype_int8,
-    2 as yytype_int8,
-    35 as yytype_int8,
-    36 as yytype_int8,
-    37 as yytype_int8,
-    28 as yytype_int8,
-    -13 as yytype_int8,
-    3 as yytype_int8,
-    1 as yytype_int8,
-    2 as yytype_int8,
-    1 as yytype_int8,
-    2 as yytype_int8,
-    37 as yytype_int8,
-    59 as yytype_int8,
-    -13 as yytype_int8,
-    3 as yytype_int8,
-    -13 as yytype_int8,
-    3 as yytype_int8,
-    29 as yytype_int8,
-    30 as yytype_int8,
-    52 as yytype_int8,
-    28 as yytype_int8,
-    31 as yytype_int8,
-    60 as yytype_int8,
-    66 as yytype_int8,
-    69 as yytype_int8,
-    42 as yytype_int8,
-    43 as yytype_int8,
-    47 as yytype_int8,
-    64 as yytype_int8,
+static YYCHECK: [i8; 105] = [
+    5, 24, 10, 34, 34, 6, 10, 8, 31, 5, 41, 6, 7, 8, 11, 11, 12, 25, 13, 27, 51, 25, 5, 9, 10, 34, 31, 10, 11,
+    34, 38, 39, 41, 0, 38, 39, 59, 60, 68, 44, 8, 12, 51, 5, 53, 13, 69, 55, 13, 11, 68, 55, 12, 4, 5, 15, 65,
+    10, 67, 10, 11, 12, 67, 68, 73, 7, 4, 5, 73, 7, 10, 13, 10, 11, 12, 4, 5, 6, 7, 8, 12, 10, 11, 4, 5, 4, 5,
+    8, 12, 10, 11, 10, 11, 10, 11, 36, 12, 14, 12, 15, 12, 27, 27, 33, 54,
 ];
-static yycheck: [yytype_int8; 105] = [
-    5 as yytype_int8,
-    24 as yytype_int8,
-    10 as yytype_int8,
-    34 as yytype_int8,
-    34 as yytype_int8,
-    6 as yytype_int8,
-    10 as yytype_int8,
-    8 as yytype_int8,
-    31 as yytype_int8,
-    5 as yytype_int8,
-    41 as yytype_int8,
-    6 as yytype_int8,
-    7 as yytype_int8,
-    8 as yytype_int8,
-    11 as yytype_int8,
-    11 as yytype_int8,
-    12 as yytype_int8,
-    25 as yytype_int8,
-    13 as yytype_int8,
-    27 as yytype_int8,
-    51 as yytype_int8,
-    25 as yytype_int8,
-    5 as yytype_int8,
-    9 as yytype_int8,
-    10 as yytype_int8,
-    34 as yytype_int8,
-    31 as yytype_int8,
-    10 as yytype_int8,
-    11 as yytype_int8,
-    34 as yytype_int8,
-    38 as yytype_int8,
-    39 as yytype_int8,
-    41 as yytype_int8,
-    0 as yytype_int8,
-    38 as yytype_int8,
-    39 as yytype_int8,
-    59 as yytype_int8,
-    60 as yytype_int8,
-    68 as yytype_int8,
-    44 as yytype_int8,
-    8 as yytype_int8,
-    12 as yytype_int8,
-    51 as yytype_int8,
-    5 as yytype_int8,
-    53 as yytype_int8,
-    13 as yytype_int8,
-    69 as yytype_int8,
-    55 as yytype_int8,
-    13 as yytype_int8,
-    11 as yytype_int8,
-    68 as yytype_int8,
-    55 as yytype_int8,
-    12 as yytype_int8,
-    4 as yytype_int8,
-    5 as yytype_int8,
-    15 as yytype_int8,
-    65 as yytype_int8,
-    10 as yytype_int8,
-    67 as yytype_int8,
-    10 as yytype_int8,
-    11 as yytype_int8,
-    12 as yytype_int8,
-    67 as yytype_int8,
-    68 as yytype_int8,
-    73 as yytype_int8,
-    7 as yytype_int8,
-    4 as yytype_int8,
-    5 as yytype_int8,
-    73 as yytype_int8,
-    7 as yytype_int8,
-    10 as yytype_int8,
-    13 as yytype_int8,
-    10 as yytype_int8,
-    11 as yytype_int8,
-    12 as yytype_int8,
-    4 as yytype_int8,
-    5 as yytype_int8,
-    6 as yytype_int8,
-    7 as yytype_int8,
-    8 as yytype_int8,
-    12 as yytype_int8,
-    10 as yytype_int8,
-    11 as yytype_int8,
-    4 as yytype_int8,
-    5 as yytype_int8,
-    4 as yytype_int8,
-    5 as yytype_int8,
-    8 as yytype_int8,
-    12 as yytype_int8,
-    10 as yytype_int8,
-    11 as yytype_int8,
-    10 as yytype_int8,
-    11 as yytype_int8,
-    10 as yytype_int8,
-    11 as yytype_int8,
-    36 as yytype_int8,
-    12 as yytype_int8,
-    14 as yytype_int8,
-    12 as yytype_int8,
-    15 as yytype_int8,
-    12 as yytype_int8,
-    27 as yytype_int8,
-    27 as yytype_int8,
-    33 as yytype_int8,
-    54 as yytype_int8,
-];
-static yyr1: [yytype_int8; 48] = [
-    0 as yytype_int8,
-    16 as yytype_int8,
-    17 as yytype_int8,
-    17 as yytype_int8,
-    18 as yytype_int8,
-    18 as yytype_int8,
-    19 as yytype_int8,
-    19 as yytype_int8,
-    19 as yytype_int8,
-    19 as yytype_int8,
-    20 as yytype_int8,
-    20 as yytype_int8,
-    21 as yytype_int8,
-    22 as yytype_int8,
-    22 as yytype_int8,
-    23 as yytype_int8,
-    24 as yytype_int8,
-    25 as yytype_int8,
-    26 as yytype_int8,
-    27 as yytype_int8,
-    28 as yytype_int8,
-    29 as yytype_int8,
-    29 as yytype_int8,
-    29 as yytype_int8,
-    29 as yytype_int8,
-    30 as yytype_int8,
-    30 as yytype_int8,
-    31 as yytype_int8,
-    31 as yytype_int8,
-    31 as yytype_int8,
-    31 as yytype_int8,
-    31 as yytype_int8,
-    32 as yytype_int8,
-    32 as yytype_int8,
-    32 as yytype_int8,
-    33 as yytype_int8,
-    33 as yytype_int8,
-    33 as yytype_int8,
-    33 as yytype_int8,
-    34 as yytype_int8,
-    34 as yytype_int8,
-    35 as yytype_int8,
-    35 as yytype_int8,
-    36 as yytype_int8,
-    36 as yytype_int8,
-    36 as yytype_int8,
-    37 as yytype_int8,
-    37 as yytype_int8,
+static YYR1: [i8; 48] = [
+    0, 16, 17, 17, 18, 18, 19, 19, 19, 19, 20, 20, 21, 22, 22, 23, 24, 25, 26, 27, 28, 29, 29, 29, 29, 30, 30,
+    31, 31, 31, 31, 31, 32, 32, 32, 33, 33, 33, 33, 34, 34, 35, 35, 36, 36, 36, 37, 37,
 ];
 /// The list holding `command` (or what its alias expands to), with each
 /// `{ }` argument built into a list of its own.
@@ -1205,58 +504,11 @@ impl ParseCommand {
         Ok(list)
     }
 }
-static yyr2: [yytype_int8; 48] = [
-    0 as yytype_int8,
-    2 as yytype_int8,
-    0 as yytype_int8,
-    1 as yytype_int8,
-    2 as yytype_int8,
-    3 as yytype_int8,
-    0 as yytype_int8,
-    1 as yytype_int8,
-    1 as yytype_int8,
-    1 as yytype_int8,
-    1 as yytype_int8,
-    1 as yytype_int8,
-    1 as yytype_int8,
-    0 as yytype_int8,
-    1 as yytype_int8,
-    1 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    1 as yytype_int8,
-    2 as yytype_int8,
-    1 as yytype_int8,
-    4 as yytype_int8,
-    7 as yytype_int8,
-    5 as yytype_int8,
-    8 as yytype_int8,
-    3 as yytype_int8,
-    4 as yytype_int8,
-    1 as yytype_int8,
-    2 as yytype_int8,
-    3 as yytype_int8,
-    3 as yytype_int8,
-    1 as yytype_int8,
-    1 as yytype_int8,
-    2 as yytype_int8,
-    3 as yytype_int8,
-    3 as yytype_int8,
-    5 as yytype_int8,
-    4 as yytype_int8,
-    6 as yytype_int8,
-    2 as yytype_int8,
-    3 as yytype_int8,
-    1 as yytype_int8,
-    2 as yytype_int8,
-    1 as yytype_int8,
-    1 as yytype_int8,
-    2 as yytype_int8,
-    2 as yytype_int8,
-    3 as yytype_int8,
+static YYR2: [i8; 48] = [
+    0, 2, 0, 1, 2, 3, 0, 1, 1, 1, 1, 1, 1, 0, 1, 1, 2, 2, 1, 2, 1, 4, 7, 5, 8, 3, 4, 1, 2, 3, 3, 1, 1, 2, 3, 3,
+    5, 4, 6, 2, 3, 1, 2, 1, 1, 2, 2, 3,
 ];
-/// Builds the parsed commands into one list. Unless `CMD_PARSE_ONEGROUP` is
-/// set, each source line's commands form a group of their own.
+/// Builds one list, grouping by source line unless `CmdParseFlags::ONE_GROUP` is set.
 impl ParserInput<'_> {
     fn build_commands(&mut self, commands: Vec<ParseCommand>) -> Result<CmdList, ParseError> {
         if commands.is_empty() {
@@ -1268,7 +520,7 @@ impl ParserInput<'_> {
         let mut line = None;
         let mut current: Option<CmdList> = None;
         for command in commands {
-            if self.flags & CMD_PARSE_ONEGROUP == 0
+            if (self.flags & CmdParseFlags::ONE_GROUP).is_empty()
                 && line != Some(command.line)
                 && let Some(mut finished) = current.take()
             {
@@ -1284,13 +536,16 @@ impl ParserInput<'_> {
             self.print_commands(&finished);
             result.move_from(self.core(), &mut finished);
         }
-        crate::log_debug!("cmd_parse_build_commands: {}", LogBytes(c_string_bytes(&result.print(0))));
+        crate::log_debug!(
+            "cmd_parse_build_commands: {}",
+            LogBytes(c_string_bytes(&result.print(CmdListPrint::empty())))
+        );
         Ok(result)
     }
 }
 /// Parses a whole config file, reading it as `getc` read a `FILE` (see
 /// [`FileInput`]). The file is closed when the parse is done.
-pub fn cmd_parse_from_file(
+pub(crate) fn cmd_parse_from_file(
     core: &CoreState,
     file: File,
     input: &mut CommandParseInput,
@@ -1321,14 +576,14 @@ fn with_input<T>(
 
 impl CmdList {
     /// Parses command text as one group, using a default input when none is supplied.
-    pub fn parse(
+    pub(crate) fn parse(
         core: &CoreState,
         text: &[u8],
         input: Option<&mut CommandParseInput>,
     ) -> Result<Rc<Self>, ParseError> {
         let text = c_string_bytes(text);
         with_input(core, input, |input| {
-            input.flags |= CMD_PARSE_ONEGROUP;
+            input.flags |= CmdParseFlags::ONE_GROUP;
             input.parse_buffer(text)
         })
     }
@@ -1337,7 +592,7 @@ impl CmdList {
 pub const YYINITDEPTH: i32 = 200;
 
 /// Parses `s` and queues its commands at the end of `c`'s queue.
-pub fn cmd_parse_and_append(
+pub(crate) fn cmd_parse_and_append(
     core: &CoreState,
     text: &[u8],
     input: Option<&mut CommandParseInput>,
@@ -1346,7 +601,7 @@ pub fn cmd_parse_and_append(
 ) -> Result<(), ParseError> {
     let text = c_string_bytes(text);
     with_input(core, input, |input| {
-        input.flags |= CMD_PARSE_ONEGROUP;
+        input.flags |= CmdParseFlags::ONE_GROUP;
         let list = input.parse_buffer(text)?;
         CommandQueues::new(input.core()).append(client, cmdq_get_command(list, state));
         Ok(())
@@ -1355,7 +610,7 @@ pub fn cmd_parse_and_append(
 pub const YYMAXDEPTH: i32 = 10000;
 
 /// Parses config text held in memory.
-pub fn cmd_parse_from_buffer(
+pub(crate) fn cmd_parse_from_buffer(
     core: &CoreState,
     bytes: &[u8],
     input: &mut CommandParseInput,
@@ -1380,10 +635,10 @@ impl ParserInput<'_> {
 }
 /// What the parser does in a state with the current lookahead.
 enum ParserAction {
-    Shift(yy_state_fast_t),
+    Shift(i32),
     Reduce(usize),
     SyntaxError,
-    /// The lexer reported `YYerror`: recover without a new diagnostic.
+    /// The lexer reported `YYERROR`: recover without a new diagnostic.
     Recover,
 }
 
@@ -1445,7 +700,7 @@ impl ParseValue {
 
 /// The right-hand side values of a rule of length `N`, in grammar order.
 fn symbols<const N: usize>(right_hand_side: SmallVec<[ParseValue; 8]>) -> [ParseValue; N] {
-    assert_eq!(right_hand_side.len(), N, "the rule length comes from yyr2");
+    assert_eq!(right_hand_side.len(), N, "the rule length comes from YYR2");
     let mut values = right_hand_side.into_iter();
     std::array::from_fn(|_| {
         values
@@ -1540,20 +795,20 @@ impl<'a, 'input> ParseContext<'a, 'input> {
     fn parse_tokens(&mut self) -> bool {
         // The state stack and, in step with it, the semantic values; state 0
         // has no symbol, so its value slot is empty.
-        let mut states: Vec<yy_state_t> = Vec::with_capacity(YYINITDEPTH as usize);
+        let mut states: Vec<i8> = Vec::with_capacity(YYINITDEPTH as usize);
         let mut values: Vec<ParseValue> = Vec::with_capacity(YYINITDEPTH as usize);
         values.push(ParseValue::None);
         // The size bison's stack would have: it starts at YYINITDEPTH and
         // doubles up to YYMAXDEPTH; needing more is "memory exhausted".
         let mut stack_size = YYINITDEPTH as usize;
-        let mut state: yy_state_fast_t = 0;
+        let mut state: i32 = 0;
         // Tokens still to shift before another syntax error is reported.
         let mut error_status: i32 = 0;
         let mut lookahead: i32 = YYEMPTY;
         let mut lookahead_value = ParseValue::None;
         loop {
             // Step 1: enter the state.
-            states.push(state as yy_state_t);
+            states.push(state as i8);
             if states.len() >= stack_size {
                 if stack_size >= YYMAXDEPTH as usize {
                     self.record_error(|message| message.bytes(b"memory exhausted"));
@@ -1567,23 +822,23 @@ impl<'a, 'input> ParseContext<'a, 'input> {
 
             // Step 2: pick the action, reading a lookahead if the state needs one.
             let action = 'decide: {
-                let base = yypact[state as usize] as i32;
+                let base = YYPACT[state as usize] as i32;
                 if base != YYPACT_NINF {
                     if lookahead == YYEMPTY {
                         (lookahead, lookahead_value) = self.next_token();
                     }
                     let token = if lookahead <= YYEOF {
                         lookahead = YYEOF;
-                        yysymbol_kind_t::YYSYMBOL_YYEOF
-                    } else if lookahead == YYerror {
+                        YySymbolKind::YYSYMBOL_YYEOF
+                    } else if lookahead == YYERROR {
                         lookahead = YYUNDEF;
                         break 'decide ParserAction::Recover;
                     } else {
                         grammar_symbol(lookahead)
                     };
                     let index = base + token.0;
-                    if (0..=YYLAST).contains(&index) && yycheck[index as usize] as i32 == token.0 {
-                        let entry = yytable[index as usize] as i32;
+                    if (0..=YYLAST).contains(&index) && YYCHECK[index as usize] as i32 == token.0 {
+                        let entry = YYTABLE[index as usize] as i32;
                         break 'decide if entry <= 0 {
                             ParserAction::Reduce(-entry as usize)
                         } else {
@@ -1591,7 +846,7 @@ impl<'a, 'input> ParseContext<'a, 'input> {
                         };
                     }
                 }
-                match yydefact[state as usize] {
+                match YYDEFACT[state as usize] {
                     0 => ParserAction::SyntaxError,
                     rule => ParserAction::Reduce(rule as usize),
                 }
@@ -1609,7 +864,7 @@ impl<'a, 'input> ParseContext<'a, 'input> {
                     continue;
                 }
                 ParserAction::Reduce(rule) => {
-                    let length = yyr2[rule] as usize;
+                    let length = YYR2[rule] as usize;
                     // Grammar rules have at most eight symbols. Draining keeps the
                     // semantic stack's allocation instead of splitting off a new Vec.
                     let right_hand_side = values
@@ -1620,15 +875,15 @@ impl<'a, 'input> ParseContext<'a, 'input> {
                         return false;
                     };
                     values.push(value);
-                    let left_hand_side = (yyr1[rule] as i32 - YYNTOKENS) as usize;
+                    let left_hand_side = (YYR1[rule] as i32 - YYNTOKENS) as usize;
                     let top = *states
                         .last()
                         .expect("state 0 is never popped") as i32;
-                    let index = yypgoto[left_hand_side] as i32 + top;
-                    state = if (0..=YYLAST).contains(&index) && yycheck[index as usize] as i32 == top {
-                        yytable[index as usize] as yy_state_fast_t
+                    let index = YYPGOTO[left_hand_side] as i32 + top;
+                    state = if (0..=YYLAST).contains(&index) && YYCHECK[index as usize] as i32 == top {
+                        YYTABLE[index as usize] as i32
                     } else {
-                        yydefgoto[left_hand_side] as yy_state_fast_t
+                        YYDEFGOTO[left_hand_side] as i32
                     };
                     continue;
                 }
@@ -1653,13 +908,13 @@ impl<'a, 'input> ParseContext<'a, 'input> {
             // Step 4: pop states until one can shift the error token.
             error_status = 3;
             let next = loop {
-                let base = yypact[state as usize] as i32;
+                let base = YYPACT[state as usize] as i32;
                 if base != YYPACT_NINF {
-                    let index = base + yysymbol_kind_t::YYSYMBOL_YYerror.0;
+                    let index = base + YySymbolKind::YYSYMBOL_YYERROR.0;
                     if (0..=YYLAST).contains(&index)
-                        && yycheck[index as usize] as i32 == yysymbol_kind_t::YYSYMBOL_YYerror.0
+                        && YYCHECK[index as usize] as i32 == YySymbolKind::YYSYMBOL_YYERROR.0
                     {
-                        let entry = yytable[index as usize] as i32;
+                        let entry = YYTABLE[index as usize] as i32;
                         if entry > 0 {
                             break entry;
                         }
@@ -1672,7 +927,7 @@ impl<'a, 'input> ParseContext<'a, 'input> {
                 values.pop();
                 state = *states
                     .last()
-                    .expect("state 0 is never popped") as yy_state_fast_t;
+                    .expect("state 0 is never popped") as i32;
             };
             // The error token carries no value.
             values.push(ParseValue::None);
@@ -1993,8 +1248,8 @@ impl<'a, 'input> ParseContext<'a, 'input> {
             .input
             .queue_item
         {
-            Some(item) => FormatTree::new(core, client, item, FORMAT_NONE, FORMAT_NOJOBS),
-            None => FormatTree::new_no_jobs(core, client, None, FORMAT_NONE, FORMAT_NOJOBS),
+            Some(item) => FormatTree::new(core, client, item, FormatTag::None, FormatFlags::NO_JOBS),
+            None => FormatTree::new_no_jobs(core, client, None, FormatTag::None, FormatFlags::NO_JOBS),
         };
         tree.defaults(client, target.session_key(), target.winlink_key(), target.pane_key());
         let expanded = tree.expand(format);
@@ -2004,15 +1259,12 @@ impl<'a, 'input> ParseContext<'a, 'input> {
     /// Sets `NAME=value` in the global environment unless parsing only or
     /// inside an `%if` that is not taken at every level.
     fn assign(&mut self, variable: BString, hidden: bool) -> Result<(), GrammarAbort> {
-        if variable.len() > CMD_PARSE_MAX_ENVIRON_LEN as usize {
+        if variable.len() > MAX_ENVIRONMENT_LEN {
             self.record_error(|message| message.bytes(b"environment variable is too long"));
             return Err(GrammarAbort);
         }
-        let parse_only = self
-            .input
-            .flags
-            & CMD_PARSE_PARSEONLY
-            != 0;
+        let input = &self.input;
+        let parse_only = !(input.flags & CmdParseFlags::PARSE_ONLY).is_empty();
         if !parse_only
             && self
                 .scopes
@@ -2032,11 +1284,11 @@ impl<'a, 'input> ParseContext<'a, 'input> {
 }
 
 /// The grammar symbol of a lexer token code.
-fn grammar_symbol(code: i32) -> yysymbol_kind_t {
+fn grammar_symbol(code: i32) -> YySymbolKind {
     if (0..=YYMAXUTOK).contains(&code) {
-        yysymbol_kind_t(yytranslate[code as usize] as i32)
+        YySymbolKind(YYTRANSLATE[code as usize] as i32)
     } else {
-        yysymbol_kind_t::YYSYMBOL_YYUNDEF
+        YySymbolKind::YYSYMBOL_YYUNDEF
     }
 }
 /// Builds the commands an argv spells, as the client and `bind-key` pass them.
@@ -2112,8 +1364,7 @@ fn is_variable_byte(byte: u8, first: bool) -> bool {
 
 /// Whether `character` ends a word delimited by `set`, as `strchr` on the
 /// set's C string: its terminating NUL matches too.
-fn is_delimiter(set: &[u8], character: i32) -> bool {
-    let byte = character as u8;
+fn is_delimiter(set: &[u8], byte: u8) -> bool {
     byte == 0 || set.contains(&byte)
 }
 
@@ -2138,48 +1389,36 @@ fn is_assignment(word: &[u8]) -> bool {
             .all(|&byte| is_variable_byte(byte, false))
 }
 
-const BACKSLASH: i32 = b'\\' as i32;
-const NEWLINE: i32 = b'\n' as i32;
-const CARRIAGE_RETURN: i32 = b'\r' as i32;
-const SPACE: i32 = b' ' as i32;
-const TAB: i32 = b'\t' as i32;
-const HASH: i32 = b'#' as i32;
-const OPEN_BRACE: i32 = b'{' as i32;
-const CLOSE_BRACE: i32 = b'}' as i32;
-const SEMICOLON: i32 = b';' as i32;
-
 /// The longest variable or user name after `$` or `~`: C's 1024-byte buffer
 /// less the terminator and one spare byte.
 const NAME_LIMIT: usize = 1024 - 2;
 
 impl ParseContext<'_, '_> {
-    /// The next input character, or `EOF`.
-    fn read_character(&mut self) -> i32 {
+    /// The next byte, or end of input. Buffer 0xff keeps the signed-char EOF contract.
+    fn read_character(&mut self) -> Option<u8> {
         match &mut self.source {
             ParseSource::File(file) => file.next_character(),
             ParseSource::Buffer {
                 bytes,
                 offset,
             } => {
-                let Some(&byte) = bytes.get(*offset) else {
-                    return EOF;
-                };
+                let &byte = bytes.get(*offset)?;
                 *offset += 1;
-                i32::from(byte as i8)
+                (byte != 0xff).then_some(byte)
             }
         }
     }
 
     /// Returns `character` to the input. A buffer steps back over whatever
-    /// byte was there, but not before its start or for `EOF`.
-    fn push_back(&mut self, character: i32) {
+    /// byte was there, but not before its start or for end of input.
+    fn push_back(&mut self, character: Option<u8>) {
         match &mut self.source {
             ParseSource::File(file) => file.push_back(character),
             ParseSource::Buffer {
                 offset,
                 ..
             } => {
-                if *offset > 0 && character != EOF {
+                if *offset > 0 && character.is_some() {
                     *offset -= 1;
                 }
             }
@@ -2189,16 +1428,16 @@ impl ParseContext<'_, '_> {
     /// The next character with line continuations removed: a newline after
     /// an odd run of backslashes is dropped with one of them, and still
     /// counts as a line.
-    fn read_continued_character(&mut self) -> i32 {
+    fn read_continued_character(&mut self) -> Option<u8> {
         if self.escapes != 0 {
             self.escapes -= 1;
-            return BACKSLASH;
+            return Some(b'\\');
         }
         loop {
             let character = self.read_character();
-            if character == BACKSLASH {
+            if character == Some(b'\\') {
                 self.escapes += 1;
-            } else if character == NEWLINE && self.escapes % 2 == 1 {
+            } else if character == Some(b'\n') && self.escapes % 2 == 1 {
                 self.input
                     .line += 1;
                 self.escapes -= 1;
@@ -2206,7 +1445,7 @@ impl ParseContext<'_, '_> {
                 if self.escapes != 0 {
                     self.push_back(character);
                     self.escapes -= 1;
-                    return BACKSLASH;
+                    return Some(b'\\');
                 }
                 return character;
             }
@@ -2222,52 +1461,52 @@ impl ParseContext<'_, '_> {
         self.end_of_line = false;
         let condition = mem::take(&mut self.condition);
         loop {
-            let mut character = self.read_continued_character();
-            if character == EOF {
+            let Some(mut character) = self.read_continued_character() else {
                 // The end of input is first reported as a newline.
                 if self.end_of_file {
                     return (YYEOF, ParseValue::None);
                 }
                 self.end_of_file = true;
-                return (NEWLINE, ParseValue::None);
-            }
-            if character == SPACE || character == TAB {
+                return (i32::from(b'\n'), ParseValue::None);
+            };
+            if character == b' ' || character == b'\t' {
                 continue;
             }
-            if character == CARRIAGE_RETURN {
-                character = self.read_continued_character();
-                if character != NEWLINE {
-                    self.push_back(character);
-                    character = CARRIAGE_RETURN;
+            if character == b'\r' {
+                let next = self.read_continued_character();
+                if next == Some(b'\n') {
+                    character = b'\n';
+                } else {
+                    self.push_back(next);
                 }
             }
-            if character == NEWLINE {
+            if character == b'\n' {
                 self.end_of_line = true;
-                return (NEWLINE, ParseValue::None);
+                return (i32::from(b'\n'), ParseValue::None);
             }
-            if character == SEMICOLON || character == OPEN_BRACE || character == CLOSE_BRACE {
-                return (character, ParseValue::None);
+            if matches!(character, b';' | b'{' | b'}') {
+                return (i32::from(character), ParseValue::None);
             }
-            if character == HASH {
+            if character == b'#' {
                 // A comment, unless it starts a `%if` format.
                 let mut next = self.read_continued_character();
-                if condition && next == OPEN_BRACE {
+                if condition && next == Some(b'{') {
                     return match self.read_format() {
                         Ok(format) => (FORMAT, ParseValue::Token(format)),
                         Err(RejectedToken) => (ERROR, ParseValue::None),
                     };
                 }
-                while next != NEWLINE && next != EOF {
+                while next.is_some() && next != Some(b'\n') {
                     next = self.read_continued_character();
                 }
-                if next == NEWLINE {
+                if next == Some(b'\n') {
                     self.input
                         .line += 1;
-                    return (NEWLINE, ParseValue::None);
+                    return (i32::from(b'\n'), ParseValue::None);
                 }
                 continue;
             }
-            if character == b'%' as i32 {
+            if character == b'%' {
                 let word = self.read_keyword(character);
                 let is_number = word
                     .iter()
@@ -2295,15 +1534,16 @@ impl ParseContext<'_, '_> {
     }
 
     /// A `%` word: everything up to whitespace.
-    fn read_keyword(&mut self, first: i32) -> BString {
+    fn read_keyword(&mut self, first: u8) -> BString {
         let mut word = Vec::new();
-        let mut character = first;
-        loop {
-            word.push(character as u8);
-            character = self.read_continued_character();
-            if character == EOF || is_delimiter(b" \t\n", character) {
+        word.push(first);
+        let mut character = self.read_continued_character();
+        while let Some(byte) = character {
+            if is_delimiter(b" \t\n", byte) {
                 break;
             }
+            word.push(byte);
+            character = self.read_continued_character();
         }
         self.push_back(character);
         let word = token_from_bytes(word);
@@ -2316,27 +1556,31 @@ impl ParseContext<'_, '_> {
         let mut format = b"#{".to_vec();
         let mut brackets = 1;
         loop {
-            let mut character = self.read_continued_character();
-            if character == EOF || character == NEWLINE {
+            let mut character = self
+                .read_continued_character()
+                .ok_or(RejectedToken)?;
+            if character == b'\n' {
                 return Err(RejectedToken);
             }
-            if character == HASH {
-                character = self.read_continued_character();
-                if character == EOF || character == NEWLINE {
+            if character == b'#' {
+                character = self
+                    .read_continued_character()
+                    .ok_or(RejectedToken)?;
+                if character == b'\n' {
                     return Err(RejectedToken);
                 }
-                if character == OPEN_BRACE {
+                if character == b'{' {
                     brackets += 1;
                 }
                 format.push(b'#');
-            } else if character == CLOSE_BRACE {
+            } else if character == b'}' {
                 brackets -= 1;
                 if brackets == 0 {
                     format.push(b'}');
                     break;
                 }
             }
-            format.push(character as u8);
+            format.push(character);
         }
         let format = token_from_bytes(format);
         crate::log_debug!("yylex_format: {}", LogBytes(&format));
@@ -2345,29 +1589,25 @@ impl ParseContext<'_, '_> {
 
     /// The character after a `\` in a word, appended to `token`.
     fn read_escape(&mut self, token: &mut Vec<u8>) -> Result<(), RejectedToken> {
-        let character = self.read_continued_character();
-        let digit = |character: i32, highest: u8| (b'0' as i32..=highest as i32).contains(&character);
-        if digit(character, b'7') {
+        let character = self
+            .read_continued_character()
+            .ok_or(RejectedToken)?;
+        if (b'0'..=b'7').contains(&character) {
             // Octal: exactly three digits, at most \377.
-            if digit(character, b'3') {
-                let second = self.read_continued_character();
-                if digit(second, b'7') {
-                    let third = self.read_continued_character();
-                    if digit(third, b'7') {
-                        let zero = b'0' as i32;
-                        let value = 64 * (character - zero) + 8 * (second - zero) + (third - zero);
-                        token.push(value as u8);
-                        return Ok(());
-                    }
-                }
+            if character <= b'3'
+                && let Some(second) = self.read_continued_character()
+                && (b'0'..=b'7').contains(&second)
+                && let Some(third) = self.read_continued_character()
+                && (b'0'..=b'7').contains(&third)
+            {
+                let value = 64 * (character - b'0') + 8 * (second - b'0') + (third - b'0');
+                token.push(value);
+                return Ok(());
             }
             self.record_error(|message| message.bytes(b"invalid octal escape"));
             return Err(RejectedToken);
         }
-        if character == EOF {
-            return Err(RejectedToken);
-        }
-        let (kind, size) = match character as u8 {
+        let (kind, size) = match character {
             b'u' => (b'u', 4),
             b'U' => (b'U', 8),
             escaped => {
@@ -2387,7 +1627,7 @@ impl ParseContext<'_, '_> {
             }
         };
 
-        // \uXXXX or \UXXXXXXXX: the code point, written in the locale's encoding.
+        // \uXXXX or \UXXXXXXXX: the code point, written as UTF-8.
         let invalid_argument = |context: &mut Self| {
             context.record_error(|message| {
                 message.bytes(b"invalid \\");
@@ -2401,22 +1641,21 @@ impl ParseContext<'_, '_> {
         // fail on such digits. Eight digits at most, so the value fits.
         let mut code_point: u32 = 0;
         for _ in 0..size {
-            let character = self.read_continued_character();
-            if character == EOF || character == NEWLINE {
+            let character = self
+                .read_continued_character()
+                .ok_or(RejectedToken)?;
+            if character == b'\n' {
                 return Err(RejectedToken);
             }
-            let Some(digit) = char::from(character as u8).to_digit(16) else {
+            let Some(digit) = char::from(character).to_digit(16) else {
                 return invalid_argument(self);
             };
             code_point = code_point << 4 | digit;
         }
-        // The encoding depends on the locale, so the conversion stays with libc.
-        let mut encoded = [0; 16];
-        // Eight hexadecimal digits are reinterpreted as signed wchar_t, as in C; errors retain conversion state.
-        let Ok(length) = ctype::encode(code_point as i32, &mut encoded, false) else {
+        let Some(character) = Utf8Char::from_codepoint(code_point) else {
             return invalid_argument(self);
         };
-        token.extend_from_slice(&encoded[..length]);
+        token.extend_from_slice(character.as_bytes());
         Ok(())
     }
 
@@ -2424,38 +1663,37 @@ impl ParseContext<'_, '_> {
     /// global environment is appended to `token`, or nothing if it is unset.
     /// A `$` not followed by a name stays as it is.
     fn read_variable(&mut self, token: &mut Vec<u8>) -> Result<(), RejectedToken> {
-        let first = self.read_continued_character();
-        if first == EOF {
-            return Err(RejectedToken);
-        }
-        let braced = first == OPEN_BRACE;
+        let first = self
+            .read_continued_character()
+            .ok_or(RejectedToken)?;
+        let braced = first == b'{';
         let mut name = SmallVec::<[u8; 64]>::new();
         if !braced {
-            if !is_variable_byte(first as u8, true) {
+            if !is_variable_byte(first, true) {
                 token.push(b'$');
-                self.push_back(first);
+                self.push_back(Some(first));
                 return Ok(());
             }
-            name.push(first as u8);
+            name.push(first);
         }
         loop {
             let character = self.read_continued_character();
-            if braced && character == CLOSE_BRACE {
+            if braced && character == Some(b'}') {
                 break;
             }
-            if character == EOF || !is_variable_byte(character as u8, false) {
+            let Some(byte) = character.filter(|&byte| is_variable_byte(byte, false)) else {
                 if !braced {
                     self.push_back(character);
                     break;
                 }
                 self.record_error(|message| message.bytes(b"invalid environment variable"));
                 return Err(RejectedToken);
-            }
+            };
             if name.len() == NAME_LIMIT {
                 self.record_error(|message| message.bytes(b"environment variable is too long"));
                 return Err(RejectedToken);
             }
-            name.push(character as u8);
+            name.push(byte);
         }
         let value = {
             let state = self
@@ -2480,17 +1718,16 @@ impl ParseContext<'_, '_> {
     /// environment, then the password entry.
     fn read_home(&mut self, token: &mut Vec<u8>) -> Result<(), RejectedToken> {
         let mut name = SmallVec::<[u8; 64]>::new();
-        loop {
-            let character = self.read_continued_character();
-            if character == EOF || is_delimiter(b"/ \t\n\"'", character) {
-                self.push_back(character);
+        while let Some(character) = self.read_continued_character() {
+            if is_delimiter(b"/ \t\n\"'", character) {
+                self.push_back(Some(character));
                 break;
             }
             if name.len() == NAME_LIMIT {
                 self.record_error(|message| message.bytes(b"user name is too long"));
                 return Err(RejectedToken);
             }
-            name.push(character as u8);
+            name.push(character);
         }
         let home = if name.is_empty() {
             let core = self
@@ -2509,7 +1746,7 @@ impl ParseContext<'_, '_> {
             Some(home) if !home.is_empty() => home,
             _ => {
                 let home = if name.is_empty() {
-                    account::user_home(nix::unistd::getuid())
+                    account::user_home(rustix::process::getuid())
                 } else {
                     account::user_home_by_name(&name)
                 };
@@ -2526,26 +1763,28 @@ impl ParseContext<'_, '_> {
     /// escapes, `~` and `$` expanded. An unquoted blank, newline, `;` or `}`
     /// ends it; inside quotes a newline is kept and a following comment line
     /// is skipped.
-    fn read_word(&mut self, first: i32) -> Result<BString, RejectedToken> {
+    fn read_word(&mut self, first: u8) -> Result<BString, RejectedToken> {
         let mut token = Vec::new();
         let mut state = QuoteState::None;
         // The state when the last character was taken: `~` expands only at
         // the start of the word or of a quoted part.
         let mut last = QuoteState::Start;
-        let mut character = first;
+        let mut character = Some(first);
         loop {
-            if character == EOF {
+            let Some(mut byte) = character else {
                 crate::log_debug!("yylex_token: end at EOF");
                 break;
-            }
-            if state == QuoteState::None && character == CARRIAGE_RETURN {
+            };
+            if state == QuoteState::None && byte == b'\r' {
                 character = self.read_continued_character();
-                if character != NEWLINE {
+                if character == Some(b'\n') {
+                    byte = b'\n';
+                } else {
                     self.push_back(character);
-                    character = CARRIAGE_RETURN;
+                    character = Some(b'\r');
                 }
             }
-            if character == NEWLINE {
+            if byte == b'\n' {
                 if state == QuoteState::None {
                     crate::log_debug!("yylex_token: end at EOL");
                     break;
@@ -2553,35 +1792,35 @@ impl ParseContext<'_, '_> {
                 self.input
                     .line += 1;
             }
-            if state == QuoteState::None && (character == SPACE || character == TAB) {
+            if state == QuoteState::None && matches!(byte, b' ' | b'\t') {
                 crate::log_debug!("yylex_token: end at WS");
                 break;
             }
-            if state == QuoteState::None && (character == SEMICOLON || character == CLOSE_BRACE) {
-                crate::log_debug!("yylex_token: end at {}", LogBytes(&[character as u8]));
+            if state == QuoteState::None && matches!(byte, b';' | b'}') {
+                crate::log_debug!("yylex_token: end at {}", LogBytes(&[byte]));
                 break;
             }
-            if character == NEWLINE {
+            if byte == b'\n' {
                 // A newline inside quotes: keep it, then skip the next line's
                 // indent and, if it is a comment rather than a format, the line.
                 token.push(b'\n');
                 loop {
                     character = self.read_continued_character();
-                    if character != SPACE && character != TAB {
+                    if !matches!(character, Some(b' ' | b'\t')) {
                         break;
                     }
                 }
-                if character != HASH {
+                if character != Some(b'#') {
                     continue;
                 }
                 character = self.read_continued_character();
-                if is_delimiter(b",#{}:", character) {
+                if character.is_some_and(|byte| is_delimiter(b",#{}:", byte)) {
                     self.push_back(character);
-                    character = HASH;
+                    character = Some(b'#');
                 } else {
                     loop {
                         character = self.read_continued_character();
-                        if character == NEWLINE || character == EOF {
+                        if character == Some(b'\n') || character.is_none() {
                             break;
                         }
                     }
@@ -2590,16 +1829,16 @@ impl ParseContext<'_, '_> {
             }
             'next: {
                 let unquoted_or_double = state != QuoteState::SingleQuotes;
-                if character == BACKSLASH && unquoted_or_double {
+                if byte == b'\\' && unquoted_or_double {
                     self.read_escape(&mut token)?;
-                } else if character == b'~' as i32 && last != state && unquoted_or_double {
+                } else if byte == b'~' && last != state && unquoted_or_double {
                     self.read_home(&mut token)?;
-                } else if character == b'$' as i32 && unquoted_or_double {
+                } else if byte == b'$' && unquoted_or_double {
                     self.read_variable(&mut token)?;
                 } else {
                     // A quote that opens or closes is dropped, and does not
                     // count as the last character taken.
-                    let toggled = match (character as u8, state) {
+                    let toggled = match (byte, state) {
                         (b'\'', QuoteState::None) => Some(QuoteState::SingleQuotes),
                         (b'\'', QuoteState::SingleQuotes) => Some(QuoteState::None),
                         (b'"', QuoteState::None) => Some(QuoteState::DoubleQuotes),
@@ -2610,7 +1849,7 @@ impl ParseContext<'_, '_> {
                         state = toggled;
                         break 'next;
                     }
-                    token.push(character as u8);
+                    token.push(byte);
                 }
                 last = state;
             }
@@ -2648,7 +1887,7 @@ mod tests {
                 .stdout
                 .split(|byte| *byte == b':')
                 .collect();
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             core.global_environment()
                 .borrow_mut()
                 .set(b"HOME", b"/not-the-account-home", false);
@@ -2681,13 +1920,137 @@ mod tests {
     mod input_contract {
         use super::*;
 
+        /// Given a multi-command alias, when expanded, then only its last command receives the extra words.
+        #[test]
+        fn aliases_preserve_outer_flags_and_do_not_expand_recursively() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let definition = crate::config::options::OptionDef::find(b"command-alias").unwrap();
+            core.global_options()
+                .borrow_mut()
+                .set_default(&core, definition)
+                .array_set(&core, b"100", b"pin=send-keys first ; send-keys", false)
+                .unwrap();
+            for flags in [CmdParseFlags::VERBOSE, CmdParseFlags::VERBOSE | CmdParseFlags::NO_ALIAS] {
+                let mut input = CommandParseInput {
+                    flags,
+                    line: 7,
+                    ..Default::default()
+                };
+
+                // When
+                let result = cmd_parse_from_buffer(&core, b"pin last", &mut input);
+
+                // Then
+                assert_eq!(input.flags, flags, "alias expansion leaked its no-alias guard");
+                if flags.contains(CmdParseFlags::NO_ALIAS) {
+                    let Err(error) = result else {
+                        panic!("no-alias input expanded an alias")
+                    };
+                    assert_eq!(
+                        error
+                            .message()
+                            .to_bytes(),
+                        b"unknown command: pin"
+                    );
+                    continue;
+                }
+                let list = result.unwrap_or_else(|error| panic!("{:?}", error.message()));
+                assert_eq!(list.print(CmdListPrint::empty()), b"send-keys first ; send-keys last");
+                for command in list.commands() {
+                    assert_eq!(command.parse_flags(), flags | CmdParseFlags::NO_ALIAS);
+                }
+            }
+            core.global_options()
+                .borrow_mut()
+                .set_default(&core, definition)
+                .array_set(&core, b"100", b"pin=pin", false)
+                .unwrap();
+            let Err(error) = CmdList::parse(&core, b"pin", None) else {
+                panic!("recursive alias unexpectedly resolved");
+            };
+            assert_eq!(
+                error
+                    .message()
+                    .to_bytes(),
+                b"unknown command: pin"
+            );
+        }
+
+        /// Given several source lines, when one-group is set, then commands share a group and retain flags.
+        #[test]
+        fn combined_flags_preserve_commands_and_grouping() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let source = b"send-keys first\nsend-keys second";
+            for flags in [
+                CmdParseFlags::empty(),
+                CmdParseFlags::PARSE_ONLY
+                    | CmdParseFlags::NO_ALIAS
+                    | CmdParseFlags::VERBOSE
+                    | CmdParseFlags::ONE_GROUP,
+            ] {
+                let mut input = CommandParseInput {
+                    flags,
+                    line: 1,
+                    ..Default::default()
+                };
+                // When
+                let list = cmd_parse_from_buffer(&core, source, &mut input)
+                    .unwrap_or_else(|error| panic!("{:?}", error.message()));
+                // Then
+                let commands = list.commands();
+                assert_eq!(commands.len(), 2);
+                assert_eq!(commands[0].parse_flags(), flags);
+                assert_eq!(commands[1].parse_flags(), flags);
+                assert_eq!(commands[0].group() == commands[1].group(), flags.contains(CmdParseFlags::ONE_GROUP));
+                assert_eq!(input.flags, flags);
+                assert_eq!(input.line, 2);
+            }
+        }
+
+        /// Given an environment assignment, when parsing only, then validation runs without changing its value.
+        #[test]
+        fn parse_only_preserves_environment_and_checks_the_length_limit() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            core.global_environment()
+                .borrow_mut()
+                .set(b"PIN", b"original", false);
+            let mut input = CommandParseInput {
+                flags: CmdParseFlags::PARSE_ONLY,
+                ..Default::default()
+            };
+            // When
+            let valid = [b"PIN=".as_slice(), &vec![b'x'; 16380]].concat();
+            assert!(cmd_parse_from_buffer(&core, &valid, &mut input).is_ok());
+            let invalid = [valid.as_slice(), b"x"].concat();
+            let Err(error) = cmd_parse_from_buffer(&core, &invalid, &mut input) else {
+                panic!("oversized assignment was accepted");
+            };
+            // Then
+            assert_eq!(
+                error
+                    .message()
+                    .to_bytes(),
+                b"environment variable is too long"
+            );
+            let environment = core
+                .global_environment()
+                .borrow();
+            let entry = environment
+                .find(b"PIN")
+                .unwrap();
+            assert_eq!(entry.value(), Some(BString::from("original")));
+        }
+
         /// Given a named parse input, when parsing fails, then source bytes survive and one-group is written back.
         #[test]
         fn errors_keep_owned_source_and_write_back_flags() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let mut input = CommandParseInput {
-                flags: CMD_PARSE_NOALIAS,
+                flags: CmdParseFlags::NO_ALIAS,
                 file: Some(BString::from(b"raw\xff\0hidden")),
                 line: 17,
                 ..Default::default()
@@ -2705,7 +2068,7 @@ mod tests {
                     .to_bytes(),
                 b"raw\xff:17: syntax error"
             );
-            assert_eq!(input.flags, CMD_PARSE_NOALIAS | CMD_PARSE_ONEGROUP);
+            assert_eq!(input.flags, CmdParseFlags::NO_ALIAS | CmdParseFlags::ONE_GROUP);
             assert_eq!(input.line, 17);
             assert_eq!(
                 input
@@ -2717,8 +2080,53 @@ mod tests {
         }
     }
 
+    mod byte_input {
+        use super::*;
+
+        /// Given signed-char buffer input, when 0xff is read, then it ends input but other high bytes survive.
+        #[test]
+        fn buffer_end_marker_and_high_bytes_keep_their_distinction() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            for (source, expected) in
+                [(b"send-keys a\xffignored".as_slice(), b"a".as_slice()), (b"send-keys a\x80b", b"a\x80b")]
+            {
+                // When
+                let list =
+                    CmdList::parse(&core, source, None).unwrap_or_else(|error| panic!("{:?}", error.message()));
+                // Then
+                assert_eq!(
+                    list.commands()[0]
+                        .args()
+                        .string(0),
+                    Some(bstr::BStr::new(expected)),
+                    "{source:?}"
+                );
+            }
+        }
+
+        /// Given escaped backslashes and continued lines, when lexed, then only unquoted continuations disappear.
+        #[test]
+        fn backslashes_keep_quote_and_continuation_rules() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let source = b"send-keys a\\\nb \\\\ 'a\\b' \"a\\\\b\"";
+            // When
+            let list =
+                CmdList::parse(&core, source, None).unwrap_or_else(|error| panic!("{:?}", error.message()));
+            // Then
+            let args = list.commands()[0].args();
+            for (index, expected) in [b"ab".as_slice(), b"\\", b"a\\b", b"a\\b"]
+                .into_iter()
+                .enumerate()
+            {
+                assert_eq!(args.string(index), Some(bstr::BStr::new(expected)), "argument {index}");
+            }
+        }
+    }
+
     fn parse_error(source: &[u8], file: Option<&[u8]>, line: u32) -> Vec<u8> {
-        let core = crate::app::core::test_core();
+        let core = crate::app::core::test_support::test_core();
         let mut pi = CommandParseInput {
             file: file.map(BString::from),
             line,
@@ -2735,7 +2143,7 @@ mod tests {
 
     #[test]
     fn first_error_is_kept_and_later_errors_are_ignored() {
-        let core = crate::app::core::test_core();
+        let core = crate::app::core::test_support::test_core();
         let input = CommandParseInput {
             line: 4,
             ..CommandParseInput::default()
@@ -2823,7 +2231,7 @@ mod tests {
         #[derive(Clone, Copy, Debug)]
         enum Step {
             Read,
-            PushBack(i32),
+            PushBack(Option<u8>),
         }
 
         fn scratch_file(case: &str, contents: &[u8]) -> PathBuf {
@@ -2837,7 +2245,7 @@ mod tests {
         }
 
         /// What each read returned.
-        fn reads(path: &Path, steps: &[Step]) -> Vec<i32> {
+        fn reads(path: &Path, steps: &[Step]) -> Vec<Option<u8>> {
             let mut input = FileInput::new(File::open(path).expect("failed to open scratch file"));
             let mut reads = Vec::new();
             for step in steps {
@@ -2862,28 +2270,31 @@ mod tests {
         #[test]
         fn bytes_read_as_unsigned_characters() {
             let path = scratch_file("unsigned", b"\xff\x80a\0\r\n");
-            assert_eq!(reads(&path, &[Step::Read; 7]), [0xff, 0x80, 0x61, 0, 0x0d, 0x0a, EOF]);
+            assert_eq!(
+                reads(&path, &[Step::Read; 7]),
+                [Some(0xff), Some(0x80), Some(0x61), Some(0), Some(0x0d), Some(0x0a), None]
+            );
             remove_scratch(&path);
         }
 
         /// Pushed-back characters come out last in first out, even ones the file
-        /// never held there; only their low byte is kept, and `EOF` is ignored.
+        /// never held there; end of input is ignored.
         #[test]
-        fn push_back_is_a_stack_of_low_bytes() {
+        fn push_back_is_a_stack_of_bytes() {
             let path = scratch_file("push-back", b"ab");
             let steps = [
                 Step::Read,
-                Step::PushBack(EOF),
-                Step::PushBack(b'x'.into()),
-                Step::PushBack(0x1ff),
-                Step::PushBack(-5),
+                Step::PushBack(None),
+                Step::PushBack(Some(b'x')),
+                Step::PushBack(Some(0xff)),
+                Step::PushBack(Some(0xfb)),
                 Step::Read,
                 Step::Read,
                 Step::Read,
                 Step::Read,
                 Step::Read,
             ];
-            assert_eq!(reads(&path, &steps), [b'a'.into(), 0xfb, 0xff, b'x'.into(), b'b'.into(), EOF]);
+            assert_eq!(reads(&path, &steps), [Some(b'a'), Some(0xfb), Some(0xff), Some(b'x'), Some(b'b'), None]);
             remove_scratch(&path);
         }
 
@@ -2891,9 +2302,8 @@ mod tests {
         #[test]
         fn end_of_file_sticks_until_a_push_back() {
             let path = scratch_file("end", b"a");
-            let steps =
-                [Step::Read, Step::Read, Step::Read, Step::PushBack(b'z'.into()), Step::Read, Step::Read];
-            assert_eq!(reads(&path, &steps), [b'a'.into(), EOF, EOF, b'z'.into(), EOF]);
+            let steps = [Step::Read, Step::Read, Step::Read, Step::PushBack(Some(b'z')), Step::Read, Step::Read];
+            assert_eq!(reads(&path, &steps), [Some(b'a'), None, None, Some(b'z'), None]);
             remove_scratch(&path);
         }
 
@@ -2904,8 +2314,8 @@ mod tests {
             let directory = path
                 .parent()
                 .expect("scratch directory");
-            let steps = [Step::Read, Step::PushBack(b'q'.into()), Step::Read, Step::Read];
-            assert_eq!(reads(directory, &steps), [EOF, b'q'.into(), EOF]);
+            let steps = [Step::Read, Step::PushBack(Some(b'q')), Step::Read, Step::Read];
+            assert_eq!(reads(directory, &steps), [None, Some(b'q'), None]);
             remove_scratch(&path);
         }
 
@@ -2917,12 +2327,12 @@ mod tests {
                 .take(20000)
                 .collect();
             let path = scratch_file("long", &contents);
-            let mut expected: Vec<i32> = contents
+            let mut expected: Vec<Option<u8>> = contents
                 .iter()
                 .copied()
-                .map(Into::into)
+                .map(Some)
                 .collect();
-            expected.push(EOF);
+            expected.push(None);
             assert_eq!(reads(&path, &vec![Step::Read; contents.len() + 1]), expected);
             remove_scratch(&path);
         }
@@ -2979,7 +2389,7 @@ mod tests {
         #[test]
         fn unicode_escapes_keep_locale_encoding_beyond_unicode() {
             // Given
-            let _ctype = crate::terminal::utf8::tests::utf8_ctype();
+            let _ctype = crate::terminal::utf8::tests::utf8_fixture();
             let cases: &[(&[u8], &[u8])] = &[
                 (b"u0000", b"\0"),
                 (b"u00e9", b"\xc3\xa9"),
@@ -3007,7 +2417,7 @@ mod tests {
 
         #[test]
         fn unicode_escapes_take_hex_digits_in_either_case() {
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             assert_eq!(unicode_escape(&core, b"u0041"), Ok(b"A".to_vec()));
             assert_eq!(unicode_escape(&core, b"u004a"), Ok(b"J".to_vec()));
             assert_eq!(unicode_escape(&core, b"U0000004B"), Ok(b"K".to_vec()));
@@ -3023,7 +2433,7 @@ mod tests {
     /// values, syntax tree and state.
     ///
     /// Every source goes through the string, buffer and file entry points and
-    /// through the buffer again with `CMD_PARSE_PARSEONLY | CMD_PARSE_NOALIAS`;
+    /// through the buffer again with `CmdParseFlags::PARSE_ONLY | CmdParseFlags::NO_ALIAS`;
     /// argvs go through `cmd_parse_from_arguments`. Each result is written
     /// down (the error, or the list printed plainly and escaped with every
     /// command's source line), followed by the global environment the parse
@@ -3036,12 +2446,11 @@ mod tests {
 
         use super::*;
         use crate::app::server::tests::message::global_options_guard;
-        use crate::command::cmd::CMD_LIST_PRINT_ESCAPED;
         use crate::config::options::{OPTIONS_TABLE, OptionStore};
         use crate::environment::Environment;
 
-        /// Recorded from the union/TAILQ parser with its global state.
-        const SNAPSHOT_HASH: u64 = 18_000_823_724_087_814_064;
+        /// Recorded from the union/TAILQ parser with its global state, under the UTF-8 `LC_CTYPE` tmux selects.
+        const SNAPSHOT_HASH: u64 = 13_932_266_402_400_049_596;
 
         const SOURCES: &[&[u8]] = &[
             b"",
@@ -3260,8 +2669,8 @@ mod tests {
                     return;
                 }
             };
-            writeln!(out, " list: {}", shown(&list.print(0))).unwrap();
-            writeln!(out, " escaped: {}", shown(&list.print(CMD_LIST_PRINT_ESCAPED))).unwrap();
+            writeln!(out, " list: {}", shown(&list.print(CmdListPrint::empty()))).unwrap();
+            writeln!(out, " escaped: {}", shown(&list.print(CmdListPrint::ESCAPED))).unwrap();
             for command in list.commands() {
                 let file = command
                     .file()
@@ -3294,7 +2703,7 @@ mod tests {
                 .borrow_mut() = Environment::default();
         }
 
-        fn input(flags: i32, file: Option<&CStr>, line: u32) -> CommandParseInput {
+        fn input(flags: CmdParseFlags, file: Option<&CStr>, line: u32) -> CommandParseInput {
             CommandParseInput {
                 flags,
                 file: file.map(|file| BString::from(file.to_bytes())),
@@ -3306,20 +2715,20 @@ mod tests {
         fn record_source(core: &CoreState, out: &mut String, source: &[u8], scratch: &Path) {
             let text = shown(source);
             record_case(core, out, &format!("string {text}"), || {
-                let mut pi = input(0, None, 0);
+                let mut pi = input(CmdParseFlags::empty(), None, 0);
                 CmdList::parse(core, source, Some(&mut pi))
             });
             record_case(core, out, &format!("buffer {text}"), || {
-                let mut pi = input(0, Some(c"b.conf"), 10);
+                let mut pi = input(CmdParseFlags::empty(), Some(c"b.conf"), 10);
                 cmd_parse_from_buffer(core, source, &mut pi)
             });
             record_case(core, out, &format!("parse-only buffer {text}"), || {
-                let mut pi = input(CMD_PARSE_PARSEONLY | CMD_PARSE_NOALIAS, None, 5);
+                let mut pi = input(CmdParseFlags::PARSE_ONLY | CmdParseFlags::NO_ALIAS, None, 5);
                 cmd_parse_from_buffer(core, source, &mut pi)
             });
             std::fs::write(scratch, source).expect("failed to write scratch file");
             record_case(core, out, &format!("file {text}"), || {
-                let mut pi = input(0, Some(c"f.conf"), 0);
+                let mut pi = input(CmdParseFlags::empty(), Some(c"f.conf"), 0);
                 let file = File::open(scratch).expect("failed to open scratch file");
                 cmd_parse_from_file(core, file, &mut pi)
             });
@@ -3349,7 +2758,7 @@ mod tests {
                 }
             }
             record_case(core, out, &format!("argv {words:?}"), || {
-                let mut pi = input(0, Some(c"a.conf"), 3);
+                let mut pi = input(CmdParseFlags::empty(), Some(c"a.conf"), 3);
                 cmd_parse_from_arguments(core, &values, Some(&mut pi))
             });
         }
@@ -3384,7 +2793,7 @@ mod tests {
 
         fn transcript() -> String {
             let _options_guard = global_options_guard();
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let mut out = String::new();
             let scratch = scratch_file();
             {

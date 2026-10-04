@@ -57,7 +57,6 @@ impl ControlNotification<'_> {
             Self::PaneModeChanged(pane) => write!(line, "%pane-mode-changed {pane}"),
             Self::LayoutChanged(value) => {
                 line.bytes(value);
-                return;
             }
             Self::WindowPaneChanged {
                 window,
@@ -89,7 +88,6 @@ impl ControlNotification<'_> {
                     WindowScope::Unlinked => write!(line, "%unlinked-window-renamed {window} "),
                 };
                 line.bytes(name);
-                return;
             }
             Self::SessionChanged {
                 session,
@@ -97,7 +95,6 @@ impl ControlNotification<'_> {
             } => {
                 write!(line, "%session-changed {session} ");
                 line.bytes(name);
-                return;
             }
             Self::ClientSessionChanged {
                 client_name,
@@ -108,12 +105,10 @@ impl ControlNotification<'_> {
                 line.bytes(client_name);
                 write!(line, " {session} ");
                 line.bytes(session_name);
-                return;
             }
             Self::ClientDetached(name) => {
                 line.bytes(b"%client-detached ");
                 line.bytes(name);
-                return;
             }
             Self::SessionRenamed {
                 session,
@@ -121,11 +116,9 @@ impl ControlNotification<'_> {
             } => {
                 write!(line, "%session-renamed {session} ");
                 line.bytes(name);
-                return;
             }
             Self::SessionsChanged => {
                 line.bytes(b"%sessions-changed");
-                return;
             }
             Self::SessionWindowChanged {
                 session,
@@ -134,12 +127,10 @@ impl ControlNotification<'_> {
             Self::PasteBufferChanged(name) => {
                 line.bytes(b"%paste-buffer-changed ");
                 line.bytes(name);
-                return;
             }
             Self::PasteBufferDeleted(name) => {
                 line.bytes(b"%paste-buffer-deleted ");
                 line.bytes(name);
-                return;
             }
         }
     }
@@ -148,10 +139,33 @@ impl ControlNotification<'_> {
 #[cfg(test)]
 mod tests {
     use super::{ControlNotification, PaneId, SessionId, WindowId, WindowScope};
-    use crate::platform::bytes::try_build_bytes;
+    use crate::platform::bytes::build_bytes;
 
     fn line(notification: ControlNotification<'_>) -> Vec<u8> {
-        try_build_bytes(|line| notification.write_to(line)).expect("notification fixture allocation")
+        build_bytes(|line| notification.write_to(line))
+    }
+
+    mod appending {
+        use super::*;
+
+        /// Given an existing line, when raw and formatted notifications append, then no bytes or framing are added.
+        #[test]
+        fn empty_names_and_raw_layout_bytes_preserve_the_existing_prefix() {
+            // Given / When
+            let bytes = build_bytes(|line| {
+                line.bytes(b"prefix\xff");
+                ControlNotification::LayoutChanged(b"layout\xfe").write_to(line);
+                ControlNotification::SessionChanged {
+                    session: SessionId::new(0),
+                    name: b"",
+                }
+                .write_to(line);
+                ControlNotification::PasteBufferDeleted(b"").write_to(line);
+            });
+
+            // Then
+            assert_eq!(bytes, b"prefix\xfflayout\xfe%session-changed $0 %paste-buffer-deleted ");
+        }
     }
 
     #[test]

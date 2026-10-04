@@ -37,15 +37,19 @@ default = []
 usdt-probes = ["dep:usdt"]
 
 [dependencies]
-nix = { version = "0.31.3", default-features = false, features = ["fs", "hostname", "ioctl", "poll", "process", "signal", "term", "user"] }
+nix = { version = "0.31.3", default-features = false, features = ["process", "signal"] }
 signal-hook-registry = "1.4.8"
-rustix = { version = "1.1.5", default-features = false, features = ["std", "net", "time", "use-libc"] }
+rustix = { version = "1.1.5", default-features = false, features = ["std", "event", "fs", "net", "pipe", "process", "pty", "rand", "stdio", "system", "termios", "thread", "time", "use-libc"] }
 terminfokit = { version = "0.1.0", default-features = false }
 tokio = { version = "1.53.1", default-features = false, features = ["rt", "net", "time", "sync", "macros"] }
 usdt = { version = "0.6.0", default-features = false, optional = true }
 bstr = { version = "1.13.1", default-features = false, features = ["std"] }
 smallvec = { version = "1.16.2", default-features = false }
 bitflags = { version = "2.13.2", default-features = false }
+regex = { version = "1.13.1", default-features = false, features = ["std", "perf", "unicode"] }
+jiff = { version = "0.2.37", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+pure-rust-locales = "0.8.2"
+unicode-width = "0.2"
 
 [dev-dependencies]
 tokio = { version = "1.53.1", default-features = false, features = ["test-util"] }

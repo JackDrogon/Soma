@@ -1,4 +1,5 @@
 use super::*;
+use crate::format::{FormatFlags, FormatTag};
 
 /// The word at coordinates the pane's own view names: copy mode reads the
 /// scrolled-back text, so the offset it is scrolled by is taken off here.
@@ -6,7 +7,7 @@ pub fn window_copy_get_word(core: &CoreState, pane: PaneKey, x: u32, y: u32) -> 
     window_copy_with_current_mode(core, pane, |context| {
         let state = context.state::<CopyModeState>();
         let data = state.borrow();
-        let backing = &*data.backing;
+        let backing = data.backing();
         data.word_at(context.core(), backing.grid(), x, y)
     })
     .expect("copy mode pane has no current mode")
@@ -17,7 +18,7 @@ pub fn window_copy_get_line(core: &CoreState, pane: PaneKey, y: u32) -> Option<C
     window_copy_with_current_mode(core, pane, |context| {
         let state = context.state::<CopyModeState>();
         let data = state.borrow();
-        let backing = &*data.backing;
+        let backing = data.backing();
         data.line_at(backing.grid(), y)
     })
     .expect("copy mode pane has no current mode")
@@ -29,9 +30,9 @@ pub fn window_copy_get_hyperlink(core: &CoreState, pane: PaneKey, x: u32, y: u32
         let state = context.state::<CopyModeState>();
         let data = state.borrow();
         data.hyperlink_at(
-            data.screen
+            data.screen()
                 .grid(),
-            &data.screen,
+            data.screen(),
             x,
             y,
         )
@@ -57,9 +58,9 @@ fn with_copy_format_state<T>(
 pub(super) fn window_copy_cursor_hyperlink_cb(tree: &mut FormatTree) -> Option<BString> {
     with_copy_format_state(tree, |_, data| {
         data.hyperlink_at(
-            data.screen
+            data.screen()
                 .grid(),
-            &data.screen,
+            data.screen(),
             data.position()
                 .x,
             data.position()
@@ -70,7 +71,7 @@ pub(super) fn window_copy_cursor_hyperlink_cb(tree: &mut FormatTree) -> Option<B
 }
 pub(super) fn window_copy_cursor_word_cb(tree: &mut FormatTree) -> Option<BString> {
     with_copy_format_state(tree, |core, data| {
-        let backing = &data.backing;
+        let backing = data.backing();
         data.word_at(
             core,
             backing.grid(),
@@ -84,7 +85,7 @@ pub(super) fn window_copy_cursor_word_cb(tree: &mut FormatTree) -> Option<BStrin
 }
 pub(super) fn window_copy_cursor_line_cb(tree: &mut FormatTree) -> Option<BString> {
     with_copy_format_state(tree, |_, data| {
-        let backing = &data.backing;
+        let backing = data.backing();
         data.line_at(
             backing.grid(),
             data.position()
@@ -95,18 +96,18 @@ pub(super) fn window_copy_cursor_line_cb(tree: &mut FormatTree) -> Option<BStrin
 }
 pub(super) fn window_copy_search_match_cb(tree: &mut FormatTree) -> Option<BString> {
     with_copy_format_state(tree, |_, data| {
-        let backing = &data.backing;
+        let backing = data.backing();
         data.search_match_at_cursor(backing.grid())
     })?
 }
 pub(super) fn window_copy_mode_formats(context: &mut ModeCtx<'_>, tree: &mut FormatTree) {
     let state = context.state::<CopyModeState>();
     let data = state.borrow();
-    let backing = &data.backing;
+    let backing = data.backing();
     let core = context.core();
     let owner = context.window_owner();
     let backing_grid = backing.grid();
-    let history_size = backing_grid.history_size;
+    let history_size = backing_grid.history_size();
     let top_line_time = backing
         .grid()
         .line(history_size - data.history_offset())
@@ -121,7 +122,7 @@ pub(super) fn window_copy_mode_formats(context: &mut ModeCtx<'_>, tree: &mut For
         )
     });
     let (position, limit) = if data.line_numbers_are_absolute(core, owner) {
-        (history_size - data.history_offset() + 1, history_size + backing_grid.height)
+        (history_size - data.history_offset() + 1, history_size + backing_grid.height())
     } else {
         (data.history_offset(), history_size)
     };
@@ -130,7 +131,7 @@ pub(super) fn window_copy_mode_formats(context: &mut ModeCtx<'_>, tree: &mut For
     tree.add(b"copy_line_numbers", |message| {
         write!(message, "{}", i32::from(data.line_numbers_active(core, owner)))
     });
-    tree.add(b"refresh_active", |message| write!(message, "{}", data.refresh_active));
+    tree.add(b"refresh_active", |message| write!(message, "{}", i32::from(data.refresh_pending())));
     tree.add(b"rectangle_toggle", |message| {
         write!(
             message,
@@ -161,8 +162,8 @@ pub(super) fn window_copy_mode_formats(context: &mut ModeCtx<'_>, tree: &mut For
         )
     });
     if data
-        .screen
-        .sel
+        .screen()
+        .selection()
         .is_some()
     {
         tree.add(b"selection_start_x", |message| {
@@ -256,16 +257,27 @@ pub(super) fn window_copy_mode_formats(context: &mut ModeCtx<'_>, tree: &mut For
             message,
             "{}",
             i32::from(
-                !data
-                    .searchmark
-                    .is_none()
+                data.search()
+                    .has_marks()
             )
         )
     });
-    tree.add(b"search_timed_out", |message| write!(message, "{}", data.timeout));
-    if data.searchcount != -1 {
-        tree.add(b"search_count", |message| write!(message, "{}", data.searchcount));
-        tree.add(b"search_count_partial", |message| write!(message, "{}", data.searchmore));
+    tree.add(b"search_timed_out", |message| {
+        write!(
+            message,
+            "{}",
+            i32::from(
+                data.search()
+                    .timed_out()
+            )
+        )
+    });
+    let (count, partial) = data
+        .search()
+        .counts();
+    if let Some(count) = count {
+        tree.add(b"search_count", |message| write!(message, "{count}"));
+        tree.add(b"search_count_partial", |message| write!(message, "{}", i32::from(partial)));
     }
     tree.add_callback(b"search_match", window_copy_search_match_cb);
     tree.add_callback(b"copy_cursor_word", window_copy_cursor_word_cb);
@@ -279,21 +291,22 @@ pub(super) fn window_copy_cmd_toggle_position(
     let mut state = command
         .state
         .borrow_mut();
-    state.hide_position = i32::from(state.hide_position == 0);
+    let hide = !state.hides_position();
+    state.set_hide_position(hide);
     CopyCommandAction::Redraw
 }
 pub(super) fn window_copy_cmd_line_numbers_on(
     context: &mut ModeCtx<'_>,
     _cs: &mut CopyCommandContext,
 ) -> CopyCommandAction {
-    window_copy_set_line_numbers_ctx(context, 1, 1);
+    window_copy_set_line_numbers_ctx(context, true, true);
     CopyCommandAction::Nothing
 }
 pub(super) fn window_copy_cmd_line_numbers_off(
     context: &mut ModeCtx<'_>,
     _cs: &mut CopyCommandContext,
 ) -> CopyCommandAction {
-    window_copy_set_line_numbers_ctx(context, 0, 0);
+    window_copy_set_line_numbers_ctx(context, false, false);
     CopyCommandAction::Nothing
 }
 pub(super) fn window_copy_cmd_line_numbers_toggle(
@@ -304,7 +317,7 @@ pub(super) fn window_copy_cmd_line_numbers_toggle(
         .state
         .borrow()
         .line_numbers_active(context.core(), context.window_owner());
-    window_copy_set_line_numbers_ctx(context, i32::from(enabled), 1);
+    window_copy_set_line_numbers_ctx(context, enabled, true);
     CopyCommandAction::Nothing
 }
 
@@ -317,7 +330,7 @@ struct CopyRenderState<'a> {
     mark_y: u32,
     show_mark: bool,
     search_marks: &'a [u8],
-    search_direction: i32,
+    search_direction: SearchDirection,
     line_number_mode: CopyLineNumberMode,
     line_number_width: u32,
     screen_width: u32,
@@ -360,13 +373,15 @@ impl<'a> CopyRenderState<'a> {
                 .jump()
                 .mark_visible(),
             search_marks: &[],
-            search_direction: data.searchdirection,
+            search_direction: data
+                .search()
+                .direction(),
             line_number_mode: options.line_number_mode,
             line_number_width: options.line_number_width,
             screen_width: data
-                .screen
+                .screen()
                 .grid()
-                .width,
+                .width(),
         }
     }
 
@@ -379,7 +394,7 @@ impl<'a> CopyRenderState<'a> {
     }
 
     fn line_number(&self, grid: &Grid, row: u32) -> u32 {
-        let absolute = grid.history_size - self.history_offset + row + 1;
+        let absolute = grid.history_size() - self.history_offset + row + 1;
         match self.line_number_mode {
             CopyLineNumberMode::Default => row.abs_diff(self.history_offset),
             CopyLineNumberMode::Absolute => absolute,
@@ -391,23 +406,22 @@ impl<'a> CopyRenderState<'a> {
     }
 
     fn search_mark_index(&self, grid: &Grid, x: u32, y: u32) -> Option<u32> {
-        let first_row = grid.history_size - self.history_offset;
-        if y < first_row || grid.height == 0 || y - first_row >= grid.height {
-            return None;
-        }
-        Some((y - first_row) * grid.width + x)
+        CopySearch::mark_index(grid, self.history_offset, x, y)
     }
 
-    fn is_current_match(&self, grid: &Grid, column: u32, row: u32, mode_keys: i32) -> bool {
+    fn is_current_match(&self, grid: &Grid, column: u32, row: u32, mode_keys: ModeKeys) -> bool {
         let Some(current) = self.search_mark_index(grid, column, row) else {
             return false;
         };
         let mark = self.search_marks[current as usize];
-        let cursor_row = grid.history_size - self.history_offset + self.cursor_y;
+        let cursor_row = grid.history_size() - self.history_offset + self.cursor_y;
         let Some(cursor) = self.search_mark_index(grid, self.cursor_x, cursor_row) else {
             return false;
         };
-        let cursor = if cursor != 0 && mode_keys == MODEKEY_EMACS && self.search_direction != 0 {
+        let cursor = if cursor != 0
+            && mode_keys == ModeKeys::Emacs
+            && self.search_direction == SearchDirection::Forward
+        {
             cursor - 1
         } else {
             cursor
@@ -459,9 +473,16 @@ impl std::fmt::Write for LineNumberText {
 }
 
 impl CopyRenderState<'_> {
-    fn styled_cell(&self, grid: &Grid, column: u32, row: u32, mode_keys: i32, styles: &CopyLineStyle) -> Cell {
+    fn styled_cell(
+        &self,
+        grid: &Grid,
+        column: u32,
+        row: u32,
+        mode_keys: ModeKeys,
+        styles: &CopyLineStyle,
+    ) -> Cell {
         let mut cell = grid.cell(column, row);
-        let cursor_row = grid.history_size - self.history_offset + self.cursor_y;
+        let cursor_row = grid.history_size() - self.history_offset + self.cursor_y;
         if row == cursor_row {
             if styles
                 .current_line
@@ -517,14 +538,14 @@ impl CopyRenderState<'_> {
         &self,
         backing: &Screen,
         styles: &CopyLineStyle,
-        mode_keys: i32,
+        mode_keys: ModeKeys,
         writer: &mut ScreenWriter<'_>,
         row: u32,
     ) {
         let grid = backing.grid();
         let visible_x = self.line_number_width;
         let visible_y = row;
-        let backing_y = grid.history_size - self.history_offset + row;
+        let backing_y = grid.history_size() - self.history_offset + row;
         let width = self.content_width();
         writer.cursor_move(Some(visible_x), Some(visible_y), false);
         for column in 0..width {
@@ -538,15 +559,10 @@ impl CopyRenderState<'_> {
                     .flags
                     .contains(CellFlags::PADDING)
                 {
-                    if writer
-                        .screen
-                        .cursor_y
-                        == visible_y
-                        && writer
-                            .screen
-                            .cursor_x
-                            <= visible_x + column
-                    {
+                    let cursor = writer
+                        .screen()
+                        .cursor();
+                    if cursor.y == visible_y && cursor.x <= visible_x + column {
                         cell.flags
                             .remove(CellFlags::PADDING);
                         writer.cursor_move(Some(visible_x + column), Some(visible_y), false);
@@ -568,7 +584,7 @@ impl CopyRenderState<'_> {
                     writer.write_cell(&cell);
                 }
             } else {
-                writer.put_char(&grid_default_cell, b' ');
+                writer.put_char(&GRID_DEFAULT_CELL, b' ');
             }
         }
     }
@@ -577,54 +593,41 @@ pub(super) fn window_copy_cursor_line_active(core: &CoreState, owner: OptionOwne
     let style = option_string(core, owner, b"copy-mode-current-line-style");
     style.as_slice() != b"default"
 }
-pub fn window_copy_set_line_numbers(core: &CoreState, pane: PaneKey, enabled: i32) {
+pub(crate) fn window_copy_set_line_numbers(core: &CoreState, pane: PaneKey, enabled: bool) {
     let descriptor = core.with_registry(|registry| {
         registry
             .pane(pane)?
             .current_mode_descriptor()
     });
-    if !matches!(descriptor, Some(descriptor) if ptr::eq(descriptor, &window_copy_mode)) {
+    if !matches!(descriptor, Some(descriptor) if ptr::eq(descriptor, &WINDOW_COPY_MODE)) {
         return;
     }
-    window_copy_with_current_mode(core, pane, |context| window_copy_set_line_numbers_ctx(context, enabled, 0));
+    window_copy_with_current_mode(core, pane, |context| {
+        window_copy_set_line_numbers_ctx(context, enabled, false)
+    });
 }
 
-pub(super) fn window_copy_set_line_numbers_ctx(context: &mut ModeCtx<'_>, enabled: i32, force: i32) {
-    /* SAFETY: ModeCtx owns the live mode; backing and legacy pane accesses are confined to this callback. */
+pub(super) fn window_copy_set_line_numbers_ctx(context: &mut ModeCtx<'_>, enabled: bool, force: bool) {
     let core = context.core();
     let owner = context.window_owner();
     let state = context.state::<CopyModeState>();
     let data = state.borrow();
-    let active = i32::from(data.line_numbers_active(core, owner));
-    let line_numbers = if enabled == 0 {
+    let active = data.line_numbers_active(core, owner);
+    let line_numbers = if !enabled {
         CopyLineNumberOverride::Off
-    } else if force != 0
-        && option_number(core, owner, b"copy-mode-line-numbers") == CopyLineNumberMode::Off as i64
-    {
+    } else if force && option_number(core, owner, b"copy-mode-line-numbers") == CopyLineNumberMode::Off as i64 {
         CopyLineNumberOverride::Forced
     } else {
         CopyLineNumberOverride::Configured
     };
-    if data.line_numbers == line_numbers && active == enabled {
+    if data.line_numbers() == line_numbers && active == enabled {
         return;
     }
     drop(data);
     state
         .borrow_mut()
-        .line_numbers = line_numbers;
+        .set_line_numbers(line_numbers);
     window_copy_redraw_screen_ctx(context);
-}
-pub fn window_copy_get_current_offset(core: &CoreState, mode: ModeId) -> Option<(u32, u32)> {
-    core.modes()
-        .with_mode(mode, |context| {
-            let state = context.state::<CopyModeState>();
-            let data = state.borrow();
-            let backing = &*data.backing;
-            let history_size = backing
-                .grid()
-                .history_size;
-            (history_size - data.history_offset(), history_size)
-        })
 }
 fn window_copy_prepare_line(context: &mut ModeCtx<'_>, row: u32) -> CopyLineStyle {
     let core = context.core();
@@ -632,50 +635,59 @@ fn window_copy_prepare_line(context: &mut ModeCtx<'_>, row: u32) -> CopyLineStyl
     let state = context.state::<CopyModeState>();
     let line_number_width = {
         let data = state.borrow();
-        let backing = &*data.backing;
+        let backing = data.backing();
         data.line_number_width(backing.grid(), core, owner)
     };
     let mut styles = CopyLineStyle::default();
-    let mut format = FormatTree::new_for_keys(core, crate::format::FormatContext::Jobs, None, None, 0, 0);
+    let mut format = FormatTree::new(core, None, None, FormatTag::None, FormatFlags::empty());
     format.defaults_by_key(None, None, None, Some(context.pane_key()));
     let options = core.options(owner);
-    style_apply(&mut styles.position, options, b"copy-mode-position-style", Some(&mut format));
+    styles
+        .position
+        .apply_style(options, b"copy-mode-position-style", Some(&mut format));
     styles
         .position
         .flags
         .insert(CellFlags::NO_PALETTE);
-    style_apply(&mut styles.search_match, options, b"copy-mode-match-style", Some(&mut format));
+    styles
+        .search_match
+        .apply_style(options, b"copy-mode-match-style", Some(&mut format));
     styles
         .search_match
         .flags
         .insert(CellFlags::NO_PALETTE);
-    style_apply(&mut styles.current_search_match, options, b"copy-mode-current-match-style", Some(&mut format));
+    styles
+        .current_search_match
+        .apply_style(options, b"copy-mode-current-match-style", Some(&mut format));
     styles
         .current_search_match
         .flags
         .insert(CellFlags::NO_PALETTE);
-    style_apply(&mut styles.mark, options, b"copy-mode-mark-style", Some(&mut format));
+    styles
+        .mark
+        .apply_style(options, b"copy-mode-mark-style", Some(&mut format));
     styles
         .mark
         .flags
         .insert(CellFlags::NO_PALETTE);
-    style_apply(&mut styles.current_line, options, b"copy-mode-current-line-style", Some(&mut format));
+    styles
+        .current_line
+        .apply_style(options, b"copy-mode-current-line-style", Some(&mut format));
     styles
         .current_line
         .flags
         .insert(CellFlags::NO_PALETTE);
     if line_number_width != 0 {
-        style_apply(&mut styles.line_number, options, b"copy-mode-line-number-style", Some(&mut format));
+        styles
+            .line_number
+            .apply_style(options, b"copy-mode-line-number-style", Some(&mut format));
         styles
             .line_number
             .flags
             .insert(CellFlags::NO_PALETTE);
-        style_apply(
-            &mut styles.current_line_number,
-            options,
-            b"copy-mode-current-line-number-style",
-            Some(&mut format),
-        );
+        styles
+            .current_line_number
+            .apply_style(options, b"copy-mode-current-line-number-style", Some(&mut format));
         styles
             .current_line_number
             .flags
@@ -684,14 +696,10 @@ fn window_copy_prepare_line(context: &mut ModeCtx<'_>, row: u32) -> CopyLineStyl
     if window_copy_mode_is_current(context) {
         let show_position = {
             let data = state.borrow();
-            row == 0
-                && data
-                    .screen
-                    .scroll_upper
-                    < data
-                        .screen
-                        .scroll_lower
-                && data.hide_position == 0
+            let (upper, lower) = data
+                .screen()
+                .scroll_region();
+            row == 0 && upper < lower && !data.hides_position()
         };
         if show_position {
             let value = option_string(core, owner, b"copy-mode-position-format");
@@ -710,7 +718,7 @@ fn window_copy_render_line(
     render: &CopyRenderState<'_>,
     backing: &Screen,
     styles: &CopyLineStyle,
-    mode_keys: i32,
+    mode_keys: ModeKeys,
     writer: &mut ScreenWriter<'_>,
     row: u32,
 ) {
@@ -740,24 +748,27 @@ fn window_copy_render_line(
     }
     if row == render.cursor_y && render.cursor_x >= content_width {
         writer.cursor_move(Some(render.cursor_offset(render.cursor_x)), Some(row), false);
-        writer.put_char(&grid_default_cell, b'$');
+        writer.put_char(&GRID_DEFAULT_CELL, b'$');
     }
 }
 
 pub(super) fn window_copy_write_line_ctx(context: &mut ModeCtx<'_>, writer: &mut ScreenWriter<'_>, row: u32) {
     writer.cursor_move(Some(0), Some(row), false);
-    let styles = window_copy_prepare_line(context, row);
-    if !window_copy_mode_is_current(context) {
+    let (styles, current) =
+        writer.released(|| (window_copy_prepare_line(context, row), window_copy_mode_is_current(context)));
+    if !current {
         return;
     }
     let core = context.core();
-    let owner = context.window_owner();
-    let mode_keys = option_number(core, owner, b"mode-keys") as i32;
-    let state = context.state::<CopyModeState>();
-    let options = {
+    let (state, options, mode_keys) = writer.released(|| {
+        let owner = context.window_owner();
+        let mode_keys = ModeKeys::from(option_number(core, owner, b"mode-keys"));
+        let state = context.state::<CopyModeState>();
         let data = state.borrow();
-        CopyRenderOptions::new(&data, &data.backing, core, owner)
-    };
+        let options = CopyRenderOptions::new(&data, data.backing(), core, owner);
+        drop(data);
+        (state, options, mode_keys)
+    });
     window_copy_render_pane_line(&state, options, &styles, mode_keys, writer, row);
 }
 
@@ -765,21 +776,24 @@ fn window_copy_render_pane_line(
     state: &RefCell<CopyModeState>,
     options: CopyRenderOptions,
     styles: &CopyLineStyle,
-    mode_keys: i32,
+    mode_keys: ModeKeys,
     writer: &mut ScreenWriter<'_>,
     row: u32,
 ) {
-    let (mut render, backing, marks) = {
+    let (mut render, backing, marks) = writer.released(|| {
         let mut data = state.borrow_mut();
         pane_render_inputs(&mut data, options)
-    };
+    });
     render.search_marks = marks
         .as_deref()
         .unwrap_or_default();
     window_copy_render_line(&render, &backing, styles, mode_keys, writer, row);
-    state
-        .borrow_mut()
-        .searchmark = marks;
+    writer.released(|| {
+        state
+            .borrow_mut()
+            .search_mut()
+            .restore_marks(marks)
+    });
 }
 
 pub(super) fn window_copy_write_mode_line_ctx(
@@ -790,7 +804,7 @@ pub(super) fn window_copy_write_mode_line_ctx(
     let state = context.state::<CopyModeState>();
     {
         let mut data = state.borrow_mut();
-        let mut writer = ScreenWriter::resume(context.core(), &mut data.screen, writer_state);
+        let mut writer = ScreenWriter::resume(context.core(), data.screen_mut(), writer_state);
         writer.cursor_move(Some(0), Some(row), false);
         writer_state = writer.into_state();
     }
@@ -800,23 +814,16 @@ pub(super) fn window_copy_write_mode_line_ctx(
     }
     let core = context.core();
     let owner = context.window_owner();
-    let mode_keys = option_number(core, owner, b"mode-keys") as i32;
+    let mode_keys = ModeKeys::from(option_number(core, owner, b"mode-keys"));
     let options = {
         let data = state.borrow();
-        let backing = &*data.backing;
+        let backing = data.backing();
         CopyRenderOptions::new(&data, backing, core, owner)
     };
     let mut data = state.borrow_mut();
     let mut render = CopyRenderState::new(&data, options);
-    let CopyModeState {
-        backing,
-        screen,
-        searchmark,
-        ..
-    } = &mut *data;
-    render.search_marks = searchmark
-        .as_deref()
-        .unwrap_or_default();
+    let (screen, backing, search) = data.render_parts();
+    render.search_marks = search.marks();
     let mut writer = ScreenWriter::resume(core, screen, writer_state);
     window_copy_render_line(&render, backing, &styles, mode_keys, &mut writer, row);
     writer.into_state()
@@ -830,10 +837,10 @@ fn pane_render_inputs(
     let render = CopyRenderState::new(data, options);
     (
         render,
-        data.backing
+        data.backing()
             .snapshot(),
-        data.searchmark
-            .take(),
+        data.search_mut()
+            .take_marks(),
     )
 }
 
@@ -852,7 +859,7 @@ impl CopyModeState {
             .mode()
             .unit
             == CopySelectionUnit::Word
-            && end < grid.height + self.history_offset() - 1
+            && end < grid.height() + self.history_offset() - 1
         {
             end += 1;
         }
@@ -863,11 +870,11 @@ impl CopyModeState {
 pub(super) fn window_copy_redraw_lines_ctx(context: &mut ModeCtx<'_>, first_row: u32, row_count: u32) {
     let core = context.core();
     let owner = context.window_owner();
-    let mode_keys = option_number(core, owner, b"mode-keys") as i32;
+    let mode_keys = ModeKeys::from(option_number(core, owner, b"mode-keys"));
     let state = context.state::<CopyModeState>();
     let (cursor_x, cursor_y, line_numbers_active, render_options) = {
         let data = state.borrow();
-        let backing = &*data.backing;
+        let backing = data.backing();
         let options = CopyRenderOptions::new(&data, backing, core, owner);
         let render = CopyRenderState::new(&data, options);
         (render.cursor_offset(render.cursor_x), render.cursor_y, render.line_number_width != 0, options)
@@ -877,12 +884,12 @@ pub(super) fn window_copy_redraw_lines_ctx(context: &mut ModeCtx<'_>, first_row:
     if draw_mode_screen {
         let mut writer_state = {
             let mut data = state.borrow_mut();
-            ScreenWriter::start(core, &mut data.screen).into_state()
+            ScreenWriter::start(core, data.screen_mut()).into_state()
         };
         for row in first_row..first_row + row_count {
             {
                 let mut data = state.borrow_mut();
-                let mut writer = ScreenWriter::resume(core, &mut data.screen, writer_state);
+                let mut writer = ScreenWriter::resume(core, data.screen_mut(), writer_state);
                 writer.cursor_move(Some(0), Some(row), false);
                 writer_state = writer.into_state();
             }
@@ -892,21 +899,14 @@ pub(super) fn window_copy_redraw_lines_ctx(context: &mut ModeCtx<'_>, first_row:
             }
             let mut data = state.borrow_mut();
             let mut render = CopyRenderState::new(&data, render_options);
-            let CopyModeState {
-                backing,
-                screen,
-                searchmark,
-                ..
-            } = &mut *data;
-            render.search_marks = searchmark
-                .as_deref()
-                .unwrap_or_default();
+            let (screen, backing, search) = data.render_parts();
+            render.search_marks = search.marks();
             let mut writer = ScreenWriter::resume(core, screen, writer_state);
             window_copy_render_line(&render, backing, &styles, mode_keys, &mut writer, row);
             writer_state = writer.into_state();
         }
         let mut data = state.borrow_mut();
-        let mut writer = ScreenWriter::resume(core, &mut data.screen, writer_state);
+        let mut writer = ScreenWriter::resume(core, data.screen_mut(), writer_state);
         writer.cursor_move(Some(cursor_x), Some(cursor_y), false);
         writer.finish();
         drop(writer);
@@ -915,8 +915,9 @@ pub(super) fn window_copy_redraw_lines_ctx(context: &mut ModeCtx<'_>, first_row:
             let pane = registry
                 .pane_mut(context.pane_key())
                 .expect("copy pane is registered");
-            pane.flags
-                .insert(crate::mux::window::PaneFlags::REDRAW | crate::mux::window::PaneFlags::REDRAWSCROLLBAR);
+            pane.insert_flags(
+                crate::mux::window::PaneFlags::REDRAW | crate::mux::window::PaneFlags::REDRAWSCROLLBAR,
+            );
         });
         return;
     }
@@ -924,8 +925,9 @@ pub(super) fn window_copy_redraw_lines_ctx(context: &mut ModeCtx<'_>, first_row:
     let completed = CopyCtx::new(context).write_pane(|context, writer| {
         for row in first_row..first_row + row_count {
             writer.cursor_move(Some(0), Some(row), false);
-            let styles = window_copy_prepare_line(context, row);
-            if !window_copy_mode_is_current(context) {
+            let (styles, current) = writer
+                .released(|| (window_copy_prepare_line(context, row), window_copy_mode_is_current(context)));
+            if !current {
                 return false;
             }
             window_copy_render_pane_line(&state, render_options, &styles, mode_keys, writer, row);
@@ -936,24 +938,25 @@ pub(super) fn window_copy_redraw_lines_ctx(context: &mut ModeCtx<'_>, first_row:
     if !completed {
         return;
     }
-    window_pane_scrollbar_redraw(core, context.pane_key());
+    core.panes()
+        .redraw_scrollbar(context.pane_key());
 }
 pub(super) fn window_copy_redraw_screen_ctx(context: &mut ModeCtx<'_>) {
     /* SAFETY: ModeCtx owns the live mode; backing and legacy pane accesses are confined to this callback. */
     let state = context.state::<CopyModeState>();
     let height = state
         .borrow()
-        .screen
+        .screen()
         .grid()
-        .height;
+        .height();
     window_copy_redraw_lines_ctx(context, 0, height);
 }
 pub(super) fn window_copy_mode_style_changed(context: &mut ModeCtx<'_>, _args: ()) {
     let state = context.state::<CopyModeState>();
     let has_selection = state
         .borrow()
-        .screen
-        .sel
+        .screen()
+        .selection()
         .is_some();
     // SAFETY: the style callback runs inside the mode context, which keeps the pane live.
     if has_selection {
@@ -965,6 +968,7 @@ pub(super) fn window_copy_mode_style_changed(context: &mut ModeCtx<'_>, _args: (
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::grid::test_support::standalone_grid;
 
     mod selection_redraw {
         use super::*;
@@ -978,7 +982,7 @@ mod tests {
                 .selection_mut()
                 .mode_mut()
                 .unit = CopySelectionUnit::Word;
-            let grid = Grid::standalone(8, 4, 0);
+            let grid = standalone_grid(8, 4, 0);
 
             // When / Then
             state
@@ -1005,56 +1009,59 @@ mod tests {
             let (core, state) = state::test_support::copy_state(8, 4);
             let state = RefCell::new(state);
             let original = ptr::NonNull::from(
-                &*state
+                &**state
                     .borrow()
-                    .backing,
+                    .backing(),
             );
             state
                 .borrow_mut()
-                .searchmark = Some(vec![1; 4].into_boxed_slice());
+                .search_mut()
+                .restore_marks(Some(vec![1; 4].into_boxed_slice()));
             let owner = OptionOwner::GlobalWindow;
 
             // When
             let (_, backing, marks) = {
                 let mut data = state.borrow_mut();
-                let options = CopyRenderOptions::new(&data, &data.backing, &core, owner);
+                let options = CopyRenderOptions::new(&data, data.backing(), &core, owner);
                 pane_render_inputs(&mut data, options)
             };
 
             // Then
             let data = state.borrow();
             assert_eq!(ptr::NonNull::from(backing.as_ref()), original, "render backing changed allocation");
-            assert_eq!(ptr::NonNull::from(&*data.backing), original);
+            assert_eq!(ptr::NonNull::from(&**data.backing()), original);
             assert_eq!(
-                data.backing
+                data.backing()
                     .grid()
-                    .width,
+                    .width(),
                 8,
                 "format callback lost its backing"
             );
             assert!(
-                data.searchmark
-                    .is_none(),
+                !data
+                    .search()
+                    .has_marks(),
                 "marks must be lent outside the state borrow"
             );
             drop(data);
             state
                 .borrow_mut()
-                .searchmark = marks;
+                .search_mut()
+                .restore_marks(marks);
             assert_eq!(
                 state
                     .borrow()
-                    .searchmark
-                    .as_deref(),
-                Some([1; 4].as_slice())
+                    .search()
+                    .marks(),
+                [1; 4].as_slice()
             );
         }
     }
 
     #[test]
     fn copy_format_callbacks_do_not_resolve_a_missing_pane() {
-        let core = crate::app::core::test_core();
-        let mut tree = FormatTree::new_no_jobs(&core, None, crate::format::FormatQueueItem::None, 0, 0);
+        let core = crate::app::core::test_support::test_core();
+        let mut tree = FormatTree::new_no_jobs(&core, None, None, FormatTag::None, FormatFlags::empty());
         assert_eq!(window_copy_cursor_hyperlink_cb(&mut tree), None);
         assert_eq!(window_copy_cursor_word_cb(&mut tree), None);
         assert_eq!(window_copy_cursor_line_cb(&mut tree), None);
@@ -1099,19 +1106,19 @@ mod tests {
             mark_y: 0,
             show_mark: false,
             search_marks,
-            search_direction: 0,
+            search_direction: SearchDirection::Backward,
             line_number_mode: CopyLineNumberMode::Default,
             line_number_width: 0,
             screen_width: backing
                 .grid()
-                .width,
+                .width(),
         }
     }
 
     #[test]
     fn cell_styles_preserve_current_line_mark_and_search_precedence() {
         let (_core, state) = state::test_support::copy_state(6, 2);
-        let mut render = render_state(&state.screen, &[1, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0]);
+        let mut render = render_state(state.screen(), &[1, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0]);
         let styles = CopyLineStyle {
             position: Cell::default(),
             search_match: Cell {
@@ -1139,11 +1146,11 @@ mod tests {
             render
                 .styled_cell(
                     state
-                        .screen
+                        .screen()
                         .grid(),
                     0,
                     0,
-                    MODEKEY_VI,
+                    ModeKeys::Vi,
                     &styles
                 )
                 .foreground,
@@ -1153,11 +1160,11 @@ mod tests {
             render
                 .styled_cell(
                     state
-                        .screen
+                        .screen()
                         .grid(),
                     3,
                     0,
-                    MODEKEY_VI,
+                    ModeKeys::Vi,
                     &styles
                 )
                 .foreground,
@@ -1167,11 +1174,11 @@ mod tests {
             render
                 .styled_cell(
                     state
-                        .screen
+                        .screen()
                         .grid(),
                     2,
                     0,
-                    MODEKEY_VI,
+                    ModeKeys::Vi,
                     &styles
                 )
                 .attributes
@@ -1181,11 +1188,11 @@ mod tests {
         render.mark_x = 2;
         let marked = render.styled_cell(
             state
-                .screen
+                .screen()
                 .grid(),
             2,
             0,
-            MODEKEY_VI,
+            ModeKeys::Vi,
             &styles,
         );
         assert_eq!((marked.foreground, marked.background), (Colour::Palette(5), Colour::Palette(4)));
@@ -1196,42 +1203,42 @@ mod tests {
                 .attributes
         );
         render.cursor_x = 2;
-        render.search_direction = 1;
+        render.search_direction = SearchDirection::Forward;
         assert!(
             render.is_current_match(
                 state
-                    .screen
+                    .screen()
                     .grid(),
                 0,
                 0,
-                MODEKEY_EMACS
+                ModeKeys::Emacs
             )
         );
         assert!(
             !render.is_current_match(
                 state
-                    .screen
+                    .screen()
                     .grid(),
                 3,
                 0,
-                MODEKEY_EMACS
+                ModeKeys::Emacs
             )
         );
         assert!(
             !render.is_current_match(
                 state
-                    .screen
+                    .screen()
                     .grid(),
                 0,
                 0,
-                MODEKEY_VI
+                ModeKeys::Vi
             )
         );
     }
 
     #[test]
     fn selection_redraw_includes_the_next_row_only_for_words() {
-        let grid = Grid::standalone(8, 4, 0);
+        let grid = standalone_grid(8, 4, 0);
         let mut state = CopyModeState::default();
         state
             .cursor_mut()
@@ -1255,10 +1262,10 @@ mod tests {
         let (_core, mut state) = state::test_support::copy_state(8, 14);
         {
             let grid = state
-                .screen
+                .screen_mut()
                 .grid_mut();
-            grid.history_size = 10;
-            grid.height = 4;
+            grid.set_history_size(10);
+            grid.set_height(4);
         }
         let mut render = CopyRenderState {
             history_offset: 3,
@@ -1268,13 +1275,13 @@ mod tests {
             mark_y: 0,
             show_mark: false,
             search_marks: &[],
-            search_direction: 0,
+            search_direction: SearchDirection::Backward,
             line_number_mode: CopyLineNumberMode::Default,
             line_number_width: 4,
             screen_width: 8,
         };
         let grid = state
-            .screen
+            .screen()
             .grid();
         assert_eq!(render.line_number(grid, 1), 2);
         render.line_number_mode = CopyLineNumberMode::Absolute;

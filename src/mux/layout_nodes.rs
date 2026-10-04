@@ -1,8 +1,8 @@
 use crate::mux::model::{LayoutNodeKey, PaneKey};
-use crate::mux::window::{LayoutCellKind, LayoutGeometry};
+use crate::mux::window::{LayoutCellKind, LayoutGeometry, MIN_PANE_SIZE, PaneStatus};
 use crate::runtime::slots::GenerationalSlots;
 
-use super::layout::{LayoutResizeRules, PANE_MINIMUM, PANE_STATUS_BOTTOM, PANE_STATUS_TOP};
+use super::layout::LayoutResizeRules;
 
 /// The unallocated part of a split while proportional sizes are assigned in child order.
 struct RemainingSpan {
@@ -39,12 +39,6 @@ impl LayoutNodes {
             .expect("live layout cell")
     }
 
-    #[cfg(test)]
-    pub(super) fn len(&self) -> usize {
-        self.nodes
-            .len()
-    }
-
     /// Adds an unlinked pane cell with unset geometry.
     pub(super) fn create(&mut self, parent: Option<LayoutNodeKey>) -> LayoutNodeKey {
         let geometry = LayoutGeometry {
@@ -62,13 +56,8 @@ impl LayoutNodes {
             floating_geometry: geometry,
             pane: None,
         };
-        match self
-            .nodes
-            .try_insert(node)
-        {
-            Ok(cell) => cell,
-            Err(_) => crate::fatalx!("out of memory"),
-        }
+        self.nodes
+            .insert(node)
     }
 
     pub(super) fn kind(&self, cell: LayoutNodeKey) -> LayoutCellKind {
@@ -331,18 +320,23 @@ impl LayoutNodes {
         }
         true
     }
-    pub(super) fn add_horizontal_border(&self, root: LayoutNodeKey, cell: LayoutNodeKey, status: i32) -> bool {
+    pub(super) fn add_horizontal_border(
+        &self,
+        root: LayoutNodeKey,
+        cell: LayoutNodeKey,
+        status: PaneStatus,
+    ) -> bool {
         match status {
-            PANE_STATUS_TOP => self.is_top(root, cell),
-            PANE_STATUS_BOTTOM => self.is_bottom(root, cell),
-            _ => false,
+            PaneStatus::Top => self.is_top(root, cell),
+            PaneStatus::Bottom => self.is_bottom(root, cell),
+            PaneStatus::Off => false,
         }
     }
     pub(super) fn add_horizontal_border_for_root(
         &self,
         root: Option<LayoutNodeKey>,
         cell: LayoutNodeKey,
-        status: i32,
+        status: PaneStatus,
     ) -> bool {
         let Some(root) = root else {
             return false;
@@ -462,7 +456,7 @@ impl LayoutNodes {
         cell: LayoutNodeKey,
         kind: LayoutCellKind,
         root: Option<LayoutNodeKey>,
-        pane_status: i32,
+        pane_status: PaneStatus,
         horizontal_minimum: u32,
     ) -> u32 {
         if !self.is_tiled(cell) && !self.has_tiled_child(cell) {
@@ -474,7 +468,7 @@ impl LayoutNodes {
                 (geometry.sx, horizontal_minimum)
             } else {
                 let border = u32::from(self.add_horizontal_border_for_root(root, cell, pane_status));
-                (geometry.sy, PANE_MINIMUM as u32 + border)
+                (geometry.sy, MIN_PANE_SIZE + border)
             };
             return available.saturating_sub(minimum);
         }
@@ -499,7 +493,7 @@ impl LayoutNodes {
         kind: LayoutCellKind,
         mut change: i32,
         root: Option<LayoutNodeKey>,
-        pane_status: i32,
+        pane_status: PaneStatus,
         horizontal_minimum: u32,
     ) {
         // User resize deltas may cross zero before the existing bounds check rejects them.
@@ -564,7 +558,7 @@ impl LayoutNodes {
         kind: LayoutCellKind,
         size: u32,
         root: Option<LayoutNodeKey>,
-        pane_status: i32,
+        pane_status: PaneStatus,
         horizontal_minimum: u32,
     ) {
         let current = if kind == LayoutCellKind::LAYOUT_LEFTRIGHT {
@@ -590,7 +584,7 @@ impl LayoutNodes {
             return remaining.size;
         }
         let available = self.resize_check(cell, kind, rules.root, rules.pane_status, rules.horizontal_minimum);
-        let mut minimum = (PANE_MINIMUM as u32 + 1) * (remaining.cells - 1);
+        let mut minimum = (MIN_PANE_SIZE + 1) * (remaining.cells - 1);
         let geometry = self.geometry(cell);
         let current = if kind == LayoutCellKind::LAYOUT_LEFTRIGHT {
             geometry.sx
@@ -606,7 +600,7 @@ impl LayoutNodes {
                 .size
                 .wrapping_sub(minimum),
         );
-        new_size.max(PANE_MINIMUM as u32)
+        new_size.max(MIN_PANE_SIZE)
     }
     pub(super) fn size_can_fit(
         &self,
@@ -614,11 +608,11 @@ impl LayoutNodes {
         kind: LayoutCellKind,
         size: i32,
         root: Option<LayoutNodeKey>,
-        pane_status: i32,
+        pane_status: PaneStatus,
         horizontal_minimum: u32,
     ) -> bool {
         if self.kind(cell) == LayoutCellKind::LAYOUT_WINDOWPANE {
-            return size >= PANE_MINIMUM;
+            return size >= MIN_PANE_SIZE as i32;
         }
         let mut available = size as u32;
         let count = self.child_count(cell) as u32;
@@ -683,7 +677,7 @@ impl LayoutNodes {
         &mut self,
         cell: LayoutNodeKey,
         root: Option<LayoutNodeKey>,
-        pane_status: i32,
+        pane_status: PaneStatus,
         horizontal_minimum: u32,
     ) {
         if self.kind(cell) == LayoutCellKind::LAYOUT_WINDOWPANE {
@@ -778,7 +772,7 @@ impl LayoutNodes {
         } else {
             size as u32
         };
-        second = second.clamp(PANE_MINIMUM as u32, saved_size - 2);
+        second = second.clamp(MIN_PANE_SIZE, saved_size - 2);
         (saved_size - 1 - second, second, saved_size)
     }
     pub(super) fn make_leaf(&mut self, cell: LayoutNodeKey, pane: PaneKey) {
@@ -819,5 +813,47 @@ impl LayoutNodes {
             detached_panes.push(pane);
         }
         self.remove(cell);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod removal {
+        use super::*;
+
+        /// Given a split with two leaves, when discarded, then all node storage is released.
+        #[test]
+        fn removing_a_split_releases_every_node() {
+            // Given
+            let mut cells = LayoutNodes::default();
+            let root = cells.create(None);
+            cells.set_kind(root, LayoutCellKind::LAYOUT_LEFTRIGHT);
+            for _ in 0..2 {
+                let leaf = cells.create(Some(root));
+                cells.append(root, leaf);
+            }
+            assert_eq!(
+                cells
+                    .nodes
+                    .keys()
+                    .count(),
+                3
+            );
+
+            // When
+            cells.remove_subtree(root, false, &mut Vec::new());
+
+            // Then
+            assert_eq!(
+                cells
+                    .nodes
+                    .keys()
+                    .count(),
+                0,
+                "discard retained a node"
+            );
+        }
     }
 }

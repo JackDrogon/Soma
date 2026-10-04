@@ -9,7 +9,6 @@ use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::{CmdCtx, QueueItemId};
 use crate::config::options::number as option_number;
 use crate::mux::window::PaneFlags;
-use crate::mux::window::window_pane_key;
 use crate::mux::window::{ModeCommandArgs, ModeKeyArgs};
 
 pub use crate::command::arguments::ArgumentParseSpec;
@@ -17,21 +16,20 @@ pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 use crate::command::cmd::CmdEntryFlags;
-use crate::command::cmd::cmd_mouse_pane;
+use crate::command::target_finder::TargetFinder;
 
 pub use crate::config::key_string::Key;
 use crate::config::key_string::KeyModifiers;
-pub use crate::platform::libc_bindings::UINT_MAX;
 use crate::terminal::input::input_reset_pane;
 use crate::terminal::utf8::Utf8DecodeStatus;
 
-pub static cmd_send_keys_entry: CommandEntry = CommandEntry {
+pub static CMD_SEND_KEYS_ENTRY: CommandEntry = CommandEntry {
     name: c"send-keys",
     alias: Some(c"send"),
     args: ArgumentParseSpec {
         template: c"c:FHKlMN:Rt:X",
         lower: 0,
-        upper: -1,
+        upper: u32::MAX,
         cb: None,
     },
     usage: c"[-FHKlMRX] [-c target-client] [-N repeat-count] [-t target-pane] [key ...]",
@@ -47,7 +45,7 @@ pub static cmd_send_keys_entry: CommandEntry = CommandEntry {
         .union(CmdEntryFlags::READ_ONLY),
     exec: cmd_send_keys_exec,
 };
-pub static cmd_send_prefix_entry: CommandEntry = CommandEntry {
+pub static CMD_SEND_PREFIX_ENTRY: CommandEntry = CommandEntry {
     name: c"send-prefix",
     alias: None,
     args: ArgumentParseSpec {
@@ -112,16 +110,18 @@ fn cmd_send_keys_inject_key(
         None
     };
     let Some(mode_table) = mode_table else {
-        if window_pane_key(
-            ctx.core(),
-            pane,
-            ModeKeyArgs {
-                client: ctx.target_client_key(),
-                key,
-                mouse: None,
-            },
-        )
-        .is_err()
+        if ctx
+            .core()
+            .panes()
+            .send_key(
+                pane,
+                ModeKeyArgs {
+                    client: ctx.target_client_key(),
+                    key,
+                    mouse: None,
+                },
+            )
+            .is_err()
         {
             return None;
         }
@@ -238,7 +238,7 @@ fn cmd_send_keys_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
     let read_only = client.is_some_and(|key| {
         ClientView::new(core, key).read(|client| {
             client
-                .flags
+                .flags()
                 .contains(ClientFlags::READ_ONLY)
         })
     });
@@ -247,7 +247,7 @@ fn cmd_send_keys_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
         return Err(CmdError);
     }
     if arguments.flag_count(b'N') != 0 {
-        repeats = match arguments.number_and_expand(core, ctx.item_id(), b'N', 1, i64::from(UINT_MAX)) {
+        repeats = match arguments.number_and_expand(core, ctx.item_id(), b'N', 1, i64::from(u32::MAX)) {
             Ok(count) => count as u32,
             Err(error) => {
                 ctx.error_fmt(|message| {
@@ -311,25 +311,27 @@ fn cmd_send_keys_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
         return Ok(CmdFlow::Normal);
     }
     if arguments.flag_count(b'M') != 0 {
-        let Some((pane, _, _)) = cmd_mouse_pane(core, &event.m) else {
+        let target = core.with_registry(|registry| TargetFinder::new(registry).mouse_pane_target(&event.m));
+        let Some((pane, _, _)) = target else {
             ctx.error_fmt(|message| message.bytes(b"no mouse target"));
             return Err(CmdError);
         };
-        let _ = window_pane_key(
-            core,
-            pane,
-            ModeKeyArgs {
-                client,
-                key: event
-                    .m
-                    .key,
-                mouse: Some(&mut event.m),
-            },
-        );
+        let _ = core
+            .panes()
+            .send_key(
+                pane,
+                ModeKeyArgs {
+                    client,
+                    key: event
+                        .m
+                        .key,
+                    mouse: Some(&mut event.m),
+                },
+            );
         ctx.set_mouse_event(event.m);
         return Ok(CmdFlow::Normal);
     }
-    if ptr::eq(command.entry(), &cmd_send_prefix_entry) {
+    if ptr::eq(command.entry(), &CMD_SEND_PREFIX_ENTRY) {
         let prefix: &[u8] = if arguments.flag_count(b'2') != 0 {
             b"prefix2"
         } else {
@@ -345,7 +347,7 @@ fn cmd_send_keys_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
             registry
                 .pane_mut(pane)
                 .expect("reset pane is live")
-                .palette
+                .colour_palette_mut()
                 .reset();
         });
         input_reset_pane(core, pane);
@@ -353,8 +355,7 @@ fn cmd_send_keys_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
             registry
                 .pane_mut(pane)
                 .expect("reset pane is live")
-                .flags
-                .insert(PaneFlags::STYLECHANGED | PaneFlags::THEMECHANGED | PaneFlags::REDRAW);
+                .insert_flags(PaneFlags::STYLECHANGED | PaneFlags::THEMECHANGED | PaneFlags::REDRAW);
         });
     }
     if count == 0 {

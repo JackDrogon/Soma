@@ -2,7 +2,7 @@ use crate::app::file::{ClientFileEvent, ClientFiles, write_file_error};
 use crate::app::paste::{paste_get, paste_get_top};
 use crate::command::command_queues::CommandQueues;
 use bstr::BString;
-use nix::fcntl::OFlag;
+use rustix::fs::OFlags;
 use std::ptr;
 
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
@@ -13,7 +13,7 @@ pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::CommandTargetSpec;
 
 use crate::command::cmd::{CMD_BUFFER_USAGE, CmdEntryFlags};
-pub static cmd_save_buffer_entry: CommandEntry = CommandEntry {
+pub static CMD_SAVE_BUFFER_ENTRY: CommandEntry = CommandEntry {
     name: c"save-buffer",
     alias: Some(c"saveb"),
     args: ArgumentParseSpec {
@@ -28,7 +28,7 @@ pub static cmd_save_buffer_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_save_buffer_exec,
 };
-pub static cmd_show_buffer_entry: CommandEntry = CommandEntry {
+pub static CMD_SHOW_BUFFER_ENTRY: CommandEntry = CommandEntry {
     name: c"show-buffer",
     alias: Some(c"showb"),
     args: ArgumentParseSpec {
@@ -68,7 +68,7 @@ fn cmd_save_buffer_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
         },
     };
     let buffer_data = buffer.data();
-    let path = if ptr::eq(command.entry(), &cmd_show_buffer_entry) {
+    let path = if ptr::eq(command.entry(), &CMD_SHOW_BUFFER_ENTRY) {
         let print_to_queue = core.with_registry(|registry| {
             let key = client.expect("show-buffer requires a client");
             let client = registry
@@ -78,7 +78,7 @@ fn cmd_save_buffer_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
                 .client_session(key)
                 .is_some()
                 || client
-                    .flags
+                    .flags()
                     .intersects(crate::app::server_client::ClientFlags::CONTROL)
         });
         if print_to_queue {
@@ -96,9 +96,9 @@ fn cmd_save_buffer_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
         )
     };
     let flags = if arguments.flag_count(b'a') != 0 {
-        OFlag::O_APPEND
+        OFlags::APPEND
     } else {
-        OFlag::O_TRUNC
+        OFlags::TRUNC
     };
     let item = ctx.item_id();
     ClientFiles::new(ctx.core()).write(
@@ -118,11 +118,74 @@ fn cmd_save_buffer_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
             if let Err(error) = result {
                 queues
                     .item(item)
-                    .error_fmt(|message| write_file_error(message, error, path));
+                    .error_fmt(|message| write_file_error(message, &error, path));
             }
             queues.continue_item(item);
             0
         })),
     );
     Ok(CmdFlow::Wait)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod errors {
+        use super::*;
+
+        /// Given a missing output directory, when save completion fails, then its error and queue continuation survive.
+        #[test]
+        fn failed_saves_report_the_path_and_continue_the_queue() {
+            crate::app::driver::run_role(|| async {
+                // Given
+                let owner = crate::app::core::test_support::test_core();
+                crate::command::test_support::initialize_options(&owner);
+                let root = owner.shared_state();
+                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                let core = root.as_ref();
+                crate::config::cfg::test_support::finish_loading(&mut driver.io_context());
+                crate::app::paste::paste_set_bytes(core, b"payload".to_vec(), Some(b"saved")).unwrap();
+                let list = crate::command::cmd::CmdList::parse(
+                    core,
+                    b"save-buffer -b saved /nonexistent-soma-save-errors/output; set-buffer -b continued done",
+                    None,
+                )
+                .unwrap_or_else(|error| panic!("{:?}", error.message()));
+                CommandQueues::new(core).append(None, crate::command::cmd_queue::cmdq_get_command(list, None));
+                // When
+                crate::command::cmd_queue::cmdq_next(None, &mut driver.io_context());
+                let mut remaining = 16;
+                crate::app::file::file_dispatch(&mut driver, &mut remaining);
+                crate::command::cmd_queue::cmdq_next(None, &mut driver.io_context());
+                // Then
+                let messages = crate::app::server_actions::ServerActions::new(core).messages_newest_first();
+                assert!(
+                    messages
+                        .iter()
+                        .any(|message| message
+                            .text
+                            .as_slice()
+                            == b"message: No such file or directory: /nonexistent-soma-save-errors/output")
+                );
+                assert_eq!(
+                    paste_get(core, b"saved")
+                        .unwrap()
+                        .data(),
+                    b"payload"
+                );
+                assert_eq!(
+                    paste_get(core, b"continued")
+                        .unwrap()
+                        .data(),
+                    b"done"
+                );
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+    }
 }

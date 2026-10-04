@@ -8,10 +8,10 @@
 //! - a sink removed during a fire is skipped from then on but stays readable,
 //!   and is dropped once the outermost fire returns.
 //!
-//! Boxed sinks keep stable handles. Hook-event membership is the registry's own
+//! Sink identity is independent of its storage address. Hook-event membership is the registry's own
 //! [`SinkRole::HookEvent`] entry rather than a second list.
 
-mod events;
+mod dispatch;
 mod hook_actions;
 pub mod hooks;
 pub mod monitor;
@@ -24,7 +24,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 pub(crate) use crate::events::payload::{Notification, NotificationData};
-pub(crate) use events::Events;
+pub(crate) use dispatch::Events;
 
 /// One synchronous notification together with the role root that owns its typed keys.
 pub(crate) struct EventContext<'a> {
@@ -46,21 +46,9 @@ impl Deref for EventContext<'_> {
     }
 }
 
-/// Refusing one of this domain's own allocations keeps `xcalloc`'s contract:
-/// the errno, the byte count and the exit status C reported.
-fn events_out_of_memory(bytes: usize) -> ! {
-    crate::fatal!(nix::errno::Errno::ENOMEM, "xcalloc: allocating {bytes} bytes")
-}
-
-/// An owned copy of C-string bytes under `xstrdup`'s failure policy.
+/// An owned copy of the bytes before the first NUL.
 fn events_own(value: &[u8]) -> BString {
-    let value = crate::platform::bytes::c_string_bytes(value);
-    let mut owned = Vec::new();
-    owned
-        .try_reserve_exact(value.len())
-        .unwrap_or_else(|_| crate::fatal!(nix::errno::Errno::ENOMEM, "xstrdup"));
-    owned.extend_from_slice(value);
-    owned.into()
+    crate::platform::bytes::c_string_bytes(value).into()
 }
 
 /// Who a sink belongs to, which is what tells a subscription apart from the
@@ -86,10 +74,6 @@ pub struct EventSink {
     /// skipped from then on and dropped once the outermost fire returns.
     dead: bool,
     generation: u32,
-    /// Told when this sink is dropped, so a test can see the registry release
-    /// a sink rather than infer it from what the registry still lists.
-    #[cfg(test)]
-    drop_witness: Option<&'static DropWitness>,
 }
 
 /// Registry-local identity of a sink, independent of its allocation address.
@@ -121,50 +105,17 @@ impl EventSink {
     }
 }
 
-/// A flag a test arms on one real sink to see that sink dropped.
-#[cfg(test)]
-pub(crate) struct DropWitness(::core::sync::atomic::AtomicBool);
-
-#[cfg(test)]
-impl DropWitness {
-    pub(crate) const fn new() -> Self {
-        Self(::core::sync::atomic::AtomicBool::new(false))
-    }
-
-    pub(crate) fn dropped(&self) -> bool {
-        self.0
-            .load(::core::sync::atomic::Ordering::Relaxed)
-    }
-
-    pub(crate) fn reset(&self) {
-        self.0
-            .store(false, ::core::sync::atomic::Ordering::Relaxed);
-    }
-}
-
-#[cfg(test)]
-impl Drop for EventSink {
-    fn drop(&mut self) {
-        if let Some(witness) = self.drop_witness {
-            witness
-                .0
-                .store(true, ::core::sync::atomic::Ordering::Relaxed);
-        }
-    }
-}
-
 /// Every sink the role has, and what one fire of an event is allowed to see.
 #[derive(Default)]
 pub(crate) struct EventRegistry {
     /// Sinks in the order they were registered, which is the order a fire
     /// calls them in.
-    sinks: Vec<Box<EventSink>>,
+    sinks: Vec<EventSink>,
     /// Stamped onto each new sink, so a fire can tell which sinks already
     /// existed when it started. It wraps, as the counter it replaces did.
     generation: u32,
     /// How many fires are on the stack. A sink may only be dropped at zero,
-    /// because an outer fire may still hold the address of one an inner fire
-    /// removed.
+    /// preserving deferred destruction even when an inner fire removes it.
     dispatch_depth: u32,
 }
 
@@ -188,25 +139,16 @@ impl EventRegistry {
         cb: impl for<'a> Fn(&EventContext<'a>) + 'static,
         role: SinkRole,
     ) -> EventSinkKey {
-        // Finish fallible allocations before publishing the new generation.
         let name = events_own(name);
-        self.sinks
-            .try_reserve(1)
-            .unwrap_or_else(|_| events_out_of_memory(size_of::<Box<EventSink>>()));
         let generation = self.generation + 1;
-        let callback_size = size_of_val(&cb);
-        let cb: Arc<dyn for<'a> Fn(&EventContext<'a>)> =
-            Arc::try_new(cb).unwrap_or_else(|_| events_out_of_memory(callback_size));
-        let sink = Box::try_new(EventSink {
+        let cb: Arc<dyn for<'a> Fn(&EventContext<'a>)> = Arc::new(cb);
+        let sink = EventSink {
             name,
             cb,
             role,
             dead: false,
             generation,
-            #[cfg(test)]
-            drop_witness: None,
-        })
-        .unwrap_or_else(|_| events_out_of_memory(size_of::<EventSink>()));
+        };
         self.generation = generation;
         self.sinks
             .push(sink);
@@ -214,7 +156,7 @@ impl EventRegistry {
     }
 
     /// Takes an idle sink out, or marks it until the outer dispatch finishes.
-    fn remove_sink(&mut self, key: EventSinkKey) -> Option<Box<EventSink>> {
+    fn remove_sink(&mut self, key: EventSinkKey) -> Option<EventSink> {
         let index = self
             .sinks
             .iter()
@@ -229,7 +171,7 @@ impl EventRegistry {
         )
     }
 
-    fn take_dead_sink(&mut self) -> Option<Box<EventSink>> {
+    fn take_dead_sink(&mut self) -> Option<EventSink> {
         let index = self
             .sinks
             .iter()
@@ -241,47 +183,6 @@ impl EventRegistry {
     }
 }
 
-/// How many sinks the registry still holds for `name`, dead ones included.
-///
-/// Whether a sink was dropped is otherwise invisible from outside, so this is
-/// what lets a test tell a removal that reclaimed a sink from one that only
-/// stopped calling it.
-#[cfg(test)]
-fn events_sink_count(core: &CoreState, name: &std::ffi::CStr) -> usize {
-    core.with_event_registry(|registry| {
-        registry
-            .sinks
-            .iter()
-            .filter(|sink| {
-                sink.name
-                    .as_slice()
-                    == name.to_bytes()
-            })
-            .count()
-    })
-}
-
-/// The registration counter, which a test reads to tell a registration that
-/// allocated a sink from one that decided there was nothing to do.
-#[cfg(test)]
-fn events_generation(core: &CoreState) -> u32 {
-    core.with_event_registry(|registry| registry.generation)
-}
-
-/// Arms `witness` on a registered sink, so a test can see the registry drop
-/// that very sink.
-#[cfg(test)]
-fn events_watch_sink_drop(core: &CoreState, key: EventSinkKey, witness: &'static DropWitness) {
-    witness.reset();
-    core.with_event_registry(|registry| {
-        let sink = registry
-            .sinks
-            .iter_mut()
-            .find(|sink| sink.generation == key.0)
-            .expect("registered sink");
-        sink.drop_witness = Some(witness);
-    });
-}
 /// What one fire owes its sinks, now that a sink is an ordinary Rust callback.
 #[cfg(test)]
 pub(crate) mod tests {
@@ -289,9 +190,28 @@ pub(crate) mod tests {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
-    use crate::app::core::{CoreOwner, test_core};
+    use crate::app::core::CoreOwner;
+    use crate::app::core::test_support::test_core;
     use std::ffi::CStr;
     const EVENT: &CStr = c"events-dispatch-test";
+
+    fn events_sink_count(core: &CoreState, name: &CStr) -> usize {
+        core.with_event_registry(|registry| {
+            registry
+                .sinks
+                .iter()
+                .filter(|sink| {
+                    sink.name
+                        .as_slice()
+                        == name.to_bytes()
+                })
+                .count()
+        })
+    }
+
+    fn events_generation(core: &CoreState) -> u32 {
+        core.with_event_registry(|registry| registry.generation)
+    }
 
     pub(crate) struct RegistryTurn {
         _core: CoreOwner,
@@ -320,6 +240,34 @@ pub(crate) mod tests {
             log.borrow_mut()
                 .push(tag)
         })
+    }
+
+    mod registry_growth {
+        use super::*;
+
+        /// Given many sinks, when storage grows and an old key is removed, then remaining callbacks stay ordered.
+        #[test]
+        fn sink_keys_survive_growth_and_removal() {
+            // Given
+            let core = test_core();
+            let events = Events::new(&core);
+            let next = Rc::new(Cell::new(0));
+            let first = events.add_sink(b"growth-\xff\0ignored", |_| panic!("removed sink was called"));
+            for index in 0..128 {
+                let next = Rc::clone(&next);
+                events.add_sink(b"growth-\xff", move |_| {
+                    assert_eq!(next.get(), index, "registration order changed");
+                    next.set(index + 1);
+                });
+            }
+
+            // When
+            events.remove_sink(first);
+            events.fire(Notification::custom(b"growth-\xff", NotificationData::new()));
+
+            // Then
+            assert_eq!(next.get(), 128, "growth lost a registered callback");
+        }
     }
 
     #[test]
@@ -453,16 +401,15 @@ pub(crate) mod tests {
         late_calls: u32,
     }
 
-    /// Armed on the sinks below so the test sees the registry drop those very
-    /// sinks, rather than reading a drop out of how many it still lists.
-    static VICTIM_DROPPED: DropWitness = DropWitness::new();
-    static DRIVER_DROPPED: DropWitness = DropWitness::new();
-
     #[test]
     fn a_fire_skips_sinks_removed_or_added_during_it_and_defers_the_removed_drop() {
         let _turn = registry_turn();
         let state = Rc::new(RefCell::new(Dispatch::default()));
         let events = Events::new(&_turn._core);
+        let driver_owner = Rc::new(());
+        let driver_released = Rc::downgrade(&driver_owner);
+        let victim_owner = Rc::new(());
+        let victim_released = Rc::downgrade(&victim_owner);
 
         // Sinks are called in the order they were added, so the driver
         // runs before the sink it removes and before the checker that
@@ -470,6 +417,7 @@ pub(crate) mod tests {
         let driver = events.add_sink(EVENT.to_bytes(), {
             let state = Rc::clone(&state);
             move |context| {
+                let _keep_owner = &driver_owner;
                 let victim = {
                     let mut state = state.borrow_mut();
                     state.driver_calls += 1;
@@ -502,6 +450,7 @@ pub(crate) mod tests {
         });
         let checker = events.add_sink(EVENT.to_bytes(), {
             let state = Rc::clone(&state);
+            let victim_released = victim_released.clone();
             move |context| {
                 let Some(victim) = state
                     .borrow_mut()
@@ -523,13 +472,16 @@ pub(crate) mod tests {
                 let count = events_sink_count(context.core(), EVENT);
                 let mut state = state.borrow_mut();
                 state.victim_dead_mid_fire = dead;
-                state.victim_held_mid_fire = !VICTIM_DROPPED.dropped();
+                state.victim_held_mid_fire = victim_released
+                    .upgrade()
+                    .is_some();
                 state.sinks_mid_fire = count;
             }
         });
         let victim = events.add_sink(EVENT.to_bytes(), {
             let state = Rc::clone(&state);
             move |_| {
+                let _keep_owner = &victim_owner;
                 state
                     .borrow_mut()
                     .victim_calls += 1
@@ -538,8 +490,6 @@ pub(crate) mod tests {
         state
             .borrow_mut()
             .victim = Some(victim);
-        events_watch_sink_drop(&_turn._core, driver, &DRIVER_DROPPED);
-        events_watch_sink_drop(&_turn._core, victim, &VICTIM_DROPPED);
 
         fire(&_turn._core, EVENT);
 
@@ -582,7 +532,12 @@ pub(crate) mod tests {
             4,
             "a removal mid-fire reclaimed a sink the fire was still walking",
         );
-        assert!(VICTIM_DROPPED.dropped(), "the sink removed mid-fire was not dropped when the fire ended",);
+        assert!(
+            victim_released
+                .upgrade()
+                .is_none(),
+            "the removed callback survived the fire"
+        );
         assert_eq!(
             events_sink_count(&_turn._core, EVENT),
             3,
@@ -618,7 +573,12 @@ pub(crate) mod tests {
         events.remove_sink(late);
         events.remove_sink(checker);
         events.remove_sink(driver);
-        assert!(DRIVER_DROPPED.dropped(), "a sink removed outside a fire outlived the removal of its handle",);
+        assert!(
+            driver_released
+                .upgrade()
+                .is_none(),
+            "a removed callback survived its handle"
+        );
         assert_eq!(events_sink_count(&_turn._core, EVENT), 0, "a sink outlived the removal of its handle",);
     }
 
@@ -635,6 +595,7 @@ pub(crate) mod tests {
 
         use super::super::tests::{fire, registry_turn};
         use super::super::*;
+        use super::{events_generation, events_sink_count};
 
         use std::cell::Cell;
         use std::ffi::CStr;
@@ -795,357 +756,56 @@ pub(crate) mod tests {
 
         #[test]
         fn a_removed_box_outlives_its_registry_until_the_actual_owner_drops() {
-            static HELD: DropWitness = DropWitness::new();
-            static OWNED: DropWitness = DropWitness::new();
             let registry = registry_turn();
-            HELD.reset();
-            OWNED.reset();
+            let held_owner = Rc::new(());
+            let held_released = Rc::downgrade(&held_owner);
+            let registry_owner = Rc::new(());
+            let registry_released = Rc::downgrade(&registry_owner);
             let held = {
-                Events::new(&registry._core).add_hook(b"held-hook");
-                Events::new(&registry._core).add_hook(b"owned-hook");
+                Events::new(&registry._core).add_sink(b"held-hook", move |_| {
+                    let _keep_owner = &held_owner;
+                });
+                Events::new(&registry._core).add_sink(b"owned-hook", move |_| {
+                    let _keep_owner = &registry_owner;
+                });
                 registry
                     ._core
                     .with_event_registry(|registry| {
-                        registry.sinks[0].drop_witness = Some(&HELD);
-                        registry.sinks[1].drop_witness = Some(&OWNED);
                         registry
                             .sinks
                             .remove(0)
                     })
             };
-            assert!(!HELD.dropped());
+            assert!(
+                held_released
+                    .upgrade()
+                    .is_some()
+            );
             drop(registry);
-            assert!(OWNED.dropped(), "registry teardown must drop its own sink");
-            assert!(!HELD.dropped(), "removing a Box is not dropping its owner");
+            assert!(
+                registry_released
+                    .upgrade()
+                    .is_none(),
+                "registry teardown retained its callback"
+            );
+            assert!(
+                held_released
+                    .upgrade()
+                    .is_some(),
+                "removing a Box dropped its callback"
+            );
             assert_eq!(
                 held.name
                     .as_slice(),
                 b"held-hook"
             );
             drop(held);
-            assert!(HELD.dropped(), "the retained owner must eventually release the sink");
-        }
-    }
-
-    mod sink_allocation {
-        //! Exit behaviour of a sink's own allocations when one is refused.
-        //!
-        //! A sink used to be `xcalloc`ed with an `xstrdup`ed name, each of which ended
-        //! the process under its own diagnostic rather than leaving a half-registered
-        //! sink behind. The native registry keeps that policy, and it now has three
-        //! allocations to keep it for: the name, the room the registry makes for one
-        //! more sink, and the sink itself.
-        //!
-        //! That is a process-level fact, so every case re-runs this test binary as a
-        //! child under the shared allocation interposer, which refuses exactly the one
-        //! reservation under test.
-
-        use std::ffi::{CStr, CString};
-        use std::mem::size_of;
-        use std::path::Path;
-        use std::process::Output;
-
-        use crate::app::log::{log_add_level, log_open};
-        use crate::platform::alloc_failure_harness::{
-            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root, run_child,
-        };
-
-        use super::super::*;
-
-        /// Length of the name a refused copy is asked to take. It is odd and unusual so
-        /// no unrelated allocation in the child matches it.
-        const NAME_SIZE: usize = 4093;
-
-        /// The name of the cases that do not test the name copy. It has to be short
-        /// enough that its own allocation cannot be confused with theirs.
-        const SHORT_NAME: &CStr = c"sink-alloc";
-
-        const CHILD_ENV: &str = "SOMA_EVENTS_SINK_ALLOC_FAILURE_CHILD";
-        const LOG_PREFIX: &str = "tmux-events-sink-allocation-";
-        const PROCEEDED: &str = "proceeded";
-
-        #[derive(Clone, Copy, PartialEq, Eq)]
-        enum Site {
-            /// The registry's own copy of the sink name, the old `xstrdup`.
-            Name,
-            /// The room the registry makes for one more sink, which the intrusive list
-            /// it replaces did not need.
-            Room,
-            /// The sink itself, the old `xcalloc(1, sizeof(struct events_sink))`.
-            Sink,
-        }
-
-        const SITES: [Site; 3] = [Site::Name, Site::Room, Site::Sink];
-
-        /// Which way into the registry the case takes. Both reach the same three
-        /// allocations, so a hook event has the same failure policy the sink it is made
-        /// of always had, and the dead node tmux would have allocated for it is gone
-        /// rather than replaced.
-        #[derive(Clone, Copy, PartialEq, Eq)]
-        enum Entry {
-            /// A caller registering its own sink.
-            AddSink,
-            /// The registry recording a name as a hook event, through
-            /// [`hooks_add_event`].
-            AddHookEvent,
-        }
-
-        const ENTRIES: [Entry; 2] = [Entry::AddSink, Entry::AddHookEvent];
-
-        impl Entry {
-            fn case(self) -> &'static str {
-                match self {
-                    Self::AddSink => "sink",
-                    Self::AddHookEvent => "hook",
-                }
-            }
-        }
-
-        impl Site {
-            fn case(self) -> &'static str {
-                match self {
-                    Self::Name => "name",
-                    Self::Room => "room",
-                    Self::Sink => "sink",
-                }
-            }
-
-            fn child_test(self, entry: Entry) -> &'static str {
-                match (entry, self) {
-                    (Entry::AddSink, Self::Name) => "events::tests::sink_allocation::name_child",
-                    (Entry::AddSink, Self::Room) => "events::tests::sink_allocation::room_child",
-                    (Entry::AddSink, Self::Sink) => "events::tests::sink_allocation::sink_child",
-                    (Entry::AddHookEvent, Self::Name) => "events::tests::sink_allocation::hook_name_child",
-                    (Entry::AddHookEvent, Self::Room) => "events::tests::sink_allocation::hook_room_child",
-                    (Entry::AddHookEvent, Self::Sink) => "events::tests::sink_allocation::hook_sink_child",
-                }
-            }
-
-            /// Byte count the interposer refuses, which is the real reservation rather
-            /// than the size the diagnostic quotes.
-            fn fail_size(self) -> usize {
-                match self {
-                    Self::Name => NAME_SIZE,
-                    Self::Room => room_reserve_malloc_size(),
-                    Self::Sink => size_of::<EventSink>(),
-                }
-            }
-
-            /// Text the refused reservation is fatal under, kept from the allocator C
-            /// used at that step.
-            fn expected_fatal(self) -> String {
-                match self {
-                    Self::Name => "fatal: Cannot allocate memory: xstrdup".to_owned(),
-                    Self::Room => format!(
-                        "fatal: Cannot allocate memory: xcalloc: allocating {} bytes",
-                        size_of::<Box<EventSink>>()
-                    ),
-                    Self::Sink => format!(
-                        "fatal: Cannot allocate memory: xcalloc: allocating {} bytes",
-                        size_of::<EventSink>()
-                    ),
-                }
-            }
-        }
-
-        /// Bytes the allocator sees when an empty registry makes room for its first
-        /// sink. A vector reserves a whole capacity, not the one element the diagnostic
-        /// reports.
-        fn room_reserve_malloc_size() -> usize {
-            let mut probe = Vec::<Box<EventSink>>::new();
-            probe
-                .try_reserve(1)
-                .expect("probe reserve for an empty registry");
-            probe
-                .capacity()
-                .checked_mul(size_of::<Box<EventSink>>())
-                .expect("sink reserve size overflow")
-        }
-
-        #[test]
-        fn sink_name_allocation_failure_exits_like_fatal() {
-            prove_fatal(Site::Name, Entry::AddSink);
-        }
-
-        #[test]
-        fn sink_room_allocation_failure_exits_like_fatal() {
-            prove_fatal(Site::Room, Entry::AddSink);
-        }
-
-        #[test]
-        fn sink_allocation_failure_exits_like_fatal() {
-            prove_fatal(Site::Sink, Entry::AddSink);
-        }
-
-        #[test]
-        fn hook_event_name_allocation_failure_exits_like_fatal() {
-            prove_fatal(Site::Name, Entry::AddHookEvent);
-        }
-
-        #[test]
-        fn hook_event_room_allocation_failure_exits_like_fatal() {
-            prove_fatal(Site::Room, Entry::AddHookEvent);
-        }
-
-        #[test]
-        fn hook_event_sink_allocation_failure_exits_like_fatal() {
-            prove_fatal(Site::Sink, Entry::AddHookEvent);
-        }
-
-        /// Negative control: the same children registering the same sinks with only the
-        /// interposer removed. Each path then finishes and records it, so the fatal
-        /// exits above are attributable to the injected failure rather than to the
-        /// registry or the child harness.
-        #[test]
-        fn sink_allocation_paths_proceed_without_the_injected_failure() {
-            for (entry, site) in ENTRIES
-                .into_iter()
-                .flat_map(|entry| {
-                    SITES
-                        .into_iter()
-                        .map(move |site| (entry, site))
-                })
-            {
-                let run_root = new_run_root(&format!("events-{}-control-{}", entry.case(), site.case()));
-
-                let output = spawn(&run_root, site, entry, None);
-                let log = child_log(&run_root, LOG_PREFIX);
-
-                assert_eq!(
-                    output
-                        .status
-                        .code(),
-                    Some(0),
-                    "{} control child did not finish normally: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
-                    site.case(),
-                    output.status,
-                    String::from_utf8_lossy(&output.stdout),
-                    String::from_utf8_lossy(&output.stderr),
-                );
-                assert!(
-                    !log.contains("fatal:"),
-                    "{} control child reported a fatal without an injected failure:\n{log}",
-                    site.case(),
-                );
-                assert!(
-                    run_root
-                        .join(PROCEEDED)
-                        .is_file(),
-                    "{} control child never reached the end of the production path",
-                    site.case(),
-                );
-
-                std::fs::remove_dir_all(&run_root).expect("failed to clean the sink control directory");
-            }
-        }
-
-        fn prove_fatal(site: Site, entry: Entry) {
-            let run_root = new_run_root(&format!("events-{}-{}", entry.case(), site.case()));
-            let preload = compile_interposer(&run_root);
-
-            let output = spawn(&run_root, site, entry, Some(&preload));
-            let log = child_log(&run_root, LOG_PREFIX);
-
-            assert_eq!(
-                output
-                    .status
-                    .code(),
-                Some(1),
-                "{} refused allocation did not exit like fatal: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
-                site.case(),
-                output.status,
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
-            );
-            let stderr = String::from_utf8_lossy(&output.stderr);
             assert!(
-                !stderr.contains("memory allocation of"),
-                "{} aborted in the allocator instead of exiting like fatal:\n{stderr}",
-                site.case(),
+                held_released
+                    .upgrade()
+                    .is_none(),
+                "the retained owner kept its callback"
             );
-            assert_timestamped_fatal(&log, &site.expected_fatal());
-            assert!(
-                !run_root
-                    .join(PROCEEDED)
-                    .exists(),
-                "{} recorded progress after a refused allocation",
-                site.case(),
-            );
-
-            std::fs::remove_dir_all(&run_root).expect("failed to clean the sink failure directory");
-        }
-
-        fn spawn(run_root: &Path, site: Site, entry: Entry, preload: Option<&Path>) -> Output {
-            run_child(run_root, CHILD_ENV, site.child_test(entry), site.fail_size(), preload)
-        }
-
-        fn idle_cb(_notification: &Notification) {}
-
-        /// Registers one sink in the child with the interposer already armed, so the
-        /// only reservation that can be refused is the case's own.
-        fn run_site(site: Site, entry: Entry) {
-            if std::env::var_os(CHILD_ENV).is_none() {
-                return;
-            }
-            let _registry = super::registry_turn();
-            log_add_level();
-            log_open(b"events-sink-allocation");
-
-            // The long name is built before arming, with spare capacity, so neither its
-            // own buffer nor its length can be confused with the copy under test.
-            let mut name = Vec::with_capacity(2 * NAME_SIZE);
-            name.resize(NAME_SIZE, b'n');
-            let name = CString::new(name).expect("the long name has no NUL");
-            let name = match site {
-                Site::Name => name.as_c_str(),
-                Site::Room | Site::Sink => SHORT_NAME,
-            };
-
-            arm_interposer();
-            match entry {
-                Entry::AddSink => {
-                    let sink =
-                        Events::new(&_registry._core).add_sink(name.to_bytes(), |context| idle_cb(context));
-                    std::fs::write(PROCEEDED, b"1").expect("failed to record sink allocation progress");
-                    Events::new(&_registry._core).remove_sink(sink);
-                }
-                Entry::AddHookEvent => {
-                    // A hook event is the registry's own, so there is no handle to
-                    // give back and nothing else was allocated to account for.
-                    Events::new(&_registry._core).add_hook(name.to_bytes());
-                    std::fs::write(PROCEEDED, b"1").expect("failed to record hook event allocation progress");
-                }
-            }
-        }
-
-        #[test]
-        fn name_child() {
-            run_site(Site::Name, Entry::AddSink);
-        }
-
-        #[test]
-        fn room_child() {
-            run_site(Site::Room, Entry::AddSink);
-        }
-
-        #[test]
-        fn sink_child() {
-            run_site(Site::Sink, Entry::AddSink);
-        }
-
-        #[test]
-        fn hook_name_child() {
-            run_site(Site::Name, Entry::AddHookEvent);
-        }
-
-        #[test]
-        fn hook_room_child() {
-            run_site(Site::Room, Entry::AddHookEvent);
-        }
-
-        #[test]
-        fn hook_sink_child() {
-            run_site(Site::Sink, Entry::AddHookEvent);
         }
     }
 }

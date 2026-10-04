@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::prompt::PromptFlags;
 
 #[path = "commands.rs"]
 mod commands;
@@ -35,13 +36,135 @@ pub struct CustomizeModeState {
     weak: Weak<RefCell<CustomizeModeState>>,
     editor: Option<Box<SpawnEditorState>>,
     presentation: CustomizePresentation,
-    prompt_flags: i32,
+    prompt_flags: PromptFlags,
     menu_items: [(&'static [u8], Key); 11],
     fs: FindState,
     change: CustomizeChange,
 }
 
+struct CustomizeGroup<'a> {
+    title: &'a [u8],
+    tag: u64,
+}
+
 impl CustomizeModeState {
+    /// Routes an add operation by the selected group, reporting whether it opened a prompt.
+    fn add_current(&self, core: &CoreState, client: Option<ClientKey>) -> bool {
+        let mut target = FindState::default();
+        let name = self
+            .tree
+            .current_name();
+        if self
+            .fs
+            .is_valid(core)
+        {
+            target.copy_from(&self.fs);
+        } else {
+            target.fill_from_pane(
+                core,
+                self.pane
+                    .key()
+                    .expect("customize mode pane"),
+                FindFlags::empty(),
+            );
+        }
+
+        let (scope, kind) = match name.as_slice() {
+            b"Server Options" => (CustomizeScope::Server, CustomizeOptionKind::Options),
+            b"Session Options" => (CustomizeScope::Session, CustomizeOptionKind::Options),
+            b"Window & Pane Options" => (CustomizeScope::Pane, CustomizeOptionKind::Options),
+            b"Session Hooks" => (CustomizeScope::Session, CustomizeOptionKind::Hooks),
+            b"Window & Pane Hooks" => (CustomizeScope::Pane, CustomizeOptionKind::Hooks),
+            b"Global Environment" | b"Session Environment" => {
+                let scope = if name == b"Global Environment" {
+                    CustomizeScope::GlobalEnvironment
+                } else {
+                    CustomizeScope::SessionEnvironment
+                };
+                window_customize_add_environment(
+                    core,
+                    client,
+                    self,
+                    scope,
+                    window_customize_owner(scope, &target),
+                );
+                return true;
+            }
+            _ => {
+                let Some(table) = name.strip_prefix(b"Key Table - ") else {
+                    return false;
+                };
+                window_customize_add_key(core, client, self, table);
+                return true;
+            }
+        };
+        window_customize_add_option(core, client, self, scope, window_customize_owner(scope, &target), kind);
+        true
+    }
+
+    /// Applies an unset/reset to one owned row snapshot before notifying option dependents.
+    pub(super) fn change_item(&self, core: &CoreState, item: &CustomizeItem) {
+        let kind = item.r#type;
+        match self.change {
+            CustomizeChange::Unset => match kind {
+                CustomizeItemKind::Key => self.unset_key(core, item),
+                CustomizeItemKind::Environment => window_customize_unset_environment(core, self, item),
+                CustomizeItemKind::Option => CustomizeOptions::new(core, self).unset(item),
+            },
+            CustomizeChange::Reset => match kind {
+                CustomizeItemKind::Key => self.reset_key(core, item),
+                CustomizeItemKind::Option => CustomizeOptions::new(core, self).reset(item),
+                CustomizeItemKind::Environment => {}
+            },
+        }
+        if kind == CustomizeItemKind::Option {
+            OptionChanges::new(core).push(&item.name);
+        }
+    }
+
+    // Keep selection movement before deleting the binding represented by the current row.
+    fn unset_key(&self, core: &CoreState, item: &CustomizeItem) {
+        let Some(binding) = item.binding(core) else { return };
+        if self.is_current_item(item) {
+            self.tree
+                .up(false);
+        }
+        core.key_bindings()
+            .remove_binding(core.utf8(), binding.table_name(), binding.key());
+    }
+
+    // A reset that removes an added binding must move off its row just like an unset.
+    fn reset_key(&self, core: &CoreState, item: &CustomizeItem) {
+        let Some(binding) = item.binding(core) else { return };
+        let default_binding = KeyTableRef::lookup(core, binding.table_name(), false).and_then(|table| {
+            table
+                .table()
+                .default_binding_cloned(binding.key())
+        });
+        if default_binding
+            .as_ref()
+            .is_some_and(|default_binding| Rc::ptr_eq(binding.command_list(), default_binding.command_list()))
+        {
+            return;
+        }
+        if default_binding.is_none() && self.is_current_item(item) {
+            self.tree
+                .up(false);
+        }
+        core.key_bindings()
+            .reset_binding(core.utf8(), binding.table_name(), binding.key());
+    }
+
+    fn is_current_item(&self, item: &CustomizeItem) -> bool {
+        let current = self
+            .tree
+            .current_item()
+            .customize();
+        current
+            .as_ref()
+            .is_some_and(|current| ptr::eq(current.as_ref(), item))
+    }
+
     pub(super) fn callback_snapshot(&self) -> Self {
         Self {
             pane: self.pane,
@@ -64,14 +187,14 @@ impl CustomizeModeState {
 }
 
 impl ModeStateScreen for CustomizeModeState {
-    fn lend_screen(&self, read: &mut dyn FnMut(&Screen)) {
+    fn read_screen<R>(&self, read: impl FnOnce(&Screen) -> R) -> R {
         self.tree
-            .with_screen(read);
+            .with_screen(read)
     }
 
-    fn lend_screen_mut(&mut self, write: &mut dyn FnMut(&mut Screen)) {
+    fn with_screen_slot<R>(&mut self, access: impl FnOnce(&mut Option<Box<Screen>>) -> R) -> R {
         self.tree
-            .with_screen_mut(write);
+            .with_screen_slot(access)
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,13 +256,9 @@ pub enum CustomizeEditKind {
     KeyNote,
     Environment,
 }
-pub use crate::platform::libc_bindings::INT_MAX;
-pub const PROMPT_SINGLE: i32 = 0x1 as i32;
-pub const PROMPT_NOFORMAT: i32 = 0x8 as i32;
-pub const PROMPT_ACCEPT: i32 = 0x20 as i32;
-pub const OPTIONS_TABLE_SERVER: i32 = 0x1 as i32;
-pub const OPTIONS_TABLE_SESSION: i32 = 0x2 as i32;
-pub const OPTIONS_TABLE_WINDOW: i32 = 0x4 as i32;
+pub const OPTIONS_TABLE_SERVER: i32 = 0x1;
+pub const OPTIONS_TABLE_SESSION: i32 = 0x2;
+pub const OPTIONS_TABLE_WINDOW: i32 = 0x4;
 pub const WINDOW_CUSTOMIZE_DEFAULT_FORMAT: &CStr =
     c"#{?is_option,#{?option_is_global,,#[reverse](#{option_scope})#[default] }#[fg=themelightgrey]#[ignore]#{option_value}#{?option_unit, #{option_unit},},#{?is_environment,#[fg=themelightgrey]#[ignore]#{environment_value},#{key}}}";
 impl CustomizeModeState {
@@ -161,7 +280,7 @@ impl CustomizeModeState {
             .fs
             .is_valid(core)
         {
-            cmd_find_copy_state(target, &self.fs);
+            target.copy_from(&self.fs);
         } else {
             target.fill_from_pane(
                 core,
@@ -181,7 +300,7 @@ impl CustomizeModeState {
             .fs
             .is_valid(core)
         {
-            cmd_find_copy_state(&mut target, &self.fs);
+            target.copy_from(&self.fs);
         } else {
             target.fill_from_pane(
                 core,
@@ -207,8 +326,10 @@ impl CustomizeModeState {
         format.add(b"is_environment", |message| message.bytes(b"0"));
         let options = CustomizeOptions::new(core, self);
         options.build_options(
-            b"Server Options",
-            (3u64 << 62) | ((OPTIONS_TABLE_SERVER << 1) as u64) | 1,
+            CustomizeGroup {
+                title: b"Server Options",
+                tag: (3u64 << 62) | ((OPTIONS_TABLE_SERVER << 1) as u64) | 1,
+            },
             &server_owners,
             &mut format,
             filter,
@@ -216,8 +337,10 @@ impl CustomizeModeState {
             CustomizeOptionKind::Options,
         );
         options.build_options(
-            b"Session Options",
-            (3u64 << 62) | ((OPTIONS_TABLE_SESSION << 1) as u64) | 1,
+            CustomizeGroup {
+                title: b"Session Options",
+                tag: (3u64 << 62) | ((OPTIONS_TABLE_SESSION << 1) as u64) | 1,
+            },
             &session_owners,
             &mut format,
             filter,
@@ -225,8 +348,10 @@ impl CustomizeModeState {
             CustomizeOptionKind::Options,
         );
         options.build_options(
-            b"Window & Pane Options",
-            (3u64 << 62) | ((OPTIONS_TABLE_WINDOW << 1) as u64) | 1,
+            CustomizeGroup {
+                title: b"Window & Pane Options",
+                tag: (3u64 << 62) | ((OPTIONS_TABLE_WINDOW << 1) as u64) | 1,
+            },
             &window_owners,
             &mut format,
             filter,
@@ -234,8 +359,10 @@ impl CustomizeModeState {
             CustomizeOptionKind::Options,
         );
         options.build_options(
-            b"Session Hooks",
-            (3u64 << 62) | (1u64 << 8) | ((OPTIONS_TABLE_SESSION << 1) as u64) | 1,
+            CustomizeGroup {
+                title: b"Session Hooks",
+                tag: (3u64 << 62) | (1u64 << 8) | ((OPTIONS_TABLE_SESSION << 1) as u64) | 1,
+            },
             &session_owners,
             &mut format,
             filter,
@@ -243,8 +370,10 @@ impl CustomizeModeState {
             CustomizeOptionKind::Hooks,
         );
         options.build_options(
-            b"Window & Pane Hooks",
-            (3u64 << 62) | (1u64 << 8) | ((OPTIONS_TABLE_WINDOW << 1) as u64) | 1,
+            CustomizeGroup {
+                title: b"Window & Pane Hooks",
+                tag: (3u64 << 62) | (1u64 << 8) | ((OPTIONS_TABLE_WINDOW << 1) as u64) | 1,
+            },
             &window_owners,
             &mut format,
             filter,
@@ -255,8 +384,7 @@ impl CustomizeModeState {
         environment.build_environment(
             b"Global Environment",
             (3u64 << 62) | (2u64 << 8) | 1,
-            CustomizeScope::GlobalEnvironment,
-            CustomizeOwner::new(CustomizeOwnerName::GlobalEnvironment),
+            (CustomizeScope::GlobalEnvironment, CustomizeOwner::new(CustomizeOwnerName::GlobalEnvironment)),
             &mut format,
             filter,
             &target,
@@ -264,8 +392,10 @@ impl CustomizeModeState {
         environment.build_environment(
             b"Session Environment",
             (3u64 << 62) | (2u64 << 8) | 3,
-            CustomizeScope::SessionEnvironment,
-            window_customize_owner(CustomizeScope::SessionEnvironment, &target),
+            (
+                CustomizeScope::SessionEnvironment,
+                window_customize_owner(CustomizeScope::SessionEnvironment, &target),
+            ),
             &mut format,
             filter,
             &target,
@@ -322,8 +452,8 @@ impl TreeMode for CustomizeModeState {
         CustomizeDraw::new(&snapshot).draw(context.core(), item.as_deref(), draw, width, height);
     }
 
-    fn height(_context: &mut ModeCtx<'_>, _tree: &ModeTree, screen_height: u32) -> Option<u32> {
-        Some(window_customize_height(screen_height))
+    fn height(_context: &mut ModeCtx<'_>, _tree: &ModeTree, _screen_height: u32) -> Option<u32> {
+        Some(12)
     }
 
     fn help(_context: &mut ModeCtx<'_>, _tree: &ModeTree) -> Option<crate::ui::mode_tree::ModeTreeHelp> {
@@ -332,5 +462,39 @@ impl TreeMode for CustomizeModeState {
             item: b"item",
             lines: &WINDOW_CUSTOMIZE_HELP_LINES,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod missing_targets {
+        use super::*;
+
+        /// Given a new row without a live binding, when unset or reset, then no key table is created.
+        #[test]
+        fn changes_to_missing_targets_leave_key_tables_empty() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let tree = crate::ui::mode_tree::test_support::tree();
+            let state = CustomizeModeState {
+                pane: tree.pane_handle(),
+                tree,
+                weak: Weak::new(),
+                editor: None,
+                presentation: CustomizePresentation::new(None),
+                prompt_flags: PromptFlags::empty(),
+                menu_items: [(b"", Key::NONE); 11],
+                fs: FindState::default(),
+                change: CustomizeChange::Unset,
+            };
+            let item = state.new_item();
+            // When
+            state.unset_key(&core, &item);
+            state.reset_key(&core, &item);
+            // Then
+            assert!(KeyTableRef::all(&core).is_empty());
+        }
     }
 }

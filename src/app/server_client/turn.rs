@@ -1,7 +1,4 @@
-#![allow(unsafe_code)]
-
 use super::*;
-use crate::geometry::Size;
 
 /// TTY event dispatch over stable client identities, ending each borrow before key or output dispatch.
 pub(crate) struct ClientTtyEvents<'a> {
@@ -37,9 +34,9 @@ impl ClientTtyEvents<'_> {
                             registry
                                 .client(key)
                                 .expect("active client disappeared")
-                                .tty
-                                .native
-                                .source
+                                .tty()
+                                .native()
+                                .source()
                                 == Some(source)
                         })
                 });
@@ -59,22 +56,15 @@ impl ClientTtyEvents<'_> {
                 bytes,
                 ..
             } => {
-                let fed = self
-                    .core
+                self.core
                     .with_registry_mut(|registry| {
                         let client = registry
                             .client_mut(self.key)
                             .expect("TTY client disappeared");
-                        crate::terminal::tty_keys::tty_keys_feed(
-                            &mut client
-                                .tty
-                                .input,
-                            &bytes,
-                        )
+                        client
+                            .tty_mut()
+                            .feed_input(&bytes);
                     });
-                if fed.is_err() {
-                    crate::fatalx!("out of memory");
-                }
                 while crate::terminal::tty_keys::TtyKeys::new(self.core, self.key).next() {}
             }
             TtyDriverEvent::Ack {
@@ -87,13 +77,7 @@ impl ClientTtyEvents<'_> {
                         let client = registry
                             .client_mut(self.key)
                             .expect("TTY client disappeared");
-                        if client.redraw == 0 {
-                            return true;
-                        }
-                        client.redraw = client
-                            .redraw
-                            .saturating_sub(bytes);
-                        false
+                        client.acknowledge_redraw(bytes)
                     });
                 if check_block {
                     dispatch_client_tty_output(self.core, self.key, TtyOutputCommand::Block);
@@ -112,12 +96,12 @@ impl ClientTtyEvents<'_> {
                         registry
                             .client(self.key)
                             .expect("TTY client disappeared")
-                            .tty
-                            .native
-                            .requested_stop
+                            .tty()
+                            .native()
+                            .stop_intent()
                     });
                 if requested_stop.is_none() {
-                    server_client_lost(self.core, self.key);
+                    ClientView::new(self.core, self.key).lost();
                 }
             }
         }
@@ -136,16 +120,17 @@ pub(crate) fn server_client_loop(core: &CoreState, driver: &mut crate::app::driv
                     registry
                         .clients()
                         .find_map(|client| {
-                            let tty = &client
-                                .tty
-                                .native;
-                            (tty.resource == Some(resource)
-                                && tty
-                                    .source
-                                    .is_some_and(|source| source.epoch() == epoch))
+                            let native = client
+                                .tty()
+                                .native();
+                            (native.deadline_owner()
+                                == Some(DeadlineOwner::Tty {
+                                    resource,
+                                    epoch,
+                                }))
                             .then_some(
                                 client
-                                    .model_key
+                                    .key()
                                     .expect("TTY client key"),
                             )
                         })
@@ -188,14 +173,14 @@ pub(crate) fn server_client_loop(core: &CoreState, driver: &mut crate::app::driv
                         return false;
                     };
                     if due.kind == DeadlineKind::WindowName {
-                        crate::mux::names::names_handle_due(window, due);
+                        window.handle_name_deadline(due);
                     }
                     true
                 });
                 if exists {
                     match due.kind {
                         DeadlineKind::WindowSilenceAlert => {
-                            crate::mux::alerts::alerts_handle_silence_due(core, key, due)
+                            crate::mux::alerts::Alerts::new(core).handle_silence_due(key, due)
                         }
                         DeadlineKind::WindowOffset => {
                             crate::terminal::screen_write::screen_write_handle_offset_due(core, key, due)
@@ -207,24 +192,15 @@ pub(crate) fn server_client_loop(core: &CoreState, driver: &mut crate::app::driv
             DeadlineOwner::Pane(key) => match due.kind {
                 DeadlineKind::PaneResize => core.with_registry(|registry| {
                     if let Some(pane) = registry.pane(key) {
-                        server_client_handle_resize_due(pane, due);
+                        crate::log_debug!(
+                            "server_client_handle_resize_due: %{} resize timer expired",
+                            pane.id()
+                                .get()
+                        );
                     }
                 }),
                 DeadlineKind::PaneSynchronizedOutput => {
-                    let pane = core.with_registry_mut(|registry| {
-                        registry
-                            .pane_mut(key)
-                            .map(|pane| pane as *mut Pane)
-                    });
-                    if let Some(pane) = pane {
-                        // SAFETY: the registered pane stays live during this synchronous call;
-                        // the registry borrow ends before synchronized output can re-enter it.
-                        unsafe {
-                            crate::terminal::screen_write::screen_write_handle_synchronized_output_due(
-                                core, pane, due,
-                            )
-                        };
-                    }
+                    crate::terminal::screen_write::screen_write_handle_synchronized_output_due(core, key, due);
                 }
                 DeadlineKind::PaneScrollbar => {
                     let exists = core.with_registry(|registry| {
@@ -233,13 +209,14 @@ pub(crate) fn server_client_loop(core: &CoreState, driver: &mut crate::app::driv
                             .is_some()
                     });
                     if exists {
-                        crate::mux::window::window_pane_handle_scrollbar_due(core, key, due)
+                        core.panes()
+                            .handle_scrollbar_due(key, due)
                     }
                 }
                 _ => {}
             },
             DeadlineOwner::Role if due.kind == DeadlineKind::AlertsDispatch => {
-                crate::mux::alerts::alerts_handle_dispatch_due(core, due);
+                crate::mux::alerts::Alerts::new(core).handle_dispatch_due(due);
             }
             DeadlineOwner::Role if due.kind == DeadlineKind::ServerTidy => {
                 crate::app::server::server_handle_tidy_due(core);
@@ -284,7 +261,7 @@ pub(crate) fn server_client_loop(core: &CoreState, driver: &mut crate::app::driv
         .windows()
         .keys()
     {
-        server_client_check_window_resize(core, window_key);
+        ServerActions::new(core).check_window_resize(window_key);
     }
     let windows = core
         .windows()
@@ -302,7 +279,7 @@ pub(crate) fn server_client_loop(core: &CoreState, driver: &mut crate::app::driv
             let mode_id = core.with_registry(|registry| {
                 let pane = registry.pane(key)?;
                 if pane
-                    .flags
+                    .flags()
                     .contains(PaneFlags::STYLECHANGED)
                 {
                     pane.current_mode_id()
@@ -316,12 +293,12 @@ pub(crate) fn server_client_loop(core: &CoreState, driver: &mut crate::app::driv
             }
         }
     }
-    for key in active_client_keys(core) {
+    for key in ServerActions::new(core).active_clients() {
         let Some(terminal) = core.with_registry(|registry| {
             Some(
                 registry
                     .client(key)?
-                    .flags
+                    .flags()
                     .contains(ClientFlags::TERMINAL),
             )
         }) else {
@@ -332,14 +309,11 @@ pub(crate) fn server_client_loop(core: &CoreState, driver: &mut crate::app::driv
             match TtyDriver::new(core, key, driver).drive() {
                 crate::terminal::tty::TtyDriveOutcome::Suspended => {
                     let lock = client.update(|client| {
+                        client.suspend();
                         client
-                            .flags
-                            .insert(ClientFlags::SUSPENDED);
-                        client
-                            .tty
-                            .native
-                            .pending_lock
-                            .take()
+                            .tty_mut()
+                            .native_mut()
+                            .take_lock_command()
                     });
                     if let Some(command) = lock {
                         let _ = client.send(MessageType::MSG_LOCK, &command);
@@ -355,20 +329,17 @@ pub(crate) fn server_client_loop(core: &CoreState, driver: &mut crate::app::driv
                     }
                     if client.read(|client| {
                         client
-                            .flags
+                            .flags()
                             .contains(ClientFlags::DEAD)
                     }) {
-                        server_client_lost_finish(core, key);
+                        client.finish_loss();
                         continue;
                     }
                 }
                 crate::terminal::tty::TtyDriveOutcome::None => {}
             }
         }
-        core.server_state()
-            .with_process(|process| {
-                server_client_check_exit(core, key, process, false);
-            });
+        client.check_exit(false);
         let has_current = core.with_registry(|registry| {
             registry
                 .client_session(key)
@@ -382,17 +353,17 @@ pub(crate) fn server_client_loop(core: &CoreState, driver: &mut crate::app::driv
         if has_current {
             Client::check_modes(core, key);
             ClientRedraw::new(core, key).check();
-            server_client_reset_state(core, key);
+            client.reset_state();
             client.update(|client| {
                 if client
-                    .flags
+                    .flags()
                     .contains(ClientFlags::TERMINAL)
                     && !client
-                        .flags
+                        .flags()
                         .contains(ClientFlags::CONTROL)
                 {
                     client
-                        .tty
+                        .tty_mut()
                         .submit_output();
                 }
             });
@@ -404,10 +375,7 @@ pub(crate) fn server_client_loop(core: &CoreState, driver: &mut crate::app::driv
     {
         let Some((pixels, panes)) = core.with_registry(|registry| {
             let window = registry.window(window_key)?;
-            let pixels = Size {
-                width: window.xpixel,
-                height: window.ypixel,
-            };
+            let pixels = window.pixels();
             let panes: smallvec::SmallVec<[_; 8]> = window
                 .pane_keys()
                 .collect();
@@ -424,18 +392,18 @@ pub(crate) fn server_client_loop(core: &CoreState, driver: &mut crate::app::driv
                     .is_some()
             });
             if has_descriptor {
-                check_pane_resize(core, pane_key, pixels);
-                check_pane_buffer(core, pane_key);
+                ServerActions::new(core).check_pane_resize(pane_key, pixels);
+                ServerActions::new(core).check_pane_buffer(pane_key);
             }
             core.with_registry_mut(|registry| {
                 let pane = registry
                     .pane_mut(pane_key)
                     .expect("maintained pane disappeared");
-                pane.flags
-                    .remove(PaneFlags::REDRAW | PaneFlags::REDRAWSCROLLBAR | PaneFlags::ACTIVITY);
+                pane.remove_flags(PaneFlags::REDRAW | PaneFlags::REDRAWSCROLLBAR | PaneFlags::ACTIVITY);
             });
         }
-        check_window_name(core, window_key);
+        core.windows()
+            .check_name(window_key);
     }
     for window_key in core
         .windows()
@@ -456,7 +424,8 @@ pub(crate) fn server_client_loop(core: &CoreState, driver: &mut crate::app::driv
                     .is_some()
             });
             if exists {
-                window_pane_send_theme_update(core, pane_key);
+                core.panes()
+                    .send_theme_update(pane_key);
             }
         }
     }
@@ -471,7 +440,7 @@ mod tests {
         #[test]
         fn snapshots_follow_public_window_order() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let (first, _, _) = crate::mux::layout::test_support::split_window(&core, 81, 24);
             let (second, _, _) = crate::mux::layout::test_support::split_window(&core, 81, 24);
 
@@ -504,13 +473,18 @@ mod tests {
                 .build()
                 .unwrap();
             let _entered = runtime.enter();
-            let mut driver = crate::app::driver::RoleDriver::start(crate::app::core::test_core()).unwrap();
+            let mut driver =
+                crate::app::driver::RoleDriver::start(crate::app::core::test_support::test_core()).unwrap();
             let source = ResourceEpoch::new(ResourceId::new(1, 1).unwrap(), IoEpoch::INITIAL);
             let key = crate::control::test_support::queued_client(
                 driver
                     .io_context()
                     .core(),
             );
+            let core = driver
+                .io_context()
+                .core();
+            dispatch_client_tty_output(core, key, TtyOutputCommand::Bytes(b"draw"));
             driver
                 .io_context()
                 .core()
@@ -518,15 +492,14 @@ mod tests {
                     let client = registry
                         .client_mut(key)
                         .unwrap();
-                    client.redraw = 4;
+                    assert_eq!(client.finish_redraw(), 4, "redraw did not charge its output");
                     client
-                        .tty
-                        .flags
-                        .insert(TtyFlags::NO_BLOCK);
+                        .tty_mut()
+                        .insert_flags(TtyFlags::NO_BLOCK);
                     client
-                        .tty
-                        .native
-                        .source = Some(source);
+                        .tty_mut()
+                        .native_mut()
+                        .register(source, std::rc::Rc::new(crate::runtime::flow::TransportProgress::default()));
                 });
             let events = driver
                 .io_context()
@@ -551,20 +524,34 @@ mod tests {
             driver
                 .io_context()
                 .core()
-                .with_registry(|registry| {
+                .with_registry_mut(|registry| {
                     let client = registry
-                        .client(key)
+                        .client_mut(key)
                         .unwrap();
-                    assert_eq!(client.redraw, 0);
+                    assert!(client.acknowledge_redraw(0), "oversized ack retained a redraw charge");
                     assert!(
                         client
-                            .tty
-                            .flags
+                            .tty()
+                            .flags()
                             .contains(TtyFlags::NO_BLOCK),
                         "redraw ack attempted output blocking"
                     );
-                    assert!(!client.teardown_started, "cancelled event started teardown");
+                    assert!(
+                        !client
+                            .flags()
+                            .contains(ClientFlags::DEAD),
+                        "cancelled event started teardown"
+                    );
                 });
+            assert!(
+                driver
+                    .io_context()
+                    .core()
+                    .with_registry(|registry| registry
+                        .client_keys()
+                        .contains(&key)),
+                "cancelled event detached the client"
+            );
         }
     }
 }

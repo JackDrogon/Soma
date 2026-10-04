@@ -29,7 +29,7 @@ pub use jobs::*;
 pub(crate) use loops::*;
 use modifiers::*;
 pub use syntax::*;
-pub use text::*;
+pub(crate) use text::format_grid_word;
 pub use time::*;
 pub use tree::FormatTree;
 pub(crate) use types::FormatContext;
@@ -38,10 +38,9 @@ use value::*;
 
 use crate::app::core::{CoreState, FormatStartRequest, StartRequestId};
 use crate::app::log::{LogBytes, log_get_level};
-use crate::app::paste::{PasteBuffer, paste_get_top, paste_make_sample};
-use crate::app::server::{marked_pane_state, server_check_marked};
+use crate::app::paste::{PasteBuffer, paste_get_top};
+use crate::app::server_actions::ServerActions;
 pub use crate::app::server_client::Client;
-use crate::app::server_client::server_client_get_flags;
 use crate::app::tmux::{get_timer, getversion, sig2name};
 use crate::command::arguments::args_escape;
 use crate::command::cmd::cmd_stringify_words;
@@ -54,13 +53,12 @@ use crate::terminal::colour::Colour;
 use crate::terminal::tty::{TtyFlags, TtyPaneStyle};
 use crate::terminal::tty_features::{tty_feature_present, tty_get_features};
 use crate::terminal::tty_keys::MouseEvent;
-use crate::terminal::tty_term::{TermFlags, tty_term_has_name};
-use crate::ui::window_buffer::window_buffer_mode;
-use crate::ui::window_client::window_client_mode;
+use crate::terminal::tty_term::TermFlags;
+use crate::ui::window_buffer::WINDOW_BUFFER_MODE;
+use crate::ui::window_client::WINDOW_CLIENT_MODE;
 use crate::ui::window_copy::{window_copy_get_hyperlink, window_copy_get_line, window_copy_get_word};
-use crate::ui::window_tree::window_tree_mode;
+use crate::ui::window_tree::WINDOW_TREE_MODE;
 use std::ffi::{CStr, CString};
-use std::ptr;
 use std::sync::OnceLock;
 
 use crate::format::draw::{format_trim_left, format_trim_right, format_width};
@@ -71,17 +69,14 @@ pub use crate::mux::session::Session;
 use crate::mux::window::PaneFlags;
 
 pub use crate::mux::window::{Pane, WinLink, Window};
-use crate::mux::window::{window_pane_mode, window_pane_search};
-use crate::process::proc::proc_get_peer_uid;
 use crate::terminal::grid::{
-    Cell, CellFlags, Grid, HISTORY_CELL_BYTES, HISTORY_EXTENDED_CELL_BYTES, HISTORY_LINE_BYTES, LineFlags,
+    Cell, CellFlags, Grid, HISTORY_CELL_BYTES, HISTORY_EXTENDED_CELL_BYTES, HISTORY_LINE_BYTES,
 };
 pub use crate::terminal::screen::Screen;
 use crate::terminal::screen::ScreenMode;
 pub use crate::terminal::screen::{CursorStyle, ProgressBarState};
 use crate::terminal::style::RangeType;
 pub use crate::terminal::tty::TtyCode;
-use crate::terminal::utf8::Utf8Char;
 pub use crate::ui::sort::{SortCriteria, SortOrder};
 
 use crate::config::options::{
@@ -91,7 +86,7 @@ use crate::config::options::{
 use crate::mux::model::{
     ClientKey, FormatJobKey, FormatJobScope, ModelRegistry, PaneKey, SessionKey, WinLinkKey, WindowKey,
 };
-use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal, c_string_bytes, try_build_bytes};
+use crate::platform::bytes::{ByteWriter, build_bytes, build_c_string, c_string_bytes};
 use crate::platform::compat::strtonum::strtonum;
 use crate::platform::osdep_linux::{osdep_get_cwd, osdep_get_name};
 use crate::process::job::{JobCallbacks, JobRequest, job_run};

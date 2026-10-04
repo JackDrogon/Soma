@@ -7,7 +7,7 @@ use crate::config::options::OptionFlags;
 use crate::format::FormatTree;
 use crate::mux::model::{PaneKey, SessionKey, WindowKey};
 use crate::platform::bytes::c_string_bytes;
-use crate::terminal::grid::grid_default_cell;
+use crate::terminal::grid::GRID_DEFAULT_CELL;
 use crate::terminal::style::Style;
 use bstr::BString;
 use std::fmt;
@@ -52,7 +52,7 @@ impl OptionOwner {
                     .session(session)
                     .expect("session options outlive their session");
                 session
-                    .options
+                    .options()
                     .get_only(name)
                     .map(read)
             }),
@@ -61,7 +61,7 @@ impl OptionOwner {
                     .window_storage(window)
                     .expect("window options outlive their window");
                 window
-                    .options
+                    .options()
                     .get_only(name)
                     .map(read)
             }),
@@ -69,7 +69,7 @@ impl OptionOwner {
                 let pane = registry
                     .pane(pane)
                     .expect("pane options outlive their pane");
-                pane.options
+                pane.options()
                     .get_only(name)
                     .map(read)
             }),
@@ -121,7 +121,7 @@ impl OptionOwner {
                     .session_mut(session)
                     .expect("session options outlive their session");
                 session
-                    .options
+                    .options_mut()
                     .get_only_mut(name)
                     .map(write)
             }),
@@ -130,7 +130,7 @@ impl OptionOwner {
                     .window_mut(window)
                     .expect("window options outlive their window");
                 window
-                    .options
+                    .options_mut()
                     .get_only_mut(name)
                     .map(write)
             }),
@@ -138,7 +138,7 @@ impl OptionOwner {
                 let pane = registry
                     .pane_mut(pane)
                     .expect("pane options outlive their pane");
-                pane.options
+                pane.options_mut()
                     .get_only_mut(name)
                     .map(write)
             }),
@@ -289,22 +289,18 @@ impl<'core> OptionView<'core> {
             if !option.is_string() {
                 return None;
             }
-            if option.cached {
-                return Some(StyleSource::Cached(option.style));
+            if let Some(style) = option.cached_style() {
+                return Some(StyleSource::Cached(style));
             }
             let colour_only = option
-                .definition
+                .definition()
                 .is_some_and(|definition| {
                     definition
                         .flags
                         .contains(OptionFlags::COLOUR)
                 });
             Some(StyleSource::Text {
-                value: BString::from(
-                    option
-                        .value
-                        .string(),
-                ),
+                value: BString::from(option.required_string(name)),
                 colour_only,
             })
         })?;
@@ -322,7 +318,7 @@ impl<'core> OptionView<'core> {
             Some(tree) if !cacheable => tree.expand(&value),
             _ => value,
         };
-        let mut style = Style::from(grid_default_cell);
+        let mut style = Style::from(GRID_DEFAULT_CELL);
         if self
             .core()
             .with_style_hyperlinks(|links| style.parse_option(links, &expanded, colour_only))
@@ -333,8 +329,7 @@ impl<'core> OptionView<'core> {
         if cacheable {
             self.with_entry_mut(name, |option| {
                 let option = option.expect("the parsed option remains present");
-                option.style = style;
-                option.cached = true;
+                option.cache_style(style);
             });
         }
         Some(style)
@@ -359,10 +354,7 @@ impl<'core> OptionView<'core> {
         only: bool,
         read: impl FnOnce(Option<(&OptionEntry, Option<BString>)>) -> R,
     ) -> R {
-        let OptionName {
-            name,
-            key,
-        } = name;
+        let (name, key) = name.into_parts();
         if only {
             self.with_local_entry(&name, |entry| read(entry.map(|entry| (entry, key))))
         } else {
@@ -387,4 +379,59 @@ pub(crate) fn string(core: &CoreState, owner: OptionOwner, name: &[u8]) -> BStri
 pub(crate) fn command(core: &CoreState, owner: OptionOwner, name: &[u8]) -> Option<Rc<CmdList>> {
     core.options(owner)
         .command(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::Size;
+    use crate::mux::PaneId;
+    use crate::mux::window::{Pane, WindowRegistryMut, test_support};
+
+    mod pane_inheritance {
+        use super::*;
+
+        /// Given a pane-local byte option, when mutated and then removed, then reads use the current parent.
+        #[test]
+        fn local_mutation_and_unset_keep_raw_bytes_and_parent_fallback() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let mut window = test_support::window(&core, Size::default());
+            window
+                .options_mut()
+                .set_string(b"@value", b"parent-\xff", false);
+            let window = core
+                .with_registry_mut(|registry| WindowRegistryMut::new(registry).create_window(Box::new(window)));
+            let mut pane = Pane::empty();
+            pane.move_to_window(window);
+            pane.options_mut()
+                .set_string(b"@value", b"local-\xfe", false);
+            let pane = core.with_registry_mut(|registry| {
+                let key = registry.insert_pane(Box::new(pane));
+                registry
+                    .pane_mut(key)
+                    .unwrap()
+                    .bind(PaneId::new(9), key);
+                key
+            });
+            let options = core.options(OptionOwner::Pane(pane));
+
+            // When / Then
+            assert_eq!(options.string(b"@value"), b"local-\xfe");
+            options.with_entry_mut(b"@value", |entry| {
+                entry
+                    .unwrap()
+                    .set_string(b"@value", BString::from(b"changed-\xfd"));
+            });
+            assert_eq!(options.string(b"@value"), b"changed-\xfd");
+            core.with_registry_mut(|registry| {
+                registry
+                    .pane_mut(pane)
+                    .unwrap()
+                    .options_mut()
+                    .remove(b"@value");
+            });
+            assert_eq!(options.string(b"@value"), b"parent-\xff");
+        }
+    }
 }

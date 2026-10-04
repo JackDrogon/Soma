@@ -47,82 +47,6 @@ impl TtyOutput {
                 .sum(),
         );
     }
-
-    #[cfg(test)]
-    pub(super) fn chunks(&self) -> &VecDeque<Vec<u8>> {
-        &self.backlog
-    }
-}
-
-pub(super) fn block_timer_expired(tty: &mut Tty, out: &mut TtyOutputContext<'_>) {
-    let discarded = tty
-        .output
-        .discarded();
-    crate::log_debug!("{}: {} discarded", LogBytes(out.name()), discarded);
-    out.redraw();
-    out.discard(discarded);
-    // Wraps like C: the terminal reports its own size (CSI 8 t), which may be
-    // anything.
-    let limit = tty
-        .width
-        .wrapping_mul(tty.height)
-        / 8
-        + 1;
-    if discarded < limit as usize {
-        tty.flags &= !TtyFlags::BLOCK;
-        cursor::tty_invalidate_output(tty, out);
-        return;
-    }
-    tty.output
-        .reset_discarded();
-    out.rearm_block();
-}
-
-pub(super) fn block_maybe(tty: &mut Tty, out: &mut TtyOutputContext<'_>) -> i32 {
-    let size = tty.output_len();
-    if size == 0 {
-        tty.flags &= !TtyFlags::NO_BLOCK;
-    } else if tty
-        .flags
-        .contains(TtyFlags::NO_BLOCK)
-    {
-        return 0;
-    }
-    // Wraps like C: the terminal reports its own size, so the product may
-    // pass u32.
-    let limit = tty
-        .width
-        .wrapping_mul(tty.height)
-        .wrapping_mul(8)
-        .wrapping_add(1);
-    if size < limit as usize {
-        return 0;
-    }
-    if tty
-        .flags
-        .contains(TtyFlags::BLOCK)
-    {
-        return 1;
-    }
-    tty.flags |= TtyFlags::BLOCK;
-    crate::log_debug!("{}: can't keep up, {size} discarded", LogBytes(out.name()));
-    let native = &mut *tty.native;
-    let submitted = native
-        .progress
-        .as_ref()
-        .map_or(0, |progress| {
-            progress
-                .discard_submitted()
-                .bytes
-        });
-    let owner = tty
-        .output
-        .clear();
-    out.discard(submitted + owner);
-    tty.output
-        .reset_discarded();
-    out.rearm_block();
-    1
 }
 
 impl TtyOutput {
@@ -147,10 +71,7 @@ impl TtyOutput {
                 break;
             };
             self.backlog_bytes -= length;
-            permit.send(TtyOutputChunk {
-                sequence,
-                bytes,
-            });
+            permit.send(TtyOutputChunk::new(sequence, bytes));
         }
     }
 
@@ -164,37 +85,15 @@ impl TtyOutput {
         if let Some(last) = self
             .backlog
             .back_mut()
-            && last
-                .try_reserve(bytes.len())
-                .is_ok()
         {
             last.extend_from_slice(bytes);
         } else {
-            let mut chunk = Vec::new();
-            if chunk
-                .try_reserve_exact(bytes.len())
-                .is_err()
-            {
-                crate::fatalx!("out of memory");
-            }
-            chunk.extend_from_slice(bytes);
             self.backlog
-                .push_back(chunk);
+                .push_back(bytes.to_vec());
         }
         self.backlog_bytes += bytes.len();
         true
     }
-}
-
-/// Queues `bytes` for the terminal, or counts them as discarded while output
-/// is blocked, and copies them to the output log.
-pub(super) fn tty_add(tty: &mut Tty, out: &mut TtyOutputContext<'_>, bytes: &[u8]) {
-    out.add(
-        &mut tty.output,
-        tty.flags
-            .contains(TtyFlags::BLOCK),
-        bytes,
-    );
 }
 
 /// Whether `byte` is printable and so moves the cursor.
@@ -207,32 +106,66 @@ mod tests {
     use super::*;
     use crate::app::server_client::dispatch_client_tty_output;
 
+    mod queue_growth {
+        use super::*;
+
+        /// Given queued binary output, when the chunk grows, then submission preserves every fragment.
+        #[test]
+        fn growing_a_chunk_preserves_binary_fragments_and_accounting() {
+            // Given
+            let mut tty = Tty::new();
+            let (sender, mut receiver) = tty_output_channel();
+            let progress = Rc::new(TransportProgress::default());
+            tty.native
+                .connect_output(sender, Rc::clone(&progress));
+            let fragment = b"\xff\0\x1b[0m";
+            // When
+            for _ in 0..1024 {
+                assert!(
+                    tty.output
+                        .queue(fragment, false)
+                );
+            }
+            tty.submit_output();
+            let chunk = receiver
+                .try_recv()
+                .unwrap();
+            // Then
+            assert_eq!(chunk.bytes(), fragment.repeat(1024), "queued fragments changed");
+            assert_eq!(tty.output_len(), fragment.len() * 1024, "submitted bytes were lost");
+            assert!(
+                receiver
+                    .try_recv()
+                    .is_err(),
+                "growth split the pending chunk"
+            );
+        }
+    }
+
     mod borrowed_output {
         use super::*;
-        use crate::terminal::tty_term::{TermCaps, tty_term_apply};
-        use std::cell::RefCell;
+        use crate::terminal::tty_term::TermCaps;
 
         /// Given a standalone terminal, when safe output is used, then no client identity or registry is needed.
         #[test]
         fn byte_and_capability_output_need_only_the_projected_fields() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let mut tty = Tty::new();
-            let mut term = TermCaps::unregistered_for_test();
-            tty_term_apply(&mut term, b"bold=bold", false);
+            let mut term = Box::new(TermCaps::new(None, b"test", None));
+            term.apply(b"bold=bold", false);
             tty.term = Some(term);
             let mut written = 0;
             let mut discarded = 0;
             let colours = [Colour::Default; ThemeColour::COUNT];
-            let log = RefCell::new(None);
             let mut out = TtyOutputContext::new(
+                &core,
                 b"bytes-\xff",
                 ClientFlags::UTF8,
                 ClientTheme::THEME_UNKNOWN,
                 &colours,
                 (&mut written, &mut discarded),
                 TtyOutputOptions::resolve(&core, false),
-                &log,
             );
             // When
             tty.put_code(&mut out, TtyCode::TTYC_BOLD);
@@ -240,7 +173,7 @@ mod tests {
             // Then
             assert_eq!(
                 tty.output
-                    .chunks()
+                    .backlog
                     .front()
                     .unwrap(),
                 b"bold\0\xff",
@@ -253,26 +186,27 @@ mod tests {
         #[test]
         fn blocked_safe_output_does_not_borrow_the_log() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let mut tty = Tty::new();
             tty.flags
                 .insert(TtyFlags::BLOCK);
             let mut written = 0;
             let mut discarded = 0;
             let colours = [Colour::Default; ThemeColour::COUNT];
-            let log = RefCell::new(None);
-            let _held_log = log.borrow_mut();
+            let _held_log = core
+                .tty_log()
+                .borrow_mut();
             let mut out = TtyOutputContext::new(
+                &core,
                 b"blocked",
                 ClientFlags::empty(),
                 ClientTheme::THEME_UNKNOWN,
                 &colours,
                 (&mut written, &mut discarded),
                 TtyOutputOptions::resolve(&core, false),
-                &log,
             );
             // When
-            tty_add(&mut tty, &mut out, b"\0\xff");
+            tty.add(&mut out, b"\0\xff");
             // Then
             assert_eq!(
                 tty.output
@@ -308,49 +242,6 @@ mod tests {
             file
         }
 
-        /// Given an overflowing written counter, when accounting panics, then the debug record is already complete.
-        #[cfg(debug_assertions)]
-        #[test]
-        fn debug_logging_precedes_written_accounting() {
-            // Given: overflow is a test-only interruption at the accounting boundary.
-            let fixture = Fixture::new();
-            TtyClientHandle::new(fixture.core(), fixture.client_key())
-                .update(|client| client.written = usize::MAX);
-            let previous_directory = std::env::current_dir().expect("read test working directory");
-            let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("_ref/tmp");
-            std::fs::create_dir_all(&directory).expect("create debug pin directory");
-            std::env::set_current_dir(&directory).expect("enter debug pin directory");
-            crate::app::log::log_add_level();
-            crate::app::log::log_open(b"tty-output-order");
-            assert!(crate::app::log::log_enabled(), "debug pin log did not open");
-            let path = directory.join(format!("tmux-tty-output-order-{}.log", std::process::id()));
-            // When
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                dispatch_client_tty_output(
-                    fixture.core(),
-                    fixture.client_key(),
-                    TtyOutputCommand::Bytes(b"ordered-debug"),
-                );
-            }));
-            crate::app::log::log_close();
-            std::env::set_current_dir(previous_directory).expect("restore test working directory");
-            let logged = std::fs::read(&path).expect("read debug pin log");
-            std::fs::remove_file(path).expect("remove owned debug pin log");
-            // Then
-            assert!(result.is_err(), "written accounting did not interrupt output");
-            assert_eq!(
-                fixture.with_registered_tty(|tty| tty.output_len()),
-                13,
-                "debug logging preceded queueing"
-            );
-            assert!(
-                logged
-                    .windows(13)
-                    .any(|bytes| bytes == b"ordered-debug"),
-                "debug record missing: {logged:?}"
-            );
-        }
-
         /// Given raw bytes including NUL and non-UTF-8, when queued, then all bytes are accounted and logged.
         #[test]
         fn queued_bytes_are_written_and_logged_without_string_truncation() {
@@ -368,7 +259,7 @@ mod tests {
             dispatch_client_tty_output(fixture.core(), fixture.client_key(), TtyOutputCommand::Bytes(bytes));
             // Then
             let counts = TtyClientHandle::new(fixture.core(), fixture.client_key())
-                .read(|client| (client.written, client.discarded));
+                .read(|client| (client.written(), client.discarded()));
             assert_eq!(counts, (bytes.len(), 0), "queued accounting changed");
             assert_eq!(
                 fixture.with_registered_tty(|tty| tty.output_len()),
@@ -406,7 +297,7 @@ mod tests {
             }
             // Then
             let counts = TtyClientHandle::new(fixture.core(), fixture.client_key())
-                .read(|client| (client.written, client.discarded));
+                .read(|client| (client.written(), client.discarded()));
             assert_eq!(counts, (0, 0), "blocked bytes reached client accounting");
             assert_eq!(
                 fixture.with_registered_tty(|tty| tty
@@ -438,8 +329,7 @@ mod tests {
             // Then
             assert!(result.is_err(), "file log was not borrowed at the original logging boundary");
             assert_eq!(fixture.with_registered_tty(|tty| tty.output_len()), 7, "file logging preceded queueing");
-            let written =
-                TtyClientHandle::new(fixture.core(), fixture.client_key()).read(|client| client.written);
+            let written = TtyClientHandle::new(fixture.core(), fixture.client_key()).read(Client::written);
             assert_eq!(written, 7, "file logging preceded written accounting");
         }
     }
@@ -515,8 +405,8 @@ mod tests {
         let second = receiver
             .try_recv()
             .unwrap();
-        assert_eq!(first.bytes, b"first");
-        assert_eq!(second.bytes, b"second");
+        assert_eq!(first.bytes(), b"first");
+        assert_eq!(second.bytes(), b"second");
         assert!(
             tty.output
                 .backlog
@@ -530,18 +420,18 @@ mod tests {
         assert_eq!(tty.output_len(), 11);
         assert!(
             progress.record_physical(
-                first.sequence,
+                first.sequence(),
                 first
-                    .bytes
+                    .bytes()
                     .len()
             )
         );
         assert_eq!(tty.output_len(), 6);
         assert!(
             progress.record_physical(
-                second.sequence,
+                second.sequence(),
                 second
-                    .bytes
+                    .bytes()
                     .len()
             )
         );

@@ -31,20 +31,12 @@
 //! Token/handle allocation and translation into C facade results belong to a
 //! later integration slice.
 
-use std::collections::TryReserveError;
-
 use super::BufferLineEnding;
 
 #[derive(Default)]
 pub(crate) struct Buffer {
     storage: Vec<u8>,
     front: usize,
-    #[cfg(test)]
-    compacted_bytes: usize,
-    #[cfg(test)]
-    fail_next_growth: bool,
-    #[cfg(test)]
-    fail_next_line_allocation: bool,
 }
 
 impl Buffer {
@@ -59,7 +51,7 @@ impl Buffer {
     }
 
     #[inline(always)]
-    pub(crate) fn append(&mut self, bytes: &[u8]) -> Result<(), TryReserveError> {
+    pub(crate) fn append(&mut self, bytes: &[u8]) {
         let required = if bytes.is_empty()
             && self
                 .storage
@@ -70,7 +62,7 @@ impl Buffer {
         } else {
             bytes.len()
         };
-        self.try_reserve_append(required)?;
+        self.reserve_append(required);
         if let [byte] = bytes {
             self.storage
                 .push(*byte);
@@ -78,13 +70,12 @@ impl Buffer {
             self.storage
                 .extend_from_slice(bytes);
         }
-        Ok(())
     }
 
     #[inline(always)]
-    pub(super) fn try_reserve_append(&mut self, required: usize) -> Result<(), TryReserveError> {
+    fn reserve_append(&mut self, required: usize) {
         if required == 0 {
-            return Ok(());
+            return;
         }
 
         if self
@@ -97,12 +88,6 @@ impl Buffer {
             && self.front >= self.len()
         {
             let live_len = self.len();
-            #[cfg(test)]
-            {
-                self.compacted_bytes = self
-                    .compacted_bytes
-                    .saturating_add(live_len);
-            }
             self.storage
                 .copy_within(self.front.., 0);
             self.storage
@@ -110,19 +95,8 @@ impl Buffer {
             self.front = 0;
         }
 
-        if self
-            .storage
-            .capacity()
-            - self
-                .storage
-                .len()
-            < required
-        {
-            self.fail_growth_if_requested()?;
-            self.storage
-                .try_reserve(required)?;
-        }
-        Ok(())
+        self.storage
+            .reserve(required);
     }
 
     pub(crate) fn drain(&mut self, length: usize) {
@@ -138,57 +112,16 @@ impl Buffer {
         self.front += length;
     }
 
-    /// Returns the next complete line as Rust-owned bytes. Allocation failure
-    /// leaves both the line and its terminator in the buffer.
-    pub(crate) fn take_line_bytes(
-        &mut self,
-        style: BufferLineEnding,
-    ) -> Result<Option<Vec<u8>>, TryReserveError> {
-        let Some(bounds) = find_line_bounds(self.as_bytes(), style) else {
-            return Ok(None);
-        };
-
-        let mut line = Vec::new();
-        #[cfg(test)]
-        if self.line_allocation_failure_requested() {
-            return Err(capacity_overflow());
-        }
-        line.try_reserve_exact(bounds.line_length)?;
-        line.extend_from_slice(&self.as_bytes()[..bounds.line_length]);
-
+    /// Returns the next complete line as Rust-owned bytes, consuming its terminator.
+    pub(crate) fn take_line_bytes(&mut self, style: BufferLineEnding) -> Option<Vec<u8>> {
+        let bounds = find_line_bounds(self.as_bytes(), style)?;
+        let line = self.as_bytes()[..bounds.line_length].to_vec();
         self.drain(bounds.consumed_length);
-        Ok(Some(line))
+        Some(line)
     }
 
     pub(crate) fn as_bytes(&self) -> &[u8] {
         &self.storage[self.front..]
-    }
-
-    fn fail_growth_if_requested(&mut self) -> Result<(), TryReserveError> {
-        #[cfg(test)]
-        if std::mem::take(&mut self.fail_next_growth) {
-            return Err(capacity_overflow());
-        }
-        Ok(())
-    }
-
-    fn line_allocation_failure_requested(&mut self) -> bool {
-        #[cfg(test)]
-        {
-            return std::mem::take(&mut self.fail_next_line_allocation);
-        }
-        #[cfg(not(test))]
-        false
-    }
-
-    #[cfg(test)]
-    fn fail_next_growth_for_test(&mut self) {
-        self.fail_next_growth = true;
-    }
-
-    #[cfg(test)]
-    fn fail_next_line_allocation_for_test(&mut self) {
-        self.fail_next_line_allocation = true;
     }
 }
 
@@ -248,24 +181,38 @@ fn find_eol(bytes: &[u8], style: BufferLineEnding) -> Option<(usize, usize)> {
 }
 
 #[cfg(test)]
-fn capacity_overflow() -> TryReserveError {
-    Vec::<u8>::new()
-        .try_reserve(usize::MAX)
-        .expect_err("usize::MAX unexpectedly fit in a Vec")
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
+
+    mod byte_storage {
+        use super::*;
+
+        /// Given a drained prefix and a split binary line, when completed, then only the live line is consumed.
+        #[test]
+        fn split_binary_line_preserves_the_following_suffix() {
+            // Given
+            let mut buffer = Buffer::new();
+            buffer.append(b"old\xff\0\r");
+            buffer.drain(3);
+            assert_line_bytes(&mut buffer, BufferLineEnding::EVBUFFER_EOL_CRLF_STRICT, None);
+
+            // When
+            buffer.append(b"\nnext\0");
+            assert_line_bytes(&mut buffer, BufferLineEnding::EVBUFFER_EOL_CRLF_STRICT, Some(b"\xff\0"));
+
+            // Then
+            assert_eq!(buffer.as_bytes(), b"next\0");
+            assert_line_bytes(&mut buffer, BufferLineEnding::EVBUFFER_EOL_NUL, Some(b"next"));
+            assert_eq!(buffer.len(), 0);
+        }
+    }
 
     fn logical_bytes(buffer: &Buffer) -> &[u8] {
         buffer.as_bytes()
     }
 
     fn assert_line_bytes(buffer: &mut Buffer, style: BufferLineEnding, expected: Option<&[u8]>) {
-        let actual = buffer
-            .take_line_bytes(style)
-            .expect("line allocation failed");
+        let actual = buffer.take_line_bytes(style);
         assert_eq!(actual.as_deref(), expected);
     }
 
@@ -273,12 +220,8 @@ mod tests {
     fn append_and_clamped_drain_preserve_binary_bytes() {
         let mut buffer = Buffer::new();
         let binary = [0, 0xff, b'x', 0x80, b'\n'];
-        buffer
-            .append(&binary[..2])
-            .expect("first append failed");
-        buffer
-            .append(&binary[2..])
-            .expect("second append failed");
+        buffer.append(&binary[..2]);
+        buffer.append(&binary[2..]);
         assert_eq!(buffer.len(), binary.len());
         assert_eq!(logical_bytes(&buffer), binary);
 
@@ -292,56 +235,44 @@ mod tests {
     #[test]
     fn fixed_native_readln_stimuli_match_all_five_styles() {
         let mut any = Buffer::new();
-        any.append(b"a\r")
-            .expect("ANY fragment 1 failed");
+        any.append(b"a\r");
         assert_line_bytes(&mut any, BufferLineEnding::EVBUFFER_EOL_ANY, Some(b"a"));
-        any.append(b"\nb")
-            .expect("ANY fragment 2 failed");
+        any.append(b"\nb");
         assert_line_bytes(&mut any, BufferLineEnding::EVBUFFER_EOL_ANY, Some(b""));
         assert_line_bytes(&mut any, BufferLineEnding::EVBUFFER_EOL_ANY, None);
         assert_eq!(logical_bytes(&any), b"b");
 
         let mut crlf = Buffer::new();
-        crlf.append(b"a\r")
-            .expect("CRLF fragment 1 failed");
+        crlf.append(b"a\r");
         assert_line_bytes(&mut crlf, BufferLineEnding::EVBUFFER_EOL_CRLF, None);
-        crlf.append(b"\nb\nrest")
-            .expect("CRLF fragment 2 failed");
+        crlf.append(b"\nb\nrest");
         assert_line_bytes(&mut crlf, BufferLineEnding::EVBUFFER_EOL_CRLF, Some(b"a"));
         assert_line_bytes(&mut crlf, BufferLineEnding::EVBUFFER_EOL_CRLF, Some(b"b"));
         assert_line_bytes(&mut crlf, BufferLineEnding::EVBUFFER_EOL_CRLF, None);
         assert_eq!(logical_bytes(&crlf), b"rest");
 
         let mut strict = Buffer::new();
-        strict
-            .append(b"a\r")
-            .expect("STRICT fragment 1 failed");
+        strict.append(b"a\r");
         assert_line_bytes(&mut strict, BufferLineEnding::EVBUFFER_EOL_CRLF_STRICT, None);
-        strict
-            .append(b"\nb\nc\r\nrest")
-            .expect("STRICT fragment 2 failed");
+        strict.append(b"\nb\nc\r\nrest");
         assert_line_bytes(&mut strict, BufferLineEnding::EVBUFFER_EOL_CRLF_STRICT, Some(b"a"));
         assert_line_bytes(&mut strict, BufferLineEnding::EVBUFFER_EOL_CRLF_STRICT, Some(b"b\nc"));
         assert_line_bytes(&mut strict, BufferLineEnding::EVBUFFER_EOL_CRLF_STRICT, None);
         assert_eq!(logical_bytes(&strict), b"rest");
 
         let mut lf = Buffer::new();
-        lf.append(b"a\r")
-            .expect("LF fragment 1 failed");
+        lf.append(b"a\r");
         assert_line_bytes(&mut lf, BufferLineEnding::EVBUFFER_EOL_LF, None);
-        lf.append(b"\nb\nrest")
-            .expect("LF fragment 2 failed");
+        lf.append(b"\nb\nrest");
         assert_line_bytes(&mut lf, BufferLineEnding::EVBUFFER_EOL_LF, Some(b"a\r"));
         assert_line_bytes(&mut lf, BufferLineEnding::EVBUFFER_EOL_LF, Some(b"b"));
         assert_line_bytes(&mut lf, BufferLineEnding::EVBUFFER_EOL_LF, None);
         assert_eq!(logical_bytes(&lf), b"rest");
 
         let mut nul = Buffer::new();
-        nul.append(b"a")
-            .expect("NUL fragment 1 failed");
+        nul.append(b"a");
         assert_line_bytes(&mut nul, BufferLineEnding::EVBUFFER_EOL_NUL, None);
-        nul.append(&[0, b'b', 0, b'z'])
-            .expect("NUL fragment 2 failed");
+        nul.append(&[0, b'b', 0, b'z']);
         assert_line_bytes(&mut nul, BufferLineEnding::EVBUFFER_EOL_NUL, Some(b"a"));
         assert_line_bytes(&mut nul, BufferLineEnding::EVBUFFER_EOL_NUL, Some(b"b"));
         assert_line_bytes(&mut nul, BufferLineEnding::EVBUFFER_EOL_NUL, None);
@@ -351,40 +282,31 @@ mod tests {
     #[test]
     fn owned_byte_lines_preserve_bytes_and_all_five_eol_styles() {
         let mut any = Buffer::new();
-        any.append(b"a\0b\r\nrest")
-            .expect("ANY append failed");
+        any.append(b"a\0b\r\nrest");
         assert_line_bytes(&mut any, BufferLineEnding::EVBUFFER_EOL_ANY, Some(b"a\0b"));
         assert_eq!(any.as_bytes(), b"rest");
 
         let mut crlf = Buffer::new();
-        crlf.append(b"line\r")
-            .expect("CRLF fragment 1 failed");
+        crlf.append(b"line\r");
         assert_line_bytes(&mut crlf, BufferLineEnding::EVBUFFER_EOL_CRLF, None);
-        crlf.append(b"\nrest")
-            .expect("CRLF fragment 2 failed");
+        crlf.append(b"\nrest");
         assert_line_bytes(&mut crlf, BufferLineEnding::EVBUFFER_EOL_CRLF, Some(b"line"));
         assert_eq!(crlf.as_bytes(), b"rest");
 
         let mut strict = Buffer::new();
-        strict
-            .append(b"line\r")
-            .expect("STRICT fragment 1 failed");
+        strict.append(b"line\r");
         assert_line_bytes(&mut strict, BufferLineEnding::EVBUFFER_EOL_CRLF_STRICT, None);
-        strict
-            .append(b"\nrest")
-            .expect("STRICT fragment 2 failed");
+        strict.append(b"\nrest");
         assert_line_bytes(&mut strict, BufferLineEnding::EVBUFFER_EOL_CRLF_STRICT, Some(b"line"));
         assert_eq!(strict.as_bytes(), b"rest");
 
         let mut lf = Buffer::new();
-        lf.append(b"a\0b\nrest")
-            .expect("LF append failed");
+        lf.append(b"a\0b\nrest");
         assert_line_bytes(&mut lf, BufferLineEnding::EVBUFFER_EOL_LF, Some(b"a\0b"));
         assert_eq!(lf.as_bytes(), b"rest");
 
         let mut nul = Buffer::new();
-        nul.append(b"line\0rest")
-            .expect("NUL append failed");
+        nul.append(b"line\0rest");
         assert_line_bytes(&mut nul, BufferLineEnding::EVBUFFER_EOL_NUL, Some(b"line"));
         assert_eq!(nul.as_bytes(), b"rest");
     }
@@ -392,13 +314,10 @@ mod tests {
     #[test]
     fn owned_byte_line_returns_empty_vec_for_an_empty_line() {
         let mut buffer = Buffer::new();
-        buffer
-            .append(b"\nrest")
-            .expect("append failed");
+        buffer.append(b"\nrest");
 
         let line = buffer
             .take_line_bytes(BufferLineEnding::EVBUFFER_EOL_LF)
-            .expect("line allocation failed")
             .expect("empty line was not returned");
 
         assert!(line.is_empty());
@@ -406,34 +325,9 @@ mod tests {
     }
 
     #[test]
-    fn owned_byte_line_allocation_failure_leaves_buffer_unchanged() {
-        let mut buffer = Buffer::new();
-        buffer
-            .append(b"xxline\0bytes\nrest")
-            .expect("append failed");
-        buffer.drain(2);
-        let before = buffer
-            .as_bytes()
-            .to_vec();
-
-        buffer.fail_next_line_allocation_for_test();
-        assert!(
-            buffer
-                .take_line_bytes(BufferLineEnding::EVBUFFER_EOL_LF)
-                .is_err()
-        );
-        assert_eq!(buffer.as_bytes(), before);
-
-        assert_line_bytes(&mut buffer, BufferLineEnding::EVBUFFER_EOL_LF, Some(b"line\0bytes"));
-        assert_eq!(buffer.as_bytes(), b"rest");
-    }
-
-    #[test]
     fn any_style_consumes_the_current_complete_cr_lf_run() {
         let mut buffer = Buffer::new();
-        buffer
-            .append(b"line\r\n\n\rrest\n")
-            .expect("append failed");
+        buffer.append(b"line\r\n\n\rrest\n");
         assert_line_bytes(&mut buffer, BufferLineEnding::EVBUFFER_EOL_ANY, Some(b"line"));
         assert_eq!(logical_bytes(&buffer), b"rest\n");
         assert_line_bytes(&mut buffer, BufferLineEnding::EVBUFFER_EOL_ANY, Some(b"rest"));
@@ -441,24 +335,11 @@ mod tests {
     }
 
     #[test]
-    fn unknown_eol_style_does_not_consume_bytes() {
-        let mut buffer = Buffer::new();
-        buffer
-            .append(b"line\nrest")
-            .expect("append failed");
-        assert_line_bytes(&mut buffer, BufferLineEnding(99), None);
-        assert_eq!(logical_bytes(&buffer), b"line\nrest");
-    }
-
-    #[test]
     fn empty_line_has_nonnull_malloc_owned_storage() {
         let mut buffer = Buffer::new();
-        buffer
-            .append(b"\n")
-            .expect("append failed");
+        buffer.append(b"\n");
         let line = buffer
             .take_line_bytes(BufferLineEnding::EVBUFFER_EOL_LF)
-            .expect("line allocation failed")
             .expect("empty line was not returned");
         assert!(line.is_empty());
         drop(line);
@@ -468,91 +349,28 @@ mod tests {
     #[test]
     fn raw_line_ownership_is_released_on_drop() {
         let mut buffer = Buffer::new();
-        buffer
-            .append(&[0xff, 0, 0x80, b'\n'])
-            .expect("append failed");
+        buffer.append(&[0xff, 0, 0x80, b'\n']);
         let line = buffer
             .take_line_bytes(BufferLineEnding::EVBUFFER_EOL_LF)
-            .expect("line allocation failed")
             .expect("line was not returned");
         assert_eq!(line.as_slice(), &[0xff, 0, 0x80]);
         drop(line);
     }
 
     #[test]
-    fn append_growth_failures_preserve_logical_contents() {
-        let mut fresh = Buffer::new();
-        fresh.fail_next_growth_for_test();
-        assert!(
-            fresh
-                .append(&[])
-                .is_err()
-        );
-        assert_eq!(fresh.len(), 0);
-        assert_eq!(
-            fresh
-                .storage
-                .capacity(),
-            0
-        );
-
-        let mut buffer = Buffer::new();
-        buffer
-            .append(b"abc")
-            .expect("initial append failed");
-        buffer.drain(1);
-        let before = logical_bytes(&buffer).to_vec();
-        let growth = vec![
-            b'x';
-            buffer
-                .storage
-                .capacity()
-                + 1
-        ];
-        buffer.fail_next_growth_for_test();
-        assert!(
-            buffer
-                .append(&growth)
-                .is_err()
-        );
-        assert_eq!(logical_bytes(&buffer), before);
-    }
-
-    #[test]
-    fn line_allocation_failure_preserves_complete_line_and_terminator() {
-        let mut buffer = Buffer::new();
-        buffer
-            .append(b"line\nrest")
-            .expect("append failed");
-        buffer.fail_next_line_allocation_for_test();
-        assert!(
-            buffer
-                .take_line_bytes(BufferLineEnding::EVBUFFER_EOL_LF)
-                .is_err()
-        );
-        assert_eq!(logical_bytes(&buffer), b"line\nrest");
-        assert_line_bytes(&mut buffer, BufferLineEnding::EVBUFFER_EOL_LF, Some(b"line"));
-        assert_eq!(logical_bytes(&buffer), b"rest");
-    }
-
-    #[test]
     fn append_compacts_when_reclaimed_prefix_covers_live_suffix() {
         let mut buffer = Buffer::new();
-        buffer
-            .append(&[b'a'; 64])
-            .expect("initial append failed");
+        buffer.append(&[b'a'; 64]);
         let capacity = buffer
             .storage
             .capacity();
-        buffer
-            .append(&vec![
-                b'b';
-                capacity
-                    - buffer
-                        .storage
-                        .len()
-            ])
-            .expect("capacity fill failed");
+        buffer.append(&vec![
+            b'b';
+            capacity
+                - buffer
+                    .storage
+                    .len()
+        ]);
         let mut expected = logical_bytes(&buffer).to_vec();
 
         let consumed = buffer
@@ -562,17 +380,18 @@ mod tests {
         expected.drain(..consumed);
         let front = buffer.front;
 
-        buffer
-            .append(&[])
-            .expect("empty append failed");
+        buffer.append(&[]);
         assert_eq!(buffer.front, front, "empty append compacted storage");
 
-        buffer
-            .append(&vec![b'c'; consumed])
-            .expect("replacement append failed");
+        buffer.append(&vec![b'c'; consumed]);
         expected.extend(std::iter::repeat_n(b'c', consumed));
         assert_eq!(buffer.front, 0, "worthwhile compaction did not run");
-        assert_eq!(buffer.compacted_bytes, capacity - consumed);
+        assert_eq!(
+            buffer
+                .storage
+                .len(),
+            capacity
+        );
         assert_eq!(
             buffer
                 .storage
@@ -588,28 +407,23 @@ mod tests {
         const CHURN_OPERATIONS: usize = 1024;
 
         let mut buffer = Buffer::new();
-        buffer
-            .append(&vec![b'a'; LARGE_LIVE_BYTES])
-            .expect("initial append failed");
+        buffer.append(&vec![b'a'; LARGE_LIVE_BYTES]);
         let initial_capacity = buffer
             .storage
             .capacity();
-        buffer
-            .append(&vec![b'a'; initial_capacity - buffer.len()])
-            .expect("capacity fill failed");
+        buffer.append(&vec![b'a'; initial_capacity - buffer.len()]);
         let initial_len = buffer.len();
         let mut appended = Vec::with_capacity(CHURN_OPERATIONS);
 
         for step in 0..CHURN_OPERATIONS {
             let marker = (step % 251) as u8;
             buffer.drain(1);
-            buffer
-                .append(&[marker])
-                .expect("one-byte append failed");
+            buffer.append(&[marker]);
+            assert_eq!(buffer.front, step + 1, "one-byte churn compacted the live suffix");
             appended.push(marker);
         }
 
-        assert_eq!(buffer.compacted_bytes, 0, "one-byte churn moved {} suffix bytes", buffer.compacted_bytes);
+        assert_eq!(buffer.front, CHURN_OPERATIONS);
         assert!(
             buffer
                 .storage
@@ -628,9 +442,7 @@ mod tests {
     #[test]
     fn full_drain_releases_storage_while_already_empty_drain_is_noop() {
         let mut buffer = Buffer::new();
-        buffer
-            .append(&[])
-            .expect("fresh empty append failed");
+        buffer.append(&[]);
         let empty_capacity = buffer
             .storage
             .capacity();
@@ -643,9 +455,7 @@ mod tests {
             empty_capacity
         );
 
-        buffer
-            .append(b"data")
-            .expect("data append failed");
+        buffer.append(b"data");
         buffer.drain(usize::MAX);
         assert_eq!(buffer.len(), 0);
         assert_eq!(buffer.front, 0);
@@ -656,9 +466,7 @@ mod tests {
             0
         );
 
-        buffer
-            .append(b"reuse")
-            .expect("reuse append failed");
+        buffer.append(b"reuse");
         assert_eq!(logical_bytes(&buffer), b"reuse");
     }
 }

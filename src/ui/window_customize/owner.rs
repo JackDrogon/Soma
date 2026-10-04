@@ -19,23 +19,14 @@ pub(super) fn customize_global_options(
     }
 }
 
-pub(super) fn customize_local_options(registry: &ModelRegistry, owner: CustomizeOwnerName) -> &OptionStore {
-    match owner {
-        CustomizeOwnerName::Session(key) => &customize_owner(registry.session(key)).options,
-        CustomizeOwnerName::Window(key) => &customize_owner(registry.window_storage(key)).options,
-        CustomizeOwnerName::Pane(key) => &customize_owner(registry.pane(key)).options,
-        _ => unreachable!("global owner used as a local option owner"),
-    }
-}
-
 pub(super) fn customize_local_options_mut(
     registry: &mut ModelRegistry,
     owner: CustomizeOwnerName,
 ) -> &mut OptionStore {
     match owner {
-        CustomizeOwnerName::Session(key) => &mut customize_owner(registry.session_mut(key)).options,
-        CustomizeOwnerName::Window(key) => &mut customize_owner(registry.window_mut(key)).options,
-        CustomizeOwnerName::Pane(key) => &mut customize_owner(registry.pane_mut(key)).options,
+        CustomizeOwnerName::Session(key) => customize_owner(registry.session_mut(key)).options_mut(),
+        CustomizeOwnerName::Window(key) => customize_owner(registry.window_mut(key)).options_mut(),
+        CustomizeOwnerName::Pane(key) => customize_owner(registry.pane_mut(key)).options_mut(),
         _ => unreachable!("global owner used as a local option owner"),
     }
 }
@@ -55,9 +46,18 @@ impl CustomizeOwner {
                 let options = customize_global_options(core, self.name).borrow();
                 use_options(&options)
             }
-            CustomizeOwnerName::Session(_) | CustomizeOwnerName::Window(_) | CustomizeOwnerName::Pane(_) => {
-                core.with_registry(|registry| use_options(customize_local_options(registry, self.name)))
-            }
+            CustomizeOwnerName::Session(_) | CustomizeOwnerName::Window(_) | CustomizeOwnerName::Pane(_) => core
+                .with_registry(|registry| {
+                    let options = match self.name {
+                        CustomizeOwnerName::Session(key) => customize_owner(registry.session(key)).options(),
+                        CustomizeOwnerName::Window(key) => {
+                            customize_owner(registry.window_storage(key)).options()
+                        }
+                        CustomizeOwnerName::Pane(key) => customize_owner(registry.pane(key)).options(),
+                        _ => unreachable!("global owner used as a local option owner"),
+                    };
+                    use_options(options)
+                }),
             CustomizeOwnerName::None | CustomizeOwnerName::GlobalEnvironment => {
                 unreachable!("environment owner used as an option owner")
             }
@@ -99,7 +99,7 @@ impl CustomizeOwner {
             }
             CustomizeOwnerName::Session(key) => core.with_registry(|registry| {
                 let session = customize_owner(registry.session(key));
-                use_environment(&session.environ)
+                use_environment(session.environ())
             }),
             _ => unreachable!("option owner used as an environment owner"),
         }
@@ -119,7 +119,7 @@ impl CustomizeOwner {
             }
             CustomizeOwnerName::Session(key) => core.with_registry_mut(|registry| {
                 let session = customize_owner(registry.session_mut(key));
-                use_environment(&mut session.environ)
+                use_environment(session.environ_mut())
             }),
             _ => unreachable!("option owner used as an environment owner"),
         }
@@ -139,7 +139,7 @@ impl CustomizeOwner {
             CustomizeOwnerName::Pane(key) => {
                 let window = core.with_registry(|registry| {
                     customize_owner(registry.pane(key))
-                        .window
+                        .window_key()
                         .expect("customize pane has no window")
                 });
                 Some(Self::new(CustomizeOwnerName::Window(window)))
@@ -214,7 +214,7 @@ pub(super) fn window_customize_scope_text(
                 )
                 .expect("customize session");
             let mut text = BString::from("session ");
-            text.extend_from_slice(&session.name);
+            text.extend_from_slice(session.name());
             text
         }),
         CustomizeScope::Window => {
@@ -226,7 +226,7 @@ pub(super) fn window_customize_scope_text(
                             .expect("customize winlink"),
                     )
                     .expect("customize winlink")
-                    .idx
+                    .index()
             });
             format!("window {index}").into()
         }

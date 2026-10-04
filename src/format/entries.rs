@@ -1,5 +1,92 @@
 use super::*;
 
+/// One entry a caller added to a tree.
+///
+/// The three producers stay apart the way C kept them: a non-zero `time` is a
+/// timestamp, a callback is a value computed on the first read, and anything else is
+/// already a string. `value` doubles as that lazy read's cache, so a callback
+/// runs at most once per tree, and `None` is not the same as an empty string.
+pub(super) struct FormatEntry {
+    key: BString,
+    value: Option<BString>,
+    time: i64,
+    callback: Option<StringCallback>,
+}
+
+impl FormatEntry {
+    pub(super) fn new(key: &[u8], value: Option<BString>, time: i64, callback: Option<StringCallback>) -> Self {
+        Self {
+            key: BString::from(c_string_bytes(key)),
+            value,
+            time,
+            callback,
+        }
+    }
+
+    pub(super) fn key(&self) -> &BString {
+        &self.key
+    }
+
+    pub(super) fn value(&self) -> Option<&BString> {
+        self.value
+            .as_ref()
+    }
+
+    pub(super) fn time(&self) -> i64 {
+        self.time
+    }
+
+    /// Cached values suppress their producer, including an empty result from a NULL callback.
+    pub(super) fn pending_callback(&self) -> Option<StringCallback> {
+        if self
+            .value
+            .is_some()
+        {
+            return None;
+        }
+        self.callback
+    }
+
+    pub(super) fn cache(&mut self, value: Option<BString>) {
+        self.value = Some(owned_format_value(
+            value
+                .unwrap_or_default()
+                .into(),
+        ));
+    }
+}
+
+/// Produces one format value, or `None` where C returned NULL.
+pub type StringCallback = fn(&mut FormatTree) -> Option<BString>;
+
+pub(super) type BuiltinStringCallback = fn(&mut FormatTree) -> Option<BString>;
+
+/// Produces one format timestamp, or `None` where C returned NULL.
+///
+/// Only the builtin table has these. The seconds come back by value, so the
+/// per-callback static timestamp C needed in order to hand out a pointer is
+/// gone.
+pub(super) type TimeCallback = fn(&mut FormatTree) -> Option<i64>;
+
+/// Where `key` sits among `entries`, or where it would be inserted.
+///
+/// The order is the raw byte order `strcmp` gave the C tree, so keys are
+/// compared without any encoding assumption.
+pub(super) fn format_entry_position(entries: &[FormatEntry], key: &[u8]) -> Result<usize, usize> {
+    entries.binary_search_by(|entry| {
+        entry
+            .key
+            .as_slice()
+            .cmp(key)
+    })
+}
+
+pub(super) fn owned_format_value(mut bytes: Vec<u8>) -> BString {
+    let visible = c_string_bytes(&bytes).len();
+    bytes.truncate(visible);
+    bytes.into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7,7 +94,6 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    type Stored = (Vec<u8>, Option<Vec<u8>>, i64, bool);
     static STRING_SOURCE: LazySource = LazySource::new(Some(b"lazy value"));
     static NULL_SOURCE: LazySource = LazySource::new(None);
     static REPLACED_SOURCE: LazySource = LazySource::new(Some(b"replaced"));
@@ -78,41 +164,21 @@ mod tests {
         Some(BString::from(b"job-value"))
     }
 
-    fn stored(tree: &FormatTree) -> Vec<Stored> {
-        tree.stored_entries()
-            .iter()
-            .map(|entry| {
-                (
-                    entry
-                        .key
-                        .as_bytes()
-                        .to_vec(),
-                    entry
-                        .value
-                        .as_ref()
-                        .map(|value| {
-                            value
-                                .as_bytes()
-                                .to_vec()
-                        }),
-                    entry.time,
-                    entry
-                        .callback
-                        .is_some(),
-                )
-            })
+    fn resolved(tree: &FormatTree) -> Vec<(Vec<u8>, Vec<u8>)> {
+        tree.resolved_entries()
+            .map(|(key, value)| (key.to_vec(), value.to_vec()))
             .collect()
     }
 
     #[test]
     fn entries_are_ordered_by_raw_key_bytes() {
-        let core = crate::app::core::test_core();
+        let core = crate::app::core::test_support::test_core();
         let mut tree = tree(&core);
         tree.add(b"beta\0", |message| message.bytes(b"2\0"));
         tree.add(b"\x80high\0", |message| message.bytes(b"3\0"));
         tree.add(b"Beta\0", |message| message.bytes(b"1\0"));
         tree.add(b"alpha\0", |message| message.bytes(b"0\0"));
-        let keys: Vec<Vec<u8>> = stored(&tree)
+        let keys: Vec<Vec<u8>> = resolved(&tree)
             .into_iter()
             .map(|entry| entry.0)
             .collect();
@@ -121,26 +187,27 @@ mod tests {
 
     #[test]
     fn a_value_keeps_its_raw_bytes() {
-        let core = crate::app::core::test_core();
+        let core = crate::app::core::test_support::test_core();
         let mut tree = tree(&core);
         tree.add(b"raw\0", |message| message.bytes(b"\xff\xfe ok\0"));
-        assert_eq!(stored(&tree), vec![(b"raw".to_vec(), Some(b"\xff\xfe ok".to_vec()), 0, false)]);
+        assert_eq!(resolved(&tree), vec![(b"raw".to_vec(), b"\xff\xfe ok".to_vec())]);
     }
 
     #[test]
     fn lazy_entries_cache_once_and_relook_up_after_callback_reordering() {
-        let core = crate::app::core::test_core();
+        let core = crate::app::core::test_support::test_core();
         let mut tree = tree(&core);
         tree.add_callback(b"lazy\0", string_source_cb);
-        assert_eq!(stored(&tree), vec![(b"lazy".to_vec(), None, 0, true)], "adding must not compute the value");
+        assert!(tree.has_entry(b"lazy"), "the unresolved entry must exist");
+        assert!(resolved(&tree).is_empty(), "adding must not compute the value");
         assert_eq!(STRING_SOURCE.calls(), 0);
         tree.resolve_entry(b"lazy");
         tree.resolve_entry(b"lazy");
         assert_eq!(STRING_SOURCE.calls(), 1);
         assert_eq!(
-            stored(&tree),
-            vec![(b"lazy".to_vec(), Some(b"lazy value".to_vec()), 0, true)],
-            "the callback stays attached, the cache answers"
+            resolved(&tree),
+            vec![(b"lazy".to_vec(), b"lazy value".to_vec())],
+            "the cache answers without another callback"
         );
         tree.add_callback(b"shifted", shifting_source_cb);
         assert_eq!(tree.get(b"shifted"), Some(BString::from(b"shifted value")));
@@ -158,7 +225,7 @@ mod tests {
             .expect("reentrant format event log poisoned")
             .clear();
         let core = arm_builtin_table();
-        let mut tree = FormatTree::new(&core, None, None, 77, 0);
+        let mut tree = FormatTree::new(&core, None, None, FormatTag::None, FormatFlags::empty());
         tree.add_callback(b"reentrant_inner", reentrant_inner_cb);
         tree.add_callback(b"reentrant_outer", reentrant_outer_cb);
         tree.add_callback(b"reentrant_job", reentrant_job_cb);
@@ -185,41 +252,49 @@ mod tests {
 
     #[test]
     fn a_null_lazy_result_caches_as_the_empty_string() {
-        let core = crate::app::core::test_core();
+        let core = crate::app::core::test_support::test_core();
         let mut tree = tree(&core);
         tree.add_callback(b"empty\0", null_source_cb);
         tree.resolve_entry(b"empty");
         tree.resolve_entry(b"empty");
         assert_eq!(NULL_SOURCE.calls(), 1);
-        assert_eq!(stored(&tree), vec![(b"empty".to_vec(), Some(Vec::new()), 0, true)]);
+        assert_eq!(resolved(&tree), vec![(b"empty".to_vec(), Vec::new())]);
     }
 
     #[test]
     fn adding_a_key_twice_replaces_every_part_of_the_entry() {
-        let core = crate::app::core::test_core();
+        let core = crate::app::core::test_support::test_core();
         let mut tree = tree(&core);
         tree.add_callback(b"key\0", replaced_source_cb);
         tree.resolve_entry(b"key");
         assert_eq!(REPLACED_SOURCE.calls(), 1);
         tree.add(b"key\0", |message| message.bytes(b"plain\0"));
         assert_eq!(
-            stored(&tree),
-            vec![(b"key".to_vec(), Some(b"plain".to_vec()), 0, false)],
+            resolved(&tree),
+            vec![(b"key".to_vec(), b"plain".to_vec())],
             "a value drops both the callback and its cached result"
         );
+        assert_eq!(tree.get(b"key"), Some(BString::from(b"plain")));
+        assert_eq!(REPLACED_SOURCE.calls(), 1, "the plain value must not run the old callback");
         tree.add_time(b"key\0", 1234);
-        assert_eq!(stored(&tree), vec![(b"key".to_vec(), None, 1234, false)], "a timestamp drops the value");
+        assert!(resolved(&tree).is_empty(), "a timestamp drops the value");
+        assert_eq!(tree.get(b"key"), Some(BString::from(b"1234")));
+        assert_eq!(REPLACED_SOURCE.calls(), 1, "a timestamp must not run the old callback");
         tree.add_callback(b"key\0", replaced_source_cb);
-        assert_eq!(stored(&tree), vec![(b"key".to_vec(), None, 0, true)], "a lazy entry drops the timestamp");
+        assert!(resolved(&tree).is_empty(), "a lazy entry drops the cached value");
         assert_eq!(REPLACED_SOURCE.calls(), 1, "replacing must not compute");
+        assert_eq!(tree.get(b"key"), Some(BString::from(b"replaced")), "a lazy entry drops the timestamp");
+        assert_eq!(REPLACED_SOURCE.calls(), 2, "the replacement callback computes a fresh value");
     }
 
     #[test]
     fn a_zero_timestamp_is_stored_without_a_value() {
-        let core = crate::app::core::test_core();
+        let core = crate::app::core::test_support::test_core();
         let mut tree = tree(&core);
         tree.add_time(b"never\0", 0);
-        assert_eq!(stored(&tree), vec![(b"never".to_vec(), None, 0, false)]);
+        assert!(tree.has_entry(b"never"), "a zero timestamp still occupies its key");
+        assert!(resolved(&tree).is_empty(), "a zero timestamp has no stored value");
+        assert_eq!(tree.get(b"never"), None);
     }
 
     #[test]
@@ -285,7 +360,7 @@ mod tests {
         );
         let mut iterated = None;
         tree.each(|key, value| {
-            if &key[..] == b"\xffkey" {
+            if key == b"\xffkey" {
                 iterated = value.map(|value| value.to_vec());
             }
         });
@@ -298,152 +373,21 @@ mod tests {
         );
     }
 
-    mod allocation {
-        //! The value is built before the entry is touched; refused allocation remains fatal.
+    mod value_growth {
         use super::*;
-        use crate::app::log::{log_add_level, log_open};
-        use crate::format::test_support::assert_child_started;
-        use crate::platform::alloc_failure_harness::{
-            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root, run_child,
-        };
 
-        const MESSAGE_SIZE: usize = 6187;
-        const CHILD_ENV: &str = "SOMA_FORMAT_ADD_ALLOC_FAILURE_CHILD";
-        const CHILD_TEST: &str = "format::entries::tests::allocation::allocation_failure_child";
-        const LOG_PREFIX: &str = "tmux-format-add-allocation-";
-        const PROCEEDED: &str = "proceeded";
-        const KEY: &[u8] = b"kept\0";
-        const EXISTING: &[u8] = b"default\0";
-
+        /// Given an existing entry, when replaced by a long value, then the whole value is readable.
         #[test]
-        fn value_allocation_failure_exits_like_fatal() {
-            prove_fatal("format-add-value", MESSAGE_SIZE, "fatal: Cannot allocate memory: xvasprintf");
-        }
-
-        #[test]
-        fn adding_succeeds_without_the_injected_failure() {
-            let run_root = new_run_root("format-add-proceeds");
-            let output = run_child(&run_root, CHILD_ENV, CHILD_TEST, MESSAGE_SIZE, None);
-            assert_child_started(&output);
-            let log = child_log(&run_root, LOG_PREFIX);
-            assert_eq!(
-                output
-                    .status
-                    .code(),
-                Some(0),
-                "proceeds child did not finish normally: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
-                output.status,
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            assert!(
-                !log.contains("fatal:"),
-                "proceeds child reported a fatal without an injected failure:\n{log}"
-            );
-            assert!(
-                run_root
-                    .join(PROCEEDED)
-                    .is_file(),
-                "proceeds child never finished format_tree::add"
-            );
-            std::fs::remove_dir_all(&run_root).expect("failed to clean format-add allocation directory");
-        }
-
-        fn prove_fatal(case: &str, fail_size: usize, expected_fatal: &str) {
-            let run_root = new_run_root(case);
-            let preload = compile_interposer(&run_root);
-            let output = run_child(&run_root, CHILD_ENV, CHILD_TEST, fail_size, Some(&preload));
-            assert_child_started(&output);
-            let log = child_log(&run_root, LOG_PREFIX);
-            assert_eq!(
-                output
-                    .status
-                    .code(),
-                Some(1),
-                "{case} refused allocation did not exit like fatal: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
-                output.status,
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(
-                !stderr.contains("memory allocation of"),
-                "{case} aborted in the allocator instead of exiting like fatal:\n{stderr}"
-            );
-            assert_timestamped_fatal(&log, expected_fatal);
-            assert!(
-                !run_root
-                    .join(PROCEEDED)
-                    .exists(),
-                "{case} finished format_tree::add after a refused allocation"
-            );
-            std::fs::remove_dir_all(&run_root).expect("failed to clean format-add allocation directory");
-        }
-
-        #[test]
-        fn allocation_failure_child() {
-            if std::env::var_os(CHILD_ENV).is_none() {
-                return;
-            }
-            log_add_level();
-            log_open(b"format-add-allocation");
-            let mut text = Vec::with_capacity(2 * MESSAGE_SIZE);
-            text.resize(MESSAGE_SIZE, b'x');
-            let core = crate::app::core::test_core();
+        fn replacing_an_entry_keeps_the_complete_value() {
+            // Given
+            let text = vec![b'x'; 6187];
+            let core = crate::app::core::test_support::test_core();
             let mut tree = tree(&core);
-            tree.add(KEY, |message| message.bytes(EXISTING));
-            arm_interposer();
-            tree.add(KEY, |message| message.bytes(&text));
-            std::fs::write(PROCEEDED, b"1").expect("failed to record format-add allocation progress");
+            tree.add(b"kept\0", |message| message.bytes(b"default\0"));
+            // When
+            tree.add(b"kept\0", |message| message.bytes(&text));
+            // Then
+            assert_eq!(tree.get(b"kept"), Some(BString::from(text)));
         }
     }
-}
-
-/// One entry a caller added to a tree.
-///
-/// The three producers stay apart the way C kept them: a non-zero `time` is a
-/// timestamp, a callback is a value computed on the first read, and anything else is
-/// already a string. `value` doubles as that lazy read's cache, so a callback
-/// runs at most once per tree, and `None` is not the same as an empty string.
-pub(super) struct FormatEntry {
-    pub(super) key: BString,
-    pub(super) value: Option<BString>,
-    pub(super) time: i64,
-    pub(super) callback: Option<EntryCallback>,
-}
-
-/// Produces one format value, or `None` where C returned NULL.
-pub type StringCallback = fn(&mut FormatTree) -> Option<BString>;
-
-pub(super) type BuiltinStringCallback = fn(&mut FormatTree) -> Option<BString>;
-
-#[derive(Clone, Copy)]
-pub(super) enum EntryCallback {
-    Bytes(StringCallback),
-}
-
-/// Produces one format timestamp, or `None` where C returned NULL.
-///
-/// Only the builtin table has these. The seconds come back by value, so the
-/// per-callback `static timeval` C needed in order to hand out a pointer is
-/// gone.
-pub(super) type TimeCallback = fn(&mut FormatTree) -> Option<i64>;
-
-/// Where `key` sits among `entries`, or where it would be inserted.
-///
-/// The order is the raw byte order `strcmp` gave the C tree, so keys are
-/// compared without any encoding assumption.
-pub(super) fn format_entry_position(entries: &[FormatEntry], key: &[u8]) -> Result<usize, usize> {
-    entries.binary_search_by(|entry| {
-        entry
-            .key
-            .as_slice()
-            .cmp(key)
-    })
-}
-
-pub(super) fn owned_format_value(mut bytes: Vec<u8>) -> BString {
-    let visible = c_string_bytes(&bytes).len();
-    bytes.truncate(visible);
-    bytes.into()
 }

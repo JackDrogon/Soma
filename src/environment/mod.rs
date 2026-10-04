@@ -3,7 +3,7 @@ use crate::app::log::LogBytes;
 use crate::app::tmux::getversion;
 use crate::config::options::{OptionOwner, string as option_string};
 use crate::mux::model::SessionKey;
-use crate::platform::bytes::{c_string_bytes, try_build_bytes};
+use crate::platform::bytes::{build_bytes, c_string_bytes};
 use crate::platform::fnmatch;
 use bstr::{BStr, BString};
 use std::collections::BTreeMap;
@@ -209,9 +209,9 @@ impl Environment {
                 let session = registry
                     .session(key)
                     .expect("child environment session is registered");
-                environment.copy_from(&session.environ);
+                environment.copy_from(session.environ());
                 session
-                    .id
+                    .id()
                     .get() as i32
             }
             None => -1,
@@ -221,23 +221,16 @@ impl Environment {
             let default_terminal = option_string(core, OptionOwner::Global, b"default-terminal");
             environment.set(b"TERM", default_terminal, false);
             environment.set(b"TERM_PROGRAM", b"tmux", false);
-            let version = match try_build_bytes(|value| value.bytes(getversion())) {
-                Ok(version) => version,
-                Err(_) => crate::fatal!(nix::errno::Errno::ENOMEM, "xvasprintf"),
-            };
-            environment.set(b"TERM_PROGRAM_VERSION", version, false);
+            environment.set(b"TERM_PROGRAM_VERSION", getversion(), false);
             environment.set(b"COLORTERM", b"truecolor", false);
         }
 
         // C printed the unsigned session id with `%d`; -1 stands for no session.
         let socket_path = core.socket_path();
-        let value = match try_build_bytes(|formatted| {
+        let value = build_bytes(|formatted| {
             formatted.bytes(&socket_path);
             write!(formatted, ",{},{session_id}", std::process::id());
-        }) {
-            Ok(value) => value,
-            Err(_) => crate::fatal!(nix::errno::Errno::ENOMEM, "xvasprintf"),
-        };
+        });
         environment.set(b"TMUX", value, false);
         environment
     }
@@ -250,11 +243,38 @@ mod tests {
     mod child_environment {
         use super::*;
 
+        /// Given a child requesting terminal identity, when built, then raw socket bytes and fixed version survive.
+        #[test]
+        fn terminal_identity_keeps_the_version_and_raw_socket_path() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            core.set_socket_path(BString::from(b"/socket-\xfe"));
+            let definition = crate::config::options::OPTIONS_TABLE
+                .iter()
+                .find(|entry| entry.name == "default-terminal")
+                .unwrap();
+            core.global_options()
+                .borrow_mut()
+                .set_default(&core, definition);
+
+            // When
+            let child = Environment::for_session(&core, None, true);
+
+            // Then
+            assert_eq!(found(&child, b"TERM_PROGRAM"), (value(b"tmux"), false));
+            assert_eq!(found(&child, b"TERM_PROGRAM_VERSION"), (value(getversion()), false));
+            assert_eq!(found(&child, b"COLORTERM"), (value(b"truecolor"), false));
+            let expected = format!(",{},-1", std::process::id());
+            let mut tmux = b"/socket-\xfe".to_vec();
+            tmux.extend_from_slice(expected.as_bytes());
+            assert_eq!(found(&child, b"TMUX"), (value(&tmux), false));
+        }
+
         /// Given global raw and hidden values, when a sessionless child is built, then overlay bytes and TMUX survive.
         #[test]
         fn sessionless_children_keep_global_bytes_without_adding_terminal_identity() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             core.set_socket_path(BString::from(b"/socket-\xff"));
             core.global_environment()
                 .borrow_mut()
@@ -474,7 +494,7 @@ mod tests {
         use crate::config::options::{OPTIONS_TABLE, OptionOwner};
 
         let _guard = global_options_guard();
-        let core = crate::app::core::test_core();
+        let core = crate::app::core::test_support::test_core();
         let table = OPTIONS_TABLE
             .iter()
             .find(|entry| entry.name == "update-environment")
@@ -483,7 +503,8 @@ mod tests {
             let mut options = core
                 .global_session_options()
                 .borrow_mut();
-            let update = options.insert_empty(table);
+            let update = options.set_default(&core, table);
+            update.array_clear();
             for (index, pattern) in [c"0", c"1", c"2"]
                 .iter()
                 .zip([c"DISPLAY", c"SSH_*", c"MISSING"])

@@ -6,25 +6,20 @@ use std::ptr;
 use std::rc::Rc;
 
 use bstr::{BStr, BString};
-use nix::errno::Errno;
+use std::io;
 
 use crate::app::core::CoreState;
 use crate::app::log::LogBytes;
 use crate::command::cmd::{CmdFlow, CmdList, CmdResult};
 pub use crate::command::cmd_find::FindState;
+use crate::command::cmd_parse::CmdParseFlags;
 use crate::command::cmd_parse::{CommandParseInput, ParseError, cmd_parse_from_buffer, cmd_parse_from_file};
 use crate::command::cmd_queue::QueueItemBatch;
 use crate::command::cmd_queue::{QueueItemId, QueueState, QueueStateFlags, cmdq_get_command};
 use crate::mux::model::{ClientKey, SessionKey};
 
-use crate::mux::window::window_pane_set_mode;
-use crate::platform::bytes::{ByteWriter, c_string_bytes, try_build_bytes};
-use crate::platform::libc_str::strerror;
-use crate::ui::window_copy::{window_copy_add, window_view_mode};
-
-pub use crate::platform::libc_bindings::ENOENT;
-pub const CMD_PARSE_QUIET: i32 = 0x1;
-pub const CMD_PARSE_PARSEONLY: i32 = 0x2;
+use crate::platform::bytes::{ByteWriter, build_bytes, c_string_bytes};
+use crate::ui::window_copy::{WINDOW_VIEW_MODE, window_copy_add};
 
 /// Config loading state owned by one client or server role root.
 pub(crate) struct ConfigState {
@@ -33,18 +28,6 @@ pub(crate) struct ConfigState {
     wait_item: Cell<Option<QueueItemId>>,
     quiet: Cell<bool>,
     files: RefCell<Vec<BString>>,
-}
-
-#[cfg(test)]
-mod test_support {
-    use super::ConfigState;
-
-    impl ConfigState {
-        pub(crate) fn set_finished(&self, finished: bool) {
-            self.finished
-                .set(finished);
-        }
-    }
 }
 
 impl ConfigState {
@@ -101,18 +84,10 @@ impl ConfigState {
             .take()
     }
 
-    fn try_push_cause(&self, cause: BString) -> Result<(), usize> {
-        let mut causes = self
-            .causes
-            .borrow_mut();
-        if causes
-            .try_reserve(1)
-            .is_err()
-        {
-            return Err(causes.len() + 1);
-        }
-        causes.push(cause);
-        Ok(())
+    fn push_cause(&self, cause: BString) {
+        self.causes
+            .borrow_mut()
+            .push(cause);
     }
 
     fn has_causes(&self) -> bool {
@@ -128,29 +103,6 @@ impl ConfigState {
                 .causes
                 .borrow_mut(),
         )
-    }
-
-    #[cfg(test)]
-    fn clear_causes(&self) {
-        self.causes
-            .borrow_mut()
-            .clear();
-    }
-
-    #[cfg(test)]
-    fn causes(&self) -> Vec<Vec<u8>> {
-        self.causes
-            .borrow()
-            .iter()
-            .map(|cause| cause.to_vec())
-            .collect()
-    }
-
-    #[cfg(test)]
-    fn cause_capacity(&self) -> usize {
-        self.causes
-            .borrow()
-            .capacity()
     }
 }
 
@@ -204,7 +156,8 @@ pub fn start_cfg(core: &CoreState) {
     }
 
     let (files, quiet) = core.with_config_state(|state| (state.files(), state.quiet()));
-    let flags = if quiet { CMD_PARSE_QUIET } else { 0 };
+    let mut flags = CmdParseFlags::empty();
+    flags.set(CmdParseFlags::QUIET, quiet);
     for path in files {
         // A file that fails has queued its cause; the rest still load.
         let _ = load_cfg(core, &path, cfg_client, flags);
@@ -215,31 +168,25 @@ pub fn start_cfg(core: &CoreState) {
         .append(None, item);
 }
 
-/// Loads one config file and queues its commands in the global queue.
-///
-/// Under `CMD_PARSE_QUIET` a missing file is not an error, which is how the
-/// default config paths may be absent.
+/// Loads a config file into the global queue; quiet mode skips only missing files.
 fn load_cfg(
     core: &CoreState,
     path: &[u8],
     client: Option<ClientKey>,
-    flags: i32,
+    flags: CmdParseFlags,
 ) -> Result<(), ConfigLoadFailed> {
     let path = c_string_bytes(path);
     crate::log_debug!("loading {}", LogBytes(path));
     let file = match File::open(OsStr::from_bytes(path)) {
         Ok(file) => file,
         Err(error) => {
-            let errno = error
-                .raw_os_error()
-                .expect("opening a NUL-free path fails only with an OS error");
-            if errno == ENOENT && flags & CMD_PARSE_QUIET != 0 {
+            if error.kind() == io::ErrorKind::NotFound && flags.contains(CmdParseFlags::QUIET) {
                 return Ok(());
             }
             cfg_add_cause(core, |cause| {
                 cause.bytes(path);
                 cause.bytes(b": ");
-                cause.bytes(&strerror(errno));
+                cause.os_error(&error);
             });
             return Err(ConfigLoadFailed);
         }
@@ -262,7 +209,7 @@ pub(crate) fn load_cfg_from_buffer(
     client: Option<ClientKey>,
     item: QueueItemId,
     current: &FindState,
-    flags: i32,
+    flags: CmdParseFlags,
 ) -> Result<Option<QueueItemId>, ConfigLoadFailed> {
     crate::log_debug!("loading {}", LogBytes(c_string_bytes(path)));
     let mut input = config_parse_input(core, path, client, Some(item), flags);
@@ -277,7 +224,7 @@ fn config_parse_input(
     path: &[u8],
     client: Option<ClientKey>,
     queue_item: Option<QueueItemId>,
-    flags: i32,
+    flags: CmdParseFlags,
 ) -> CommandParseInput {
     CommandParseInput {
         flags,
@@ -294,7 +241,7 @@ fn config_parse_input(
 ///
 /// The commands go after `item` with a copy of its state, or at the end of the
 /// global queue with a fresh one, and see the config's name as `current_file`.
-/// Only parsing, as `CMD_PARSE_PARSEONLY` asks, queues nothing.
+/// Only parsing, as `CmdParseFlags::PARSE_ONLY` asks, queues nothing.
 fn queue_config_commands(
     core: &CoreState,
     result: Result<Rc<CmdList>, ParseError>,
@@ -315,7 +262,7 @@ fn queue_config_commands(
             return Err(ConfigLoadFailed);
         }
     };
-    if input.flags & CMD_PARSE_PARSEONLY != 0 {
+    if !(input.flags & CmdParseFlags::PARSE_ONLY).is_empty() {
         return Ok(None);
     }
 
@@ -354,26 +301,14 @@ fn queue_config_commands(
 ///
 /// The whole message is assembled before it is stored, the way `xvasprintf`
 /// produced it, and it ends at its first NUL because every sink below reads it
-/// as a C string. A refused allocation is fatal for the same reason it was in C:
-/// there is no partial cause worth keeping, and an abandoned one never enters
-/// the list. Causes stay in the order they happened and are released only by the
-/// code that shows them.
+/// as a C string. Causes stay in the order they happened and are released only
+/// by the code that shows them.
 pub(crate) fn cfg_add_cause(core: &CoreState, build: impl FnOnce(&mut ByteWriter)) {
-    let mut cause = try_build_bytes(build).unwrap_or_else(|_| crate::fatal!(Errno::ENOMEM, "xvasprintf"));
+    let mut cause = build_bytes(build);
     let visible_length = c_string_bytes(&cause).len();
     cause.truncate(visible_length);
 
-    let result = core.with_config_state(|state| state.try_push_cause(BString::from(cause)));
-    if let Err(new_count) = result {
-        // `xreallocarray(cfg_causes, cfg_ncauses, sizeof *cfg_causes)` reported
-        // nmemb * sizeof(char *), the requested total for the logical new cause
-        // count, not the native element or the allocator reservation.
-        crate::fatal!(
-            Errno::ENOMEM,
-            "xreallocarray: allocating {} bytes",
-            size_of::<*mut ::core::ffi::c_char>() * new_count
-        );
-    }
+    core.with_config_state(|state| state.push_cause(BString::from(cause)));
 }
 
 /// Sends one cause on a control client's own channel, where config errors have
@@ -396,7 +331,7 @@ pub(crate) fn cfg_print_causes_by_id(core: &CoreState, item: QueueItemId) {
         let key = client?;
         registry
             .client(key)?
-            .flags
+            .flags()
             .contains(crate::app::server_client::ClientFlags::CONTROL)
             .then_some(key)
     });
@@ -422,11 +357,11 @@ pub fn cfg_show_causes(core: &CoreState, session: Option<SessionKey>) {
         let client = registry.first_client()?;
         Some((
             client
-                .model_key
+                .key()
                 .expect("config client is registered"),
             client.session_key(),
             client
-                .flags
+                .flags()
                 .contains(crate::app::server_client::ClientFlags::CONTROL),
         ))
     });
@@ -446,7 +381,7 @@ pub fn cfg_show_causes(core: &CoreState, session: Option<SessionKey>) {
             .or_else(|| first.and_then(|(_, session, _)| session))
             .or_else(|| registry.first_session_key())?;
         let session = registry.session(session)?;
-        if session.attached == 0 {
+        if session.attached() == 0 {
             return None;
         }
         let winlink = registry.winlink(
@@ -467,12 +402,13 @@ pub fn cfg_show_causes(core: &CoreState, session: Option<SessionKey>) {
         Some((
             pane.model_key(),
             pane.current_mode_descriptor()
-                .is_some_and(|mode| ptr::eq(mode, &window_view_mode)),
+                .is_some_and(|mode| ptr::eq(mode, &WINDOW_VIEW_MODE)),
         ))
     });
     let Some((pane, view_mode_active)) = target else { return };
     if !view_mode_active {
-        window_pane_set_mode(core, pane, None, &window_view_mode, None, None, None);
+        core.modes()
+            .set_pane(pane, None, &WINDOW_VIEW_MODE, None, None, None);
     }
     let causes = core.with_config_state(ConfigState::take_causes);
     for cause in causes {
@@ -481,22 +417,36 @@ pub fn cfg_show_causes(core: &CoreState, session: Option<SessionKey>) {
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use super::{ConfigState, start_cfg};
+    use crate::app::driver::IoContext;
+    use crate::command::cmd_queue::cmdq_next;
+    use crate::config::options::OptionDef;
+
+    /// Finishes an empty startup through the same queued completion as the server.
+    pub(crate) fn finish_loading(io: &mut IoContext<'_>) {
+        let core = io.core();
+        core.global_options()
+            .borrow_mut()
+            .set_default(core, OptionDef::find(b"history-file").unwrap());
+        start_cfg(core);
+        cmdq_next(None, io);
+        if let Some(client) = core.cfg_client() {
+            cmdq_next(Some(client), io);
+        }
+        assert!(core.with_config_state(ConfigState::is_finished), "config completion did not run");
+    }
+}
+
+#[cfg(test)]
 mod tests {
     //! What the config error list keeps, in what order, and when it lets go.
     //!
     //! Each case installs a fresh role root and starts from an empty list.
-    //!
-    //! Allocation failure ends the process, so those cases go through the shared
-    //! [`crate::platform::alloc_failure_harness`] instead of being observed here.
-
     use std::ffi::{CStr, CString};
     use std::path::{Path, PathBuf};
 
     use super::*;
-    use crate::app::log::{log_add_level, log_open};
-    use crate::platform::alloc_failure_harness::{
-        arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root, run_child,
-    };
 
     struct CauseListFixture {
         _core: crate::app::core::CoreOwner,
@@ -504,8 +454,7 @@ mod tests {
 
     /// A fresh role root starts with no pending config causes.
     fn empty_cause_list() -> CauseListFixture {
-        let core = crate::app::core::test_core();
-        core.with_config_state(ConfigState::clear_causes);
+        let core = crate::app::core::test_support::test_core();
         CauseListFixture {
             _core: core,
         }
@@ -513,7 +462,195 @@ mod tests {
 
     /// The stored causes as the bytes a sink would read.
     fn stored_causes(core: &CoreState) -> Vec<Vec<u8>> {
-        core.with_config_state(ConfigState::causes)
+        core.with_config_state(|state| {
+            state
+                .causes
+                .borrow()
+                .iter()
+                .map(|cause| cause.to_vec())
+                .collect()
+        })
+    }
+
+    mod cause_growth {
+        use super::*;
+
+        /// Given many raw causes, when recorded, then growth preserves their order and NUL boundary.
+        #[test]
+        fn growing_cause_lists_keep_complete_messages() {
+            // Given
+            let list = empty_cause_list();
+            let mut expected = Vec::new();
+            // When
+            for number in 0..257 {
+                cfg_add_cause(&list._core, |cause| {
+                    write!(cause, "{number}:");
+                    cause.bytes(b"\xff\0hidden");
+                });
+                let mut cause = format!("{number}:").into_bytes();
+                cause.push(0xff);
+                expected.push(cause);
+            }
+            // Then
+            assert_eq!(stored_causes(&list._core), expected);
+        }
+    }
+
+    mod parse_flags {
+        use super::*;
+
+        /// Given quiet parse-only input, when syntax fails, then quiet does not suppress the diagnostic.
+        #[test]
+        fn quiet_parse_only_still_reports_syntax_errors() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let item = crate::command::cmd_queue::test_support::completed_item();
+
+            // When
+            let result = load_cfg_from_buffer(
+                &core,
+                b"}",
+                b"raw\xfe.conf",
+                None,
+                item,
+                &FindState::default(),
+                CmdParseFlags::QUIET | CmdParseFlags::PARSE_ONLY,
+            );
+
+            // Then
+            assert!(result.is_err(), "quiet must not accept invalid syntax");
+            assert_eq!(stored_causes(&core), [b"raw\xfe.conf:1: syntax error".to_vec()]);
+        }
+
+        /// Given verbose parse-only input, when loaded, then source lines print without queuing commands.
+        #[test]
+        fn verbose_parse_only_prints_each_source_line() {
+            crate::app::driver::run_role(|| async {
+                // Given
+                let owner = crate::app::core::test_support::test_core();
+                crate::command::test_support::initialize_options(&owner);
+                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                let mut io = driver.io_context();
+                let core = io.core();
+                let client = crate::control::test_support::queued_client(core);
+                core.with_registry_mut(|registry| {
+                    registry
+                        .client_mut(client)
+                        .unwrap()
+                        .apply_flags(
+                            crate::app::server_client::ClientFlags::CONTROL,
+                            crate::app::server_client::ClientFlags::empty(),
+                        );
+                });
+                let item = core
+                    .command_queues()
+                    .append(
+                        Some(client),
+                        QueueItemBatch::callback(b"config-verbose", |_, _| Ok(CmdFlow::Normal)),
+                    );
+
+                // When
+                let result = load_cfg_from_buffer(
+                    core,
+                    b"send-keys first\nsend-keys second",
+                    b"verbose.conf",
+                    Some(client),
+                    item,
+                    &FindState::default(),
+                    CmdParseFlags::PARSE_ONLY | CmdParseFlags::VERBOSE,
+                );
+
+                // Then
+                assert_eq!(result.unwrap(), None);
+                assert_eq!(
+                    crate::control::test_support::replies(core, client),
+                    [b"verbose.conf:1: send-keys first".to_vec(), b"verbose.conf:2: send-keys second".to_vec()]
+                );
+                crate::command::cmd_queue::cmdq_next(Some(client), &mut io);
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        /// Given parse-only config text, when loaded, then neither assignments nor commands are committed.
+        #[test]
+        fn parse_only_buffer_returns_no_queued_item() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let item = crate::command::cmd_queue::test_support::completed_item();
+            // When
+            let result = load_cfg_from_buffer(
+                &core,
+                b"PIN=value\nsend-keys hello",
+                b"pin.conf",
+                None,
+                item,
+                &FindState::default(),
+                CmdParseFlags::PARSE_ONLY | CmdParseFlags::QUIET,
+            );
+            // Then
+            assert_eq!(result.unwrap(), None);
+            let environment = core
+                .global_environment()
+                .borrow();
+            assert!(
+                environment
+                    .find(b"PIN")
+                    .is_none()
+            );
+            assert!(stored_causes(&core).is_empty());
+        }
+    }
+
+    mod startup_completion {
+        use super::*;
+
+        /// Given no startup files, when the config queue runs, then loading finishes before later callbacks.
+        #[test]
+        fn queued_completion_finishes_loading_before_followup() {
+            crate::app::driver::run_role(|| async {
+                // Given
+                let owner = crate::app::core::test_support::test_core();
+                crate::command::test_support::initialize_options(&owner);
+                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                let mut io = driver.io_context();
+                assert!(
+                    !io.core()
+                        .with_config_state(ConfigState::is_finished)
+                );
+
+                // When
+                start_cfg(io.core());
+                io.core()
+                    .command_queues()
+                    .append(
+                        None,
+                        QueueItemBatch::callback(b"after-config", |_, io| {
+                            assert!(
+                                io.core()
+                                    .with_config_state(ConfigState::is_finished)
+                            );
+                            Ok(CmdFlow::Normal)
+                        }),
+                    );
+
+                // Then
+                assert_eq!(crate::command::cmd_queue::cmdq_next(None, &mut io), 2);
+                assert!(
+                    io.core()
+                        .with_config_state(ConfigState::is_finished)
+                );
+                assert_eq!(crate::command::cmd_queue::cmdq_next(None, &mut io), 0);
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
     }
 
     /// A private directory for one case's config files.
@@ -534,21 +671,17 @@ mod tests {
     }
 
     /// Loads `path` only to parse it, so nothing reaches the command queue.
-    fn parse_only(core: &CoreState, path: &CStr, flags: i32) -> Result<(), ConfigLoadFailed> {
-        load_cfg(core, path.to_bytes(), None, flags | CMD_PARSE_PARSEONLY)
+    fn parse_only(core: &CoreState, path: &CStr, flags: CmdParseFlags) -> Result<(), ConfigLoadFailed> {
+        load_cfg(core, path.to_bytes(), None, flags | CmdParseFlags::PARSE_ONLY)
     }
 
     /// `path: <strerror text>`, the cause C recorded for a file it could not use.
-    fn open_failure_cause(path: &CStr, errno: i32) -> Vec<u8> {
+    fn open_failure_cause(path: &CStr, reason: &[u8]) -> Vec<u8> {
         let mut expected = path
             .to_bytes()
             .to_vec();
         expected.extend_from_slice(b": ");
-        expected.extend_from_slice(
-            Errno::from_raw(errno)
-                .desc()
-                .as_bytes(),
-        );
+        expected.extend_from_slice(reason);
         expected
     }
 
@@ -585,10 +718,10 @@ mod tests {
         let _list = empty_cause_list();
         let path = c"/nonexistent-soma-cfg/\xff.conf";
 
-        let loaded = parse_only(&_list._core, path, 0);
+        let loaded = parse_only(&_list._core, path, CmdParseFlags::empty());
 
         assert!(loaded.is_err(), "a missing config file must report failure");
-        assert_eq!(stored_causes(&_list._core), vec![open_failure_cause(path, ENOENT)]);
+        assert_eq!(stored_causes(&_list._core), vec![open_failure_cause(path, b"No such file or directory")]);
     }
 
     /// Given a raw-byte symlink loop, when opened quietly, then its libc reason is still reported.
@@ -601,7 +734,7 @@ mod tests {
         std::os::unix::fs::symlink(&path, &path).unwrap();
         let path_bytes = c_path(&path);
         // When
-        let loaded = parse_only(&list._core, &path_bytes, CMD_PARSE_QUIET);
+        let loaded = parse_only(&list._core, &path_bytes, CmdParseFlags::QUIET);
         // Then
         assert!(loaded.is_err(), "a symlink loop must not be skipped");
         let mut expected = path_bytes
@@ -622,14 +755,11 @@ mod tests {
         std::fs::write(&not_a_directory, b"").expect("failed to write plain file");
         let beneath_a_file = c_path(&not_a_directory.join("tmux.conf"));
 
-        assert!(parse_only(&_list._core, c"/nonexistent-soma-cfg/tmux.conf", CMD_PARSE_QUIET).is_ok());
+        assert!(parse_only(&_list._core, c"/nonexistent-soma-cfg/tmux.conf", CmdParseFlags::QUIET).is_ok());
         assert!(stored_causes(&_list._core).is_empty(), "a quiet missing file left a cause");
 
-        assert!(parse_only(&_list._core, &beneath_a_file, CMD_PARSE_QUIET).is_err());
-        assert_eq!(
-            stored_causes(&_list._core),
-            vec![open_failure_cause(&beneath_a_file, Errno::ENOTDIR as i32)]
-        );
+        assert!(parse_only(&_list._core, &beneath_a_file, CmdParseFlags::QUIET).is_err());
+        assert_eq!(stored_causes(&_list._core), vec![open_failure_cause(&beneath_a_file, b"Not a directory")]);
 
         std::fs::remove_dir_all(&directory).expect("failed to clean cfg scratch directory");
     }
@@ -645,7 +775,7 @@ mod tests {
         std::fs::write(&config, b"set -g @soma-cfg-test 'a\xffb'\r\n}\n").expect("failed to write config");
         let path = c_path(&config);
 
-        assert!(parse_only(&_list._core, &path, 0).is_err());
+        assert!(parse_only(&_list._core, &path, CmdParseFlags::empty()).is_err());
         let mut expected = path
             .to_bytes()
             .to_vec();
@@ -665,10 +795,10 @@ mod tests {
             std::fs::read(&directory)
                 .expect_err("reading a directory fails")
                 .raw_os_error(),
-            Some(Errno::EISDIR as i32)
+            Some(rustix::io::Errno::ISDIR.raw_os_error())
         );
 
-        assert!(parse_only(&_list._core, &c_path(&directory), 0).is_ok());
+        assert!(parse_only(&_list._core, &c_path(&directory), CmdParseFlags::empty()).is_ok());
         assert!(stored_causes(&_list._core).is_empty(), "an unreadable file left a cause");
 
         std::fs::remove_dir_all(&directory).expect("failed to clean cfg scratch directory");
@@ -708,214 +838,31 @@ mod tests {
         assert_eq!(stored_causes(&_list._core), vec![b"kept".to_vec()]);
     }
 
-    /// Bytes the child's cause carries. The length is odd and unusual so no
-    /// unrelated allocation in the child matches the message reservation.
-    const MESSAGE_SIZE: usize = 6151;
-
-    const CHILD_ENV: &str = "SOMA_CFG_ALLOC_FAILURE_CHILD";
-    const CHILD_TEST: &str = "config::cfg::tests::allocation_failure_child";
-    const EXPAND_CHILD_TEST: &str = "config::cfg::tests::list_expand_allocation_failure_child";
-    const LOG_PREFIX: &str = "tmux-cfg-allocation-";
-    const PROCEEDED: &str = "proceeded";
-
-    /// Bytes `xreallocarray` reported for a new `cfg_ncauses` of `char *` slots.
-    /// This is the C diagnostic total, not the native `BString` element and not
-    /// the allocator reservation the interposer actually refuses.
-    fn cfg_causes_diagnostic_bytes(new_count: usize) -> usize {
-        size_of::<*mut ::core::ffi::c_char>() * new_count
-    }
-
-    /// Bytes the interposer refuses to make the empty-list reservation fail. An
-    /// empty `Vec` reserves a whole first block, so the size is measured rather
-    /// than assumed.
-    fn list_reserve_malloc_size() -> usize {
-        let mut probe = Vec::<BString>::new();
-        probe
-            .try_reserve(1)
-            .expect("probe reserve for the empty cause list");
-        probe.capacity() * size_of::<BString>()
-    }
-
-    /// Growing a full list: the allocator reservation, and the C diagnostic total
-    /// for the logical new cause count.
-    fn nonempty_list_growth() -> (usize, usize) {
-        let mut probe = Vec::<BString>::new();
-        probe
-            .try_reserve(1)
-            .expect("probe reserve for the first cause");
-        probe.push(BString::from("0"));
-        let fill_to = probe.capacity();
-        while probe.len() < fill_to {
-            probe
-                .try_reserve(1)
-                .expect("probe reserve while filling the first block");
-            probe.push(BString::from(
-                probe
-                    .len()
-                    .to_string(),
-            ));
-        }
-        let new_count = probe.len() + 1;
-        probe
-            .try_reserve(1)
-            .expect("probe reserve for nonempty expansion");
-        let malloc_size = probe.capacity() * size_of::<BString>();
-        (malloc_size, cfg_causes_diagnostic_bytes(new_count))
-    }
-
+    /// Given a long cause, when recorded, then the complete message reaches the list.
     #[test]
-    fn message_allocation_failure_exits_like_fatal() {
-        // `xvasprintf` is what the fixed C tmux reported for this same failure.
-        prove_fatal("message", CHILD_TEST, MESSAGE_SIZE, "fatal: Cannot allocate memory: xvasprintf");
-    }
-
-    #[test]
-    fn list_allocation_failure_exits_like_fatal() {
-        let fail_size = list_reserve_malloc_size();
-        let diagnostic = cfg_causes_diagnostic_bytes(1);
-        assert_ne!(
-            fail_size, diagnostic,
-            "the interposer size is the allocator reservation, not the C diagnostic total",
-        );
-        prove_fatal(
-            "list",
-            CHILD_TEST,
-            fail_size,
-            &format!("fatal: Cannot allocate memory: xreallocarray: allocating {diagnostic} bytes"),
-        );
-    }
-
-    #[test]
-    fn nonempty_list_allocation_failure_exits_like_fatal() {
-        let (fail_size, diagnostic) = nonempty_list_growth();
-        assert_ne!(
-            fail_size, diagnostic,
-            "the interposer size is the allocator reservation, not the C diagnostic total",
-        );
-        assert_ne!(
-            diagnostic,
-            cfg_causes_diagnostic_bytes(1),
-            "a nonempty expansion must not lock the empty-list diagnostic",
-        );
-        prove_fatal(
-            "list-expand",
-            EXPAND_CHILD_TEST,
-            fail_size,
-            &format!("fatal: Cannot allocate memory: xreallocarray: allocating {diagnostic} bytes"),
-        );
-    }
-
-    /// Negative control: the same children and the same payloads with only the
-    /// refused reservation removed. The cause is then stored, so the fatal exits
-    /// above are attributable to the injected failure rather than to the payload
-    /// or the harness.
-    #[test]
-    fn adding_a_cause_succeeds_without_the_injected_failure() {
-        prove_proceeds("control", CHILD_TEST);
-        prove_proceeds("list-expand-control", EXPAND_CHILD_TEST);
-    }
-
-    fn prove_fatal(case: &str, child_test: &str, fail_size: usize, expected_fatal: &str) {
-        let run_root = new_run_root(case);
-        let preload = compile_interposer(&run_root);
-
-        let output = run_child(&run_root, CHILD_ENV, child_test, fail_size, Some(&preload));
-        let log = child_log(&run_root, LOG_PREFIX);
-
-        assert_eq!(
-            output
-                .status
-                .code(),
-            Some(1),
-            "{case} refused allocation did not exit like fatal: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
-            output.status,
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr),
-        );
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            !stderr.contains("memory allocation of"),
-            "{case} aborted in the allocator instead of exiting like fatal:\n{stderr}",
-        );
-        assert_timestamped_fatal(&log, expected_fatal);
-        assert!(
-            !run_root
-                .join(PROCEEDED)
-                .exists(),
-            "{case} stored a cause after a refused allocation",
-        );
-
-        std::fs::remove_dir_all(&run_root).expect("failed to clean cfg allocation failure directory");
-    }
-
-    fn prove_proceeds(case: &str, child_test: &str) {
-        let run_root = new_run_root(case);
-
-        let output = run_child(&run_root, CHILD_ENV, child_test, MESSAGE_SIZE, None);
-        let log = child_log(&run_root, LOG_PREFIX);
-
-        assert_eq!(
-            output
-                .status
-                .code(),
-            Some(0),
-            "{case} control child did not finish normally: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
-            output.status,
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr),
-        );
-        assert!(
-            !log.contains("fatal:"),
-            "{case} control child reported a fatal without an injected failure:\n{log}",
-        );
-        assert!(
-            run_root
-                .join(PROCEEDED)
-                .is_file(),
-            "{case} control child never stored its cause",
-        );
-
-        std::fs::remove_dir_all(&run_root).expect("failed to clean cfg allocation control directory");
-    }
-
-    /// Gives the child somewhere to write, since `fatal` reports to the log file
-    /// rather than to a standard stream.
-    fn open_child_log() {
-        log_add_level();
-        log_open(b"cfg-allocation");
-    }
-
-    #[test]
-    fn allocation_failure_child() {
-        if std::env::var_os(CHILD_ENV).is_none() {
-            return;
-        }
-        let _core = crate::app::core::test_core();
-        open_child_log();
-
-        // The payload is built with spare capacity, before arming, so neither its
-        // own buffer nor its length can be confused with the reservations under
-        // test.
-        let mut message = Vec::with_capacity(2 * MESSAGE_SIZE);
-        message.resize(MESSAGE_SIZE, b'x');
-
-        arm_interposer();
+    fn long_causes_reach_the_list() {
+        // Given
+        let _core = crate::app::core::test_support::test_core();
+        let message = vec![b'x'; 6151];
+        // When
         cfg_add_cause(&_core, |cause| cause.bytes(&message));
-
+        // Then
         assert_eq!(stored_causes(&_core), vec![message], "the cause did not reach the list",);
-        std::fs::write(PROCEEDED, b"1").expect("failed to record cfg allocation progress");
     }
 
+    /// Given a full cause list, when another cause is recorded, then it grows without dropping a cause.
     #[test]
-    fn list_expand_allocation_failure_child() {
-        if std::env::var_os(CHILD_ENV).is_none() {
-            return;
-        }
-        let _core = crate::app::core::test_core();
-        open_child_log();
+    fn full_cause_lists_grow_for_the_next_message() {
+        // Given
+        let _core = crate::app::core::test_support::test_core();
 
         cfg_add_cause(&_core, |cause| cause.bytes(b"0"));
-        let fill_to = _core.with_config_state(ConfigState::cause_capacity);
+        let fill_to = _core.with_config_state(|state| {
+            state
+                .causes
+                .borrow()
+                .capacity()
+        });
         while stored_causes(&_core).len() < fill_to {
             let label = stored_causes(&_core)
                 .len()
@@ -923,10 +870,9 @@ mod tests {
             cfg_add_cause(&_core, |cause| cause.bytes(label.as_bytes()));
         }
 
-        arm_interposer();
+        // When
         cfg_add_cause(&_core, |cause| cause.bytes(b"next"));
-
+        // Then
         assert_eq!(stored_causes(&_core).len(), fill_to + 1, "the new cause did not reach the list",);
-        std::fs::write(PROCEEDED, b"1").expect("failed to record cfg allocation progress");
     }
 }

@@ -3,12 +3,11 @@ use crate::app::server_client::ClientFlags;
 use crate::app::server_client::dispatch_client_tty_output;
 use crate::config::options::{OptionOwner, number as option_number};
 use crate::mux::model::{SessionKey, WinLinkKey, WindowKey};
-use crate::mux::window::WinLink;
-use crate::mux::window::window_remove_ref;
+use crate::mux::window::{WinLink, WinLinkFlags, WindowFlags};
 use crate::runtime::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
 pub use crate::terminal::tty::TtyCode;
 use crate::terminal::tty::TtyOutputCommand;
-use crate::ui::status::status_message_set;
+use crate::ui::status::status_message_plain;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -17,23 +16,48 @@ use tokio::time::Instant;
 use crate::events::{Events, Notification, NotificationData};
 use smallvec::SmallVec;
 
-pub const ALERT_ANY: i32 = 1;
-pub const ALERT_CURRENT: i32 = 2;
-pub const ALERT_OTHER: i32 = 3;
-pub const VISUAL_OFF: i32 = 0;
-pub const VISUAL_BOTH: i32 = 2;
-pub const WINDOW_BELL: i32 = 0x1;
-pub const WINDOW_ACTIVITY: i32 = 0x2;
-pub const WINDOW_SILENCE: i32 = 0x4;
-pub const WINDOW_ALERTFLAGS: i32 = WINDOW_BELL | WINDOW_ACTIVITY | WINDOW_SILENCE;
-use crate::mux::session::SessionFlags;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AlertAction {
+    Off,
+    Any,
+    Current,
+    Other,
+}
+
+impl From<i64> for AlertAction {
+    fn from(value: i64) -> Self {
+        match value {
+            1 => Self::Any,
+            2 => Self::Current,
+            3 => Self::Other,
+            _ => Self::Off,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VisualAlert {
+    Off,
+    On,
+    Both,
+}
+
+impl From<i64> for VisualAlert {
+    fn from(value: i64) -> Self {
+        match value {
+            0 => Self::Off,
+            2 => Self::Both,
+            _ => Self::On,
+        }
+    }
+}
 
 bitflags::bitflags! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) struct AlertFlags: i32 {
-        const BELL = WINDOW_BELL;
-        const ACTIVITY = WINDOW_ACTIVITY;
-        const SILENCE = WINDOW_SILENCE;
+        const BELL = WindowFlags::BELL.bits();
+        const ACTIVITY = WindowFlags::ACTIVITY.bits();
+        const SILENCE = WindowFlags::SILENCE.bits();
     }
 }
 
@@ -83,62 +107,6 @@ pub(crate) struct AlertState {
     queued_windows: RefCell<VecDeque<WindowKey>>,
 }
 
-pub(crate) fn alerts_handle_silence_due(core: &CoreState, key: WindowKey, due: DueDeadline) {
-    if due.owner != DeadlineOwner::Window(key) || due.kind != DeadlineKind::WindowSilenceAlert {
-        return;
-    }
-    core.with_registry(|registry| {
-        let window = registry
-            .window(key)
-            .expect("silence alert window is registered");
-        crate::log_debug!(
-            "@{} alerts timer expired",
-            window
-                .id
-                .get()
-        );
-    });
-    Alerts::new(core).queue(key, AlertFlags::SILENCE);
-}
-pub(crate) fn alerts_handle_dispatch_due(core: &CoreState, due: DueDeadline) {
-    if due.owner != DeadlineOwner::Role || due.kind != DeadlineKind::AlertsDispatch {
-        return;
-    }
-    Alerts::new(core).dispatch();
-}
-
-pub fn alerts_check_session(core: &CoreState, key: SessionKey) {
-    let windows: SmallVec<[WindowKey; 4]> = core.with_registry(|registry| {
-        let session = registry
-            .session(key)
-            .expect("alert session is registered");
-        session
-            .winlink_keys()
-            .filter_map(|key| {
-                registry
-                    .winlink(key)?
-                    .window_key()
-            })
-            .collect()
-    });
-    for window in windows {
-        Alerts::new(core).check(window);
-    }
-}
-pub fn alerts_reset_all(core: &CoreState) {
-    let windows: SmallVec<[WindowKey; 8]> = core.with_registry(|registry| {
-        std::iter::successors(registry.first_window_key(), |&key| {
-            let window = registry
-                .window_storage(key)
-                .expect("indexed window is registered");
-            registry.next_window_key(window.id)
-        })
-        .collect()
-    });
-    for key in windows {
-        Alerts::new(core).reset(key);
-    }
-}
 /// Window alert scheduling and per-session delivery over one role root.
 #[derive(Clone, Copy)]
 pub(crate) struct Alerts<'a> {
@@ -153,6 +121,74 @@ impl<'a> Alerts<'a> {
         }
     }
 
+    /// Queues silence only for this window's silence deadline.
+    pub(crate) fn handle_silence_due(&self, key: WindowKey, due: DueDeadline) {
+        if due.owner != DeadlineOwner::Window(key) || due.kind != DeadlineKind::WindowSilenceAlert {
+            return;
+        }
+        self.core
+            .with_registry(|registry| {
+                let window = registry
+                    .window(key)
+                    .expect("silence alert window is registered");
+                crate::log_debug!(
+                    "@{} alerts timer expired",
+                    window
+                        .id()
+                        .get()
+                );
+            });
+        self.queue(key, AlertFlags::SILENCE);
+    }
+
+    /// Dispatches queued alerts only for the role's alert deadline.
+    pub(crate) fn handle_dispatch_due(&self, due: DueDeadline) {
+        if due.owner != DeadlineOwner::Role || due.kind != DeadlineKind::AlertsDispatch {
+            return;
+        }
+        self.dispatch();
+    }
+
+    /// Checks a session's window snapshot without retaining a borrow across delivery.
+    pub(crate) fn check_session(&self, key: SessionKey) {
+        let windows: SmallVec<[WindowKey; 4]> = self
+            .core
+            .with_registry(|registry| {
+                let session = registry
+                    .session(key)
+                    .expect("alert session is registered");
+                session
+                    .winlink_keys()
+                    .filter_map(|key| {
+                        registry
+                            .winlink(key)?
+                            .window_key()
+                    })
+                    .collect()
+            });
+        for window in windows {
+            self.check(window);
+        }
+    }
+
+    /// Restarts silence monitoring for every indexed window.
+    pub(crate) fn reset_all(&self) {
+        let windows: SmallVec<[WindowKey; 8]> = self
+            .core
+            .with_registry(|registry| {
+                std::iter::successors(registry.first_window_key(), |&key| {
+                    let window = registry
+                        .window_storage(key)
+                        .expect("indexed window is registered");
+                    registry.next_window_key(window.id())
+                })
+                .collect()
+            });
+        for key in windows {
+            self.reset(key);
+        }
+    }
+
     /// Restarts the window's silence timer and clears its pending silence flag.
     pub(crate) fn reset(&self, key: WindowKey) {
         let core = self.core;
@@ -160,8 +196,8 @@ impl<'a> Alerts<'a> {
             let window = registry
                 .window_mut(key)
                 .expect("alert window is registered");
-            window.flags &= !WINDOW_SILENCE;
-            (window.id, window.silence_deadline_order)
+            window.clear_silence();
+            (window.id(), window.silence_deadline_order())
         });
         let owner = DeadlineOwner::Window(key);
         core.disarm(owner, DeadlineKind::WindowSilenceAlert);
@@ -171,12 +207,7 @@ impl<'a> Alerts<'a> {
             return;
         }
         let order = order.expect("registered window has no silence deadline order");
-        if core
-            .try_arm(owner, DeadlineKind::WindowSilenceAlert, order, Instant::now() + Duration::from_secs(delay))
-            .is_err()
-        {
-            crate::fatalx!("out of memory");
-        }
+        core.arm(owner, DeadlineKind::WindowSilenceAlert, order, Instant::now() + Duration::from_secs(delay));
     }
 
     /// Records alert flags and queues one retained window for this turn's dispatch.
@@ -187,11 +218,13 @@ impl<'a> Alerts<'a> {
             let window = registry
                 .window_mut(key)
                 .expect("alert window is registered");
-            let added_flags = window.flags & flags.bits() != flags.bits();
+            let added_flags = !window
+                .flags()
+                .contains(WindowFlags::from(flags));
             if added_flags {
-                window.flags |= flags.bits();
+                window.add_alerts(flags);
             }
-            (window.id, window.alerts_queued, added_flags)
+            (window.id(), window.alerts_queued(), added_flags)
         });
         if added_flags {
             crate::log_debug!("@{} alerts flags added {:#x}", id.get(), flags.bits());
@@ -209,16 +242,13 @@ impl<'a> Alerts<'a> {
                 let mut queue = state
                     .queued_windows
                     .borrow_mut();
-                queue
-                    .try_reserve(1)
-                    .unwrap_or_else(|_| crate::fatalx!("out of memory"));
                 queue.push_back(key);
             });
             core.with_registry_mut(|registry| {
                 registry
                     .window_mut(key)
                     .expect("alert window is registered")
-                    .alerts_queued = true;
+                    .mark_alerts_queued();
                 registry
                     .pin_window(key)
                     .unwrap_or_else(|_| crate::fatalx!("failed to pin window"));
@@ -232,15 +262,8 @@ impl<'a> Alerts<'a> {
             return;
         }
         crate::log_debug!("alerts check queued (by @{})", id.get());
-        let order = core
-            .role_deadline_order(DeadlineKind::AlertsDispatch)
-            .unwrap_or_else(|_| crate::fatalx!("out of memory"));
-        if core
-            .try_arm(DeadlineOwner::Role, DeadlineKind::AlertsDispatch, order, Instant::now())
-            .is_err()
-        {
-            crate::fatalx!("out of memory");
-        }
+        let order = core.role_deadline_order(DeadlineKind::AlertsDispatch);
+        core.arm(DeadlineOwner::Role, DeadlineKind::AlertsDispatch, order, Instant::now());
         core.with_alert_state(|state| {
             state
                 .fired
@@ -272,9 +295,8 @@ impl<'a> Alerts<'a> {
                 let window = registry
                     .window_mut(key)
                     .expect("queued alert window is registered");
-                window.alerts_queued = false;
-                window.flags &= !WINDOW_ALERTFLAGS;
-                window.id
+                window.finish_alerts();
+                window.id()
             });
             crate::log_debug!("@{} alerts check, alerts {:#x}", id.get(), alerts.bits());
             let removed = core.with_alert_state(|state| {
@@ -284,7 +306,8 @@ impl<'a> Alerts<'a> {
                     .pop_front()
             });
             debug_assert_eq!(removed, Some(key));
-            window_remove_ref(core, key, b"alerts_dispatch");
+            core.windows()
+                .release_window(key, b"alerts_dispatch");
             current = next;
         }
         core.with_alert_state(|state| {
@@ -311,7 +334,9 @@ impl<'a> Alerts<'a> {
             let window = registry
                 .window_storage(window)
                 .expect("alert window is registered");
-            AlertFlags::from_bits_retain(window.flags).contains(rule.flag)
+            window
+                .flags()
+                .contains(WindowFlags::from(rule.flag))
         });
         if !has_alert || option_number(core, OptionOwner::Window(window), rule.monitor) == 0 {
             return false;
@@ -331,8 +356,7 @@ impl<'a> Alerts<'a> {
                 registry
                     .session_mut(session)
                     .expect("alert session is registered")
-                    .flags
-                    .remove(SessionFlags::ALERTED);
+                    .clear_alerted();
             }
             winlinks
         });
@@ -340,25 +364,21 @@ impl<'a> Alerts<'a> {
             let target = core.with_registry_mut(|registry| {
                 let link = registry.winlink(winlink)?;
                 if !rule.repeats
-                    && link.flags
-                        & rule
-                            .flag
-                            .bits()
-                        != 0
+                    && link
+                        .flags()
+                        .intersects(WinLinkFlags::from(rule.flag))
                 {
                     return None;
                 }
                 let session_key = link.session_key()?;
                 let session = registry.session(session_key)?;
                 let is_current = session.current_key() == Some(winlink);
-                let mark_status = !is_current || session.attached == 0;
+                let mark_status = !is_current || session.attached() == 0;
                 if mark_status {
                     registry
                         .winlink_mut(winlink)
                         .expect("selected alert link is registered")
-                        .flags |= rule
-                        .flag
-                        .bits();
+                        .add_alerts(WinLinkFlags::from(rule.flag));
                 }
                 Some((session_key, mark_status))
             });
@@ -366,17 +386,17 @@ impl<'a> Alerts<'a> {
             if mark_status {
                 crate::app::server_actions::ServerActions::new(core).status_session(session);
             }
-            let action = option_number(core, OptionOwner::Session(session), rule.action);
+            let action = AlertAction::from(option_number(core, OptionOwner::Session(session), rule.action));
             let is_current = core.with_registry(|registry| {
                 registry
                     .session(session)
                     .is_some_and(|session| session.current_key() == Some(winlink))
             });
             let applies = match action {
-                value if value == i64::from(ALERT_ANY) => true,
-                value if value == i64::from(ALERT_CURRENT) => is_current,
-                value if value == i64::from(ALERT_OTHER) => !is_current,
-                _ => false,
+                AlertAction::Any => true,
+                AlertAction::Current => is_current,
+                AlertAction::Other => !is_current,
+                AlertAction::Off => false,
             };
             if !applies {
                 continue;
@@ -386,16 +406,7 @@ impl<'a> Alerts<'a> {
                 let Some(session) = registry.session_mut(session) else {
                     return false;
                 };
-                if session
-                    .flags
-                    .contains(SessionFlags::ALERTED)
-                {
-                    return false;
-                }
-                session
-                    .flags
-                    .insert(SessionFlags::ALERTED);
-                true
+                session.mark_alerted()
             });
             if needs_message {
                 self.set_message(winlink, rule);
@@ -413,12 +424,12 @@ impl<'a> Alerts<'a> {
                 .session(session)?
                 .current_key()
                 == Some(winlink);
-            Some((session, link.idx, is_current))
+            Some((session, link.index(), is_current))
         });
         let Some((session, window_index, is_current)) = target else {
             return;
         };
-        let visual = option_number(core, OptionOwner::Session(session), rule.visual);
+        let visual = VisualAlert::from(option_number(core, OptionOwner::Session(session), rule.visual));
         let clients = core.with_registry(|registry| {
             let keys = registry.client_keys();
             let mut clients = SmallVec::<[_; 4]>::new();
@@ -428,7 +439,7 @@ impl<'a> Alerts<'a> {
                     .expect("active client is registered");
                 if client.session_key() == Some(session)
                     && !client
-                        .flags
+                        .flags()
                         .contains(ClientFlags::CONTROL)
                 {
                     clients.push(key);
@@ -444,13 +455,13 @@ impl<'a> Alerts<'a> {
             }) {
                 continue;
             }
-            if visual == i64::from(VISUAL_OFF) || visual == i64::from(VISUAL_BOTH) {
+            if matches!(visual, VisualAlert::Off | VisualAlert::Both) {
                 dispatch_client_tty_output(core, key, TtyOutputCommand::Code(TtyCode::TTYC_BEL));
             }
-            if visual == i64::from(VISUAL_OFF) {
+            if visual == VisualAlert::Off {
                 continue;
             }
-            status_message_set(core, Some(key), -1, 1, 0, 0, |message| {
+            status_message_plain(core, Some(key), |message| {
                 message.bytes(rule.message);
                 if is_current {
                     message.bytes(b" in current window");
@@ -466,138 +477,347 @@ impl<'a> Alerts<'a> {
 mod tests {
     use crate::app::core::CoreState;
     use crate::mux::model::SessionKey;
-    use crate::mux::window::window_empty;
+    use crate::mux::window::test_support::window as test_window;
     use crate::runtime::slots::GenerationalKey;
     use std::sync::{Arc, Mutex};
 
     use super::*;
 
+    mod action_choices {
+        use super::*;
+
+        /// Given stored visual choices, when decoded, then off, on and both retain their option numbers.
+        #[test]
+        fn visual_choices_keep_the_option_mapping() {
+            // When / Then
+            for (number, expected) in [(0, VisualAlert::Off), (1, VisualAlert::On), (2, VisualAlert::Both)] {
+                assert_eq!(VisualAlert::from(number), expected);
+                assert_eq!(expected as i64, number);
+            }
+        }
+
+        /// Given each action choice, when a shared window alerts, then notifications select the current link.
+        #[test]
+        fn action_choices_select_the_expected_links() {
+            // Given
+            for (action, expected) in [(0, vec![]), (1, vec![0, 1]), (2, vec![0]), (3, vec![1])] {
+                let core = crate::app::core::test_support::test_core();
+                let (window, session, links) = linked_window(&core);
+                core.with_registry_mut(|registry| {
+                    let session = registry
+                        .session_mut(session)
+                        .unwrap();
+                    session.set_current_key(Some(links[0]));
+                    session
+                        .options_mut()
+                        .set_number(b"bell-action", action);
+                });
+                let notifications = Arc::new(Mutex::new(Vec::new()));
+                Events::new(&core).add_sink(b"alert-bell", {
+                    let notifications = Arc::clone(&notifications);
+                    move |context| {
+                        let mut index = None;
+                        context
+                            .data()
+                            .visit_public(context.core(), |name, value| {
+                                if name == b"window_index".as_slice() {
+                                    index = Some(value.to_vec());
+                                }
+                            });
+                        notifications
+                            .lock()
+                            .unwrap()
+                            .push(index.unwrap());
+                    }
+                });
+
+                // When
+                Alerts::new(&core).check(window);
+
+                // Then
+                let expected: Vec<_> = expected
+                    .into_iter()
+                    .map(|index: i32| {
+                        index
+                            .to_string()
+                            .into_bytes()
+                    })
+                    .collect();
+                assert_eq!(
+                    *notifications
+                        .lock()
+                        .unwrap(),
+                    expected,
+                    "action {action}"
+                );
+            }
+        }
+    }
+
     fn linked_window(core: &CoreState) -> (WindowKey, SessionKey, [WinLinkKey; 2]) {
         let session = crate::mux::session::fixtures::register_session(core, 1, b"alerts", 1);
-        core.with_registry_mut(|registry| {
-            let mut window = Box::new(window_empty());
-            window.model = Some(core.handle());
-            window.id = registry.allocate_window_id();
-            window.flags = WINDOW_ALERTFLAGS;
+        let window = core.with_registry_mut(|registry| {
+            let mut window = Box::new(test_window(core, crate::geometry::Size::default()));
+            window.add_alerts(AlertFlags::all());
             for rule in &ALERT_RULES {
                 window
-                    .options
+                    .options_mut()
                     .set_number(rule.monitor, 1);
                 let session = registry
                     .session_mut(session)
                     .unwrap();
                 session
-                    .options
-                    .set_number(rule.action, i64::from(ALERT_ANY));
+                    .options_mut()
+                    .set_number(rule.action, 1);
                 session
-                    .options
-                    .set_number(rule.visual, i64::from(VISUAL_OFF));
+                    .options_mut()
+                    .set_number(rule.visual, 0);
             }
-            let window = registry
-                .try_insert_window(window)
-                .unwrap_or_else(|_| panic!("window fixture"));
             registry
-                .window_mut(window)
-                .unwrap()
-                .key = Some(window);
-            registry.index_window(window);
-            let links = [0, 1].map(|index| {
-                let link = Box::new(WinLink {
-                    idx: index,
-                    model: core.handle(),
-                    key: None,
-                    session,
-                    window_key: Some(window),
-                    flags: 0,
-                });
-                let key = registry
-                    .try_insert_winlink(link)
-                    .unwrap_or_else(|_| panic!("link fixture"));
+                .window_registry_mut()
+                .create_window(window)
+        });
+        let links = [0, 1].map(|index| {
+            let key = core.with_registry_mut(|registry| {
                 registry
-                    .winlink_mut(key)
+                    .winlinks_mut()
+                    .add_winlink(session, index)
                     .unwrap()
-                    .key = Some(key);
-                registry
-                    .window_mut(window)
-                    .unwrap()
-                    .winlinks
-                    .push(key);
-                registry
-                    .session_mut(session)
-                    .unwrap()
-                    .windows
-                    .insert(index, key);
-                registry
-                    .retain_window_link(window)
-                    .unwrap();
-                key
             });
-            (window, session, links)
-        })
+            core.windows()
+                .set_link_window(key, window);
+            key
+        });
+        (window, session, links)
+    }
+
+    mod deadline_dispatch {
+        use super::*;
+
+        /// Given unrelated deadlines, when alert handlers receive them, then no window is queued or delivered.
+        #[test]
+        fn unrelated_deadlines_leave_alerts_untouched() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let (window, _, _) = linked_window(&core);
+            let revision = crate::runtime::deadline::Deadlines::default().revision_cutoff();
+            let due = DueDeadline {
+                owner: DeadlineOwner::Role,
+                kind: DeadlineKind::AlertsDispatch,
+                revision,
+            };
+
+            // When
+            Alerts::new(&core).handle_silence_due(window, due);
+            Alerts::new(&core).handle_dispatch_due(DueDeadline {
+                owner: DeadlineOwner::Window(window),
+                ..due
+            });
+
+            // Then
+            core.with_registry(|registry| {
+                let window = registry
+                    .window(window)
+                    .unwrap();
+                assert!(!window.alerts_queued(), "unrelated deadline queued the window");
+                assert_eq!(window.flags() & WindowFlags::ALERTFLAGS, WindowFlags::ALERTFLAGS);
+            });
+        }
+
+        /// Given a silence deadline, when dispatched, then the retained window is delivered and released once.
+        #[test]
+        fn silence_deadline_queues_and_dispatch_releases_the_window() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let core = crate::app::core::test_support::test_core();
+            let (window, _, _) = linked_window(&core);
+            let revision = crate::runtime::deadline::Deadlines::default().revision_cutoff();
+
+            // When
+            Alerts::new(&core).handle_silence_due(
+                window,
+                DueDeadline {
+                    owner: DeadlineOwner::Window(window),
+                    kind: DeadlineKind::WindowSilenceAlert,
+                    revision,
+                },
+            );
+            core.with_registry(|registry| {
+                assert!(
+                    registry
+                        .window(window)
+                        .unwrap()
+                        .alerts_queued()
+                )
+            });
+            Alerts::new(&core).handle_dispatch_due(DueDeadline {
+                owner: DeadlineOwner::Role,
+                kind: DeadlineKind::AlertsDispatch,
+                revision,
+            });
+
+            // Then
+            core.with_registry(|registry| {
+                assert!(
+                    !registry
+                        .window(window)
+                        .unwrap()
+                        .alerts_queued()
+                );
+                assert_eq!(
+                    registry
+                        .window_usage(window)
+                        .unwrap()
+                        .pins,
+                    0,
+                    "dispatch leaked its pin"
+                );
+            });
+        }
+    }
+
+    mod silence_reset {
+        use super::*;
+
+        /// Given all alert bits, when silence monitoring is disabled and reset, then other alerts survive.
+        #[test]
+        fn resetting_silence_preserves_bell_and_activity() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let (window, _, _) = linked_window(&core);
+            core.with_registry_mut(|registry| {
+                let window = registry
+                    .window_mut(window)
+                    .unwrap();
+                window
+                    .options_mut()
+                    .set_number(b"monitor-silence", 0);
+            });
+
+            // When
+            Alerts::new(&core).reset_all();
+
+            // Then
+            core.with_registry(|registry| {
+                let flags = registry
+                    .window(window)
+                    .unwrap()
+                    .flags();
+                assert_eq!(
+                    flags & crate::mux::window::WindowFlags::ALERTFLAGS,
+                    crate::mux::window::WindowFlags::BELL | crate::mux::window::WindowFlags::ACTIVITY,
+                    "reset must clear only silence"
+                );
+            });
+        }
     }
 
     mod session_flags {
         use super::*;
+
+        /// Given repeated enabled alerts, when queued and dispatched, then the window is pinned only once.
+        #[test]
+        fn repeated_queueing_releases_its_single_pin_after_dispatch() {
+            // Given
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap();
+            let _entered = runtime.enter();
+            let core = crate::app::core::test_support::test_core();
+            let (window, _, _) = linked_window(&core);
+            core.with_registry_mut(|registry| {
+                registry
+                    .window_mut(window)
+                    .unwrap()
+                    .options_mut()
+                    .set_number(b"monitor-silence", 0);
+            });
+            let alerts = Alerts::new(&core);
+
+            // When
+            alerts.queue(window, AlertFlags::BELL);
+            alerts.queue(window, AlertFlags::ACTIVITY);
+
+            // Then
+            core.with_registry(|registry| {
+                assert!(
+                    registry
+                        .window(window)
+                        .unwrap()
+                        .alerts_queued()
+                );
+                assert_eq!(
+                    registry
+                        .window_usage(window)
+                        .unwrap()
+                        .pins,
+                    1
+                );
+            });
+            alerts.dispatch();
+            core.with_registry(|registry| {
+                let state = registry
+                    .window(window)
+                    .unwrap();
+                assert!(!state.alerts_queued());
+                assert!(
+                    !state
+                        .flags()
+                        .intersects(crate::mux::window::WindowFlags::ALERTFLAGS),
+                    "dispatch retained alert flags"
+                );
+                assert_eq!(
+                    registry
+                        .window_usage(window)
+                        .unwrap()
+                        .pins,
+                    0
+                );
+            });
+        }
 
         /// Given a shared window in two sessions, when each alert is checked,
         /// then an attached current link stays clear while a detached current link is marked.
         #[test]
         fn shared_window_flags_follow_each_sessions_attachment() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let (window, attached_session, links) = linked_window(&core);
             let detached_session = crate::mux::session::fixtures::register_session(&core, 2, b"detached", 1);
             let detached_link = core.with_registry_mut(|registry| {
-                let link = Box::new(WinLink {
-                    idx: 0,
-                    model: core.handle(),
-                    key: None,
-                    session: detached_session,
-                    window_key: Some(window),
-                    flags: 0,
-                });
                 let key = registry
-                    .try_insert_winlink(link)
-                    .unwrap_or_else(|_| panic!("detached link fixture"));
-                registry
-                    .winlink_mut(key)
-                    .unwrap()
-                    .key = Some(key);
-                registry
-                    .window_mut(window)
-                    .unwrap()
-                    .winlinks
-                    .push(key);
-                registry
-                    .retain_window_link(window)
+                    .winlinks_mut()
+                    .add_winlink(detached_session, 0)
                     .unwrap();
                 let session = registry
                     .session_mut(detached_session)
                     .unwrap();
-                session
-                    .windows
-                    .insert(0, key);
-                session.curw = Some(key);
+                session.set_current_key(Some(key));
                 for rule in &ALERT_RULES {
                     session
-                        .options
+                        .options_mut()
                         .set_number(rule.action, 0);
                 }
                 let session = registry
                     .session_mut(attached_session)
                     .unwrap();
-                session.curw = Some(links[0]);
-                session.attached = 1;
+                session.set_current_key(Some(links[0]));
+                session.note_attached_client();
                 for rule in &ALERT_RULES {
                     session
-                        .options
+                        .options_mut()
                         .set_number(rule.action, 0);
                 }
                 key
             });
+            core.windows()
+                .set_link_window(detached_link, window);
 
             // When
             let fired = Alerts::new(&core).check(window);
+            Alerts::new(&core).check_session(attached_session);
 
             // Then
             assert_eq!(fired, AlertFlags::all(), "{fired:?}");
@@ -606,25 +826,25 @@ mod tests {
                     registry
                         .winlink(links[0])
                         .unwrap()
-                        .flags
-                        & WINDOW_ALERTFLAGS,
-                    0
+                        .flags()
+                        & WinLinkFlags::ALERTS,
+                    WinLinkFlags::empty()
                 );
                 assert_eq!(
                     registry
                         .winlink(links[1])
                         .unwrap()
-                        .flags
-                        & WINDOW_ALERTFLAGS,
-                    WINDOW_ALERTFLAGS
+                        .flags()
+                        & WinLinkFlags::ALERTS,
+                    WinLinkFlags::ALERTS
                 );
                 assert_eq!(
                     registry
                         .winlink(detached_link)
                         .unwrap()
-                        .flags
-                        & WINDOW_ALERTFLAGS,
-                    WINDOW_ALERTFLAGS
+                        .flags()
+                        & WinLinkFlags::ALERTS,
+                    WinLinkFlags::ALERTS
                 );
             });
         }
@@ -632,7 +852,7 @@ mod tests {
 
     #[test]
     fn alert_rules_keep_order_repeat_bells_and_suppress_existing_activity_and_silence() {
-        let core = crate::app::core::test_core();
+        let core = crate::app::core::test_support::test_core();
         let (window, session, links) = linked_window(&core);
         let notifications = Arc::new(Mutex::new(Vec::new()));
         for rule in &ALERT_RULES {
@@ -703,9 +923,9 @@ mod tests {
                     registry
                         .winlink(key)
                         .unwrap()
-                        .flags
-                        & WINDOW_ALERTFLAGS,
-                    WINDOW_ALERTFLAGS
+                        .flags()
+                        & WinLinkFlags::ALERTS,
+                    WinLinkFlags::ALERTS
                 );
             }
         });
@@ -713,23 +933,23 @@ mod tests {
 
     #[test]
     fn disabled_monitor_and_current_only_action_keep_existing_alert_semantics() {
-        let core = crate::app::core::test_core();
+        let core = crate::app::core::test_support::test_core();
         let (window, session, links) = linked_window(&core);
         core.with_registry_mut(|registry| {
             registry
                 .window_mut(window)
                 .unwrap()
-                .options
+                .options_mut()
                 .set_number(b"monitor-activity", 0);
             let session = registry
                 .session_mut(session)
                 .unwrap();
-            session.curw = Some(links[0]);
+            session.set_current_key(Some(links[0]));
             session
-                .options
-                .set_number(b"bell-action", i64::from(ALERT_CURRENT));
+                .options_mut()
+                .set_number(b"bell-action", 2);
             session
-                .options
+                .options_mut()
                 .set_number(b"silence-action", 0);
         });
         let notifications = Arc::new(Mutex::new(Vec::new()));
@@ -761,9 +981,9 @@ mod tests {
                     registry
                         .winlink(key)
                         .unwrap()
-                        .flags
-                        & crate::mux::session::WINLINK_ACTIVITY,
-                    0
+                        .flags()
+                        & WinLinkFlags::ACTIVITY,
+                    WinLinkFlags::empty()
                 );
             }
         });
@@ -776,18 +996,20 @@ mod tests {
             .build()
             .unwrap();
         let _entered = runtime.enter();
-        let core = crate::app::core::test_core();
+        let core = crate::app::core::test_support::test_core();
         let (window, _, _) = linked_window(&core);
-        let order = core
-            .allocate_deadline_order()
-            .unwrap();
         core.with_registry_mut(|registry| {
             let window = registry
                 .window_mut(window)
                 .unwrap();
-            window.silence_deadline_order = Some(order);
+            assert!(
+                window
+                    .silence_deadline_order()
+                    .is_some(),
+                "created window has no silence order"
+            );
             window
-                .options
+                .options_mut()
                 .set_number(b"monitor-silence", 2);
         });
         let pins = core.with_registry(|registry| {
@@ -828,8 +1050,11 @@ mod tests {
             let window = registry
                 .window(window)
                 .unwrap();
-            assert!(!window.alerts_queued);
-            assert_eq!(window.flags & WINDOW_ALERTFLAGS, 0);
+            assert!(!window.alerts_queued());
+            assert_eq!(
+                window.flags() & crate::mux::window::WindowFlags::ALERTFLAGS,
+                crate::mux::window::WindowFlags::empty()
+            );
         });
         assert!(!core.with_alert_state(|state| {
             state
@@ -841,7 +1066,7 @@ mod tests {
             registry
                 .window_mut(window)
                 .unwrap()
-                .options
+                .options_mut()
                 .set_number(b"monitor-silence", 0);
         });
         alerts.reset(window);

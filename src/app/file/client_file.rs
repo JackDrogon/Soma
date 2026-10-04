@@ -1,15 +1,11 @@
-pub use crate::app::server_client::Client;
-use crate::app::server_client::{ClientFlags, server_client_get_cwd, server_client_unref};
+use crate::app::server_client::{ClientFlags, ClientView, server_client_get_cwd};
 use std::collections::VecDeque;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
-use std::ptr;
 
 use bstr::{BStr, BString};
-use nix::errno::Errno;
-use nix::fcntl::{OFlag, open};
-use nix::sys::stat::Mode;
-use nix::unistd::{dup, read as fd_read, write as fd_write};
+use rustix::fs::{Mode, OFlags, open};
+use rustix::io::{dup, read as fd_read, write as fd_write};
 use tokio::sync::watch;
 
 use crate::app::core::CoreState;
@@ -26,9 +22,7 @@ use crate::runtime::identity::ResourceId;
 use crate::runtime::io::{IoTaskKind, ModelLink, QuiesceIntent, TaskMetadata, UnregisteredResource};
 
 use crate::ipc::owned::PeerMessage;
-use crate::process::proc::{MessageType, Peer, PeerId, Process};
-
-use crate::app::tmux::find_home_for_core;
+use crate::process::proc::{MessageType, PeerSender};
 
 const STDIN_FD: i32 = 0;
 const STDOUT_FD: i32 = 1;
@@ -67,12 +61,6 @@ enum FileDirection {
     Write,
 }
 
-#[derive(Clone, Copy)]
-enum FilePeerOwner {
-    Client,
-    Server,
-}
-
 fn decode_file_message<const N: usize>(payload: &[u8]) -> Option<([i32; N], &[u8])> {
     let header_size = N * WIRE_INT_SIZE;
     if payload.len() < header_size {
@@ -106,20 +94,30 @@ fn encode_file_message<const N: usize>(fields: [i32; N], data: &[u8], terminate:
     payload
 }
 
-fn decode_file_result(payload: &[u8]) -> Option<(FileStream, Option<Errno>)> {
+fn decode_file_result(payload: &[u8]) -> Option<(FileStream, io::Result<()>)> {
     let [stream, error] = decode_exact_file_message(payload)?;
-    Some((FileStream::from(stream), (error != 0).then(|| Errno::from_raw(error))))
+    let result = if error == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(error))
+    };
+    Some((FileStream::from(stream), result))
 }
 
-fn encode_file_result(stream: FileStream, error: Option<Errno>) -> Vec<u8> {
-    let error = error.map_or(0, |error| error as i32);
-    encode_file_message([stream.0, error], &[], false)
+impl FileStream {
+    fn encode_result(self, error: Option<&io::Error>) -> Vec<u8> {
+        let error = error.map_or(0, |error| {
+            error
+                .raw_os_error()
+                .unwrap_or(rustix::io::Errno::IO.raw_os_error())
+        });
+        encode_file_message([self.0, error], &[], false)
+    }
 }
 /// One client/server file stream tracked by the role registry.
 pub struct ClientFile {
     client: Option<ClientKey>,
-    peer_owner: Option<FilePeerOwner>,
-    peer: Option<PeerId>,
+    peer: Option<PeerSender>,
     stream: FileStream,
     path: BString,
     state: ClientFileState,
@@ -130,7 +128,7 @@ struct ClientFileState {
     io: Option<ClientFileIo>,
     callback: ClientFileCallback,
     completion: FileCompletionState,
-    error: Option<Errno>,
+    error: Option<io::Error>,
     closed: bool,
     transport_done_pending: bool,
     push_pending: bool,
@@ -156,14 +154,10 @@ impl ClientFileState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum FileCompletionState {
     Open,
-    Queued(FileTerminal),
-    Delivered(FileTerminal),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct FileTerminal {
-    error: Option<Errno>,
-    callback: FileTerminalCallback,
+    Queued(FileTerminalCallback),
+    Delivered {
+        failed: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -191,7 +185,8 @@ enum ClientFileIo {
         resource: ResourceId,
         source: ResourceEpoch,
         output: Option<FileOutputSender>,
-        cancel: watch::Sender<bool>,
+        // Retain the sender so its receiver does not observe cancellation before output drains.
+        _cancel_guard: watch::Sender<bool>,
         // Chunks the bounded task channel could not take yet; flushed on every
         // write progress. `None` output means close was requested.
         backlog: VecDeque<Vec<u8>>,
@@ -204,7 +199,7 @@ enum ClientFileIo {
 
 impl ClientFileIo {
     // Drop the sender only after the backlog drains, so close cannot overtake data.
-    fn flush_pollable_write(&mut self) -> Option<Errno> {
+    fn flush_pollable_write(&mut self) -> io::Result<()> {
         let ClientFileIo::PollableWrite {
             output,
             backlog,
@@ -212,19 +207,19 @@ impl ClientFileIo {
             ..
         } = self
         else {
-            return None;
+            return Ok(());
         };
-        let sender = output.as_ref()?;
-        let mut error = None;
+        let Some(sender) = output.as_ref() else { return Ok(()) };
+        let mut result = Ok(());
         while let Some(chunk) = backlog.pop_front() {
             match sender.try_send(chunk) {
                 Ok(()) => {}
                 Err(tokio::sync::mpsc::error::TrySendError::Full(chunk)) => {
                     backlog.push_front(chunk);
-                    return None;
+                    return Ok(());
                 }
                 Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
-                    error = Some(Errno::EIO);
+                    result = Err(io::Error::from(rustix::io::Errno::IO));
                     backlog.clear();
                     break;
                 }
@@ -233,65 +228,54 @@ impl ClientFileIo {
         if *close_requested {
             output.take();
         }
-        error
+        result
     }
 
-    fn write_immediate(&mut self, io: &mut IoContext<'_>) -> (Option<Errno>, bool) {
+    fn write_immediate(&mut self, io: &mut IoContext<'_>) -> (io::Result<()>, bool) {
         let Self::ImmediateWrite {
             resource,
             pending,
             close_requested,
         } = self
         else {
-            return (None, false);
+            return (Ok(()), false);
         };
         let Some((bytes, cursor)) = pending.front_mut() else {
-            return (None, *close_requested);
+            return (Ok(()), *close_requested);
         };
-        let error = match io
+        let result = match io
             .resources()
             .descriptor(*resource)
         {
-            Err(_) => Some(Errno::EIO),
+            Err(_) => Err(io::Error::from(rustix::io::Errno::IO)),
             Ok(descriptor) => match fd_write(descriptor, &bytes[*cursor..]) {
-                Ok(0) => Some(Errno::EIO),
+                Ok(0) => Err(io::Error::from(rustix::io::Errno::IO)),
                 Ok(written) => {
                     *cursor += written;
                     if *cursor == bytes.len() {
                         pending.pop_front();
                     }
-                    None
+                    Ok(())
                 }
-                Err(error) => Some(error),
+                Err(error) => Err(error.into()),
             },
         };
-        if error.is_some() {
+        if result.is_err() {
             pending.clear();
         }
-        (error, *close_requested && pending.is_empty())
-    }
-}
-
-fn file_flush_pollable_write(core: &CoreState, key: ClientFileKey) {
-    let Some(error) = ClientFiles::new(core).with_client_file_io(key, ClientFileIo::flush_pollable_write) else {
-        return;
-    };
-    if let Some(error) = error {
-        ClientFiles::new(core).with_client_file(key, |file| file.record_error(error));
+        (result, *close_requested && pending.is_empty())
     }
 }
 
 impl ClientFile {
     fn new(
         client: Option<ClientKey>,
-        peer_owner: Option<FilePeerOwner>,
-        peer: Option<PeerId>,
+        peer: Option<PeerSender>,
         stream: FileStream,
         callback: ClientFileCallback,
     ) -> Self {
         Self {
             client,
-            peer_owner,
             peer,
             stream,
             path: BString::default(),
@@ -299,7 +283,7 @@ impl ClientFile {
         }
     }
 
-    fn record_error(&mut self, error: Errno) {
+    fn record_error(&mut self, error: io::Error) {
         if self
             .state
             .error
@@ -310,17 +294,13 @@ impl ClientFile {
         }
     }
 
-    fn append_or_fatal(&mut self, bytes: &[u8]) {
-        if file_append(
+    fn append_bytes(&mut self, bytes: &[u8]) {
+        file_append(
             &mut self
                 .state
                 .buffer,
             bytes,
-        )
-        .is_err()
-        {
-            crate::fatalx!("out of memory");
-        }
+        );
     }
 }
 
@@ -331,14 +311,14 @@ pub enum ClientFileEvent<'a> {
     },
     Done {
         path: &'a BStr,
-        result: Result<&'a [u8], Errno>,
+        result: io::Result<&'a [u8]>,
     },
     WriteProgress,
 }
 
 /// File callbacks may receive several data or write-progress events before completion.
-pub type ClientFileCallback =
-    Option<Box<dyn for<'a> FnMut(&CoreState, *mut Client, ClientFileEvent<'a>) -> usize>>;
+pub(crate) type ClientFileCallback =
+    Option<Box<dyn for<'a> FnMut(&CoreState, Option<ClientKey>, ClientFileEvent<'a>) -> usize>>;
 
 use crate::ipc::codec::{MAX_IMSGSIZE, WIRE_HEADER_LEN};
 
@@ -346,139 +326,14 @@ use crate::ipc::codec::{MAX_IMSGSIZE, WIRE_HEADER_LEN};
 mod client_files;
 pub(crate) use client_files::ClientFiles;
 
-fn file_send(core: &CoreState, key: ClientFileKey, message_type: MessageType, payload: &[u8]) -> Result<(), ()> {
-    ClientFiles::new(core).with_peer(key, |peer| {
-        let Some(peer) = peer else {
-            return Err(());
-        };
-        peer.send(message_type, payload, None)
-            .map_err(|_| ())
-    })
-}
-
-fn file_client_pointer(core: &CoreState, client: Option<ClientKey>) -> *mut Client {
-    let Some(key) = client else {
-        return ptr::null_mut();
-    };
-    // Only the legacy callback/unref boundary needs a pointer. Field access uses keys.
-    core.with_registry_mut(|registry| {
-        registry
-            .client_mut(key)
-            .map_or(ptr::null_mut(), ptr::from_mut)
-    })
-}
-
-fn file_client_flags(core: &CoreState, client: Option<ClientKey>) -> Option<ClientFlags> {
-    core.with_registry(|registry| {
-        Some(
-            registry
-                .client(client?)?
-                .flags,
-        )
-    })
-}
-
-fn file_key(core: &CoreState, scope: FileScope, stream: FileStream) -> Option<ClientFileKey> {
-    core.with_registry(|registry| registry.client_file_key(scope, stream.0))
-}
-
-pub(crate) fn file_keys(core: &CoreState, scope: FileScope) -> Vec<ClientFileKey> {
-    core.with_registry(|registry| {
-        registry
-            .client_file_keys(scope)
-            .collect()
-    })
-}
-
-fn file_get_path(core: &CoreState, client: Option<ClientKey>, file: &[u8]) -> BString {
-    let file = c_string_bytes(file);
-    let path = if file.starts_with(b"~/") {
-        let home = find_home_for_core(core).unwrap_or_default();
-        let mut path = home
-            .as_slice()
-            .to_vec();
-        path.extend_from_slice(&file[1..]);
-        BString::from(path)
-    } else {
-        BString::from(file)
-    };
-    if path.starts_with(b"/") {
-        return path;
-    }
-    let cwd = server_client_get_cwd(core, client, None);
-    let mut full_path = cwd
-        .as_slice()
-        .to_vec();
-    full_path.push(b'/');
-    full_path.extend_from_slice(&path);
-    BString::from(full_path)
-}
-fn file_create_with_peer(
-    core: &CoreState,
-    peer_owner: Option<FilePeerOwner>,
-    peer: Option<PeerId>,
-    stream: FileStream,
-    callback: ClientFileCallback,
-) -> ClientFileKey {
-    assert!(!core.is_shutting_down(), "client file admitted during shutdown");
-    let file = Box::new(ClientFile::new(None, peer_owner, peer, stream, callback));
-    core.with_registry_mut(|registry| registry.try_insert_client_file(FileScope::Role, stream.0, file))
-        .unwrap_or_else(|file| {
-            drop(file);
-            crate::fatalx!("failed to register client file")
-        })
-}
-
-fn file_create_with_client(
-    core: &CoreState,
-    client: Option<ClientKey>,
-    stream: FileStream,
-    callback: ClientFileCallback,
-) -> ClientFileKey {
-    assert!(!core.is_shutting_down(), "client file admitted during shutdown");
-    let (client, peer) = core.with_registry(|registry| {
-        let Some(key) = client else { return (None, None) };
-        let client = registry
-            .client(key)
-            .expect("file client disappeared");
-        if client
-            .flags
-            .contains(ClientFlags::ATTACHED)
-        {
-            return (None, None);
-        }
-        (Some(key), client.peer_id())
-    });
-    let scope = client.map_or(FileScope::Role, FileScope::Client);
-    let peer_owner = core
-        .server_state()
-        .has_process()
-        .then_some(FilePeerOwner::Server);
-    let file = Box::new(ClientFile::new(client, peer_owner, peer, stream, callback));
-    let key = core
-        .with_registry_mut(|registry| registry.try_insert_client_file(scope, stream.0, file))
-        .unwrap_or_else(|file| {
-            drop(file);
-            crate::fatalx!("failed to register client file")
-        });
-    if let Some(client) = client {
-        core.with_registry_mut(|registry| registry.pin_client(client))
-            .unwrap_or_else(|_| crate::fatalx!("failed to pin client"));
-    }
-    key
-}
-
-fn file_append(buffer: &mut Vec<u8>, bytes: &[u8]) -> Result<(), Errno> {
+fn file_append(buffer: &mut Vec<u8>, bytes: &[u8]) {
     let required = if bytes.is_empty() && buffer.capacity() == 0 {
         1
     } else {
         bytes.len()
     };
-    buffer
-        .try_reserve(required)
-        .map_err(|_| Errno::ENOMEM)?;
+    buffer.reserve(required);
     buffer.extend_from_slice(bytes);
-    Ok(())
 }
 
 fn file_drain(buffer: &mut Vec<u8>, length: usize) {
@@ -489,306 +344,33 @@ fn file_drain(buffer: &mut Vec<u8>, length: usize) {
     }
 }
 
-fn file_request_completion(
-    core: &CoreState,
-    key: ClientFileKey,
-    result: Result<(), Errno>,
-    callback: FileTerminalCallback,
-) -> bool {
-    let Some(current_error) = core.with_registry(|registry| {
-        let file = registry.client_file(key)?;
-        matches!(
-            file.state
-                .completion,
-            FileCompletionState::Open
-        )
-        .then_some(
-            file.state
-                .error,
-        )
-    }) else {
-        return false;
-    };
-    if core
-        .try_enqueue_file_done(key)
-        .is_err()
-    {
-        crate::fatalx!("failed to queue client file completion");
-    }
-    let terminal = FileTerminal {
-        error: current_error.or_else(|| result.err()),
-        callback,
-    };
-    core.with_registry_mut(|registry| {
-        let file = registry
-            .client_file_mut(key)
-            .expect("queued client file disappeared");
-        debug_assert!(matches!(
-            file.state
-                .completion,
-            FileCompletionState::Open
-        ));
-        file.state
-            .error = terminal.error;
-        file.state
-            .completion = FileCompletionState::Queued(terminal);
-    });
-    true
-}
-
-pub fn file_fire_done(core: &CoreState, key: ClientFileKey, result: Result<(), Errno>) -> bool {
-    file_request_completion(core, key, result, FileTerminalCallback::Done)
-}
-
 fn file_callback_allowed(closed: bool, client_flags: Option<crate::app::server_client::ClientFlags>) -> bool {
     closed
         || client_flags.is_none()
         || client_flags.is_some_and(|flags| !flags.intersects(crate::app::server_client::ClientFlags::DEAD))
 }
 
-fn file_deliver_completion(core: &CoreState, key: ClientFileKey) -> bool {
-    let Some((terminal, client_key, closed, callback, path, bytes)) = ClientFiles::new(core)
-        .with_client_file(key, |file| {
-            let terminal = match file
-                .state
-                .completion
-            {
-                FileCompletionState::Queued(terminal) => terminal,
-                FileCompletionState::Open | FileCompletionState::Delivered(_) => return None,
-            };
-            file.state
-                .completion = FileCompletionState::Delivered(terminal);
-            Some((
-                terminal,
-                file.client,
-                file.state
-                    .closed,
-                file.state
-                    .callback
-                    .take(),
-                file.path
-                    .clone(),
-                std::mem::take(
-                    &mut file
-                        .state
-                        .buffer,
-                ),
-            ))
-        })
-        .flatten()
-    else {
-        return false;
-    };
-    let client_flags = file_client_flags(core, client_key);
-    let client = file_client_pointer(core, client_key);
-    if let Some(mut callback) = callback {
-        match terminal.callback {
-            FileTerminalCallback::Done if file_callback_allowed(closed, client_flags) => {
-                let result = match terminal.error {
-                    Some(error) => Err(error),
-                    None => Ok(bytes.as_slice()),
-                };
-                let _ = callback(
-                    core,
-                    client,
-                    ClientFileEvent::Done {
-                        path: path.as_ref(),
-                        result,
-                    },
-                );
-            }
-            FileTerminalCallback::Check => {
-                let _ = callback(core, ptr::null_mut(), ClientFileEvent::WriteProgress);
-            }
-            FileTerminalCallback::Done | FileTerminalCallback::Silent => {}
-        }
-    }
-    let file = core
-        .with_registry_mut(|registry| registry.remove_client_file(key))
-        .expect("delivered client file disappeared");
-    if let Some(client_key) = client_key {
-        server_client_unref(core, client_key);
-    }
-    drop(file);
-    true
-}
-
-fn file_fire_read(core: &CoreState, key: ClientFileKey) {
-    let Some((mut callback, client, mut bytes)) = ClientFiles::new(core)
-        .with_client_file(key, |file| {
-            let callback = file
-                .state
-                .callback
-                .take()?;
-            Some((
-                callback,
-                file.client,
-                std::mem::take(
-                    &mut file
-                        .state
-                        .buffer,
-                ),
-            ))
-        })
-        .flatten()
-    else {
-        return;
-    };
-    let consumed = callback(
-        core,
-        file_client_pointer(core, client),
-        ClientFileEvent::Data {
-            bytes: &bytes,
-        },
-    );
-    file_drain(&mut bytes, consumed);
-    ClientFiles::new(core).with_client_file(key, |file| {
-        file.state
-            .buffer = bytes;
-        file.state
-            .callback = Some(callback);
-    });
-}
-
-pub(crate) fn file_pending_bytes(core: &CoreState, key: ClientFileKey) -> usize {
-    core.with_registry(|registry| {
-        registry
-            .client_file(key)
-            .map_or(0, |file| {
-                file.state
-                    .buffer
-                    .len()
-            })
-    })
-}
-fn io_errno(error: &std::io::Error) -> Errno {
-    match error.raw_os_error() {
-        Some(raw) => Errno::from_raw(raw),
-        None => Errno::EIO,
-    }
-}
-
-fn write_local_file(path: &[u8], flags: OFlag, bytes: &[u8]) -> Result<(), Errno> {
-    let descriptor = open(path, flags | OFlag::O_WRONLY | OFlag::O_CREAT, Mode::from_bits_retain(0o666))?;
+fn write_local_file(path: &[u8], flags: OFlags, bytes: &[u8]) -> io::Result<()> {
+    let descriptor = open(path, flags | OFlags::WRONLY | OFlags::CREATE, Mode::from_bits_retain(0o666))?;
     let mut file = std::fs::File::from(descriptor);
     file.write_all(bytes)
-        .map_err(|_| Errno::EIO)
+        .map_err(|_| io::Error::from(rustix::io::Errno::IO))
 }
 
-fn read_local_file(path: &[u8]) -> Result<Vec<u8>, Errno> {
-    let descriptor = open(path, OFlag::O_RDONLY, Mode::empty())?;
+fn read_local_file(path: &[u8]) -> io::Result<Vec<u8>> {
+    let descriptor = open(path, OFlags::RDONLY, Mode::empty())?;
     let mut file = std::fs::File::from(descriptor);
     let mut bytes = Vec::new();
     let mut chunk = [0; 8192];
     loop {
-        let length = file
-            .read(&mut chunk)
-            .map_err(|error| io_errno(&error))?;
-        file_append(&mut bytes, &chunk[..length])?;
+        let length = file.read(&mut chunk)?;
+        file_append(&mut bytes, &chunk[..length]);
         if length != chunk.len() {
             return Ok(bytes);
         }
     }
 }
 
-pub fn file_cancel(core: &CoreState, key: ClientFileKey) {
-    ClientFiles::new(core).cancel_client_file(key);
-}
-
-fn file_push(core: &CoreState, key: ClientFileKey) {
-    let Some((stream, client, mut bytes)) = ClientFiles::new(core).with_client_file(key, |file| {
-        (
-            file.stream,
-            file.client,
-            std::mem::take(
-                &mut file
-                    .state
-                    .buffer,
-            ),
-        )
-    }) else {
-        return;
-    };
-    let chunk_limit = MAX_FILE_PAYLOAD - STREAM_MESSAGE_SIZE;
-    let sent = ClientFiles::new(core).with_peer(key, |peer| {
-        let Some(peer) = peer else {
-            return 0;
-        };
-        let mut sent = 0;
-        while sent < bytes.len() {
-            let end = (sent + chunk_limit).min(bytes.len());
-            let message = encode_file_message([stream.0], &bytes[sent..end], false);
-            if peer
-                .send(MessageType::MSG_WRITE, &message, None)
-                .is_err()
-            {
-                break;
-            }
-            let length = end - sent;
-            sent = end;
-            crate::log_debug!("file {stream} sent {length}, left {}", bytes.len() - sent);
-        }
-        sent
-    });
-    file_drain(&mut bytes, sent);
-    let pending = !bytes.is_empty();
-    ClientFiles::new(core).with_client_file(key, |file| {
-        file.state
-            .buffer = bytes;
-        if pending {
-            file.state
-                .push_pending = true;
-        }
-    });
-    if !pending && stream.0 > STDERR_FD {
-        let message = encode_file_message([stream.0], &[], false);
-        let _ = file_send(core, key, MessageType::MSG_WRITE_CLOSE, &message);
-        if !file_client_flags(core, client).is_some_and(|flags| flags.intersects(ClientFlags::WRITE_ACK)) {
-            file_request_completion(core, key, Ok(()), FileTerminalCallback::Done);
-        }
-    }
-}
-
-fn file_retry_pending_pushes(core: &CoreState) {
-    let keys = core.with_registry(|registry| {
-        registry
-            .client_file_keys_all()
-            .collect::<Vec<_>>()
-    });
-    for key in keys {
-        let Some(client) = ClientFiles::new(core)
-            .with_client_file(key, |file| {
-                if !file
-                    .state
-                    .push_pending
-                {
-                    return None;
-                }
-                file.state
-                    .push_pending = false;
-                Some(file.client)
-            })
-            .flatten()
-        else {
-            continue;
-        };
-        if file_client_flags(core, client).is_none_or(|flags| !flags.intersects(ClientFlags::DEAD)) {
-            file_push(core, key);
-        }
-    }
-}
-
-pub fn file_write_left(core: &CoreState, scope: FileScope) -> bool {
-    core.with_registry(|registry| {
-        registry
-            .client_file_keys(scope)
-            .any(|key| {
-                registry.client_file(key).is_some_and(|file| matches!(
-                &file.state.io, Some(ClientFileIo::PollableWrite { unwritten, .. }) if *unwritten != 0
-            ))
-            })
-    })
-}
 fn file_close_resource(io: &mut IoContext<'_>, key: ClientFileKey) {
     let Some(native) = ClientFiles::new(io.core())
         .with_client_file(key, |file| {
@@ -831,21 +413,6 @@ fn file_close_resource(io: &mut IoContext<'_>, key: ClientFileKey) {
         .finish_quiesce(resource);
 }
 
-fn file_shutdown_owner_without_io(core: &CoreState, key: ClientFileKey) {
-    if ClientFiles::new(core)
-        .with_client_file(key, |file| {
-            file.state
-                .closed = true;
-            file.state
-                .shutdown_requested = true;
-        })
-        .is_none()
-    {
-        return;
-    }
-    file_request_completion(core, key, Err(Errno::EINTR), FileTerminalCallback::Done);
-}
-
 pub(crate) fn file_shutdown_begin(io: &mut IoContext<'_>) {
     let core = io.core();
     let keys = core.with_registry(|registry| {
@@ -867,7 +434,7 @@ pub(crate) fn file_shutdown_begin(io: &mut IoContext<'_>) {
         };
         match native.as_mut() {
             None => {
-                file_shutdown_owner_without_io(core, key);
+                ClientFiles::new(core).shutdown_without_io(key);
             }
             Some(ClientFileIo::ImmediateRead {
                 ..
@@ -877,7 +444,11 @@ pub(crate) fn file_shutdown_begin(io: &mut IoContext<'_>) {
                         .io = native.take()
                 });
                 file_close_resource(io, key);
-                file_request_completion(core, key, Err(Errno::EINTR), FileTerminalCallback::Done);
+                ClientFiles::new(core).request_completion(
+                    key,
+                    Err(io::Error::from(rustix::io::Errno::INTR)),
+                    FileTerminalCallback::Done,
+                );
             }
             Some(ClientFileIo::ImmediateWrite {
                 close_requested,
@@ -901,7 +472,7 @@ pub(crate) fn file_shutdown_begin(io: &mut IoContext<'_>) {
                     .as_mut()
                     .unwrap()
                     .flush_pollable_write();
-                if let Some(error) = error {
+                if let Err(error) = error {
                     ClientFiles::new(core).with_client_file(key, |file| file.record_error(error));
                 }
             }
@@ -960,20 +531,19 @@ fn file_shutdown_completion_ready(io: &mut IoContext<'_>, key: ClientFileKey) ->
 
 fn file_write_finished(io: &mut IoContext<'_>, key: ClientFileKey) {
     let core = io.core();
-    let Some((stream, error)) = ClientFiles::new(core).with_client_file(key, |file| {
-        (
-            file.stream,
-            file.state
-                .error,
-        )
+    let Some(message) = ClientFiles::new(core).with_client_file(key, |file| {
+        file.stream
+            .encode_result(
+                file.state
+                    .error
+                    .as_ref(),
+            )
     }) else {
         return;
     };
     file_close_resource(io, key);
-    let message = encode_file_result(stream, error);
-    let _ = file_send(core, key, MessageType::MSG_WRITE_DONE, &message);
-    let result = error.map_or(Ok(()), Err);
-    file_request_completion(core, key, result, FileTerminalCallback::Check);
+    let _ = ClientFiles::new(core).send(key, MessageType::MSG_WRITE_DONE, &message);
+    ClientFiles::new(core).request_completion(key, Ok(()), FileTerminalCallback::Check);
 }
 
 fn file_immediate_write_turn(io: &mut IoContext<'_>, key: ClientFileKey) -> bool {
@@ -983,13 +553,13 @@ fn file_immediate_write_turn(io: &mut IoContext<'_>, key: ClientFileKey) -> bool
     else {
         return false;
     };
-    if let Some(error) = error {
+    if let Err(error) = error {
         ClientFiles::new(core).with_client_file(key, |file| file.record_error(error));
     }
     finished
 }
 
-fn file_immediate_read_turn(io: &mut IoContext<'_>, key: ClientFileKey, peer: Option<&mut Peer>) -> bool {
+fn file_immediate_read_turn(io: &mut IoContext<'_>, key: ClientFileKey) -> bool {
     let core = io.core();
     let Some((resource, stream)) = ClientFiles::new(core)
         .with_client_file(key, |file| {
@@ -1011,22 +581,19 @@ fn file_immediate_read_turn(io: &mut IoContext<'_>, key: ClientFileKey, peer: Op
         .resources()
         .descriptor(resource)
     else {
-        ClientFiles::new(core).with_client_file(key, |file| file.record_error(Errno::EIO));
+        ClientFiles::new(core)
+            .with_client_file(key, |file| file.record_error(io::Error::from(rustix::io::Errno::IO)));
         return true;
     };
     let mut bytes = vec![0; 16 * 1024];
     match fd_read(descriptor, &mut bytes) {
         Ok(0) => true,
         Ok(length) => {
-            if let Some(peer) = peer {
-                stream.send_read(Some(peer), &bytes[..length]);
-            } else {
-                ClientFiles::new(core).with_peer(key, |peer| stream.send_read(peer, &bytes[..length]));
-            }
+            ClientFiles::new(core).with_peer(key, |peer| stream.send_read(peer, &bytes[..length]));
             false
         }
         Err(error) => {
-            ClientFiles::new(core).with_client_file(key, |file| file.record_error(error));
+            ClientFiles::new(core).with_client_file(key, |file| file.record_error(error.into()));
             true
         }
     }
@@ -1034,20 +601,19 @@ fn file_immediate_read_turn(io: &mut IoContext<'_>, key: ClientFileKey, peer: Op
 
 fn file_read_finished(io: &mut IoContext<'_>, key: ClientFileKey) {
     let core = io.core();
-    let Some((stream, error)) = ClientFiles::new(core).with_client_file(key, |file| {
-        (
-            file.stream,
-            file.state
-                .error,
-        )
+    let Some(done) = ClientFiles::new(core).with_client_file(key, |file| {
+        file.stream
+            .encode_result(
+                file.state
+                    .error
+                    .as_ref(),
+            )
     }) else {
         return;
     };
-    let done = encode_file_result(stream, error);
-    let _ = file_send(core, key, MessageType::MSG_READ_DONE, &done);
+    let _ = ClientFiles::new(core).send(key, MessageType::MSG_READ_DONE, &done);
     file_close_resource(io, key);
-    let result = error.map_or(Ok(()), Err);
-    file_request_completion(core, key, result, FileTerminalCallback::Silent);
+    ClientFiles::new(core).request_completion(key, Ok(()), FileTerminalCallback::Silent);
 }
 
 fn file_install_io(
@@ -1055,18 +621,18 @@ fn file_install_io(
     key: ClientFileKey,
     descriptor: OwnedFd,
     direction: FileDirection,
-) -> Result<(), Errno> {
+) -> io::Result<()> {
     let core = io.core();
     let stream = ClientFiles::new(core)
         .with_client_file(key, |file| file.stream)
         .expect("created client file disappeared");
-    let class = classify(descriptor.as_fd()).map_err(|error| io_errno(&error))?;
+    let class = classify(descriptor.as_fd())?;
     let resource = io
         .resources_mut()
         .try_register(UnregisteredResource::fd(descriptor), ModelLink::File(stream.0))
         .map_err(|error| {
             drop(error.into_resource());
-            Errno::EIO
+            io::Error::from(rustix::io::Errno::IO)
         })?;
     if matches!(class, FdClass::Immediate(_)) {
         let native = if direction == FileDirection::Read {
@@ -1090,11 +656,11 @@ fn file_install_io(
     let source = io
         .resources()
         .source(resource)
-        .map_err(|_| Errno::EIO)?;
+        .map_err(|_| io::Error::from(rustix::io::Errno::IO))?;
     let lease = io
         .resources()
         .try_lease_pollable(resource)
-        .map_err(|_| Errno::EIO)?;
+        .map_err(|_| io::Error::from(rustix::io::Errno::IO))?;
     let (cancel, cancel_receiver) = watch::channel(false);
     let (mode, output) = if direction == FileDirection::Read {
         (FileTaskMode::Read, None)
@@ -1111,7 +677,7 @@ fn file_install_io(
         ResourceFlowProducer::new(source, io.data_entry()),
     );
     io.try_spawn_io_task(TaskMetadata::new(source, IoTaskKind::Pollable), task.run())
-        .map_err(|_| Errno::EIO)?;
+        .map_err(|_| io::Error::from(rustix::io::Errno::IO))?;
     let native = if direction == FileDirection::Read {
         ClientFileIo::PollableRead {
             resource,
@@ -1123,7 +689,7 @@ fn file_install_io(
             resource,
             source,
             output,
-            cancel,
+            _cancel_guard: cancel,
             backlog: VecDeque::new(),
             close_requested: false,
             unwritten: 0,
@@ -1140,24 +706,57 @@ fn file_message_path(path: &[u8]) -> &[u8] {
     if path.is_empty() { b"-" } else { c_string_bytes(path) }
 }
 
-fn duplicate_standard_stream(descriptor: i32) -> Result<OwnedFd, Errno> {
-    match descriptor {
-        STDIN_FD => dup(std::io::stdin()),
-        STDOUT_FD => dup(std::io::stdout()),
-        STDERR_FD => dup(std::io::stderr()),
-        _ => Err(Errno::EBADF),
+/// Open messages select a path with -1; other wire values name inherited standard streams.
+enum FileOpenTarget {
+    Path,
+    StandardStream(i32),
+}
+
+impl From<i32> for FileOpenTarget {
+    fn from(descriptor: i32) -> Self {
+        match descriptor {
+            -1 => Self::Path,
+            descriptor => Self::StandardStream(descriptor),
+        }
     }
 }
 
-fn close_received_stream(descriptor: i32) {
-    // The role transfers its inherited standard stream to this close after duplicating it.
-    let _ = nix::unistd::close(descriptor);
+impl FileOpenTarget {
+    fn open(
+        self,
+        path: &[u8],
+        flags: OFlags,
+        direction: FileDirection,
+        allow_streams: bool,
+        close_received: bool,
+    ) -> io::Result<OwnedFd> {
+        let Self::StandardStream(descriptor) = self else {
+            let (flags, mode) = match direction {
+                FileDirection::Read => (OFlags::RDONLY, Mode::empty()),
+                FileDirection::Write => (flags | OFlags::WRONLY | OFlags::CREATE, Mode::from_bits_retain(0o644)),
+            };
+            return Ok(open(path, flags | OFlags::NONBLOCK, mode)?);
+        };
+        if !allow_streams {
+            return Err(io::Error::from(rustix::io::Errno::BADF));
+        }
+        let duplicate = match (direction, descriptor) {
+            (FileDirection::Read, STDIN_FD) => dup(std::io::stdin()),
+            (FileDirection::Write, STDOUT_FD) => dup(std::io::stdout()),
+            (FileDirection::Write, STDERR_FD) => dup(std::io::stderr()),
+            _ => return Err(io::Error::from(rustix::io::Errno::BADF)),
+        }?;
+        if close_received {
+            // Ownership of the inherited stream transfers only after duplication succeeds.
+            let _ = nix::unistd::close(descriptor);
+        }
+        Ok(duplicate)
+    }
 }
 
-pub fn file_write_open(
+pub(crate) fn file_write_open(
     io: &mut IoContext<'_>,
-    process: &mut Process,
-    peer: PeerId,
+    peer: &PeerSender,
     message: &PeerMessage,
     allow_streams: bool,
     close_received: bool,
@@ -1167,14 +766,18 @@ pub fn file_write_open(
         crate::fatalx!("bad MSG_WRITE_OPEN size");
     };
     let stream = FileStream(stream);
-    let flags = OFlag::from_bits_retain(flags);
+    let target = FileOpenTarget::from(descriptor);
+    let flags = OFlags::from_bits_retain(flags as u32);
     let path = file_message_path(path);
     let core = io.core();
     crate::log_debug!("open write file {stream} {}", LogBytes::new(path));
-    let error = if file_key(core, FileScope::Role, stream).is_some() {
-        Some(Errno::EBADF)
+    let error = if ClientFiles::new(core)
+        .key_for_stream(FileScope::Role, stream)
+        .is_some()
+    {
+        Some(io::Error::from(rustix::io::Errno::BADF))
     } else {
-        let key = file_create_with_peer(core, Some(FilePeerOwner::Client), Some(peer), stream, callback);
+        let key = ClientFiles::new(core).create_with_peer(Some(peer.clone()), stream, callback);
         if ClientFiles::new(core)
             .with_client_file(key, |file| {
                 file.state
@@ -1182,33 +785,17 @@ pub fn file_write_open(
             })
             .expect("created client file disappeared")
         {
-            Some(Errno::EBADF)
+            Some(io::Error::from(rustix::io::Errno::BADF))
         } else {
-            let descriptor = if descriptor == -1 {
-                open(
-                    path,
-                    flags | OFlag::O_NONBLOCK | OFlag::O_WRONLY | OFlag::O_CREAT,
-                    Mode::from_bits_retain(0o644),
-                )
-            } else if allow_streams && matches!(descriptor, STDOUT_FD | STDERR_FD) {
-                let duplicate = duplicate_standard_stream(descriptor);
-                if duplicate.is_ok() && close_received {
-                    close_received_stream(descriptor);
-                }
-                duplicate
-            } else {
-                Err(Errno::EBADF)
-            };
+            let descriptor = target.open(path, flags, FileDirection::Write, allow_streams, close_received);
             match descriptor {
                 Ok(descriptor) => file_install_io(io, key, descriptor, FileDirection::Write).err(),
                 Err(error) => Some(error),
             }
         }
     };
-    let reply = encode_file_result(stream, error);
-    if let Some(peer) = process.peer_mut(peer) {
-        let _ = peer.send(MessageType::MSG_WRITE_READY, &reply, None);
-    }
+    let reply = stream.encode_result(error.as_ref());
+    let _ = peer.send(MessageType::MSG_WRITE_READY, &reply, None);
 }
 pub fn file_write_data(io: &mut IoContext<'_>, message: &PeerMessage) {
     let core = io.core();
@@ -1216,7 +803,7 @@ pub fn file_write_data(io: &mut IoContext<'_>, message: &PeerMessage) {
         crate::fatalx!("bad MSG_WRITE size");
     };
     let stream = FileStream(stream);
-    let Some(key) = file_key(core, FileScope::Role, stream) else {
+    let Some(key) = ClientFiles::new(core).key_for_stream(FileScope::Role, stream) else {
         crate::fatalx!("unknown stream number");
     };
     crate::log_debug!("write {} to file {stream}", bytes.len());
@@ -1251,7 +838,7 @@ pub fn file_write_data(io: &mut IoContext<'_>, message: &PeerMessage) {
     if immediate {
         let _ = file_immediate_write_turn(io, key);
     } else {
-        file_flush_pollable_write(core, key);
+        ClientFiles::new(core).flush_pollable_write(key);
     }
 }
 pub fn file_write_close(io: &mut IoContext<'_>, message: &PeerMessage) {
@@ -1260,7 +847,7 @@ pub fn file_write_close(io: &mut IoContext<'_>, message: &PeerMessage) {
         crate::fatalx!("bad MSG_WRITE_CLOSE size");
     };
     let stream = FileStream(stream);
-    let Some(key) = file_key(core, FileScope::Role, stream) else {
+    let Some(key) = ClientFiles::new(core).key_for_stream(FileScope::Role, stream) else {
         crate::fatalx!("unknown stream number");
     };
     crate::log_debug!("close file {stream}");
@@ -1300,32 +887,24 @@ pub fn file_write_close(io: &mut IoContext<'_>, message: &PeerMessage) {
     if finish || file_immediate_write_turn(io, key) {
         file_write_finished(io, key);
     } else {
-        file_flush_pollable_write(core, key);
+        ClientFiles::new(core).flush_pollable_write(key);
     }
 }
-fn file_send_read(core: &CoreState, key: ClientFileKey, bytes: &[u8]) {
-    let Some(stream) = ClientFiles::new(core).with_client_file(key, |file| file.stream) else {
-        return;
-    };
-    ClientFiles::new(core).with_peer(key, |peer| stream.send_read(peer, bytes));
-}
-
 impl FileStream {
-    fn send_read(self, mut peer: Option<&mut Peer>, bytes: &[u8]) {
+    fn send_read(self, peer: Option<&PeerSender>, bytes: &[u8]) {
         // Each MSG_READ must fit in one imsg, including its stream identity.
         for chunk in bytes.chunks(MAX_FILE_PAYLOAD - STREAM_MESSAGE_SIZE) {
             crate::log_debug!("read {} from file {self}", chunk.len());
             let message = encode_file_message([self.0], chunk, false);
-            if let Some(peer) = peer.as_deref_mut() {
+            if let Some(peer) = peer {
                 let _ = peer.send(MessageType::MSG_READ, &message, None);
             }
         }
     }
 }
-pub fn file_read_open(
+pub(crate) fn file_read_open(
     io: &mut IoContext<'_>,
-    process: &mut Process,
-    peer: PeerId,
+    peer: &PeerSender,
     message: &PeerMessage,
     allow_streams: bool,
     close_received: bool,
@@ -1335,14 +914,18 @@ pub fn file_read_open(
         crate::fatalx!("bad MSG_READ_OPEN size");
     };
     let stream = FileStream(stream);
+    let target = FileOpenTarget::from(descriptor);
     let path = file_message_path(path);
     let core = io.core();
     crate::log_debug!("open read file {stream} {}", LogBytes::new(path));
     let mut key = None;
-    let mut error = if file_key(core, FileScope::Role, stream).is_some() {
-        Some(Errno::EBADF)
+    let error = if ClientFiles::new(core)
+        .key_for_stream(FileScope::Role, stream)
+        .is_some()
+    {
+        Some(io::Error::from(rustix::io::Errno::BADF))
     } else {
-        let created = file_create_with_peer(core, Some(FilePeerOwner::Client), Some(peer), stream, callback);
+        let created = ClientFiles::new(core).create_with_peer(Some(peer.clone()), stream, callback);
         key = Some(created);
         let closed = ClientFiles::new(core)
             .with_client_file(created, |file| {
@@ -1351,19 +934,10 @@ pub fn file_read_open(
             })
             .expect("created client file disappeared");
         if closed {
-            Some(Errno::EBADF)
+            Some(io::Error::from(rustix::io::Errno::BADF))
         } else {
-            let descriptor = if descriptor == -1 {
-                open(path, OFlag::O_NONBLOCK | OFlag::O_RDONLY, Mode::empty())
-            } else if allow_streams && descriptor == STDIN_FD {
-                let duplicate = duplicate_standard_stream(descriptor);
-                if duplicate.is_ok() && close_received {
-                    close_received_stream(descriptor);
-                }
-                duplicate
-            } else {
-                Err(Errno::EBADF)
-            };
+            let descriptor =
+                target.open(path, OFlags::empty(), FileDirection::Read, allow_streams, close_received);
             match descriptor {
                 Ok(descriptor) => file_install_io(io, created, descriptor, FileDirection::Read).err(),
                 Err(error) => Some(error),
@@ -1383,25 +957,28 @@ pub fn file_read_open(
             })
             .unwrap()
         {
-            // The opening call already borrows the role process; reuse that peer rather than re-borrowing it.
-            if !file_immediate_read_turn(io, key, process.peer_mut(peer)) {
+            if !file_immediate_read_turn(io, key) {
                 return;
             }
-            error = ClientFiles::new(core)
+            let reply = ClientFiles::new(core)
                 .with_client_file(key, |file| {
-                    file.state
-                        .error
+                    stream.encode_result(
+                        file.state
+                            .error
+                            .as_ref(),
+                    )
                 })
                 .unwrap();
             file_close_resource(io, key);
+            let _ = peer.send(MessageType::MSG_READ_DONE, &reply, None);
+            ClientFiles::new(core).request_completion(key, Ok(()), FileTerminalCallback::Silent);
+            return;
         } else {
             return;
         }
     }
-    let reply = encode_file_result(stream, error);
-    if let Some(peer) = process.peer_mut(peer) {
-        let _ = peer.send(MessageType::MSG_READ_DONE, &reply, None);
-    }
+    let reply = stream.encode_result(error.as_ref());
+    let _ = peer.send(MessageType::MSG_READ_DONE, &reply, None);
     if let Some(key) = key
         && ClientFiles::new(core)
             .with_client_file(key, |file| {
@@ -1412,7 +989,7 @@ pub fn file_read_open(
             .unwrap()
     {
         let result = error.map_or(Ok(()), Err);
-        file_request_completion(core, key, result, FileTerminalCallback::Silent);
+        ClientFiles::new(core).request_completion(key, result, FileTerminalCallback::Silent);
     }
 }
 pub fn file_read_cancel(io: &mut IoContext<'_>, message: &PeerMessage) {
@@ -1421,7 +998,7 @@ pub fn file_read_cancel(io: &mut IoContext<'_>, message: &PeerMessage) {
         crate::fatalx!("bad MSG_READ_CANCEL size");
     };
     let stream = FileStream(stream);
-    let Some(key) = file_key(core, FileScope::Role, stream) else {
+    let Some(key) = ClientFiles::new(core).key_for_stream(FileScope::Role, stream) else {
         crate::fatalx!("unknown stream number");
     };
     crate::log_debug!("cancel file {stream}");
@@ -1443,9 +1020,9 @@ pub fn file_read_cancel(io: &mut IoContext<'_>, message: &PeerMessage) {
         let _ = cancel.send(true);
     } else {
         file_close_resource(io, key);
-        let done = encode_file_result(stream, None);
-        let _ = file_send(core, key, MessageType::MSG_READ_DONE, &done);
-        file_request_completion(core, key, Ok(()), FileTerminalCallback::Silent);
+        let done = stream.encode_result(None);
+        let _ = ClientFiles::new(core).send(key, MessageType::MSG_READ_DONE, &done);
+        ClientFiles::new(core).request_completion(key, Ok(()), FileTerminalCallback::Silent);
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1464,16 +1041,16 @@ pub fn file_write_ready(
     scope: FileScope,
     message: &PeerMessage,
 ) -> Result<(), InvalidFileMessage> {
-    let Some((stream, error)) = decode_file_result(message.payload()) else {
+    let Some((stream, result)) = decode_file_result(message.payload()) else {
         return Err(InvalidFileMessage);
     };
-    let Some(key) = file_key(core, scope, stream) else {
+    let Some(key) = ClientFiles::new(core).key_for_stream(scope, stream) else {
         return Ok(());
     };
-    if let Some(error) = error {
-        file_request_completion(core, key, Err(error), FileTerminalCallback::Done);
+    if let Err(error) = result {
+        ClientFiles::new(core).request_completion(key, Err(error), FileTerminalCallback::Done);
     } else {
-        file_push(core, key);
+        ClientFiles::new(core).push(key);
     }
     Ok(())
 }
@@ -1482,20 +1059,23 @@ pub fn file_write_done(
     scope: FileScope,
     message: &PeerMessage,
 ) -> Result<(), InvalidFileMessage> {
-    let Some((stream, error)) = decode_file_result(message.payload()) else {
+    let Some((stream, result)) = decode_file_result(message.payload()) else {
         return Err(InvalidFileMessage);
     };
-    let Some(key) = file_key(core, scope, stream) else {
+    let Some(key) = ClientFiles::new(core).key_for_stream(scope, stream) else {
         return Ok(());
     };
     let client = ClientFiles::new(core)
         .with_client_file(key, |file| file.client)
         .expect("indexed client file disappeared");
-    if !file_client_flags(core, client).is_some_and(|flags| flags.intersects(ClientFlags::WRITE_ACK)) {
+    if !ClientFiles::new(core)
+        .client_flags(client)
+        .is_some_and(|flags| flags.intersects(ClientFlags::WRITE_ACK))
+    {
         return Ok(());
     }
     crate::log_debug!("file {stream} write done");
-    file_request_completion(core, key, error.map_or(Ok(()), Err), FileTerminalCallback::Done);
+    ClientFiles::new(core).request_completion(key, result, FileTerminalCallback::Done);
     Ok(())
 }
 pub fn file_read_data(
@@ -1507,7 +1087,7 @@ pub fn file_read_data(
         return Err(InvalidFileMessage);
     };
     let stream = FileStream(stream);
-    let Some(key) = file_key(core, scope, stream) else {
+    let Some(key) = ClientFiles::new(core).key_for_stream(scope, stream) else {
         return Ok(());
     };
     crate::log_debug!("file {stream} read {} bytes", bytes.len());
@@ -1517,26 +1097,30 @@ pub fn file_read_data(
                 .state
                 .error
                 .is_some()
+                || matches!(
+                    file.state
+                        .completion,
+                    FileCompletionState::Delivered {
+                        failed: true
+                    }
+                )
                 || file
                     .state
                     .closed
             {
-                return None;
+                return false;
             }
-            Some(file_append(
+            file_append(
                 &mut file
                     .state
                     .buffer,
                 bytes,
-            ))
+            );
+            true
         })
         .expect("indexed client file disappeared");
-    if let Some(result) = appended {
-        if let Err(error) = result {
-            file_request_completion(core, key, Err(error), FileTerminalCallback::Done);
-        } else {
-            file_fire_read(core, key);
-        }
+    if appended {
+        ClientFiles::new(core).fire_read(key);
     }
     Ok(())
 }
@@ -1545,14 +1129,14 @@ pub fn file_read_done(
     scope: FileScope,
     message: &PeerMessage,
 ) -> Result<(), InvalidFileMessage> {
-    let Some((stream, error)) = decode_file_result(message.payload()) else {
+    let Some((stream, result)) = decode_file_result(message.payload()) else {
         return Err(InvalidFileMessage);
     };
-    let Some(key) = file_key(core, scope, stream) else {
+    let Some(key) = ClientFiles::new(core).key_for_stream(scope, stream) else {
         return Ok(());
     };
     crate::log_debug!("file {stream} read done");
-    file_request_completion(core, key, error.map_or(Ok(()), Err), FileTerminalCallback::Done);
+    ClientFiles::new(core).request_completion(key, result, FileTerminalCallback::Done);
     Ok(())
 }
 
@@ -1561,11 +1145,10 @@ pub(crate) fn file_dispatch(driver: &mut crate::app::driver::RoleDriver, remaini
         let mut io = driver.io_context();
         let core = io.core();
         if !file_shutdown_completion_ready(&mut io, key) {
-            core.try_enqueue_file_done(key)
-                .unwrap_or_else(|_| crate::fatalx!("failed to defer client file shutdown"));
+            core.enqueue_file_done(key);
             continue;
         }
-        file_deliver_completion(core, key);
+        ClientFiles::new(core).deliver_completion(key);
     }
 
     driver.dispatch_file_turn(|io, event| {
@@ -1584,14 +1167,20 @@ pub(crate) fn file_dispatch(driver: &mut crate::app::driver::RoleDriver, remaini
                 ..
             } => *source,
         };
-        let Some(key) = file_find_source(core, source) else {
+        let Some(key) = ClientFiles::new(core).key_for_source(source) else {
             return;
         };
         match event {
             FileDriverEvent::Data {
                 bytes,
                 ..
-            } => file_send_read(core, key, &bytes),
+            } => {
+                let files = ClientFiles::new(core);
+                let Some(stream) = files.with_client_file(key, |file| file.stream) else {
+                    return;
+                };
+                files.with_peer(key, |peer| stream.send_read(peer, &bytes));
+            }
             FileDriverEvent::WriteProgress {
                 bytes,
                 ..
@@ -1612,9 +1201,9 @@ pub(crate) fn file_dispatch(driver: &mut crate::app::driver::RoleDriver, remaini
                             .take()
                     })
                     .flatten();
-                file_flush_pollable_write(core, key);
+                ClientFiles::new(core).flush_pollable_write(key);
                 if let Some(mut callback) = callback {
-                    let _ = callback(core, ptr::null_mut(), ClientFileEvent::WriteProgress);
+                    let _ = callback(core, None, ClientFileEvent::WriteProgress);
                     ClientFiles::new(core).with_client_file(key, |file| {
                         file.state
                             .callback = Some(callback)
@@ -1622,11 +1211,11 @@ pub(crate) fn file_dispatch(driver: &mut crate::app::driver::RoleDriver, remaini
                 }
             }
             FileDriverEvent::Done {
-                error,
+                result,
                 ..
             } => {
                 ClientFiles::new(core).with_client_file(key, |file| {
-                    if let Some(error) = error {
+                    if let Err(error) = result {
                         file.record_error(error);
                     }
                     file.state
@@ -1636,11 +1225,12 @@ pub(crate) fn file_dispatch(driver: &mut crate::app::driver::RoleDriver, remaini
         }
     });
 
-    file_retry_pending_pushes(
+    ClientFiles::new(
         driver
             .io_context()
             .core(),
-    );
+    )
+    .retry_pending_pushes();
 
     let keys = driver
         .io_context()
@@ -1673,7 +1263,7 @@ pub(crate) fn file_dispatch(driver: &mut crate::app::driver::RoleDriver, remaini
         else {
             continue;
         };
-        if immediate_read && file_immediate_read_turn(&mut io, key, None) {
+        if immediate_read && file_immediate_read_turn(&mut io, key) {
             file_read_finished(&mut io, key);
             continue;
         }
@@ -1756,40 +1346,116 @@ pub(crate) fn file_dispatch(driver: &mut crate::app::driver::RoleDriver, remaini
             .unwrap_or(false);
         if shutdown {
             file_close_resource(&mut io, key);
-            file_request_completion(core, key, Err(Errno::EINTR), FileTerminalCallback::Done);
+            ClientFiles::new(core).request_completion(
+                key,
+                Err(io::Error::from(rustix::io::Errno::INTR)),
+                FileTerminalCallback::Done,
+            );
         }
     }
 }
 
-fn file_find_source(core: &CoreState, source: ResourceEpoch) -> Option<ClientFileKey> {
-    core.with_registry(|registry| {
-        registry
-            .client_file_keys_all()
-            .find(|key| {
-                let file = registry
-                    .client_file(*key)
-                    .expect("iterated client file disappeared");
-                match file
-                    .state
-                    .io
-                    .as_ref()
-                {
-                    Some(ClientFileIo::PollableRead {
-                        source: candidate,
-                        ..
-                    })
-                    | Some(ClientFileIo::PollableWrite {
-                        source: candidate,
-                        ..
-                    }) => *candidate == source,
-                    _ => false,
-                }
-            })
-    })
-}
-
 #[cfg(test)]
 mod tests {
+
+    mod open_targets {
+        use super::super::*;
+        use crate::app::driver::{RoleDriver, run_role};
+        use crate::ipc::owned::PeerMessageHeader;
+
+        /// A file payload delivered by the peer dispatcher; open functions inspect only its payload.
+        fn message(payload: &[u8]) -> PeerMessage {
+            PeerMessage::new(
+                PeerMessageHeader {
+                    message_type: 0,
+                    encoded_len: 0,
+                    peer_id: 8,
+                    process_id: 0,
+                },
+                payload,
+                None,
+            )
+        }
+
+        /// Given wire target -1, when a path is opened and written, then it creates a file even with streams disabled.
+        #[test]
+        fn path_target_creates_and_writes_raw_bytes() {
+            // Given
+            let root = crate::app::test_support::new_run_root("file-open-target");
+            let path = root.join("payload");
+            run_role(|| async {
+                let mut driver = RoleDriver::start(crate::app::core::test_support::test_core()).unwrap();
+                let peer = crate::process::proc::test_support::closed_sender(&mut driver.io_context());
+                let payload = encode_file_message(
+                    [7, -1, OFlags::TRUNC.bits() as i32],
+                    path.as_os_str()
+                        .as_encoded_bytes(),
+                    true,
+                );
+                let open_message = message(&payload);
+                // When
+                file_write_open(&mut driver.io_context(), &peer, &open_message, false, false, None);
+                let payload = encode_file_message([7], b"raw\0\xff", false);
+                file_write_data(&mut driver.io_context(), &message(&payload));
+                // Then
+                assert_eq!(std::fs::read(&path).unwrap(), b"raw\0\xff", "path target changed output bytes");
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+            std::fs::remove_dir_all(root).unwrap();
+        }
+
+        /// Given wrong-direction or unknown wire descriptors, when opened, then no descriptor is installed.
+        #[test]
+        fn wrong_direction_and_unknown_streams_are_rejected() {
+            run_role(|| async {
+                // Given
+                let mut driver = RoleDriver::start(crate::app::core::test_support::test_core()).unwrap();
+                let peer = crate::process::proc::test_support::closed_sender(&mut driver.io_context());
+                let mut stream = 10;
+                for write in [false, true] {
+                    for descriptor in [if write { STDIN_FD } else { STDOUT_FD }, -2, 99] {
+                        let payload = if write {
+                            encode_file_message([stream, descriptor, 0], b"", true)
+                        } else {
+                            encode_file_message([stream, descriptor], b"", true)
+                        };
+                        let message = message(&payload);
+                        // When
+                        if write {
+                            file_write_open(&mut driver.io_context(), &peer, &message, true, false, None);
+                        } else {
+                            file_read_open(&mut driver.io_context(), &peer, &message, true, false, None);
+                        }
+                        // Then
+                        let io = driver.io_context();
+                        let files = ClientFiles::new(io.core());
+                        let key = files
+                            .key_for_stream(FileScope::Role, FileStream(stream))
+                            .unwrap();
+                        assert!(
+                            files
+                                .with_client_file(key, |file| file
+                                    .state
+                                    .io
+                                    .is_none())
+                                .unwrap(),
+                            "installed target {descriptor} for write={write}"
+                        );
+                        stream += 1;
+                    }
+                }
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+    }
 
     mod requests {
         use super::super::*;
@@ -1801,14 +1467,12 @@ mod tests {
         fn client_flags_preserve_file_scope_and_standard_stream_errors() {
             // Given
             for flags in [ClientFlags::ATTACHED, ClientFlags::CONTROL, ClientFlags::empty()] {
-                let core = crate::app::core::test_core();
-                let key = crate::control::test_support::queued_client(&core);
-                core.with_registry_mut(|registry| {
-                    registry
-                        .client_mut(key)
-                        .unwrap()
-                        .flags = flags
-                });
+                let core = crate::app::core::test_support::test_core();
+                let key = crate::app::server_client::test_support::register_test_client_with_flags(
+                    &core,
+                    b"file-client",
+                    flags,
+                );
                 let role_scoped = flags.contains(ClientFlags::ATTACHED);
                 let scope = if role_scoped {
                     FileScope::Role
@@ -1816,9 +1480,9 @@ mod tests {
                     FileScope::Client(key)
                 };
                 let expected = if flags.intersects(ClientFlags::ATTACHED | ClientFlags::CONTROL) {
-                    Errno::EBADF
+                    rustix::io::Errno::BADF.raw_os_error()
                 } else {
-                    Errno::EINVAL
+                    rustix::io::Errno::INVAL.raw_os_error()
                 };
                 let calls = Rc::new(Cell::new(0));
                 for write in [false, true] {
@@ -1832,27 +1496,33 @@ mod tests {
                             panic!("unexpected file event")
                         };
                         assert_eq!(path, BStr::new(b"-"), "standard stream path changed");
-                        assert_eq!(result, Err(expected), "client flags {flags:?} changed the error");
-                        assert_eq!(client.is_null(), role_scoped, "client flags {flags:?} changed ownership");
+                        assert_eq!(
+                            result
+                                .unwrap_err()
+                                .raw_os_error(),
+                            Some(expected),
+                            "client flags {flags:?} changed the error"
+                        );
+                        assert_eq!(client.is_none(), role_scoped, "client flags {flags:?} changed ownership");
                         core.with_registry(|_| count.set(count.get() + 1));
                         0
                     }));
 
                     // When
                     if write {
-                        ClientFiles::new(&core).write(Some(key), b"-\0tail", OFlag::O_TRUNC, b"bytes", callback);
+                        ClientFiles::new(&core).write(Some(key), b"-\0tail", OFlags::TRUNC, b"bytes", callback);
                     } else {
                         assert_eq!(ClientFiles::new(&core).read(Some(key), b"-\0tail", callback), None);
                     }
 
                     // Then
-                    let keys = file_keys(&core, scope);
+                    let keys = ClientFiles::new(&core).keys(scope);
                     assert_eq!(keys.len(), 1, "flags {flags:?} changed file scope");
                     assert_eq!(
                         core.with_registry(|registry| registry.client_pins(key)),
                         Some(if role_scoped { 1 } else { 2 })
                     );
-                    assert!(file_deliver_completion(&core, keys[0]), "completion was not pending");
+                    assert!(ClientFiles::new(&core).deliver_completion(keys[0]), "completion was not pending");
                     assert_eq!(
                         core.with_registry(|registry| registry.client_pins(key)),
                         Some(1),
@@ -1867,7 +1537,7 @@ mod tests {
         #[test]
         fn standard_streams_without_a_client_complete_with_bad_descriptor() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let calls = Rc::new(Cell::new(0));
             for write in [false, true] {
                 let count = calls.clone();
@@ -1879,25 +1549,31 @@ mod tests {
                     else {
                         panic!("standard stream received a nonterminal event");
                     };
-                    assert!(client.is_null(), "role-scoped file acquired a client");
+                    assert!(client.is_none(), "role-scoped file acquired a client");
                     assert_eq!(path, BStr::new(b"-"), "standard stream path changed");
-                    assert_eq!(result, Err(Errno::EBADF), "standard stream error changed");
+                    assert_eq!(
+                        result
+                            .unwrap_err()
+                            .raw_os_error(),
+                        Some(rustix::io::Errno::BADF.raw_os_error()),
+                        "standard stream error changed"
+                    );
                     core.with_registry(|_| count.set(count.get() + 1));
                     0
                 }));
 
                 // When
                 if write {
-                    ClientFiles::new(&core).write(None, b"-", OFlag::O_TRUNC, b"raw\0\xff", callback);
+                    ClientFiles::new(&core).write(None, b"-", OFlags::TRUNC, b"raw\0\xff", callback);
                 } else {
                     assert_eq!(ClientFiles::new(&core).read(None, b"-", callback), None);
                 }
 
                 // Then
                 assert_eq!(calls.get(), usize::from(write), "completion ran synchronously");
-                let keys = file_keys(&core, FileScope::Role);
+                let keys = ClientFiles::new(&core).keys(FileScope::Role);
                 assert_eq!(keys.len(), 1, "request was not admitted exactly once");
-                assert!(file_deliver_completion(&core, keys[0]), "completion was not pending");
+                assert!(ClientFiles::new(&core).deliver_completion(keys[0]), "completion was not pending");
             }
             assert_eq!(calls.get(), 2, "read/write completion was not delivered once");
         }
@@ -1906,7 +1582,7 @@ mod tests {
         #[test]
         fn shutdown_rejects_reads_and_writes_before_allocating_a_stream() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             core.begin_shutdown();
             let calls = Rc::new(Cell::new(0));
             for write in [false, true] {
@@ -1920,21 +1596,32 @@ mod tests {
                         panic!("shutdown received a nonterminal event");
                     };
                     assert_eq!(path, BStr::new(b"path-\xff"), "raw path changed");
-                    assert_eq!(result, Err(Errno::EINTR), "shutdown error changed");
+                    assert_eq!(
+                        result
+                            .unwrap_err()
+                            .kind(),
+                        io::ErrorKind::Interrupted,
+                        "shutdown error changed"
+                    );
                     core.with_registry(|_| count.set(count.get() + 1));
                     0
                 }));
 
                 // When
                 if write {
-                    ClientFiles::new(&core).write(None, b"path-\xff\0tail", OFlag::O_TRUNC, b"bytes", callback);
+                    ClientFiles::new(&core).write(None, b"path-\xff\0tail", OFlags::TRUNC, b"bytes", callback);
                 } else {
                     assert_eq!(ClientFiles::new(&core).read(None, b"path-\xff\0tail", callback), None);
                 }
 
                 // Then
                 assert_eq!(calls.get(), usize::from(write) + 1, "shutdown completion was deferred");
-                assert!(file_keys(&core, FileScope::Role).is_empty(), "shutdown admitted a stream");
+                assert!(
+                    ClientFiles::new(&core)
+                        .keys(FileScope::Role)
+                        .is_empty(),
+                    "shutdown admitted a stream"
+                );
             }
         }
     }
@@ -1946,47 +1633,100 @@ mod tests {
         #[test]
         fn missing_peer_is_reported_without_a_process_borrow() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let key = core.with_registry_mut(|registry| {
                 registry
                     .try_insert_client_file(
                         FileScope::Role,
                         3,
-                        Box::new(ClientFile::new(None, None, None, FileStream(3), None)),
+                        Box::new(ClientFile::new(None, None, FileStream(3), None)),
                     )
                     .unwrap_or_else(|_| panic!("test file registry is full"))
             });
 
             // When / Then
-            assert_eq!(file_send(&core, key, MessageType::MSG_READ, &[]), Err(()));
+            assert_eq!(ClientFiles::new(&core).send(key, MessageType::MSG_READ, &[]), Err(()));
         }
     }
 
     mod wire {
         use super::super::*;
 
+        /// Given protocol failures, when sent, then the peer receives the original errno integer.
+        #[test]
+        fn protocol_failures_keep_their_errno_numbers() {
+            // Given / When / Then
+            for error in [
+                rustix::io::Errno::INTR,
+                rustix::io::Errno::BADF,
+                rustix::io::Errno::TOOBIG,
+                rustix::io::Errno::INVAL,
+                rustix::io::Errno::IO,
+            ] {
+                let error = io::Error::from(error);
+                let number = error
+                    .raw_os_error()
+                    .unwrap();
+                let payload = FileStream(23).encode_result(Some(&error));
+                assert_eq!(&payload[4..], &number.to_ne_bytes(), "wire error {error:?}");
+                let (stream, result) = decode_file_result(&payload).unwrap();
+                assert_eq!(stream, FileStream(23));
+                assert_eq!(
+                    result
+                        .unwrap_err()
+                        .raw_os_error(),
+                    Some(number)
+                );
+            }
+        }
+
+        /// Given stream IDs at the signed integer boundaries, when results are encoded, then native bytes round-trip.
+        #[test]
+        fn result_frames_preserve_the_entire_stream_id() {
+            // Given / When / Then
+            for stream in [i32::MIN, -1, 0, 1, i32::MAX] {
+                for number in [0i32, rustix::io::Errno::IO.raw_os_error()] {
+                    let error = (number != 0).then(|| io::Error::from_raw_os_error(number));
+                    let payload = FileStream(stream).encode_result(error.as_ref());
+                    let mut expected = stream
+                        .to_ne_bytes()
+                        .to_vec();
+                    expected.extend_from_slice(&number.to_ne_bytes());
+                    assert_eq!(payload, expected);
+                    let (decoded_stream, result) = decode_file_result(&payload).unwrap();
+                    assert_eq!(decoded_stream, FileStream(stream));
+                    assert_eq!(
+                        result
+                            .err()
+                            .and_then(|error| error.raw_os_error()),
+                        error.and_then(|error| error.raw_os_error())
+                    );
+                }
+            }
+        }
+
         /// Given truncated or extended result frames, when decoded, then only two complete native integers pass.
         #[test]
         fn result_frames_reject_both_truncation_and_trailing_bytes() {
             // Given
-            let frame = encode_file_result(FileStream(7), None);
+            let frame = FileStream(7).encode_result(None);
             // When / Then
             for length in 0..frame.len() {
-                assert_eq!(decode_file_result(&frame[..length]), None, "accepted length {length}");
+                assert!(decode_file_result(&frame[..length]).is_none(), "accepted length {length}");
             }
             let mut extended = frame;
             extended.push(0xff);
-            assert_eq!(decode_file_result(&extended), None, "accepted a trailing byte");
+            assert!(decode_file_result(&extended).is_none(), "accepted a trailing byte");
         }
 
         #[test]
         fn open_message_keeps_native_integer_layout_and_raw_path_bytes() {
-            let payload = encode_file_message([7, -1, OFlag::O_APPEND.bits()], b"path\xff", true);
+            let payload = encode_file_message([7, -1, OFlags::APPEND.bits() as i32], b"path\xff", true);
             let mut expected = Vec::new();
             expected.extend_from_slice(&7i32.to_ne_bytes());
             expected.extend_from_slice(&(-1i32).to_ne_bytes());
             expected.extend_from_slice(
-                &OFlag::O_APPEND
+                &OFlags::APPEND
                     .bits()
                     .to_ne_bytes(),
             );
@@ -1994,23 +1734,47 @@ mod tests {
             assert_eq!(payload, expected);
 
             let ([stream, descriptor, flags], path) = decode_file_message(&payload).unwrap();
-            assert_eq!((stream, descriptor, flags), (7, -1, OFlag::O_APPEND.bits()));
+            assert_eq!((stream, descriptor, flags), (7, -1, OFlags::APPEND.bits() as i32));
             assert_eq!(path, b"path\xff\0");
         }
 
         #[test]
         fn result_message_keeps_zero_as_success_and_errno_as_failure() {
-            let success = encode_file_result(FileStream(9), None);
-            assert_eq!(decode_file_result(&success), Some((FileStream(9), None)));
+            let success = FileStream(9).encode_result(None);
+            let (stream, result) = decode_file_result(&success).unwrap();
+            assert_eq!(stream, FileStream(9));
+            assert!(result.is_ok());
 
-            let failure = encode_file_result(FileStream(9), Some(Errno::EIO));
-            assert_eq!(decode_file_result(&failure), Some((FileStream(9), Some(Errno::EIO))));
-            assert_eq!(decode_file_result(&failure[..failure.len() - 1]), None);
+            let error = io::Error::from(rustix::io::Errno::IO);
+            let failure = FileStream(9).encode_result(Some(&error));
+            let (stream, result) = decode_file_result(&failure).unwrap();
+            assert_eq!(stream, FileStream(9));
+            assert_eq!(
+                result
+                    .unwrap_err()
+                    .raw_os_error(),
+                error.raw_os_error()
+            );
+            assert!(decode_file_result(&failure[..failure.len() - 1]).is_none());
         }
     }
 
     mod local {
         use super::super::*;
+
+        /// Given a failing output device, when locally written, then the historical EIO fallback survives.
+        #[test]
+        fn failed_local_writes_report_input_output_error() {
+            // Given / When
+            let result = write_local_file(b"/dev/full", OFlags::empty(), b"payload");
+            // Then
+            assert_eq!(
+                result
+                    .unwrap_err()
+                    .raw_os_error(),
+                Some(rustix::io::Errno::IO.raw_os_error())
+            );
+        }
 
         #[test]
         fn write_then_append_round_trips_raw_bytes() {
@@ -2022,8 +1786,8 @@ mod tests {
                 .as_os_str()
                 .as_encoded_bytes();
 
-            write_local_file(path, OFlag::O_TRUNC, b"first\0\xff").unwrap();
-            write_local_file(path, OFlag::O_APPEND, b"-second").unwrap();
+            write_local_file(path, OFlags::TRUNC, b"first\0\xff").unwrap();
+            write_local_file(path, OFlags::APPEND, b"-second").unwrap();
             assert_eq!(read_local_file(path).unwrap(), b"first\0\xff-second");
 
             std::fs::remove_file(path_buf).unwrap();
@@ -2040,9 +1804,132 @@ mod tests {
 
         use super::super::*;
 
+        /// Given two role streams, when one completes, then an earlier key snapshot remains independent.
+        #[test]
+        fn completion_does_not_mutate_an_existing_scope_snapshot() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let files = ClientFiles::new(&core);
+            let first = files.create_with_peer(None, FileStream(3), None);
+            let second = files.create_with_peer(None, FileStream(4), None);
+            let snapshot = files.keys(FileScope::Role);
+            assert_eq!(snapshot, vec![first, second], "stream snapshot changed order");
+
+            // When
+            assert!(files.fire_done(first, Ok(())), "first completion was rejected");
+            assert!(files.deliver_completion(first), "first completion was not delivered");
+
+            // Then
+            assert_eq!(snapshot, vec![first, second], "completion mutated the snapshot");
+            assert_eq!(files.keys(FileScope::Role), vec![second], "completed stream remains registered");
+            assert!(files.fire_done(second, Ok(())), "second completion was rejected");
+            assert!(files.deliver_completion(second), "second completion was not delivered");
+        }
+
+        /// Given raw buffered data, when a callback consumes a prefix and re-enters, then the remainder stays queryable.
+        #[test]
+        fn partial_reads_preserve_remaining_bytes_and_scoped_keys() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let calls = Rc::new(Cell::new(0));
+            let count = Rc::clone(&calls);
+            let key = ClientFiles::new(&core).create_with_peer(
+                None,
+                FileStream(3),
+                Some(Box::new(move |core, client, event| {
+                    let ClientFileEvent::Data {
+                        bytes,
+                    } = event
+                    else {
+                        return 0;
+                    };
+                    assert!(client.is_none(), "role stream acquired a client");
+                    assert_eq!(bytes, b"raw\0\xff", "callback bytes changed");
+                    core.with_registry(|_| count.set(count.get() + 1));
+                    2
+                })),
+            );
+            ClientFiles::new(&core).with_client_file(key, |file| file.append_bytes(b"raw\0\xff"));
+            assert_eq!(ClientFiles::new(&core).pending_bytes(key), 5);
+            assert_eq!(ClientFiles::new(&core).keys(FileScope::Role), vec![key]);
+            assert!(!ClientFiles::new(&core).write_left(FileScope::Role), "buffer alone is not pollable output");
+
+            // When
+            ClientFiles::new(&core).fire_read(key);
+
+            // Then
+            assert_eq!(calls.get(), 1, "read callback did not run once");
+            assert_eq!(ClientFiles::new(&core).pending_bytes(key), 3);
+            assert!(
+                ClientFiles::new(&core)
+                    .with_client_file(key, |file| file
+                        .state
+                        .buffer
+                        == b"w\0\xff")
+                    .unwrap()
+            );
+            assert!(ClientFiles::new(&core).fire_done(key, Ok(())));
+            assert!(ClientFiles::new(&core).deliver_completion(key));
+            assert_eq!(ClientFiles::new(&core).pending_bytes(key), 0, "stale file retained bytes");
+            assert!(
+                ClientFiles::new(&core)
+                    .keys(FileScope::Role)
+                    .is_empty(),
+                "completed file retained its scope entry"
+            );
+        }
+
+        /// Given a failed completion, when its callback re-enters with data, then the failed stream ignores it.
+        #[test]
+        fn failed_completion_keeps_reentrant_data_rejected() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let calls = Rc::new(Cell::new(0));
+            let count = calls.clone();
+            let key = ClientFiles::new(&core).create_with_peer(
+                None,
+                FileStream(23),
+                Some(Box::new(move |core, _, event| {
+                    assert!(matches!(
+                        event,
+                        ClientFileEvent::Done {
+                            result: Err(_),
+                            ..
+                        }
+                    ));
+                    // When
+                    let message = PeerMessage::new(
+                        crate::ipc::owned::PeerMessageHeader {
+                            message_type: 0,
+                            encoded_len: 0,
+                            peer_id: 0,
+                            process_id: 0,
+                        },
+                        &encode_file_message([23], b"late data", false),
+                        None,
+                    );
+                    file_read_data(core, FileScope::Role, &message).unwrap();
+                    // Then
+                    let key = ClientFiles::new(core)
+                        .key_for_stream(FileScope::Role, FileStream(23))
+                        .unwrap();
+                    assert_eq!(
+                        ClientFiles::new(core).pending_bytes(key),
+                        0,
+                        "failed stream accepted callback data"
+                    );
+                    count.set(count.get() + 1);
+                    0
+                })),
+            );
+            ClientFiles::new(&core).fire_done(key, Err(io::Error::from(rustix::io::Errno::IO)));
+            assert!(ClientFiles::new(&core).deliver_completion(key));
+            assert_eq!(calls.get(), 1);
+        }
+
         struct CallbackFixture {
             calls: Cell<usize>,
-            error: Cell<Option<Errno>>,
+            error: Cell<Option<i32>>,
             current: Cell<Option<ClientFileKey>>,
             next: Cell<Option<ClientFileKey>>,
             cancel_reached_owner: Cell<bool>,
@@ -2080,12 +1967,16 @@ mod tests {
                 );
             fixture
                 .error
-                .set(result.err());
+                .set(
+                    result
+                        .err()
+                        .and_then(|error| error.raw_os_error()),
+                );
             let current = fixture
                 .current
                 .get()
                 .unwrap();
-            ClientFiles::new(core).cancel_client_file(current);
+            ClientFiles::new(core).cancel(current);
             fixture
                 .cancel_reached_owner
                 .set(core.with_registry(|registry| {
@@ -2098,20 +1989,26 @@ mod tests {
                 }));
             fixture
                 .same_reentry_accepted
-                .set(file_request_completion(core, current, Err(Errno::EIO), FileTerminalCallback::Done));
+                .set(ClientFiles::new(core).request_completion(
+                    current,
+                    Err(io::Error::from(rustix::io::Errno::IO)),
+                    FileTerminalCallback::Done,
+                ));
             if let Some(next) = fixture
                 .next
                 .get()
             {
-                file_request_completion(core, next, Err(Errno::EIO), FileTerminalCallback::Done);
+                ClientFiles::new(core).request_completion(
+                    next,
+                    Err(io::Error::from(rustix::io::Errno::IO)),
+                    FileTerminalCallback::Done,
+                );
             }
             0
         }
 
         fn create_file(core: &CoreState, stream: i32, fixture: Rc<CallbackFixture>) -> ClientFileKey {
-            file_create_with_peer(
-                core,
-                None,
+            ClientFiles::new(core).create_with_peer(
                 None,
                 FileStream(stream),
                 Some(Box::new(move |core, _, event| record_completion(core, event, &fixture))),
@@ -2123,9 +2020,7 @@ mod tests {
             let owner = Box::new(CoreState::new());
             let calls = std::rc::Rc::new(Cell::new(0));
             let count = calls.clone();
-            let key = file_create_with_peer(
-                &owner,
-                None,
+            let key = ClientFiles::new(&owner).create_with_peer(
                 None,
                 FileStream(3),
                 Some(Box::new(move |_, _, event| {
@@ -2141,7 +2036,7 @@ mod tests {
                 })),
             );
             for _ in 0..2 {
-                file_fire_read(&owner, key);
+                ClientFiles::new(&owner).fire_read(key);
             }
             assert_eq!(calls.get(), 2);
         }
@@ -2153,9 +2048,7 @@ mod tests {
             let done = std::rc::Rc::new(Cell::new(false));
             let callback_key = current.clone();
             let callback_done = done.clone();
-            let key = file_create_with_peer(
-                &owner,
-                None,
+            let key = ClientFiles::new(&owner).create_with_peer(
                 None,
                 FileStream(3),
                 Some(Box::new(move |core, _, event| {
@@ -2173,8 +2066,8 @@ mod tests {
                             ..
                         } => {
                             assert_eq!(bytes, b"abc");
-                            ClientFiles::new(core).cancel_client_file(key);
-                            file_request_completion(core, key, Ok(()), FileTerminalCallback::Done);
+                            ClientFiles::new(core).cancel(key);
+                            ClientFiles::new(core).request_completion(key, Ok(()), FileTerminalCallback::Done);
                             1
                         }
                         ClientFileEvent::Done {
@@ -2197,9 +2090,9 @@ mod tests {
                 })),
             );
             current.set(Some(key));
-            ClientFiles::new(&owner).with_client_file(key, |file| file.append_or_fatal(b"abc"));
-            file_fire_read(&owner, key);
-            assert!(file_deliver_completion(&owner, key));
+            ClientFiles::new(&owner).with_client_file(key, |file| file.append_bytes(b"abc"));
+            ClientFiles::new(&owner).fire_read(key);
+            assert!(ClientFiles::new(&owner).deliver_completion(key));
             assert!(done.get());
             assert!(
                 ClientFiles::new(&owner)
@@ -2227,7 +2120,7 @@ mod tests {
                 }
             }
 
-            let owner = crate::app::core::test_core();
+            let owner = crate::app::core::test_support::test_core();
             let current = Rc::new(Cell::new(None));
             let callback_key = current.clone();
             let dropped = Rc::new(Cell::new(false));
@@ -2235,9 +2128,7 @@ mod tests {
                 core: owner.cleanup_token(),
                 dropped: dropped.clone(),
             };
-            let key = file_create_with_peer(
-                &owner,
-                None,
+            let key = ClientFiles::new(&owner).create_with_peer(
                 None,
                 FileStream(3),
                 Some(Box::new(move |core, _, _| {
@@ -2254,7 +2145,7 @@ mod tests {
                 })),
             );
             current.set(Some(key));
-            file_fire_read(&owner, key);
+            ClientFiles::new(&owner).fire_read(key);
             assert!(dropped.get());
         }
 
@@ -2267,14 +2158,14 @@ mod tests {
                 .current
                 .set(Some(key));
 
-            assert!(file_fire_done(&owner, key, Err(Errno::ENOMEM)));
-            assert!(!file_fire_done(&owner, key, Ok(())));
+            assert!(ClientFiles::new(&owner).fire_done(key, Err(io::Error::from(rustix::io::Errno::NOMEM))));
+            assert!(!ClientFiles::new(&owner).fire_done(key, Ok(())));
             let mut remaining = owner.file_done_turn_cutoff(64);
             assert_eq!(remaining, 1);
             let queued = owner
                 .pop_file_done(&mut remaining)
                 .unwrap();
-            assert!(file_deliver_completion(&owner, queued));
+            assert!(ClientFiles::new(&owner).deliver_completion(queued));
 
             assert_eq!(
                 fixture
@@ -2286,7 +2177,7 @@ mod tests {
                 fixture
                     .error
                     .get(),
-                Some(Errno::ENOMEM)
+                Some(rustix::io::Errno::NOMEM.raw_os_error())
             );
             assert!(
                 fixture
@@ -2305,7 +2196,7 @@ mod tests {
                         .is_none()
                 })
             });
-            assert!(!file_deliver_completion(&owner, key));
+            assert!(!ClientFiles::new(&owner).deliver_completion(key));
         }
 
         #[test]
@@ -2324,13 +2215,13 @@ mod tests {
             second_fixture
                 .current
                 .set(Some(second));
-            file_fire_done(&owner, first, Ok(()));
+            ClientFiles::new(&owner).fire_done(first, Ok(()));
 
             let mut cutoff = owner.file_done_turn_cutoff(1);
             let queued = owner
                 .pop_file_done(&mut cutoff)
                 .unwrap();
-            assert!(file_deliver_completion(&owner, queued));
+            assert!(ClientFiles::new(&owner).deliver_completion(queued));
             assert_eq!(owner.pop_file_done(&mut cutoff), None);
             assert_eq!(
                 first_fixture
@@ -2349,7 +2240,7 @@ mod tests {
             let queued = owner
                 .pop_file_done(&mut next_cutoff)
                 .unwrap();
-            assert!(file_deliver_completion(&owner, queued));
+            assert!(ClientFiles::new(&owner).deliver_completion(queued));
             assert_eq!(
                 second_fixture
                     .calls
@@ -2360,7 +2251,7 @@ mod tests {
                 second_fixture
                     .error
                     .get(),
-                Some(Errno::EIO)
+                Some(rustix::io::Errno::IO.raw_os_error())
             );
         }
 
@@ -2373,8 +2264,14 @@ mod tests {
             let first = create_file(&first_owner, 3, first_fixture.clone());
             let second = create_file(&second_owner, 3, second_fixture.clone());
 
-            assert_eq!(file_key(&first_owner, FileScope::Role, FileStream(3)), Some(first));
-            assert_eq!(file_key(&second_owner, FileScope::Role, FileStream(3)), Some(second));
+            assert_eq!(
+                ClientFiles::new(&first_owner).key_for_stream(FileScope::Role, FileStream(3)),
+                Some(first)
+            );
+            assert_eq!(
+                ClientFiles::new(&second_owner).key_for_stream(FileScope::Role, FileStream(3)),
+                Some(second)
+            );
             ClientFiles::new(&first_owner).with_client_file(first, |file| file.path = BString::from("first"));
             assert!(
                 ClientFiles::new(&second_owner)
@@ -2385,7 +2282,7 @@ mod tests {
             );
 
             let client_scope = FileScope::Client(ClientKey::from_parts(1, 1).unwrap());
-            let client_file = Box::new(ClientFile::new(None, None, None, FileStream(3), None));
+            let client_file = Box::new(ClientFile::new(None, None, FileStream(3), None));
             let client_key = {
                 first_owner.with_registry_mut(|registry| {
                     registry
@@ -2393,15 +2290,21 @@ mod tests {
                         .unwrap_or_else(|_| panic!("client-scoped insertion failed"))
                 })
             };
-            assert_eq!(file_key(&first_owner, client_scope, FileStream(3)), Some(client_key));
-            assert_eq!(file_key(&first_owner, FileScope::Role, FileStream(3)), Some(first));
+            assert_eq!(
+                ClientFiles::new(&first_owner).key_for_stream(client_scope, FileStream(3)),
+                Some(client_key)
+            );
+            assert_eq!(
+                ClientFiles::new(&first_owner).key_for_stream(FileScope::Role, FileStream(3)),
+                Some(first)
+            );
         }
 
         #[test]
         fn client_scoped_pending_push_is_retried_by_global_dispatch() {
             let owner = Box::new(CoreState::new());
             let scope = FileScope::Client(ClientKey::from_parts(1, 1).unwrap());
-            let file = Box::new(ClientFile::new(None, None, None, FileStream(1), None));
+            let file = Box::new(ClientFile::new(None, None, FileStream(1), None));
             let key = {
                 owner.with_registry_mut(|registry| {
                     registry
@@ -2409,8 +2312,8 @@ mod tests {
                         .unwrap_or_else(|_| panic!("client-scoped insertion failed"))
                 })
             };
-            ClientFiles::new(&owner).with_client_file(key, |file| file.append_or_fatal(b"blocked"));
-            file_push(&owner, key);
+            ClientFiles::new(&owner).with_client_file(key, |file| file.append_bytes(b"blocked"));
+            ClientFiles::new(&owner).push(key);
             ClientFiles::new(&owner).with_client_file(key, |file| {
                 assert!(
                     file.state
@@ -2430,7 +2333,7 @@ mod tests {
                     7,
                 );
             });
-            file_retry_pending_pushes(&owner);
+            ClientFiles::new(&owner).retry_pending_pushes();
             assert!(
                 ClientFiles::new(&owner)
                     .with_client_file(key, |file| !file
@@ -2455,9 +2358,9 @@ mod tests {
                 crate::runtime::build_current_thread().expect("failed to build the file census runtime");
             let local = tokio::task::LocalSet::new();
             runtime.block_on(local.run_until(async {
-                let mut state = crate::app::driver::IoState::default();
+                let mut state = crate::app::driver::test_support::io_state();
                 let scope = FileScope::Role;
-                let file = Box::new(ClientFile::new(None, None, None, FileStream(9), None));
+                let file = Box::new(ClientFile::new(None, None, FileStream(9), None));
                 let key = {
                     state
                         .context()
@@ -2495,7 +2398,7 @@ mod tests {
                         resource,
                         source,
                         output: Some(output),
-                        cancel,
+                        _cancel_guard: cancel,
                         backlog,
                         close_requested: false,
                         // Two more chunks are already with the channel and the task.
@@ -2529,10 +2432,10 @@ mod tests {
                 .current
                 .set(Some(key));
 
-            file_shutdown_owner_without_io(&owner, key);
+            ClientFiles::new(&owner).shutdown_without_io(key);
             let mut remaining = owner.file_done_turn_cutoff(64);
             assert_eq!(owner.pop_file_done(&mut remaining), Some(key));
-            assert!(file_deliver_completion(&owner, key));
+            assert!(ClientFiles::new(&owner).deliver_completion(key));
 
             assert_eq!(
                 fixture
@@ -2544,7 +2447,7 @@ mod tests {
                 fixture
                     .error
                     .get(),
-                Some(Errno::EINTR)
+                Some(rustix::io::Errno::INTR.raw_os_error())
             );
             assert_eq!(
                 {
@@ -2556,7 +2459,7 @@ mod tests {
                 },
                 0
             );
-            assert!(!file_deliver_completion(&owner, key));
+            assert!(!ClientFiles::new(&owner).deliver_completion(key));
         }
     }
 }

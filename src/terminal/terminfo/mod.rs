@@ -199,11 +199,12 @@ fn decode_inline(bytes: &[u8]) -> Option<Vec<u8>> {
     let prefix = inline_encoding(bytes)?;
     let payload = &bytes[4..];
     if prefix == b"hex:" {
-        if payload.len() % 2 != 0 || payload.len() / 2 > MAX_ENTRY_SIZE {
+        let (pairs, remainder) = payload.as_chunks::<2>();
+        if !remainder.is_empty() || pairs.len() > MAX_ENTRY_SIZE {
             return None;
         }
-        payload
-            .chunks_exact(2)
+        pairs
+            .iter()
             .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
             .collect()
     } else {
@@ -303,7 +304,8 @@ fn normalize_extended_names(bytes: &mut [u8]) -> Option<()> {
     let mut name_base = 0usize;
     for word in bytes
         .get(value_offsets..offsets_end)?
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
     {
         let offset = i16::from_le_bytes([word[0], word[1]]);
         if matches!(offset, -1 | -2) {
@@ -368,7 +370,7 @@ fn load_paths(name: &CStr, paths: &[OsString]) -> Result<Database, LoadError> {
                 .join(OsStr::from_bytes(name));
             let Ok(file) = OpenOptions::new()
                 .read(true)
-                .custom_flags(nix::fcntl::OFlag::O_NONBLOCK.bits())
+                .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
                 .open(path)
             else {
                 continue;
@@ -534,6 +536,32 @@ mod tests {
         ))
     }
 
+    mod inline_hex {
+        use super::*;
+
+        /// Given byte pairs, when decoded, then mixed-case hex preserves every byte.
+        #[test]
+        fn decodes_pairs_without_truncating_nuls_or_non_utf8() {
+            // Given
+            let encoded = b"hex:00aBff80";
+            // When
+            let decoded = decode_inline(encoded);
+            // Then
+            assert_eq!(decoded, Some(vec![0, 0xab, 0xff, 0x80]));
+        }
+
+        /// Given incomplete or invalid pairs, when decoded, then no partial result escapes.
+        #[test]
+        fn rejects_odd_lengths_and_invalid_pairs() {
+            // Given
+            for encoded in [b"hex:0".as_slice(), b"hex:001", b"hex:00xz", b"hex:\xff0"] {
+                // When / Then
+                assert_eq!(decode_inline(encoded), None, "{encoded:?}");
+            }
+            assert_eq!(decode_inline(b"hex:"), Some(Vec::new()));
+        }
+    }
+
     #[test]
     fn lookup_preserves_types_missing_flags_cancelled_values_and_raw_bytes() {
         let mut entry = entry();
@@ -645,7 +673,7 @@ mod tests {
         let directory = Directory::new();
         let invalid_offset = [26, 1, 2, 0, 0, 0, 0, 0, 1, 0, 1, 0, b'x', 0, 100, 0, 0];
         let path = directory.write("db", "soma-test", &invalid_offset);
-        assert!(matches!(load_paths(c"soma-test", &[path.clone()]), Err(LoadError::Missing)));
+        assert!(matches!(load_paths(c"soma-test", std::slice::from_ref(&path)), Err(LoadError::Missing)));
         fs::remove_dir_all(Path::new(&path).join("s")).unwrap();
         fs::create_dir(Path::new(&path).join("73")).unwrap();
         fs::write(
@@ -710,9 +738,8 @@ mod tests {
             dump.replace('-', "+")
                 .replace('_', "/"),
         ] {
-            let database = load_paths(c"soma-ti-a", &[encoded.into()])
-                .ok()
-                .expect("fixed infocmp -Q2 quickdump must load");
+            let database =
+                load_paths(c"soma-ti-a", &[encoded.into()]).expect("fixed infocmp -Q2 quickdump must load");
             assert_eq!(database.number(c"colors"), Some(8));
             assert_eq!(database.string(c"flash"), Some(b"\x80\xffA".as_slice()));
         }
@@ -728,9 +755,8 @@ mod tests {
         bytes[end - 2] = 0xff;
         let path = directory.write("raw-names", "soma-test", &bytes);
         for paths in [vec![path], vec![hex_transport(&bytes)]] {
-            let database = load_paths(c"soma-test", &paths)
-                .ok()
-                .expect("names metadata is bytes, not necessarily UTF-8");
+            let database =
+                load_paths(c"soma-test", &paths).expect("names metadata is bytes, not necessarily UTF-8");
             assert_eq!(database.number(c"colors"), Some(256));
             assert_eq!(database.string(c"Ms"), Some(b"\x80\xffA".as_slice()));
         }
@@ -775,7 +801,6 @@ mod tests {
             let path = directory.write(&format!("raw-extended-{colors}"), "soma-test", &bytes);
             for paths in [vec![path], vec![hex_transport(&bytes)]] {
                 let database = load_paths(c"soma-test", &paths)
-                    .ok()
                     .expect("unused raw extended names must not reject an otherwise usable entry");
                 assert_eq!(database.number(c"colors"), Some(colors));
                 assert_eq!(database.flag(c"AX"), Some(true));

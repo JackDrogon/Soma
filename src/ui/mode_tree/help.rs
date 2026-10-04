@@ -1,6 +1,6 @@
 use super::*;
 
-static mode_tree_help_start: [&CStr; 20] = [
+static MODE_TREE_HELP_START: [&CStr; 20] = [
     c"#[fg=themelightgrey]      Up, k #[#{E:tree-mode-border-style},acs]x#[default] Move cursor up",
     c"#[fg=themelightgrey]    Down, j #[#{E:tree-mode-border-style},acs]x#[default] Move cursor down",
     c"#[fg=themelightgrey]          g #[#{E:tree-mode-border-style},acs]x#[default] Go to top",
@@ -22,7 +22,7 @@ static mode_tree_help_start: [&CStr; 20] = [
     c"#[fg=themelightgrey]          r #[#{E:tree-mode-border-style},acs]x#[default] Reverse sort order",
     c"#[fg=themelightgrey]          v #[#{E:tree-mode-border-style},acs]x#[default] Toggle preview",
 ];
-static mode_tree_help_end: &CStr =
+static MODE_TREE_HELP_END: &CStr =
     c"#[fg=themelightgrey]  q, Escape #[#{E:tree-mode-border-style},acs]x#[default] Exit mode";
 pub const MODE_TREE_HELP_DEFAULT_WIDTH: u32 = 39;
 /// The help overlay and its mode-specific additions.
@@ -39,7 +39,6 @@ impl<'a> TreeHelp<'a> {
     fn draw_line(
         core: &CoreState,
         draw: &mut TreeDraw<'_>,
-        cell: &Cell,
         tree: &mut FormatTree,
         line: &[u8],
         item: &[u8],
@@ -50,9 +49,9 @@ impl<'a> TreeHelp<'a> {
         let expanded = tree.expand(&replaced);
         draw.write(core, |writer| {
             writer.cursor_move(Some(position.x), Some(position.y), false);
-            writer.clear_character(width, cell.background);
+            writer.clear_character(width, GRID_DEFAULT_CELL.background);
             writer.cursor_move(Some(position.x), Some(position.y), false);
-            format_draw(writer, cell, width, &expanded, None, false);
+            format_draw(writer, &GRID_DEFAULT_CELL, width, &expanded, None, false);
         });
     }
     pub(super) fn draw_help(
@@ -75,7 +74,7 @@ impl<'a> TreeHelp<'a> {
             .width
             .max(MODE_TREE_HELP_DEFAULT_WIDTH);
         let box_w = width + 2;
-        let box_h = (mode_tree_help_start.len()
+        let box_h = (MODE_TREE_HELP_START.len()
             + help
                 .lines
                 .len()
@@ -88,20 +87,19 @@ impl<'a> TreeHelp<'a> {
         }
         let x = (sx - box_w) / 2;
         let y = (sy - box_h) / 2;
-        let mut box_gc = grid_default_cell;
-        style_apply(&mut box_gc, core.options(owner), b"tree-mode-border-style", None);
+        let mut box_gc = GRID_DEFAULT_CELL;
+        box_gc.apply_style(core.options(owner), b"tree-mode-border-style", None);
         let mut tree = FormatTree::new_with_defaults(core, None, None, None, None, Some(pane_key));
         draw.write(core, |writer| {
             writer.cursor_move(Some(x), Some(y), false);
-            screen_write_box(writer, box_w, box_h, BoxLines::BOX_LINES_DEFAULT, Some(&box_gc), None);
+            writer.draw_box(box_w, box_h, BoxLines::BOX_LINES_DEFAULT, Some(&box_gc), None);
         });
         let mut y = y + 1;
         let x = x + 1;
-        for help_line in mode_tree_help_start {
+        for help_line in MODE_TREE_HELP_START {
             Self::draw_line(
                 core,
                 draw,
-                &grid_default_cell,
                 &mut tree,
                 help_line.to_bytes(),
                 help.item,
@@ -117,7 +115,6 @@ impl<'a> TreeHelp<'a> {
             Self::draw_line(
                 core,
                 draw,
-                &grid_default_cell,
                 &mut tree,
                 help_line,
                 help.item,
@@ -132,9 +129,8 @@ impl<'a> TreeHelp<'a> {
         Self::draw_line(
             core,
             draw,
-            &grid_default_cell,
             &mut tree,
-            mode_tree_help_end.to_bytes(),
+            MODE_TREE_HELP_END.to_bytes(),
             help.item,
             crate::geometry::Point {
                 x,
@@ -156,6 +152,7 @@ impl<'a> TreeHelp<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::format::{FormatFlags, FormatTag};
 
     mod rendering {
         use super::*;
@@ -173,16 +170,13 @@ mod tests {
             let core = options.core();
             let tree = test_support::tree();
             let screen = tree.screen();
-            screen
-                .borrow_mut()
-                .init(core, 20, 2, 0);
-            let mut formats = FormatTree::new(core, None, None, 0, 0);
+            tree.with_screen_mut(|screen| screen.init(core, 20, 2, 0));
+            let mut formats = FormatTree::new(core, None, None, FormatTag::None, FormatFlags::empty());
             let mut draw = TreeDraw::new(&tree);
             // When
             TreeHelp::draw_line(
                 core,
                 &mut draw,
-                &grid_default_cell,
                 &mut formats,
                 b"Choose %1s",
                 b"pane",
@@ -195,6 +189,9 @@ mod tests {
             draw.write(core, |writer| writer.finish());
             // Then
             let mut screen = screen.borrow_mut();
+            let screen = screen
+                .as_deref_mut()
+                .unwrap();
             let bytes = screen
                 .grid()
                 .string_cells(2, 1, 10, None, crate::terminal::grid::GridStringFlags::empty(), None);

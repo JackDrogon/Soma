@@ -1,36 +1,18 @@
-#![allow(unsafe_code)]
-
 use crate::app::server::tests::message::MessageLog;
 use crate::config::options::OptionDef;
-use crate::platform::libc_bindings::{LC_CTYPE, setlocale};
-use crate::terminal::grid::{Cell, CellFlags, grid_default_cell};
+use crate::terminal::grid::{Cell, CellFlags, GRID_DEFAULT_CELL};
 use crate::terminal::screen::Screen;
 
 use super::ScreenWriter;
 
-/// Exclusive use of the process-wide options and locale needed by screen tests.
+/// Exclusive use of the process-wide message log needed by screen tests.
 pub(crate) struct ScreenOptions {
     _log: MessageLog,
 }
 
 impl ScreenOptions {
-    /// Picks the same UTF-8 `LC_CTYPE` the real entry point does.
-    fn select_utf8_ctype() {
-        // SAFETY: the message-log guard serializes tests that change the process locale.
-        let chosen = unsafe {
-            let preferred = setlocale(LC_CTYPE, c"en_US.UTF-8".as_ptr());
-            if preferred.is_null() {
-                setlocale(LC_CTYPE, c"C.UTF-8".as_ptr())
-            } else {
-                preferred
-            }
-        };
-        assert!(!chosen.is_null(), "no UTF-8 LC_CTYPE is available, so character width cannot be observed",);
-    }
-
     pub(crate) fn install() -> Self {
-        let log = MessageLog::new(1000, 0);
-        Self::select_utf8_ctype();
+        let log = MessageLog::new(1000);
         let definition = OptionDef::find(b"extended-keys").expect("extended-keys is a known option");
         let global_options = log
             .core()
@@ -50,7 +32,7 @@ impl ScreenOptions {
 }
 
 pub(crate) fn default_cell() -> &'static Cell {
-    &grid_default_cell
+    &GRID_DEFAULT_CELL
 }
 
 /// Runs one write against a fresh screen and returns its cells.
@@ -61,6 +43,7 @@ pub(crate) fn render(sx: u32, sy: u32, write: impl FnOnce(&mut ScreenWriter<'_>)
     let mut writer = ScreenWriter::start(_options.core(), &mut screen);
     write(&mut writer);
     writer.finish();
+    drop(writer);
     let rows = (0..sy)
         .map(|y| {
             (0..sx)

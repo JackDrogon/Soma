@@ -1,6 +1,7 @@
 use super::*;
-use crate::geometry::{Point, Rect, Size};
+use crate::geometry::{Point, Rect};
 use crate::mux::model::PaneKey;
+use crate::mux::window::ScrollbarPosition;
 use crate::terminal::tty::TtyScreenMode;
 use crate::ui::status_view::StatusView;
 
@@ -14,10 +15,11 @@ struct ResetScreen {
 
 impl From<&Screen> for ResetScreen {
     fn from(screen: &Screen) -> Self {
+        let cursor = screen.cursor();
         Self {
-            mode: screen.mode,
-            cursor_x: screen.cursor_x,
-            cursor_y: screen.cursor_y,
+            mode: screen.mode(),
+            cursor_x: cursor.x,
+            cursor_y: cursor.y,
             tty: TtyScreenMode::from(screen),
         }
     }
@@ -33,7 +35,7 @@ struct ResetPane {
 }
 
 /// Values copied before cursor rules and terminal output can re-enter the registry.
-struct ResetState {
+pub(super) struct ResetState {
     window: WindowKey,
     session: SessionKey,
     pane: Option<ResetPane>,
@@ -51,13 +53,13 @@ struct ResetState {
 }
 
 impl ResetState {
-    // Capture is the borrow/commit phase; no registry lookup may escape through an object pointer.
-    fn capture(core: &CoreState, key: ClientKey) -> Option<Self> {
+    /// Commits BLOCK and captures the state needed after the registry borrow ends.
+    pub(super) fn capture(core: &CoreState, key: ClientKey) -> Option<Self> {
         core.with_registry_mut(|registry| {
             let client = registry
                 .client(key)
                 .expect("reset client is registered");
-            let flags = client.flags;
+            let flags = client.flags();
             if flags.intersects(ClientFlags::CONTROL | ClientFlags::SUSPENDED) {
                 return None;
             }
@@ -65,38 +67,38 @@ impl ResetState {
                 .client_current_window(key)
                 .expect("reset client has a current window");
             let window_key = window
-                .key
+                .key()
                 .expect("reset window has a key");
             let active = window.active_key();
             let has_menu = window
-                .menu
+                .menu()
                 .is_some();
-            let scrollbar_left = window.sb_pos == PANE_SCROLLBARS_LEFT;
+            let scrollbar_left = window
+                .scrollbar()
+                .1
+                == ScrollbarPosition::Left;
             let scrollbars_auto_hide = window.scrollbar_auto_hides();
             let client = registry
                 .client_mut(key)
                 .expect("reset client is registered");
-            let tty = &mut client.tty;
-            let saved_block = tty.flags & TtyFlags::BLOCK;
-            tty.flags
-                .remove(TtyFlags::BLOCK);
+            let tty = client.tty_mut();
+            let saved_block = tty.flags() & TtyFlags::BLOCK;
+            tty.remove_flags(TtyFlags::BLOCK);
             let viewport = tty
                 .viewport()
                 .area;
-            let tty_mode = tty.mode;
+            let tty_mode = tty.mode();
             let has_overlay = client.has_overlay();
             let has_prompt = client
-                .prompt
+                .prompt()
                 .is_some();
-            let mut cursor = Point::default();
-            let screen = if let Some(overlay) = client
-                .overlay
-                .as_deref_mut()
+            let (screen, cursor) = if let Some(snapshot) =
+                client.overlay_screen(|screen, cursor| (ResetScreen::from(screen), cursor))
             {
-                ResetScreen::from(overlay.screen_with_cursor(&mut cursor.x, &mut cursor.y))
+                snapshot
             } else {
-                let status = &client.status;
-                ResetScreen::from(status.active_screen())
+                let status = client.status_line();
+                (ResetScreen::from(status.active_screen()), Point::default())
             };
             let mut state = Self {
                 window: window_key,
@@ -121,7 +123,7 @@ impl ResetState {
                     .window_mut(window_key)
                     .expect("reset window is registered");
                 let menu = window
-                    .menu
+                    .menu_mut()
                     .as_deref_mut()
                     .expect("reset menu is present");
                 state.cursor = menu.cursor();
@@ -140,27 +142,24 @@ impl ResetState {
                 state.pane = Some(ResetPane {
                     key,
                     area: Rect {
-                        origin: Point {
-                            x: pane.xoff,
-                            y: pane.yoff,
-                        },
-                        size: Size {
-                            width: pane.sx,
-                            height: pane.sy,
-                        },
+                        origin: pane.position(),
+                        size: pane.size(),
                     },
                     mode: pane
                         .base()
-                        .mode,
-                    has_prompt: window_pane_has_prompt(pane),
-                    prompt_column: pane.prompt_cx,
+                        .mode(),
+                    has_prompt: pane.has_prompt(),
+                    prompt_column: pane.prompt_column(),
                     scrollbar_width: if pane.scrollbar_overlay(window, registry)
                         && pane.scrollbar_visible(window, registry)
                     {
                         (pane
-                            .scrollbar_style
+                            .scrollbar_style()
                             .scrollbar_width() as u32)
-                            .min(pane.sx)
+                            .min(
+                                pane.size()
+                                    .width,
+                            )
                     } else {
                         0
                     },
@@ -232,117 +231,118 @@ impl ResetPane {
     }
 }
 
-/// Synchronizes a registered client's terminal cursor and modes.
-pub(super) fn server_client_reset_state(core: &CoreState, client_key: ClientKey) {
-    // Commit BLOCK before any output, retaining only a snapshot across cursor and TTY dispatch.
-    let Some(reset) = ResetState::capture(core, client_key) else {
-        return;
-    };
-    let screen = reset.screen;
-    let mut cursor = reset.cursor;
-    let mut mode = screen.mode;
-    if let Some(name) = reset
-        .name
-        .as_ref()
-    {
-        crate::log_debug!("server_client_reset_state: client {} mode {mode}", LogBytes(name));
-    }
+impl ResetState {
+    /// Applies cursor rules and ordered terminal output from an owned snapshot.
+    pub(super) fn apply(self, core: &CoreState, client_key: ClientKey) {
+        let reset = self;
+        let screen = reset.screen;
+        let mut cursor = reset.cursor;
+        let mut mode = screen.mode;
+        if let Some(name) = reset
+            .name
+            .as_ref()
+        {
+            crate::log_debug!("server_client_reset_state: client {} mode {mode}", LogBytes(name));
+        }
 
-    // Status and visibility rules borrow the registry themselves, so run them after capture.
-    let mut pane_mode = ScreenMode::empty();
-    let mut prompt_active = false;
-    if reset.has_prompt {
-        prompt_active = true;
-        cursor = status_prompt_cursor(core, client_key);
-    } else if let Some(pane) = reset
-        .pane
-        .as_ref()
-        .filter(|_| !reset.has_overlay)
-    {
-        let status = StatusView::new(core);
-        let status_at_top = status.at_line(client_key) == 0;
-        let status_lines = if status_at_top { status.line_size(client_key) } else { 0 };
-        let viewport = reset.viewport;
-        let origin = viewport.origin;
-        let size = viewport.size;
-        if reset.has_menu {
-            if cursor.x < origin.x
-                || cursor.x >= origin.x + size.width
-                || cursor.y < origin.y
-                || cursor.y >= origin.y + size.height
-            {
-                mode.remove(ScreenMode::CURSOR);
-            } else {
-                cursor.x -= origin.x;
-                cursor.y = cursor.y - origin.y + status_lines;
-            }
+        // Status and visibility rules borrow the registry themselves, so run them after capture.
+        let mut pane_mode = ScreenMode::empty();
+        let mut prompt_active = false;
+        if reset.has_prompt {
             prompt_active = true;
-        } else {
-            cursor = pane.cursor(core, &reset, status_at_top, status_lines, &mut mode);
-            prompt_active = pane.has_prompt;
-            if !prompt_active {
-                pane_mode = pane.mode;
+            cursor = core
+                .status_line()
+                .prompt_cursor(client_key);
+        } else if let Some(pane) = reset
+            .pane
+            .as_ref()
+            .filter(|_| !reset.has_overlay)
+        {
+            let status = StatusView::new(core);
+            let status_at_top = status.at_line(client_key) == Some(0);
+            let status_lines = if status_at_top { status.line_size(client_key) } else { 0 };
+            let viewport = reset.viewport;
+            let origin = viewport.origin;
+            let size = viewport.size;
+            if reset.has_menu {
+                if cursor.x < origin.x
+                    || cursor.x >= origin.x + size.width
+                    || cursor.y < origin.y
+                    || cursor.y >= origin.y + size.height
+                {
+                    mode.remove(ScreenMode::CURSOR);
+                } else {
+                    cursor.x -= origin.x;
+                    cursor.y = cursor.y - origin.y + status_lines;
+                }
+                prompt_active = true;
+            } else {
+                cursor = pane.cursor(core, &reset, status_at_top, status_lines, &mut mode);
+                prompt_active = pane.has_prompt;
+                if !prompt_active {
+                    pane_mode = pane.mode;
+                }
             }
         }
-    }
-    let mut tty_screen = Some(screen.tty);
-    if pane_mode.contains(ScreenMode::SYNC) {
-        mode.remove(ScreenMode::CURSOR_MODES);
-        mode |= reset.tty_mode & ScreenMode::CURSOR_MODES;
-        tty_screen = None;
-    }
-    let owner = OptionOwner::Session(reset.session);
-    if option_number(core, owner, b"mouse") != 0 {
-        if !reset.has_overlay && !reset.has_menu {
-            mode.remove(ScreenMode::ALL_MOUSE_MODES);
-            let mouse_all = core.with_registry(|registry| {
-                let window = registry
-                    .window(reset.window)
-                    .expect("mouse reset window is registered");
-                window
-                    .pane_keys()
-                    .any(|key| {
-                        let pane = registry
-                            .pane(key)
-                            .expect("mouse reset pane is registered");
-                        pane.with_screen(|screen| {
-                            screen
-                                .mode
-                                .contains(ScreenMode::MOUSE_ALL)
+        let mut tty_screen = Some(screen.tty);
+        if pane_mode.contains(ScreenMode::SYNC) {
+            mode.remove(ScreenMode::CURSOR_MODES);
+            mode |= reset.tty_mode & ScreenMode::CURSOR_MODES;
+            tty_screen = None;
+        }
+        let owner = OptionOwner::Session(reset.session);
+        if option_number(core, owner, b"mouse") != 0 {
+            if !reset.has_overlay && !reset.has_menu {
+                mode.remove(ScreenMode::ALL_MOUSE_MODES);
+                let mouse_all = core.with_registry(|registry| {
+                    let window = registry
+                        .window(reset.window)
+                        .expect("mouse reset window is registered");
+                    window
+                        .pane_keys()
+                        .any(|key| {
+                            let pane = registry
+                                .pane(key)
+                                .expect("mouse reset pane is registered");
+                            pane.with_screen(|screen| {
+                                screen
+                                    .mode()
+                                    .contains(ScreenMode::MOUSE_ALL)
+                            })
                         })
-                    })
-            });
-            if mouse_all {
+                });
+                if mouse_all {
+                    mode.insert(ScreenMode::MOUSE_ALL);
+                }
+            }
+            if option_number(core, owner, b"focus-follows-mouse") != 0 || reset.scrollbars_auto_hide {
                 mode.insert(ScreenMode::MOUSE_ALL);
+            } else if !mode.contains(ScreenMode::MOUSE_ALL) {
+                mode.insert(ScreenMode::MOUSE_BUTTON);
             }
         }
-        if option_number(core, owner, b"focus-follows-mouse") != 0 || reset.scrollbars_auto_hide {
-            mode.insert(ScreenMode::MOUSE_ALL);
-        } else if !mode.contains(ScreenMode::MOUSE_ALL) {
-            mode.insert(ScreenMode::MOUSE_BUTTON);
+        if !reset.has_overlay && prompt_active {
+            mode.remove(ScreenMode::BRACKET_PASTE);
         }
-    }
-    if !reset.has_overlay && prompt_active {
-        mode.remove(ScreenMode::BRACKET_PASTE);
-    }
 
-    // Preserve C's output order; BLOCK is restored only after the final sync end.
-    dispatch_client_tty_output(core, client_key, TtyOutputCommand::RegionOff);
-    dispatch_client_tty_output(core, client_key, TtyOutputCommand::MarginOff);
-    if !pane_mode.contains(ScreenMode::SYNC) {
-        let x = cursor.x;
-        let y = cursor.y;
-        crate::log_debug!("server_client_reset_state: cursor to {x},{y}");
-        dispatch_client_tty_output(core, client_key, TtyOutputCommand::Cursor(x, y));
+        // Preserve C's output order; BLOCK is restored only after the final sync end.
+        dispatch_client_tty_output(core, client_key, TtyOutputCommand::RegionOff);
+        dispatch_client_tty_output(core, client_key, TtyOutputCommand::MarginOff);
+        if !pane_mode.contains(ScreenMode::SYNC) {
+            let x = cursor.x;
+            let y = cursor.y;
+            crate::log_debug!("server_client_reset_state: cursor to {x},{y}");
+            dispatch_client_tty_output(core, client_key, TtyOutputCommand::Cursor(x, y));
+        }
+        dispatch_client_tty_output(core, client_key, TtyOutputCommand::Mode(mode, tty_screen));
+        dispatch_client_tty_output(core, client_key, TtyOutputCommand::Reset);
+        dispatch_client_tty_output(core, client_key, TtyOutputCommand::SyncEnd);
+        ClientView::new(core, client_key).update(|client| {
+            client
+                .tty_mut()
+                .insert_flags(reset.saved_block)
+        });
     }
-    dispatch_client_tty_output(core, client_key, TtyOutputCommand::Mode(mode, tty_screen));
-    dispatch_client_tty_output(core, client_key, TtyOutputCommand::Reset);
-    dispatch_client_tty_output(core, client_key, TtyOutputCommand::SyncEnd);
-    ClientView::new(core, client_key).update(|client| {
-        client
-            .tty
-            .flags |= reset.saved_block
-    });
 }
 
 #[cfg(test)]
@@ -350,35 +350,60 @@ mod tests {
     use super::*;
     use crate::terminal::tty::tests::Fixture;
 
+    mod screen_snapshot {
+        use super::*;
+
+        /// Given screen cursor and mode state, when reset captures it, then later screen changes cannot alter the snapshot.
+        #[test]
+        fn cursor_and_modes_are_copied_before_terminal_dispatch() {
+            // Given
+            let mut screen = Screen::default();
+            screen.set_cursor(Point {
+                x: 7,
+                y: 3,
+            });
+            screen.set_mode(ScreenMode::CURSOR | ScreenMode::MOUSE_ALL);
+
+            // When
+            let snapshot = ResetScreen::from(&screen);
+            screen.set_cursor(Point::default());
+            screen.remove_mode(ScreenMode::CURSOR);
+
+            // Then
+            assert_eq!((snapshot.cursor_x, snapshot.cursor_y), (7, 3));
+            assert_eq!(snapshot.mode, ScreenMode::CURSOR | ScreenMode::MOUSE_ALL);
+        }
+    }
+
     /// Given a suspended registered client, when reset is requested, then BLOCK and terminal state stay intact.
     #[test]
     fn suspended_client_keeps_its_terminal() {
         // Given
         let fixture = Fixture::new();
         let core = fixture.core();
-        let key = fixture
-            .tty()
-            .client_key();
-        ClientView::new(core, key).update(|client| {
-            client
-                .flags
-                .insert(ClientFlags::SUSPENDED);
-            client
-                .tty
-                .flags
-                .insert(TtyFlags::BLOCK);
-            client
-                .tty
-                .mode = ScreenMode::CURSOR | ScreenMode::MOUSE_ALL;
+        let key = fixture.client_key();
+        fixture.with_registered_tty(|tty| {
+            tty.install_term(Box::new(crate::terminal::tty_term::TermCaps::new(None, b"test", None)))
         });
-        let before = fixture.with_registered_tty(|tty| (tty.flags, tty.mode, tty.output_len()));
+        dispatch_client_tty_output(
+            core,
+            key,
+            TtyOutputCommand::Mode(ScreenMode::CURSOR | ScreenMode::MOUSE_ALL, None),
+        );
+        ClientView::new(core, key).update(|client| {
+            client.suspend();
+            client
+                .tty_mut()
+                .insert_flags(TtyFlags::BLOCK);
+        });
+        let before = fixture.with_registered_tty(|tty| (tty.flags(), tty.mode(), tty.output_len()));
 
         // When
-        server_client_reset_state(core, key);
+        ClientView::new(core, key).reset_state();
 
         // Then
-        let after = fixture.with_registered_tty(|tty| (tty.flags, tty.mode, tty.output_len()));
+        let after = fixture.with_registered_tty(|tty| (tty.flags(), tty.mode(), tty.output_len()));
         assert_eq!(after, before, "suspended terminal was changed");
-        assert_eq!(after.2, 0, "suspended client received terminal output");
+        assert_eq!(after.2, before.2, "suspended client received terminal output");
     }
 }

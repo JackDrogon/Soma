@@ -18,12 +18,12 @@ impl<'a> WinLinksMut<'a> {
         let first_window = registry
             .winlink(first)
             .expect("registered link disappeared")
-            .window_key
+            .window_key()
             .expect("registered link has no window");
         let second_window = registry
             .winlink(second)
             .expect("registered link disappeared")
-            .window_key
+            .window_key()
             .expect("registered link has no window");
         registry
             .window_mut(first_window)
@@ -36,21 +36,19 @@ impl<'a> WinLinksMut<'a> {
         registry
             .winlink_mut(first)
             .expect("registered link disappeared")
-            .window_key = Some(second_window);
+            .link_window(second_window);
         registry
             .window_mut(second_window)
             .expect("linked window disappeared")
-            .winlinks
-            .push(first);
+            .add_winlink_key(first);
         registry
             .winlink_mut(second)
             .expect("registered link disappeared")
-            .window_key = Some(first_window);
+            .link_window(first_window);
         registry
             .window_mut(first_window)
             .expect("linked window disappeared")
-            .winlinks
-            .push(second);
+            .add_winlink_key(second);
     }
 
     pub(crate) fn set_current_winlink(
@@ -69,7 +67,7 @@ impl<'a> WinLinksMut<'a> {
         if previous == Some(key) {
             return CurrentLinkChange::Unchanged;
         }
-        let mut history = mem::take(&mut owner.lastw);
+        let mut history = mem::take(owner.last_windows_mut());
         registry
             .winlink_mut(key)
             .expect("selected link disappeared")
@@ -83,8 +81,8 @@ impl<'a> WinLinksMut<'a> {
         let owner = registry
             .session_mut(session)
             .expect("registered session disappeared");
-        owner.lastw = history;
-        owner.curw = Some(key);
+        *owner.last_windows_mut() = history;
+        owner.set_current_key(Some(key));
         CurrentLinkChange::Changed(previous)
     }
 
@@ -93,54 +91,43 @@ impl<'a> WinLinksMut<'a> {
             .registry
             .session_mut(session)
             .expect("link owner disappeared");
-        let mut history = mem::take(&mut owner.lastw);
+        let mut history = mem::take(owner.last_windows_mut());
         self.registry
             .winlink_mut(link)
             .expect("history link disappeared")
             .remove_from_stack(&mut history);
-        self.registry
+        *self
+            .registry
             .session_mut(session)
             .expect("link owner disappeared")
-            .lastw = history;
+            .last_windows_mut() = history;
     }
 
-    pub(crate) fn add_winlink(
-        &mut self,
-        session: SessionKey,
-        index: i32,
-        model: ModelHandle,
-    ) -> Option<WinLinkKey> {
+    pub(crate) fn add_winlink(&mut self, session: SessionKey, index: i32) -> Option<WinLinkKey> {
         let registry = &mut *self.registry;
-        let links = &registry
+        let owner = registry
             .session(session)
-            .expect("link owner disappeared")
-            .windows;
+            .expect("link owner disappeared");
         let index = if index < 0 {
-            next_free_index(links, -index - 1)?
-        } else if links.contains_key(&index) {
+            owner.next_free_window_index(-index - 1)?
+        } else if owner
+            .windows()
+            .contains_key(&index)
+        {
             return None;
         } else {
             index
         };
-        let link = Box::new(WinLink {
-            idx: index,
-            model,
-            key: None,
-            session,
-            window_key: None,
-            flags: 0,
-        });
-        let key = registry
-            .try_insert_winlink(link)
-            .unwrap_or_else(|_| crate::fatalx!("failed to register winlink"));
+        let link = Box::new(WinLink::new(index, session));
+        let key = registry.insert_winlink(link);
         registry
             .winlink_mut(key)
             .expect("inserted link disappeared")
-            .key = Some(key);
+            .bind_key(key);
         registry
             .session_mut(session)
             .expect("link owner disappeared")
-            .windows
+            .windows_mut()
             .insert(index, key);
         Some(key)
     }
@@ -155,20 +142,20 @@ impl<'a> WinLinksMut<'a> {
         let index = registry
             .winlink(link)
             .expect("registered link disappeared")
-            .idx
+            .index()
             + i32::from(!before);
         let mut last_index = index;
         let owner = registry
             .session(session)
             .expect("registered session disappeared");
-        while last_index < INT_MAX
+        while last_index < i32::MAX
             && owner
-                .windows
+                .windows()
                 .contains_key(&last_index)
         {
             last_index += 1;
         }
-        if last_index == INT_MAX {
+        if last_index == i32::MAX {
             return None;
         }
         while last_index > index {
@@ -176,20 +163,60 @@ impl<'a> WinLinksMut<'a> {
                 .session_mut(session)
                 .expect("registered session disappeared");
             let key = owner
-                .windows
+                .windows_mut()
                 .remove(&(last_index - 1))
                 .expect("shuffled link disappeared");
-            registry
+            let link = registry
                 .winlink_mut(key)
-                .expect("shuffled link disappeared")
-                .idx += 1;
+                .expect("shuffled link disappeared");
+            link.renumber(link.index() + 1);
             registry
                 .session_mut(session)
                 .expect("registered session disappeared")
-                .windows
+                .windows_mut()
                 .insert(last_index, key);
             last_index -= 1;
         }
         Some(index)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod registration {
+        use super::*;
+
+        /// Given an occupied window index, when adding links, then only index conflicts remain fallible.
+        #[test]
+        fn duplicate_indexes_are_rejected_and_automatic_indexes_are_bound() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let session = crate::mux::session::fixtures::register_session(&core, 0, b"links", 0);
+            core.with_registry_mut(|registry| {
+                let first = WinLinksMut::new(registry)
+                    .add_winlink(session, 3)
+                    .unwrap();
+
+                // When
+                assert_eq!(WinLinksMut::new(registry).add_winlink(session, 3), None);
+                let next = WinLinksMut::new(registry)
+                    .add_winlink(session, -4)
+                    .unwrap();
+
+                // Then
+                let owner = registry
+                    .session(session)
+                    .unwrap();
+                assert_eq!(owner.winlink_at_index(3), Some(first), "existing link stays bound");
+                assert_eq!(owner.winlink_at_index(4), Some(next), "automatic index skips conflicts");
+                let link = registry
+                    .winlink(next)
+                    .unwrap();
+                assert_eq!(link.key(), Some(next), "new link identity");
+                assert_eq!(link.index(), 4, "new link index");
+            });
+        }
     }
 }

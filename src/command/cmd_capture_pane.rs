@@ -4,7 +4,6 @@ use crate::command::arguments::Args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 
 use crate::terminal::grid::{CellFlags, Grid, GridStringFlags, LineFlags};
-use crate::terminal::input::input_pending;
 pub use crate::terminal::screen::Screen;
 use std::ptr;
 
@@ -15,19 +14,16 @@ pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 use crate::app::paste::paste_set_bytes;
 use crate::command::cmd_queue::CmdCtx;
 use crate::mux::window::ModeId;
-use crate::mux::window::window_pane_reset_mode_all;
-use crate::platform::bytes::build_c_string_or_fatal;
+use crate::platform::bytes::build_c_string;
 use crate::terminal::colour::Colour;
-use crate::terminal::grid::grid_default_cell;
-use crate::terminal::utf8::strvis_bytes;
+use crate::terminal::grid::GRID_DEFAULT_CELL;
 use std::ffi::CString;
 use std::ops::RangeInclusive;
 
 use crate::command::cmd::CmdEntryFlags;
-pub use crate::platform::libc_bindings::{INT_MIN, SHRT_MAX};
-pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
+use crate::platform::compat::vis::VisFlags;
 
-pub static cmd_capture_pane_entry: CommandEntry = CommandEntry {
+pub static CMD_CAPTURE_PANE_ENTRY: CommandEntry = CommandEntry {
     name: c"capture-pane",
     alias: Some(c"capturep"),
     args: ArgumentParseSpec {
@@ -46,7 +42,7 @@ pub static cmd_capture_pane_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_capture_pane_exec,
 };
-pub static cmd_clear_history_entry: CommandEntry = CommandEntry {
+pub static CMD_CLEAR_HISTORY_ENTRY: CommandEntry = CommandEntry {
     name: c"clear-history",
     alias: Some(c"clearhist"),
     args: ArgumentParseSpec {
@@ -65,60 +61,57 @@ pub static cmd_clear_history_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_capture_pane_exec,
 };
-fn cmd_capture_pane_cell(screen: &Screen, xx: u32, yy: u32) -> CString {
+fn capture_cell_diagnostic(screen: &Screen, column: u32, row: u32) -> Vec<u8> {
     let grid = screen.grid();
-    let hyperlinks = screen
-        .hyperlinks
-        .as_ref();
-    let gc = grid.cell(xx, yy);
-    let data = strvis_bytes(
-        gc.character
-            .as_bytes(),
-        VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL,
-    );
-    let data = build_c_string_or_fatal(|value| value.bytes(&data));
-    let (link, link_id) = if let Some(hyperlink) = gc
+    let hyperlinks = screen.hyperlinks();
+    let cell = grid.cell(column, row);
+    let data = grid
+        .utf8()
+        .strvis(
+            cell.character
+                .as_bytes(),
+            VisFlags::OCTAL | VisFlags::CSTYLE | VisFlags::TAB | VisFlags::NL,
+        );
+    let data = build_c_string(|value| value.bytes(&data));
+    let (link, link_id) = if let Some(hyperlink) = cell
         .link
         .and_then(|link| hyperlinks?.get(link))
     {
-        let link = build_c_string_or_fatal(|value| value.bytes(hyperlink.uri()));
+        let link = build_c_string(|value| value.bytes(hyperlink.uri()));
         let link_id = if hyperlink
             .internal_id()
             .is_empty()
         {
-            build_c_string_or_fatal(|value| value.bytes(b"NONE"))
+            build_c_string(|value| value.bytes(b"NONE"))
         } else {
-            build_c_string_or_fatal(|value| value.bytes(hyperlink.internal_id()))
+            build_c_string(|value| value.bytes(hyperlink.internal_id()))
         };
         (link, link_id)
     } else {
-        (
-            build_c_string_or_fatal(|value| value.bytes(b"NONE")),
-            build_c_string_or_fatal(|value| value.bytes(b"NONE")),
-        )
+        (build_c_string(|value| value.bytes(b"NONE")), build_c_string(|value| value.bytes(b"NONE")))
     };
-    let mut flags = gc.flags;
-    if matches!(gc.foreground, Colour::Palette(_)) {
+    let mut flags = cell.flags;
+    if matches!(cell.foreground, Colour::Palette(_)) {
         flags |= CellFlags::FOREGROUND_256;
     }
-    if matches!(gc.background, Colour::Palette(_)) {
+    if matches!(cell.background, Colour::Palette(_)) {
         flags |= CellFlags::BACKGROUND_256;
     }
-    let foreground = CString::from(gc.foreground);
-    let background = CString::from(gc.background);
-    let underline = CString::from(gc.underline_colour);
+    let foreground = CString::from(cell.foreground);
+    let background = CString::from(cell.background);
+    let underline = CString::from(cell.underline_colour);
     let flag_names = flags.names();
-    let attribute_names = gc
+    let attribute_names = cell
         .attributes
         .names();
     // Colour::Unset encodes as -1; C `%x` prints that bit pattern as unsigned hex.
-    build_c_string_or_fatal(|out| {
+    build_c_string(|out| {
         write!(
             out,
-            "\t\tC {yy},{xx} data=({},{},",
-            gc.character
+            "\t\tC {row},{column} data=({},{},",
+            cell.character
                 .width(),
-            gc.character
+            cell.character
                 .len(),
         );
         out.bytes(data.as_bytes());
@@ -129,56 +122,57 @@ fn cmd_capture_pane_cell(screen: &Screen, xx: u32, yy: u32) -> CString {
         write!(
             out,
             "[{:x}] fg=",
-            gc.attributes
+            cell.attributes
                 .bits()
         );
         out.bytes(foreground.as_bytes());
-        write!(out, "[{:x}] bg=", i32::from(gc.foreground) as u32);
+        write!(out, "[{:x}] bg=", i32::from(cell.foreground) as u32);
         out.bytes(background.as_bytes());
-        write!(out, "[{:x}] us=", i32::from(gc.background) as u32);
+        write!(out, "[{:x}] us=", i32::from(cell.background) as u32);
         out.bytes(underline.as_bytes());
-        write!(out, "[{:x}] link=", i32::from(gc.underline_colour) as u32);
+        write!(out, "[{:x}] link=", i32::from(cell.underline_colour) as u32);
         out.bytes(link.as_bytes());
         out.bytes(b" linkid=");
         out.bytes(link_id.as_bytes());
         out.bytes(b"\n");
     })
+    .into_bytes()
 }
-fn cmd_capture_pane_grid(screen: &Screen) -> Vec<u8> {
+fn capture_grid_diagnostics(screen: &Screen) -> Vec<u8> {
     let grid = screen.grid();
     let mut buffer = Vec::new();
-    let total = grid.history_size + grid.height;
-    let header = build_c_string_or_fatal(|out| {
-        write!(out, "G {}x{} ({}/{})\n", grid.width, grid.height, grid.history_size, grid.history_limit,);
+    let total = grid.history_size() + grid.height();
+    let header = build_c_string(|out| {
+        writeln!(out, "G {}x{} ({}/{})", grid.width(), grid.height(), grid.history_size(), grid.history_limit(),);
     });
     buffer.extend_from_slice(header.as_bytes());
-    for yy in 0..total {
-        let gl = grid.line(yy);
-        let flag_names = gl
-            .flags
+    for row in 0..total {
+        let line = grid.line(row);
+        let flag_names = line
+            .flags()
             .names();
-        let line = build_c_string_or_fatal(|out| {
-            write!(out, "\tL {yy} (");
-            if yy < grid.history_size {
+        let line = build_c_string(|out| {
+            write!(out, "\tL {row} (");
+            if row < grid.history_size() {
                 out.bytes(b"-");
             } else {
-                write!(out, "{}", yy - grid.history_size);
+                write!(out, "{}", row - grid.history_size());
             }
             out.bytes(b") flags=");
             out.bytes(flag_names.as_bytes());
             write!(
                 out,
                 "[{:x}] {}/{}",
-                gl.flags
+                line.flags()
                     .bits(),
-                gl.used_cell_count(),
-                gl.stored_cell_count(),
+                line.used_cell_count(),
+                line.stored_cell_count(),
             );
-            if gl
-                .flags
+            if line
+                .flags()
                 .intersects(LineFlags::OSC133)
             {
-                let marks = &gl.marks;
+                let marks = line.marks();
                 write!(
                     out,
                     " osc133={},{},{},{},{}",
@@ -192,9 +186,9 @@ fn cmd_capture_pane_grid(screen: &Screen) -> Vec<u8> {
             out.bytes(b"\n");
         });
         buffer.extend_from_slice(line.as_bytes());
-        for xx in 0..grid.width {
-            let cell = cmd_capture_pane_cell(screen, xx, yy);
-            buffer.extend_from_slice(cell.as_bytes());
+        for column in 0..grid.width() {
+            let cell = capture_cell_diagnostic(screen, column, row);
+            buffer.extend_from_slice(&cell);
         }
     }
     buffer
@@ -213,23 +207,23 @@ fn cmd_capture_pane_pending(pending: &[u8], escape: bool) -> Vec<u8> {
     }
     buffer
 }
-fn cmd_capture_pane_hyperlinks(grid: &Grid, screen: &Screen, py: u32, links: &mut Vec<u32>) -> Vec<u8> {
+fn capture_hyperlinks(grid: &Grid, screen: &Screen, row: u32, links: &mut Vec<u32>) -> Vec<u8> {
     let grid_line = grid
-        .peek_line(py)
+        .peek_line(row)
         .expect("capture range is inside the grid");
     let mut line = Vec::new();
     if screen
-        .hyperlinks
+        .hyperlinks()
         .is_none()
         || !grid_line
-            .flags
+            .flags()
             .contains(LineFlags::HYPERLINK)
     {
         return line;
     }
-    for i in 0..grid_line.used_cell_count() {
-        let gc = grid.cell(i, py);
-        let Some(link) = gc.link else {
+    for column in 0..grid_line.used_cell_count() {
+        let cell = grid.cell(column, row);
+        let Some(link) = cell.link else {
             continue;
         };
         let raw_link = u32::from(link);
@@ -237,13 +231,12 @@ fn cmd_capture_pane_hyperlinks(grid: &Grid, screen: &Screen, py: u32, links: &mu
             continue;
         }
         let Some(hyperlink) = screen
-            .hyperlinks
-            .as_ref()
+            .hyperlinks()
             .and_then(|hyperlinks| hyperlinks.get(link))
         else {
             continue;
         };
-        if links.len() == grid.width as usize {
+        if links.len() == grid.width() as usize {
             break;
         }
         links.push(raw_link);
@@ -284,12 +277,7 @@ fn cmd_capture_pane_history(ctx: &CmdCtx<'_, '_>, arguments: &Args) -> Option<Ve
             .pane_in(registry)
             .expect("capture pane is live");
         let base = pane.base();
-        let grid = if alternate {
-            base.saved_grid
-                .as_deref()?
-        } else {
-            base.grid()
-        };
+        let grid = if alternate { base.saved_grid()? } else { base.grid() };
         let mode_id = if !alternate && arguments.flag_count(b'M') != 0 {
             pane.current_mode_id()
         } else {
@@ -297,8 +285,8 @@ fn cmd_capture_pane_history(ctx: &CmdCtx<'_, '_>, arguments: &Args) -> Option<Ve
         };
         let width = base
             .grid()
-            .width;
-        Some((mode_id, grid.history_size, grid.height, width))
+            .width();
+        Some((mode_id, grid.history_size(), grid.height(), width))
     });
     let Some((mut mode_id, mut history_size, mut height, width)) = selection else {
         if arguments.flag_count(b'q') == 0 {
@@ -310,7 +298,7 @@ fn cmd_capture_pane_history(ctx: &CmdCtx<'_, '_>, arguments: &Args) -> Option<Ve
     if let Some(id) = mode_id {
         match with_capture_mode_screen(core, id, |screen| {
             let grid = screen.grid();
-            (grid.history_size, grid.height)
+            (grid.history_size(), grid.height())
         }) {
             Some(dimensions) => (history_size, height) = dimensions,
             None => mode_id = None,
@@ -323,7 +311,7 @@ fn cmd_capture_pane_history(ctx: &CmdCtx<'_, '_>, arguments: &Args) -> Option<Ve
         if matches!(arguments.get(flag), Some(value) if value == b"-") {
             return all_rows;
         }
-        match arguments.number_and_expand(core, ctx.item_id(), flag, INT_MIN as i64, SHRT_MAX as i64) {
+        match arguments.number_and_expand(core, ctx.item_id(), flag, i64::from(i32::MIN), i64::from(i16::MAX)) {
             Ok(number) => capture_line(history_size, height, number as i32),
             Err(_) => default,
         }
@@ -358,8 +346,7 @@ fn capture_history_lines(
 ) -> Vec<u8> {
     let grid = if alternate {
         screen
-            .saved_grid
-            .as_deref()
+            .saved_grid()
             .expect("alternate grid checked above")
     } else {
         screen.grid()
@@ -374,12 +361,12 @@ fn capture_history_lines(
     let show_flags = arguments.flag_count(b'F') != 0;
     let show_time = arguments.flag_count(b'I') != 0;
     let hyperlinks = arguments.flag_count(b'H') != 0;
-    let mut last_cell = grid_default_cell;
+    let mut last_cell = GRID_DEFAULT_CELL;
     let mut links = Vec::new();
     let mut buffer = Vec::new();
     for row in rows {
         let line = if hyperlinks {
-            cmd_capture_pane_hyperlinks(grid, screen, row, &mut links)
+            capture_hyperlinks(grid, screen, row, &mut links)
         } else {
             grid.string_cells(0, row, width, Some(&mut last_cell), flags, Some(screen))
         };
@@ -390,10 +377,10 @@ fn capture_history_lines(
             .peek_line(row)
             .expect("capture range is inside the grid");
         if number_lines {
-            let number = if row >= grid.history_size {
-                (row - grid.history_size) as i32
+            let number = if row >= grid.history_size() {
+                (row - grid.history_size()) as i32
             } else {
-                row as i32 - grid.history_size as i32
+                row as i32 - grid.history_size() as i32
             };
             buffer.extend_from_slice(format!("{number} ").as_bytes());
         }
@@ -411,7 +398,7 @@ fn capture_history_lines(
                 (LineFlags::EXTENDED, b'X'),
             ] {
                 if grid_line
-                    .flags
+                    .flags()
                     .contains(flag)
                 {
                     buffer.push(name);
@@ -425,7 +412,7 @@ fn capture_history_lines(
         buffer.extend_from_slice(&line);
         if !join_lines
             || !grid_line
-                .flags
+                .flags()
                 .contains(LineFlags::WRAPPED)
         {
             buffer.push(b'\n');
@@ -440,8 +427,9 @@ fn cmd_capture_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
         .target()
         .pane_key()
         .expect("capture target pane key");
-    if ptr::eq(command.entry(), &cmd_clear_history_entry) {
-        window_pane_reset_mode_all(core, pane_key);
+    if ptr::eq(command.entry(), &CMD_CLEAR_HISTORY_ENTRY) {
+        core.modes()
+            .reset_all(pane_key);
         let window = core.with_registry_mut(|registry| {
             let pane = registry
                 .pane_mut(pane_key)
@@ -466,20 +454,20 @@ fn cmd_capture_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
             let pane = registry
                 .pane(pane_key)
                 .expect("capture pane is live");
-            cmd_capture_pane_grid(pane.base())
+            capture_grid_diagnostics(pane.base())
         })
     } else if arguments.flag_count(b'P') != 0 && arguments.flag_count(b'H') == 0 {
-        core.with_registry(|registry| {
+        let owner = core.with_registry(|registry| {
             let pane = registry
                 .pane(pane_key)
                 .expect("capture pane is live");
-            let pending = input_pending(
-                pane.ictx
-                    .as_deref()
-                    .expect("pane parser initialized"),
-            );
-            cmd_capture_pane_pending(pending, arguments.flag_count(b'C') != 0)
+            pane.input_parser_owner()
+                .expect("pane parser initialized")
+        });
+        core.with_input_parser(owner, |parser| {
+            cmd_capture_pane_pending(parser.pending(), arguments.flag_count(b'C') != 0)
         })
+        .expect("capture parser is registered")
     } else {
         cmd_capture_pane_history(ctx, arguments).ok_or(CmdError)?
     };
@@ -507,7 +495,7 @@ fn cmd_capture_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
             .expect("capture output client is live");
         (
             client
-                .flags
+                .flags()
                 .contains(crate::app::server_client::ClientFlags::CONTROL),
             client.can_print_file(),
         )
@@ -533,11 +521,131 @@ fn cmd_capture_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
 mod tests {
     use super::*;
 
+    mod grid_diagnostics {
+        use super::*;
+        use crate::terminal::input::test_support::PaneFixture;
+
+        /// Given a raw byte cell, when dumped, then its octal spelling and coordinates are preserved.
+        #[test]
+        fn cell_dump_keeps_escaped_bytes_and_grid_coordinates() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(0);
+            fixture.parse(b"a\t\\");
+
+            // When / Then
+            fixture
+                .core()
+                .with_registry(|registry| {
+                    let screen = registry
+                        .pane(fixture.pane())
+                        .unwrap()
+                        .base();
+                    let cell = capture_cell_diagnostic(screen, 8, 0);
+                    assert!(cell.starts_with(b"\t\tC 0,8 data=(1,1,\\\\)"), "{cell:?}");
+                    let grid = capture_grid_diagnostics(screen);
+                    assert!(
+                        grid.windows(cell.len())
+                            .any(|bytes| bytes == cell)
+                    );
+                });
+        }
+    }
+
+    mod screen_data {
+        use super::*;
+        use crate::terminal::grid::GridFlags;
+        use crate::terminal::input::test_support::PaneFixture;
+
+        /// Given scrolled rows, when captured with numbers, then history is negative and the grid header keeps its shape.
+        #[test]
+        fn history_numbers_and_grid_header_preserve_the_screen_shape() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(0);
+            let core = fixture.core();
+            core.with_registry_mut(|registry| {
+                let pane = registry
+                    .pane_mut(fixture.pane())
+                    .unwrap();
+                let grid = pane
+                    .base_mut()
+                    .grid_mut();
+                grid.set_history_limit(10);
+                grid.insert_grid_flags(GridFlags::HISTORY);
+            });
+            fixture.parse(b"zero\r\none\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix");
+            let mut arguments = Args::default();
+            arguments.set(b'L', None, false);
+
+            // When / Then
+            core.with_registry(|registry| {
+                let pane = registry
+                    .pane(fixture.pane())
+                    .unwrap();
+                let screen = pane.base();
+                assert_eq!(
+                    capture_history_lines(core, screen, false, 20, 0..=2, &arguments),
+                    b"-2 zero\n-1 one\n0 two\n"
+                );
+                let dump = capture_grid_diagnostics(screen);
+                assert!(dump.starts_with(b"G 20x5 (2/10)\n"), "grid header: {:?}", &dump[..20]);
+            });
+        }
+
+        /// Given an alternate screen, when capturing its saved grid, then the main screen remains distinct.
+        #[test]
+        fn alternate_capture_reads_the_saved_main_grid() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(0);
+            fixture.parse(b"main\x1b[?1049halt");
+            let core = fixture.core();
+
+            // When / Then
+            core.with_registry(|registry| {
+                let pane = registry
+                    .pane(fixture.pane())
+                    .unwrap();
+                let screen = pane.base();
+                assert_eq!(capture_history_lines(core, screen, true, 20, 0..=0, &Args::default()), b"main\n");
+                assert_eq!(
+                    capture_history_lines(core, screen, false, 20, 0..=0, &Args::default()),
+                    b"    alt\n"
+                );
+            });
+        }
+
+        /// Given repeated and distinct cell links, when capturing links, then each URI appears once in cell order.
+        #[test]
+        fn hyperlink_capture_deduplicates_links_in_cell_order() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(0);
+            fixture.parse(b"\x1b]8;id=one;https://one\x1b\\aa\x1b]8;id=two;https://two\x1b\\b\x1b]8;;\x1b\\");
+            let core = fixture.core();
+            let mut links = Vec::new();
+
+            // When / Then
+            core.with_registry(|registry| {
+                let pane = registry
+                    .pane(fixture.pane())
+                    .unwrap();
+                let screen = pane.base();
+                assert_eq!(capture_hyperlinks(screen.grid(), screen, 0, &mut links), b"https://one https://two");
+                assert_eq!(links.len(), 2, "repeated cells must share a captured link");
+            });
+        }
+    }
+
     mod mode_screen {
         use super::*;
-        use crate::mux::window::{window_pane_reset_mode, window_pane_set_mode};
         use crate::terminal::input::test_support::PaneFixture;
-        use crate::ui::window_copy::{window_copy_add, window_view_mode};
+        use crate::ui::window_copy::{WINDOW_VIEW_MODE, window_copy_add};
 
         /// Given view-mode output, when captured, then the backing is read and a removed mode is absent.
         #[test]
@@ -548,7 +656,10 @@ mod tests {
             let fixture = PaneFixture::new(0);
             let core = fixture.core();
             let pane = fixture.pane();
-            assert_eq!(window_pane_set_mode(core, pane, None, &window_view_mode, None, None, None), 0);
+            assert!(
+                core.modes()
+                    .set_pane(pane, None, &WINDOW_VIEW_MODE, None, None, None)
+            );
             window_copy_add(core, pane, 1, |out| out.bytes(b"first"));
             let mode = core.with_registry(|registry| {
                 registry
@@ -570,7 +681,8 @@ mod tests {
             // Then
             assert_eq!(first, Some(b"first\n".to_vec()), "view backing, not the pane's base");
             assert_eq!(both, Some(b"first\nsecond\n".to_vec()), "later output can mutate the backing");
-            window_pane_reset_mode(core, pane);
+            core.modes()
+                .reset_pane(pane);
             assert_eq!(with_capture_mode_screen(core, mode, |_| ()), None, "removed mode has no screen");
         }
     }
@@ -591,7 +703,7 @@ mod tests {
         #[test]
         fn empty_history_clamps_to_visible_rows() {
             // Given
-            let cases = [(-1, 0), (0, 0), (4, 4), (5, 4), (SHRT_MAX, 4)];
+            let cases = [(-1, 0), (0, 0), (4, 4), (5, 4), (i32::from(i16::MAX), 4)];
             // When / Then
             for (offset, expected) in cases {
                 assert_eq!(capture_line(0, 5, offset), expected, "offset {offset}");
@@ -602,7 +714,7 @@ mod tests {
         #[test]
         fn accepted_negative_limit_clamps_to_first_history_row() {
             // When / Then
-            assert_eq!(capture_line(3, 5, INT_MIN), 0);
+            assert_eq!(capture_line(3, 5, i32::MIN), 0);
             assert_eq!(capture_line(3, 5, -3), 0);
             assert_eq!(capture_line(3, 5, 0), 3);
             assert_eq!(capture_line(3, 5, 5), 7);

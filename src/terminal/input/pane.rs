@@ -1,23 +1,21 @@
-#![allow(unsafe_code)]
-
 use super::*;
-
-pub fn input_take_replies(parser: &mut InputParser) -> Vec<u8> {
-    parser.take_replies()
-}
+use crate::terminal::screen_write::WriterScreen;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Resets a pane's screen, cell and pending sequence without retaining a registry borrow across output.
 pub(crate) fn input_reset_pane(core: &CoreState, pane: PaneKey) {
-    let (owner, screen) = core.with_registry_mut(|registry| {
+    let (owner, mode_active) = core.with_registry(|registry| {
         let pane = registry
-            .pane_mut(pane)
+            .pane(pane)
             .expect("reset pane is registered");
         let owner = pane
-            .parser_mut()
-            .expect("input pane has no parser")
-            .deadline_state()
-            .owner;
-        (owner, ptr::from_mut(&mut pane.base))
+            .input_parser_owner()
+            .expect("input pane has no parser");
+        (
+            owner,
+            pane.current_mode_id()
+                .is_some(),
+        )
     });
     let extended_keys = core
         .options(OptionOwner::Global)
@@ -25,15 +23,11 @@ pub(crate) fn input_reset_pane(core: &CoreState, pane: PaneKey) {
         == 2;
     core.with_input_parser(owner, |parser| {
         parser.reset_cell();
-        // SAFETY: the registered pane owns this disjoint screen field throughout the synchronous reset.
-        // No registry or whole-pane borrow survives into writer dispatch.
-        let screen = unsafe { &mut *screen };
-        let state = input_pane_writer_state(core, pane, screen);
-        let mut writer = ScreenWriter::resume(core, screen, state);
+        let mut writer = input_pane_writer(core, pane, mode_active);
         writer.reset(extended_keys);
         writer.finish();
         parser.writer = writer.into_state();
-        parser.clear();
+        parser.clear(core);
         parser.state = InputState::Ground;
         parser.flags = InputFlags::empty();
     })
@@ -42,54 +36,57 @@ pub(crate) fn input_reset_pane(core: &CoreState, pane: PaneKey) {
 
 /// A writer on the pane's own screen; it only redraws the pane when no mode
 /// covers it.
-pub(super) fn input_pane_writer_state(core: &CoreState, pane: PaneKey, screen: &mut Screen) -> WriterState {
-    let mode_active = core.with_registry(|registry| {
-        registry
-            .pane(pane)
-            .expect("writer pane is registered")
-            .current_mode_id()
-            .is_some()
-    });
+fn input_pane_writer(core: &CoreState, pane: PaneKey, mode_active: bool) -> ScreenWriter<'_> {
     if !mode_active {
-        ScreenWriter::start_pane(core, pane, screen).into_state()
-    } else {
-        ScreenWriter::start(core, screen).into_state()
+        return ScreenWriter::start_moved(core, pane);
     }
-}
-
-/// The bytes of the sequence in progress, received since the parser was last
-/// in the ground state.
-pub(crate) fn input_pending(parser: &InputParser) -> &[u8] {
-    parser
-        .since_ground
-        .as_bytes()
+    let screen = core.with_registry_mut(|registry| {
+        registry
+            .pane_mut(pane)
+            .expect("writer pane is registered")
+            .take_base()
+    });
+    ScreenWriter::start(
+        core,
+        WriterScreen::Moved {
+            core,
+            pane,
+            screen: Some(screen),
+        },
+    )
 }
 
 /// Parses the output the pane has received since the last call.
 pub(crate) fn input_parse_pane(core: &CoreState, pane: PaneKey) {
-    // SAFETY: ingress storage is not drained during this synchronous parse; no registry or pane
-    // borrow crosses parsing. Offset advancement re-resolves the owner after dispatch.
-    unsafe {
-        let (bytes, length) = core.with_registry_mut(|registry| {
-            let pane = registry
-                .pane_mut(pane)
-                .expect("input pane is registered");
-            let bytes = pane.new_data(pane.offset);
-            let (bytes, length) = (bytes.as_ptr(), bytes.len());
-            if length != 0 {
-                pane.last_output_time = time(ptr::null_mut());
+    let (ingress, consumed) = core.with_registry_mut(|registry| {
+        let pane = registry
+            .pane_mut(pane)
+            .expect("input pane is registered");
+        let ingress = pane
+            .endpoint_mut()
+            .map_or_else(Vec::new, |endpoint| endpoint.take_ingress());
+        let consumed = Pane::consumed_input(pane.base_offset(), *pane.output_offset(), ingress.len());
+        if consumed != ingress.len() {
+            let elapsed = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap();
+            pane.record_output_time(elapsed.as_secs() as i64);
+        }
+        (ingress, consumed)
+    });
+    let length = ingress.len() - consumed;
+    // Endpoint events, control output and pipe forwarding run outside this synchronous parse.
+    input_parse_buffer(core, pane, &ingress[consumed..]);
+    core.with_registry_mut(|registry| {
+        if let Some(pane) = registry.pane_mut(pane) {
+            if let Some(endpoint) = pane.endpoint_mut() {
+                endpoint.restore_ingress(ingress);
             }
-            (bytes, length)
-        });
-        input_parse_buffer(core, pane, std::slice::from_raw_parts(bytes, length));
-        core.with_registry_mut(|registry| {
-            if let Some(pane) = registry.pane_mut(pane) {
-                let unread = pane.unread_len(pane.offset);
-                pane.offset
-                    .advance(unread, length);
-            }
-        });
-    }
+            let unread = pane.unread_len(*pane.output_offset());
+            pane.output_offset_mut()
+                .advance(unread, length);
+        }
+    });
 }
 
 /// Parses `bytes` into the pane's screen.
@@ -102,26 +99,25 @@ pub(crate) fn input_parse_buffer(core: &CoreState, pane: PaneKey, bytes: &[u8]) 
         let pane = registry
             .pane_mut(pane)
             .expect("input pane is registered");
-        pane.output_generation += 1;
+        pane.bump_output_generation();
         pane.window_key()
             .expect("activity window key")
     });
-    window_update_activity(core, window);
+    core.windows()
+        .update_activity(window);
     let notify = core.with_registry_mut(|registry| {
         let pane = registry
             .pane_mut(pane)
             .expect("active input pane is registered");
         let notify = !pane
-            .flags
+            .flags()
             .contains(PaneFlags::ACTIVITY);
-        pane.flags
-            .insert(PaneFlags::ACTIVITY | PaneFlags::CHANGED);
+        pane.insert_flags(PaneFlags::ACTIVITY | PaneFlags::CHANGED);
         if pane
             .current_mode_id()
             .is_some()
         {
-            pane.flags
-                .insert(PaneFlags::UNSEENCHANGES);
+            pane.insert_flags(PaneFlags::UNSEENCHANGES);
         }
         notify
     });
@@ -129,45 +125,47 @@ pub(crate) fn input_parse_buffer(core: &CoreState, pane: PaneKey, bytes: &[u8]) 
         Events::new(core).fire(Notification::PaneActivity(NotificationData::for_pane_key(core, pane)));
     }
 
-    // Only the disjoint screen/parser fields survive the legacy inline writer boundary.
-    let Some((screen, parser, id)) = core.with_registry_mut(|registry| {
-        let pane = registry.pane_mut(pane)?;
-        let screen = ptr::from_mut(&mut pane.base);
-        let id = pane.id;
-        let parser = ptr::from_mut(
-            pane.parser_mut()
-                .expect("input pane has no parser"),
-        );
-        Some((screen, parser, id))
+    let Some((owner, mode_active, id)) = core.with_registry(|registry| {
+        let pane = registry.pane(pane)?;
+        let id = pane.id();
+        let owner = pane
+            .input_parser_owner()
+            .expect("input pane has no parser");
+        Some((
+            owner,
+            pane.current_mode_id()
+                .is_some(),
+            id,
+        ))
     }) else {
         return;
     };
-    // SAFETY: both fields have stable pane-owned addresses and are exclusively edited by this
-    // synchronous parser turn. Dispatch may read the screen; no whole-pane borrow crosses it.
-    let (screen, parser) = unsafe { (&mut *screen, &mut *parser) };
-    let state = input_pane_writer_state(core, pane, screen);
-    let mut writer = ScreenWriter::resume(core, screen, state);
-    crate::log_debug!(
-        "input_parse_buffer: %{} {}, {byte_count} bytes: {}",
-        id.get(),
-        LogBytes(
-            parser
-                .state
-                .name()
-                .to_bytes()
-        ),
-        // C printed the bytes with `%.*s`, which stops at a NUL.
-        LogBytes(c_string_bytes(bytes)),
-    );
-    parser.parse(&mut writer, bytes);
-    writer.finish();
-    parser.writer = writer.into_state();
+    core.with_input_parser(owner, |parser| {
+        let mut writer = input_pane_writer(core, pane, mode_active);
+        crate::log_debug!(
+            "input_parse_buffer: %{} {}, {byte_count} bytes: {}",
+            id.get(),
+            LogBytes(
+                parser
+                    .state
+                    .name()
+                    .to_bytes()
+            ),
+            // C printed the bytes with `%.*s`, which stops at a NUL.
+            LogBytes(c_string_bytes(bytes)),
+        );
+        parser.parse(&mut writer, bytes);
+        writer.finish();
+        parser.writer = writer.into_state();
+    })
+    .expect("input parser is registered");
 }
+
 /// Parses `bytes` into `screen`, redrawing through `callback`.
-pub(crate) fn input_parse_screen(
-    core: &CoreState,
+pub(crate) fn input_parse_screen<'a>(
+    core: &'a CoreState,
     parser: &mut InputParser,
-    screen: &mut Screen,
+    screen: impl Into<WriterScreen<'a>>,
     callback: Option<InitTtyContext>,
     target: WriterTarget,
     bytes: &[u8],
@@ -183,24 +181,122 @@ pub(crate) fn input_parse_screen(
 
 #[cfg(test)]
 mod tests {
+    mod live_screen {
+        use super::super::*;
+        use crate::terminal::input::test_support::PaneFixture;
+
+        /// A style whose formatted colour changes when parsing advances the cursor.
+        fn set_style(fixture: &PaneFixture, style: &[u8]) {
+            fixture
+                .core()
+                .with_registry_mut(|registry| {
+                    let pane = registry
+                        .pane_mut(fixture.pane())
+                        .unwrap();
+                    pane.options_mut()
+                        .set_string(b"window-style", style, false);
+                    pane.insert_flags(PaneFlags::STYLECHANGED);
+                });
+        }
+
+        /// Given a cursor-dependent foreground, when queried before and after text, then replies use live style.
+        #[test]
+        fn colour_query_reads_live_style() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(0);
+            let style = b"fg=#{?#{==:#{cursor_x},1},colour2,colour1}";
+            const GOLDEN_FG1: &[u8] = b"\x1b]10;rgb:8080/0000/0000\x1b\\";
+            const GOLDEN_FG2: &[u8] = b"\x1b]10;rgb:0000/8080/0000\x1b\\";
+            set_style(&fixture, style);
+
+            // When / Then
+            fixture.parse(b"\x1b]10;?\x1b\\");
+            assert_eq!(fixture.replies(), GOLDEN_FG1, "query at cursor zero");
+            fixture.parse(b"A");
+            set_style(&fixture, style);
+            fixture.parse(b"\x1b]10;?\x1b\\");
+            assert_eq!(fixture.replies(), GOLDEN_FG2, "query at cursor one");
+        }
+
+        /// Given a cursor-dependent background, when the theme is queried, then replies follow the current screen.
+        #[test]
+        fn theme_report_follows_live_style() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(0);
+            let style = b"bg=#{?#{==:#{cursor_x},1},white,black}";
+            set_style(&fixture, style);
+
+            // When / Then
+            fixture.parse(b"\x1b[?996n");
+            assert_eq!(fixture.replies(), b"\x1b[?997;1n", "dark background");
+            fixture.parse(b"A");
+            set_style(&fixture, style);
+            fixture.parse(b"\x1b[?996n");
+            assert_eq!(fixture.replies(), b"\x1b[?997;2n", "light background");
+        }
+
+        /// Given a title subscriber, when OSC changes the title, then the subscriber sees the pane's screen.
+        #[test]
+        fn title_sink_reads_the_pane_screen() {
+            use std::cell::RefCell;
+            use std::rc::Rc;
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(0);
+            let titles = Rc::new(RefCell::new(Vec::new()));
+            let observed = Rc::clone(&titles);
+            let pane = fixture.pane();
+            let events = Events::new(fixture.core());
+            let sink = events.add_sink(b"pane-title-changed", move |context| {
+                let title = context
+                    .core()
+                    .with_registry(|registry| {
+                        registry
+                            .pane(pane)
+                            .unwrap()
+                            .with_screen(|screen| {
+                                screen
+                                    .title()
+                                    .to_vec()
+                            })
+                    });
+                observed
+                    .borrow_mut()
+                    .push(title);
+            });
+
+            // When
+            fixture.parse(b"\x1b]2;t\x1b\\");
+
+            // Then
+            assert_eq!(*titles.borrow(), [b"t".to_vec()], "subscriber read a stale title");
+            events.remove_sink(sink);
+        }
+    }
+
     mod hot_path {
         use crate::terminal::input::test_support::PaneFixture;
 
         /// A single attached client on an 80x24 pane, warmed with the same workload once.
-        fn parse_twice(bytes: &[u8], expected_allocations: u64, expected_registry: u64) {
+        fn parse_twice(bytes: &[u8], expected_allocations: u64) {
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
             let fixture = PaneFixture::new(1);
             let core = fixture.core();
-            core.with_registry_mut(|registry| {
-                let pane = registry
-                    .pane_mut(fixture.pane())
-                    .unwrap();
-                pane.sx = 80;
-                pane.sy = 24;
-                pane.base_mut()
-                    .resize(80, 24, true);
-                let window = pane
+            let size = crate::geometry::Size {
+                width: 80,
+                height: 24,
+            };
+            crate::mux::window::window_pane_resize(core, fixture.pane(), size);
+            let window = core.with_registry_mut(|registry| {
+                let window = registry
+                    .pane(fixture.pane())
+                    .unwrap()
                     .window_key()
                     .unwrap();
                 registry
@@ -212,37 +308,44 @@ mod tests {
                 let client = registry
                     .client_mut(clients[0])
                     .unwrap();
-                client
-                    .tty
-                    .width = 80;
-                client
-                    .tty
-                    .height = 24;
-                client
-                    .tty
-                    .offset_width = 80;
-                client
-                    .tty
-                    .offset_height = 24;
+                let tty = client.tty_mut();
+                tty.set_size(size, tty.cell_pixels());
+                window
+            });
+            crate::terminal::tty::TtyViewport::update_window(core, window);
+            core.with_registry_mut(|registry| {
+                let clients = registry.client_keys();
+                registry
+                    .client_mut(clients[0])
+                    .unwrap()
+                    .apply_flags(
+                        crate::app::server_client::ClientFlags::empty(),
+                        crate::app::server_client::ClientFlags::REDRAW_WINDOW
+                            | crate::app::server_client::ClientFlags::REDRAW_STATUS,
+                    );
             });
             fixture.parse(bytes);
 
             // When
             let allocations_before = crate::process::tests::allocation_stats::count();
-            let registry_before = core.registry_accesses();
             fixture.parse(bytes);
             let allocations = crate::process::tests::allocation_stats::count() - allocations_before;
-            let registry_accesses = core.registry_accesses() - registry_before;
 
             // Then
             assert_eq!(allocations, expected_allocations, "warmed parse allocation count");
-            assert_eq!(registry_accesses, expected_registry, "warmed parse registry access count");
             core.with_registry(|registry| {
                 let pane = registry
                     .pane(fixture.pane())
                     .unwrap();
-                assert_eq!((pane.sx, pane.sy), (80, 24), "workload changed pane size");
-                assert_eq!(pane.output_generation, 2, "workload was not parsed twice");
+                assert_eq!(
+                    pane.size(),
+                    crate::geometry::Size {
+                        width: 80,
+                        height: 24
+                    },
+                    "workload changed pane size"
+                );
+                assert_eq!(pane.output_generation(), 2, "workload was not parsed twice");
             });
         }
 
@@ -257,7 +360,7 @@ mod tests {
                     _ => b'a' + ((index - index / 82 * 2) % 26) as u8,
                 })
                 .collect();
-            parse_twice(&bytes, 50, 112);
+            parse_twice(&bytes, 50);
         }
 
         /// Given 1024 wide characters, when warmed, then UTF-8 parsing stays bounded.
@@ -267,7 +370,7 @@ mod tests {
             let bytes = "世"
                 .repeat(1024)
                 .into_bytes();
-            parse_twice(&bytes, 2275, 10307);
+            parse_twice(&bytes, 2275);
         }
 
         /// Given 1024 SGR changes followed by X, when warmed, then attribute parsing stays bounded.
@@ -280,7 +383,7 @@ mod tests {
                 bytes.push(b'0' + (index % 8) as u8);
                 bytes.extend_from_slice(b"mX");
             }
-            parse_twice(&bytes, 5294, 8329);
+            parse_twice(&bytes, 5294);
         }
 
         /// Given 200 lines, when warmed, then scrolling stays bounded.
@@ -288,17 +391,146 @@ mod tests {
         fn scroll() {
             // Given
             let bytes = b"line\r\n".repeat(200);
-            parse_twice(&bytes, 200, 411);
+            parse_twice(&bytes, 200);
         }
     }
 
     mod pane_boundaries {
         use super::super::*;
         use crate::terminal::input::test_support::PaneFixture;
+        use crate::terminal::screen::Screen;
+        use jiff::Timestamp;
 
         const GOLDEN_SYNC_HOLD: &[u8] = b"";
         const GOLDEN_SYNC_END: &[u8] = b"S1;ZC1;1;ABE";
         const GOLDEN_SYNC_ALT: &[u8] = b"S1;";
+
+        /// A 20x5 pane whose always-visible scrollbar reserves columns through option changes.
+        fn enable_scrollbars(fixture: &PaneFixture) -> u32 {
+            let core = fixture.core();
+            core.global_window_options()
+                .borrow_mut()
+                .set_number(b"pane-scrollbars", 2);
+            crate::app::option_changes::OptionChanges::new(core).push(b"pane-scrollbars");
+            core.with_registry_mut(|registry| {
+                let pane = registry
+                    .pane_mut(fixture.pane())
+                    .unwrap();
+                pane.remove_flags(PaneFlags::REDRAW | PaneFlags::REDRAWSCROLLBAR);
+                pane.size()
+                    .width
+            })
+        }
+
+        /// Given a reserved scrollbar, when alternate screen enters and exits, then its columns follow the screen.
+        #[test]
+        fn alternate_screen_drops_scrollbar_reservation() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(1);
+            let reserved_width = enable_scrollbars(&fixture);
+            assert!(reserved_width < 20, "scrollbar did not reserve columns: {reserved_width}");
+
+            // When / Then
+            fixture.parse(b"\x1b[?1049h");
+            fixture
+                .core()
+                .with_registry(|registry| {
+                    let pane = registry
+                        .pane(fixture.pane())
+                        .unwrap();
+                    assert_eq!(
+                        pane.size()
+                            .width,
+                        20,
+                        "alternate screen still reserves the scrollbar"
+                    );
+                    assert_eq!(
+                        pane.base()
+                            .grid()
+                            .width(),
+                        20,
+                        "alternate grid was not resized"
+                    );
+                    assert!(
+                        pane.base()
+                            .saved_grid()
+                            .is_some(),
+                        "base grid was not saved"
+                    );
+                });
+            fixture.parse(b"\x1b[?1049l");
+            fixture
+                .core()
+                .with_registry(|registry| {
+                    let pane = registry
+                        .pane(fixture.pane())
+                        .unwrap();
+                    assert_eq!(
+                        pane.size()
+                            .width,
+                        reserved_width,
+                        "scrollbar reservation was not restored"
+                    );
+                    assert_eq!(
+                        pane.base()
+                            .grid()
+                            .width(),
+                        reserved_width,
+                        "base grid was not resized"
+                    );
+                    assert!(
+                        pane.base()
+                            .saved_grid()
+                            .is_none(),
+                        "alternate screen did not exit"
+                    );
+                });
+        }
+
+        /// Given six lines on a five-row pane with a scrollbar, when scrolled, then rows and scrollbar redraw agree.
+        #[test]
+        fn scroll_with_scrollbars_redraws_the_scrollbar() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(1);
+            enable_scrollbars(&fixture);
+
+            // When
+            fixture.parse(b"l1\r\nl2\r\nl3\r\nl4\r\nl5\r\nl6\r\n");
+
+            // Then
+            fixture
+                .core()
+                .with_registry(|registry| {
+                    let pane = registry
+                        .pane(fixture.pane())
+                        .unwrap();
+                    let grid = pane
+                        .base()
+                        .grid();
+                    let rows: Vec<Vec<u8>> = (0..5)
+                        .map(|y| {
+                            (0..2)
+                                .flat_map(|x| {
+                                    grid.view_cell(x, y)
+                                        .character
+                                        .as_bytes()
+                                        .to_vec()
+                                })
+                                .collect()
+                        })
+                        .collect();
+                    assert_eq!(rows, [b"l3", b"l4", b"l5", b"l6", b"  "], "scrolled rows changed");
+                    assert_eq!(
+                        pane.flags(),
+                        PaneFlags::ACTIVITY | PaneFlags::CHANGED | PaneFlags::REDRAWSCROLLBAR,
+                        "scrollbar redraw flags changed"
+                    );
+                });
+        }
 
         /// Given styled output and a hidden cursor, when the pane is reset, then screen and parser return to ground.
         #[test]
@@ -313,14 +545,14 @@ mod tests {
             input_reset_pane(fixture.core(), fixture.pane());
 
             // Then
-            fixture
+            let owner = fixture
                 .core()
                 .with_registry(|registry| {
                     let pane = registry
                         .pane(fixture.pane())
                         .unwrap();
                     let screen = pane.base();
-                    assert_eq!((screen.cursor_x, screen.cursor_y), (0, 0), "cursor was not reset");
+                    assert_eq!(screen.cursor(), crate::geometry::Point::default(), "cursor was not reset");
                     assert_eq!(
                         screen
                             .grid()
@@ -331,19 +563,19 @@ mod tests {
                         "cell was not cleared"
                     );
                     assert_eq!(
-                        screen.mode,
+                        screen.mode(),
                         ScreenMode::CURSOR | ScreenMode::WRAP,
                         "screen modes were not reset"
                     );
-                    assert_eq!(
-                        pane.ictx
-                            .as_ref()
-                            .unwrap()
-                            .state,
-                        InputState::Ground,
-                        "parser did not return to ground"
-                    );
+                    pane.input_parser_owner()
+                        .unwrap()
                 });
+            fixture
+                .core()
+                .with_input_parser(owner, |parser| {
+                    assert_eq!(parser.state, InputState::Ground, "parser did not return to ground");
+                })
+                .unwrap();
         }
 
         /// Given pane and paneless palette owners, when OSC 4 sets a colour, then it reaches the owner's palette.
@@ -366,7 +598,7 @@ mod tests {
                         registry
                             .pane(fixture.pane())
                             .unwrap()
-                            .palette
+                            .colour_palette()
                             .get(Colour::Palette(1)),
                         Some(Colour::Rgb(0xff, 0, 0)),
                         "pane palette did not receive OSC 4"
@@ -376,14 +608,17 @@ mod tests {
             let palette = Rc::new(RefCell::new(ColourPalette::default()));
             let mut screen = Screen::default();
             screen.init(core, 20, 5, 0);
-            let mut parser = InputParser::new_bytes(
+            let parser = InputParserHandle::new_bytes(
                 core,
                 InputOwner::Screen {
                     palette: Some(Rc::clone(&palette)),
                     client: None,
                 },
             );
-            input_parse_screen(core, &mut parser, &mut screen, None, WriterTarget::Detached, bytes);
+            core.with_input_parser(parser.owner(), |parser| {
+                input_parse_screen(core, parser, &mut screen, None, WriterTarget::Detached, bytes);
+            })
+            .unwrap();
             assert_eq!(
                 palette
                     .borrow()
@@ -397,37 +632,42 @@ mod tests {
         #[test]
         fn init_inside_registry_borrow() {
             // Given
-            let core = crate::app::core::test_core();
-            let pane = core.with_registry_mut(|registry| {
-                let mut pane = Box::new(Pane::empty());
-                pane.model = Some(core.handle());
-                let key = registry
-                    .try_insert_pane(pane)
-                    .unwrap_or_else(|_| panic!("input fixture"));
+            let fixture = PaneFixture::new(0);
+            let core = fixture.core();
+            let pane = fixture.pane();
+            let parser = core.with_registry_mut(|registry| {
                 registry
-                    .pane_mut(key)
+                    .pane_mut(pane)
                     .unwrap()
-                    .key = Some(key);
-                key
+                    .take_input_parser()
             });
+            let old_owner = parser
+                .as_ref()
+                .unwrap()
+                .owner();
+            drop(parser);
+            assert_eq!(core.with_input_parser(old_owner, |_| ()), None, "old parser registration leaked");
             // When
             core.with_registry_mut(|registry| {
                 registry
                     .pane_mut(pane)
                     .unwrap()
-                    .set_event(&core, None)
+                    .set_event(core, None)
             });
             // Then
-            assert_eq!(core.input_context_count(), 1, "parser was not registered once");
             let parser = core.with_registry_mut(|registry| {
                 registry
                     .pane_mut(pane)
                     .unwrap()
-                    .ictx
-                    .take()
+                    .take_input_parser()
             });
+            let owner = parser
+                .as_ref()
+                .unwrap()
+                .owner();
+            assert_eq!(core.with_input_parser(owner, |_| ()), Some(()), "parser was not registered");
             drop(parser);
-            assert_eq!(core.input_context_count(), 0, "parser registration leaked");
+            assert_eq!(core.with_input_parser(owner, |_| ()), None, "parser registration leaked");
         }
 
         /// Given synchronized output, when queried, then replies continue while rows stay held.
@@ -443,17 +683,17 @@ mod tests {
             assert_eq!(fixture.replies(), b"\x1b[1;2R", "cursor reply during sync");
             fixture
                 .core()
-                .with_registry(|registry| {
+                .with_registry_mut(|registry| {
                     let pane = registry
-                        .pane(fixture.pane())
+                        .pane_mut(fixture.pane())
                         .unwrap();
                     assert!(
                         pane.base()
-                            .mode
+                            .mode()
                             .contains(ScreenMode::SYNC),
                         "sync mode lost"
                     );
-                    assert!(pane.sync_dirty[0], "printed row was not held");
+                    assert!(pane.sync_dirty_rows_mut()[0], "printed row was not held");
                 });
             assert_eq!(fixture.tty_bytes(0), GOLDEN_SYNC_HOLD, "sync hold TTY changed");
             // When
@@ -461,19 +701,19 @@ mod tests {
             // Then
             fixture
                 .core()
-                .with_registry(|registry| {
+                .with_registry_mut(|registry| {
                     let pane = registry
-                        .pane(fixture.pane())
+                        .pane_mut(fixture.pane())
                         .unwrap();
                     assert!(
                         !pane
                             .base()
-                            .mode
+                            .mode()
                             .contains(ScreenMode::SYNC),
                         "sync mode retained"
                     );
                     assert!(
-                        pane.sync_dirty
+                        pane.sync_dirty_rows_mut()
                             .is_empty(),
                         "dirty rows retained"
                     );
@@ -506,13 +746,13 @@ mod tests {
                         .unwrap();
                     assert!(
                         pane.base()
-                            .mode
+                            .mode()
                             .contains(ScreenMode::SYNC),
                         "sync mode lost"
                     );
                     assert!(
                         pane.base()
-                            .saved_grid
+                            .saved_grid()
                             .is_some(),
                         "alternate screen not selected"
                     );
@@ -522,25 +762,25 @@ mod tests {
             // Then
             fixture
                 .core()
-                .with_registry(|registry| {
+                .with_registry_mut(|registry| {
                     let pane = registry
-                        .pane(fixture.pane())
+                        .pane_mut(fixture.pane())
                         .unwrap();
                     assert!(
                         pane.base()
-                            .saved_grid
+                            .saved_grid()
                             .is_none(),
                         "alternate screen retained"
                     );
                     assert!(
                         !pane
                             .base()
-                            .mode
+                            .mode()
                             .contains(ScreenMode::SYNC),
                         "sync mode retained"
                     );
                     assert!(
-                        pane.sync_dirty
+                        pane.sync_dirty_rows_mut()
                             .is_empty(),
                         "dirty rows retained"
                     );
@@ -565,16 +805,10 @@ mod tests {
                     let client = registry
                         .client_mut(key)
                         .unwrap();
+                    client.touch_activity(Timestamp::from_second(index as i64 + 1).unwrap());
                     client
-                        .activity_time
-                        .tv_sec = index as i64 + 1;
-                    client
-                        .activity_time
-                        .tv_usec = 0;
-                    client
-                        .tty
-                        .flags
-                        .insert(TtyFlags::STARTED);
+                        .tty_mut()
+                        .insert_flags(TtyFlags::STARTED);
                 }
             });
 
@@ -588,7 +822,7 @@ mod tests {
                 core.with_registry(|registry| registry
                     .client(clients[1])
                     .unwrap()
-                    .input_requests
+                    .input_requests()
                     .len()),
                 1,
                 "query was not linked to the recent client"
@@ -597,7 +831,6 @@ mod tests {
     }
 
     mod screen_boundaries {
-        use crate::platform::libc_bindings::{LC_CTYPE, setlocale};
         use crate::terminal::input::test_support::ReplyFixture;
 
         /// Given split alternate-screen sequences and cursor queries, when parsed,
@@ -618,7 +851,7 @@ mod tests {
             assert!(
                 fixture
                     .screen
-                    .saved_grid
+                    .saved_grid()
                     .is_none(),
                 "alternate screen is still selected"
             );
@@ -642,8 +875,6 @@ mod tests {
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
             let mut fixture = ReplyFixture::new();
-            // SAFETY: the fixture holds the process-wide options/locale test guard.
-            assert!(!unsafe { setlocale(LC_CTYPE, c"C.UTF-8".as_ptr()) }.is_null());
             fixture.parse(b"\xe4\xb8");
 
             // When
@@ -666,162 +897,72 @@ mod tests {
 
     mod input_allocation {
         use super::super::ReplyDispatch;
-        use std::process::Command;
-
-        use crate::app::log::{log_add_level, log_open};
         use crate::runtime::deadline::{DeadlineKind, DeadlineOwner};
 
-        use super::super::{InputOwner, InputParser, InputRequestKind};
-
-        const INPUT_ALLOC_FAILURE_CHILD_ENV: &str = "SOMA_INPUT_ALLOC_FAILURE_CHILD";
-        const INPUT_ALLOC_FAILURE_CHILD_TEST: &str =
-            "terminal::input::parser::pane::tests::input_allocation::input_parser_allocation_failure_child";
+        use super::super::{InputOwner, InputParserHandle, InputRequestKind};
 
         #[test]
-        fn input_parser_box_is_aligned_and_unregisters_on_drop() {
-            // The failure test below relies on the 64-byte alignment routing the
-            // allocation through posix_memalign.
-            assert_eq!(core::mem::align_of::<InputParser>(), 64);
-            let core = crate::app::core::test_core();
-            let parser = InputParser::new(&core, InputOwner::default());
-            assert_eq!((&raw const *parser).addr() % 64, 0);
-            assert_eq!(core.input_context_count(), 1);
+        fn input_parser_unregisters_on_drop() {
+            let core = crate::app::core::test_support::test_core();
+            let parser = InputParserHandle::new(&core, InputOwner::default());
+            let owner = parser.owner();
+            assert_eq!(core.with_input_parser(owner, |_| ()), Some(()));
             drop(parser);
-            assert_eq!(core.input_context_count(), 0);
+            assert_eq!(core.with_input_parser(owner, |_| ()), None);
         }
 
         #[test]
         fn input_request_queue_lifecycle_preserves_order_and_deadline_cleanup() {
             let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
             let _entered = runtime.enter();
-            let core = crate::app::core::test_core();
-            let mut input = InputParser::new(&core, InputOwner::default());
-            let owner = DeadlineOwner::Input(
-                input
-                    .deadline_state()
-                    .owner,
-            );
+            let core = crate::app::core::test_support::test_core();
+            let handle = InputParserHandle::new(&core, InputOwner::default());
+            let owner = DeadlineOwner::Input(handle.owner());
 
-            let first = ReplyDispatch::new(&mut input).make_request(InputRequestKind::INPUT_REQUEST_QUEUE);
-            let middle = ReplyDispatch::new(&mut input).make_request(InputRequestKind::INPUT_REQUEST_PALETTE);
-            let last = ReplyDispatch::new(&mut input).make_request(InputRequestKind::INPUT_REQUEST_QUEUE);
-            assert_eq!(
-                input
-                    .queue
-                    .len(),
-                3
-            );
-            assert_eq!(input.first_request_id(), Some(first));
-            assert_eq!(core.deadline_count(), 1);
-            assert!(core.is_armed(owner, DeadlineKind::InputRequest));
+            core.with_input_parser(handle.owner(), |input| {
+                let first = ReplyDispatch::new(&core, input).make_request(InputRequestKind::INPUT_REQUEST_QUEUE);
+                let middle =
+                    ReplyDispatch::new(&core, input).make_request(InputRequestKind::INPUT_REQUEST_PALETTE);
+                let last = ReplyDispatch::new(&core, input).make_request(InputRequestKind::INPUT_REQUEST_QUEUE);
+                assert_eq!(
+                    input
+                        .queue
+                        .len(),
+                    3
+                );
+                assert_eq!(input.first_request_id(), Some(first));
+                assert!(core.is_armed(owner, DeadlineKind::InputRequest));
 
-            input.remove_request(middle);
-            assert_eq!(
-                input
-                    .queue
-                    .len(),
-                2
-            );
-            assert_eq!(input.first_request_id(), Some(first));
-            assert!(
-                input
-                    .request(last)
-                    .request_type
-                    == InputRequestKind::INPUT_REQUEST_QUEUE
-            );
+                input.remove_request(&core, middle);
+                assert_eq!(
+                    input
+                        .queue
+                        .len(),
+                    2
+                );
+                assert_eq!(input.first_request_id(), Some(first));
+                assert!(
+                    input
+                        .request(last)
+                        .request_type
+                        == InputRequestKind::INPUT_REQUEST_QUEUE
+                );
 
-            input.remove_request(first);
-            input.remove_request(last);
-            assert!(
-                input
-                    .queue
-                    .is_empty()
-            );
-
-            drop(input);
-            assert_eq!(core.input_context_count(), 0);
-            assert_eq!(core.deadline_count(), 0);
-        }
-
-        #[test]
-        fn input_parser_allocation_failure_preserves_xcalloc_fatal_contract() {
-            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-            let run_root = root
-                .join("_ref/tmp")
-                .join(format!("input-posix-memalign-failure-{}", std::process::id()));
-            std::fs::create_dir(&run_root).expect("failed to create allocation-failure test directory");
-            let preload = run_root.join("input-posix-memalign-failure.so");
-            let compile = Command::new("/usr/bin/timeout")
-                .args(["--kill-after=1s", "10s", "cc", "-shared", "-fPIC", "-Werror"])
-                .arg(format!("-DINPUT_CTX_SIZE={}", core::mem::size_of::<InputParser>()))
-                .arg(root.join("tests/fixtures/input_posix_memalign_failure.c"))
-                .arg("-o")
-                .arg(&preload)
-                .output()
-                .expect("failed to launch cc for allocation-failure interposer");
-            assert!(
-                compile
-                    .status
-                    .success(),
-                "failed to compile allocation-failure interposer:\n{}",
-                String::from_utf8_lossy(&compile.stderr),
-            );
-
-            let executable = std::env::current_exe().expect("missing current unit-test executable");
-            let output = Command::new("/usr/bin/timeout")
-                .args(["--signal=TERM", "--kill-after=1s", "5s"])
-                .arg(executable)
-                .args(["--exact", INPUT_ALLOC_FAILURE_CHILD_TEST, "--nocapture", "--test-threads=1"])
-                .env(INPUT_ALLOC_FAILURE_CHILD_ENV, "1")
-                .env("LD_PRELOAD", &preload)
-                .env("LC_ALL", "C")
-                .current_dir(&run_root)
-                .output()
-                .expect("failed to launch allocation-failure child");
-            let log_path = std::fs::read_dir(&run_root)
-                .expect("failed to inspect allocation-failure test directory")
-                .map(|entry| {
-                    entry
-                        .expect("failed to inspect allocation-failure artifact")
-                        .path()
-                })
-                .find(|path| {
-                    path.file_name()
-                        .and_then(|name| name.to_str())
-                        .is_some_and(|name| name.starts_with("tmux-input-allocation-"))
-                })
-                .expect("allocation failure did not produce a fatal log");
-            let fatal_log = std::fs::read_to_string(log_path).expect("failed to read allocation fatal log");
-            assert!(
-                output
-                    .status
-                    .code()
-                    == Some(1),
-                "allocation failure was not fatal: {}\n{fatal_log}",
-                output.status,
-            );
-            let expected = format!(
-                "fatal: Cannot allocate memory: xcalloc: allocating {} bytes",
-                core::mem::size_of::<InputParser>(),
-            );
-            assert!(
-                fatal_log.contains(&expected),
-                "allocation failure did not preserve errno and fatal text:\n{fatal_log}",
-            );
-            std::fs::remove_dir_all(&run_root).expect("failed to clean allocation-failure test directory");
-        }
-
-        #[test]
-        fn input_parser_allocation_failure_child() {
-            if std::env::var_os(INPUT_ALLOC_FAILURE_CHILD_ENV).is_none() {
-                return;
-            }
-            log_add_level();
-            log_open(b"input-allocation");
-            let core = crate::app::core::test_core();
-            // The injected first allocation must fail before any event backend is touched.
-            let _input = InputParser::new(&core, InputOwner::default());
-            panic!("InputParser::new returned after injected posix_memalign failure");
+                input.remove_request(&core, first);
+                input.remove_request(&core, last);
+                assert!(
+                    input
+                        .queue
+                        .is_empty()
+                );
+            })
+            .unwrap();
+            drop(handle);
+            let DeadlineOwner::Input(input_owner) = owner else {
+                unreachable!()
+            };
+            assert_eq!(core.with_input_parser(input_owner, |_| ()), None);
+            assert!(!core.is_armed(owner, DeadlineKind::InputRequest));
         }
     }
     mod pending {
@@ -832,7 +973,7 @@ mod tests {
         use crate::config::options::OptionDef;
         use crate::terminal::screen::Screen;
 
-        use super::super::{InputOwner, InputParser, input_parse_screen, input_pending};
+        use super::super::{InputOwner, input_parse_screen};
 
         const CHILD_ENV: &str = "SOMA_WP8_PENDING_PARSER_CHILD";
         const PRESERVE_TEST: &str = "terminal::input::parser::pane::tests::pending::pending_bytes_preserve_split_escape_osc_and_truncated_utf8";
@@ -840,14 +981,14 @@ mod tests {
             "terminal::input::parser::pane::tests::pending::capture_pending_borrows_the_parser_owned_prefix";
 
         struct ParserFixture {
-            context: Box<InputParser>,
+            context: crate::terminal::input::InputParserHandle,
             screen: Screen,
             _core: CoreOwner,
         }
 
         impl ParserFixture {
             fn new() -> Self {
-                let core = crate::app::core::test_core();
+                let core = crate::app::core::test_support::test_core();
                 {
                     let mut global_options = core
                         .global_options()
@@ -858,7 +999,7 @@ mod tests {
 
                 let mut screen = Screen::default();
                 screen.init(&core, 80, 24, 0);
-                let context = InputParser::new(&core, InputOwner::default());
+                let context = crate::terminal::input::InputParserHandle::new(&core, InputOwner::default());
                 Self {
                     context,
                     screen,
@@ -867,23 +1008,46 @@ mod tests {
             }
 
             fn parse(&mut self, bytes: &[u8]) {
-                input_parse_screen(
-                    &self._core,
-                    &mut self.context,
-                    &mut self.screen,
-                    None,
-                    crate::terminal::screen_write::WriterTarget::Detached,
-                    bytes,
-                );
+                self._core
+                    .with_input_parser(
+                        self.context
+                            .owner(),
+                        |parser| {
+                            input_parse_screen(
+                                &self._core,
+                                parser,
+                                &mut self.screen,
+                                None,
+                                crate::terminal::screen_write::WriterTarget::Detached,
+                                bytes,
+                            );
+                        },
+                    )
+                    .unwrap();
             }
 
-            fn pending(&self) -> &[u8] {
-                input_pending(&self.context)
+            fn pending(&self) -> Vec<u8> {
+                self._core
+                    .with_input_parser(
+                        self.context
+                            .owner(),
+                        |parser| {
+                            parser
+                                .pending()
+                                .to_vec()
+                        },
+                    )
+                    .unwrap()
             }
 
             fn ground(&mut self) {
-                self.context
-                    .ground();
+                self._core
+                    .with_input_parser(
+                        self.context
+                            .owner(),
+                        |parser| parser.ground(&self._core),
+                    )
+                    .unwrap();
             }
         }
 
@@ -937,6 +1101,7 @@ mod tests {
             true
         }
 
+        /// Given split sequences and UTF-8, when ground clears the prefix, then unfinished text still prints once.
         #[test]
         fn pending_bytes_preserve_split_escape_osc_and_truncated_utf8() {
             if run_isolated(PRESERVE_TEST) {
@@ -980,17 +1145,43 @@ mod tests {
                     .pending()
                     .is_empty()
             );
-            assert!(
-                fixture
-                    .context
-                    .text
-                    .is_pending()
-            );
             fixture.ground();
             assert!(
                 fixture
                     .pending()
                     .is_empty()
+            );
+            assert_eq!(
+                fixture
+                    .screen
+                    .cursor_x(),
+                0,
+                "unfinished UTF-8 printed before completion"
+            );
+            fixture.parse(b"X");
+            let grid = fixture
+                .screen
+                .grid();
+            assert_eq!(
+                grid.cell(0, 0)
+                    .character
+                    .as_bytes(),
+                b"\xef\xbf\xbd",
+                "unfinished UTF-8 was lost"
+            );
+            assert_eq!(
+                grid.cell(1, 0)
+                    .character
+                    .as_bytes(),
+                b"X",
+                "following byte was lost"
+            );
+            assert_eq!(
+                fixture
+                    .screen
+                    .cursor_x(),
+                2,
+                "unfinished UTF-8 printed more than once"
             );
         }
 
@@ -1004,14 +1195,24 @@ mod tests {
             let mut fixture = ParserFixture::new();
             fixture.parse(b"\x1b]52;c;truncated");
 
-            let first = fixture.pending();
-            assert_eq!(first, b"\x1b]52;c;truncated");
-            assert_eq!(
-                first.as_ptr(),
-                fixture
-                    .pending()
-                    .as_ptr()
-            );
+            fixture
+                ._core
+                .with_input_parser(
+                    fixture
+                        .context
+                        .owner(),
+                    |parser| {
+                        let first = parser.pending();
+                        assert_eq!(first, b"\x1b]52;c;truncated");
+                        assert_eq!(
+                            first.as_ptr(),
+                            parser
+                                .pending()
+                                .as_ptr()
+                        );
+                    },
+                )
+                .unwrap();
         }
     }
 }

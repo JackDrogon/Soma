@@ -1,4 +1,4 @@
-use super::{InputRequest, InputRequestKind, VecDeque, get_timer};
+use super::{InputRequest, InputRequestKind, VecDeque};
 
 /// Requests and captured replies owned by one parser, in terminal-observable order.
 #[derive(Default)]
@@ -6,8 +6,6 @@ pub(super) struct ReplyQueue {
     requests: VecDeque<(u64, InputRequest)>,
     next_sequence: u64,
     captured: Option<Vec<u8>>,
-    #[cfg(test)]
-    pub(super) record_reply: Option<fn(&[u8])>,
 }
 
 impl ReplyQueue {
@@ -51,21 +49,7 @@ impl ReplyQueue {
     }
 
     pub(super) fn push(&mut self, request_type: InputRequestKind) -> u64 {
-        let request = InputRequest {
-            client: None,
-            request_type,
-            created_at: get_timer(),
-            end: super::InputTerminator::INPUT_END_ST,
-            index: 0,
-            reply: None,
-        };
-        if self
-            .requests
-            .try_reserve(1)
-            .is_err()
-        {
-            crate::fatalx!("out of memory");
-        }
+        let request = InputRequest::new(request_type);
         let sequence = self.next_sequence;
         self.next_sequence += 1;
         self.requests
@@ -75,11 +59,7 @@ impl ReplyQueue {
 
     pub(super) fn expiry(&self, index: usize, expired_before: u64) -> (u64, bool, bool) {
         let (sequence, request) = &self.requests[index];
-        (
-            *sequence,
-            request.created_at < expired_before,
-            request.request_type == InputRequestKind::INPUT_REQUEST_QUEUE,
-        )
+        (*sequence, request.is_expired(expired_before), request.is_queued())
     }
 
     pub(super) fn capture(&mut self) {
@@ -90,10 +70,6 @@ impl ReplyQueue {
         let Some(captured) = &mut self.captured else {
             return false;
         };
-        #[cfg(test)]
-        if let Some(record) = self.record_reply {
-            record(bytes);
-        }
         captured.extend_from_slice(bytes);
         true
     }
@@ -104,17 +80,46 @@ impl ReplyQueue {
             None => Vec::new(),
         }
     }
-
-    #[cfg(test)]
-    pub(super) fn expire_all(&mut self) {
-        for (_, request) in &mut self.requests {
-            request.created_at = 0;
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    mod expiry {
+        use super::super::*;
+        use crate::app::tmux::get_timer;
+
+        /// Given real creation times, when the cutoff advances past them, then each request expires independently.
+        #[test]
+        fn clock_cutoffs_expire_each_kind_without_changing_queue_order() {
+            // Given
+            let mut queue = ReplyQueue::default();
+            let kinds = [
+                InputRequestKind::INPUT_REQUEST_QUEUE,
+                InputRequestKind::INPUT_REQUEST_PALETTE,
+                InputRequestKind::INPUT_REQUEST_CLIPBOARD,
+            ];
+            for (index, kind) in kinds
+                .into_iter()
+                .enumerate()
+            {
+                let before = get_timer();
+                let sequence = queue.push(kind);
+                let after = get_timer();
+
+                // When / Then
+                let queued = kind == InputRequestKind::INPUT_REQUEST_QUEUE;
+                assert_eq!(queue.expiry(index, before), (sequence, false, queued), "expired at creation");
+                assert_eq!(
+                    queue.expiry(index, after + 1),
+                    (sequence, true, queued),
+                    "not expired after creation"
+                );
+            }
+            assert_eq!(queue.len(), kinds.len(), "expiry query removed a request");
+            assert_eq!(queue.front_sequence(), Some(0), "expiry query reordered requests");
+        }
+    }
+
     mod ordering {
         use super::super::*;
 

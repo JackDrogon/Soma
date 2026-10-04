@@ -1,8 +1,7 @@
 use crate::app::core::CoreState;
 use crate::mux::model::PaneKey;
-use crate::mux::window::PaneBorderLines;
 pub use crate::mux::window::VisibleRange;
-pub const PANE_SCROLLBARS_LEFT: i32 = 1;
+use crate::mux::window::{PaneBorderLines, ScrollbarPosition};
 
 /// Whether `position_x` lies in any nonempty visible range.
 pub fn window_position_is_visible(ranges: &[VisibleRange], position_x: u32) -> bool {
@@ -45,10 +44,11 @@ pub fn window_visible_ranges(
         let window = registry
             .window_storage(key)
             .expect("visible window must be registered");
+        let size = window.size();
         (
             key,
-            window.sx,
-            window.sy,
+            size.width,
+            size.height,
             window
                 .z_order_keys()
                 .count(),
@@ -73,25 +73,31 @@ pub fn window_visible_ranges(
                 let window = registry
                     .window_storage(window_key)
                     .expect("visible window must be registered");
-                let key = window.z_order[z_index];
+                let key = window.z_order()[z_index];
                 let pane = registry
                     .pane(key)
                     .expect("visible pane must be registered");
                 let reserves_scrollbar = pane.reserves_scrollbar(window, registry);
-                let scrollbar_position = if reserves_scrollbar { window.sb_pos } else { 0 };
+                let scrollbar_position = if reserves_scrollbar {
+                    window
+                        .scrollbar()
+                        .1
+                } else {
+                    ScrollbarPosition::Right
+                };
                 let scrollbar_width = if reserves_scrollbar {
-                    pane.scrollbar_style
+                    pane.scrollbar_style()
                         .scrollbar_width()
                         + pane
-                            .scrollbar_style
+                            .scrollbar_style()
                             .scrollbar_pad()
                 } else {
                     0
                 };
                 (
                     key,
-                    (pane.xoff, pane.yoff, pane.sx, pane.sy),
-                    pane.is_floating(&window.layout),
+                    (pane.position(), pane.size()),
+                    pane.is_floating(window.layout()),
                     pane.is_visible(window),
                     scrollbar_position,
                     scrollbar_width,
@@ -100,7 +106,9 @@ pub fn window_visible_ranges(
         if pane_key == base_pane {
             found_base_pane = true;
         } else {
-            let (pane_x, pane_y, pane_width, pane_height) = geometry;
+            let (position, size) = geometry;
+            let (pane_x, pane_y) = (position.x, position.y);
+            let (pane_width, pane_height) = (size.width, size.height);
             let borderless = floating
                 && core
                     .panes()
@@ -124,7 +132,7 @@ pub fn window_visible_ranges(
                     if range.nx != 0 {
                         let (mut left_border, mut right_border) = if borderless {
                             (pane_x, pane_x + pane_width as i32 - 1)
-                        } else if scrollbar_position == PANE_SCROLLBARS_LEFT {
+                        } else if scrollbar_position == ScrollbarPosition::Left {
                             ((pane_x - 1 - scrollbar_width).max(0), pane_x + pane_width as i32)
                         } else {
                             ((pane_x - 1).max(0), pane_x + pane_width as i32 + scrollbar_width)

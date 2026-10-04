@@ -27,13 +27,13 @@ impl<'a> ServerChildren<'a> {
                 .expect("indexed window disappeared");
             next = self
                 .registry
-                .next_window_key(window.id);
+                .next_window_key(window.id());
             for pane_key in window.pane_keys() {
                 if self
                     .registry
                     .pane(pane_key)
                     .expect("ordered pane disappeared")
-                    .pid
+                    .pid()
                     == pid
                 {
                     panes.push(pane_key);
@@ -51,7 +51,6 @@ impl<'a> ServerChildren<'a> {
 mod tests {
     use super::*;
     use crate::mux::WindowId;
-    use crate::mux::window::{Pane, window_empty};
 
     mod selection {
         use super::*;
@@ -60,32 +59,29 @@ mod tests {
         #[test]
         fn exited_children_take_first_match_per_window_but_stopped_children_take_all() {
             // Given
-            let core = crate::app::core::test_core();
-            let panes = core.with_registry_mut(|registry| {
-                let mut panes = Vec::with_capacity(6);
-                for id in [2, 1] {
-                    let mut window = Box::new(window_empty());
-                    window.id = WindowId::new(id);
-                    let window = registry
-                        .try_insert_window(window)
-                        .unwrap_or_else(|_| panic!("window fixture"));
+            let core = crate::app::core::test_support::test_core();
+            let mut panes = Vec::with_capacity(6);
+            for id in [2, 1] {
+                let (window, first, second) = crate::mux::layout::test_support::split_window(&core, 81, 24);
+                let third = core
+                    .panes()
+                    .add(window, Some(second), 0, Default::default());
+                core.with_registry_mut(|registry| {
+                    registry.detach_window_index(window);
+                    registry
+                        .window_mut(window)
+                        .unwrap()
+                        .bind(WindowId::new(id), window);
                     assert_eq!(registry.index_window(window), None);
-                    for pid in [42, 7, 42] {
-                        let mut pane = Box::new(Pane::empty());
-                        pane.pid = pid;
-                        let pane = registry
-                            .try_insert_pane(pane)
-                            .unwrap_or_else(|_| panic!("pane fixture"));
+                    for (pane, pid) in [(first, 42), (second, 7), (third, 42)] {
                         registry
-                            .window_mut(window)
+                            .pane_mut(pane)
                             .unwrap()
-                            .panes
-                            .push(pane);
+                            .set_pid(pid);
                         panes.push(pane);
                     }
-                }
-                panes
-            });
+                });
+            }
             // When
             let (exited, stopped, missing) = core.with_registry(|registry| {
                 let children = ServerChildren::new(registry);

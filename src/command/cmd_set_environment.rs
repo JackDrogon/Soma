@@ -8,7 +8,7 @@ pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 use crate::command::cmd::CmdEntryFlags;
-pub static cmd_set_environment_entry: CommandEntry = CommandEntry {
+pub static CMD_SET_ENVIRONMENT_ENTRY: CommandEntry = CommandEntry {
     name: c"set-environment",
     alias: Some(c"setenv"),
     args: ArgumentParseSpec {
@@ -95,7 +95,7 @@ fn cmd_set_environment_exec(
                     let Some(session) = registry.session_mut(session_key) else {
                         return false;
                     };
-                    apply(&mut session.environ);
+                    apply(session.environ_mut());
                     true
                 })
         });

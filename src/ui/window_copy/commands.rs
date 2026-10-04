@@ -1,4 +1,6 @@
 use super::*;
+use crate::format::{FormatFlags, FormatTag};
+use crate::terminal::tty_keys::mouse_button::{BUTTON_MASK, WHEEL_DOWN, WHEEL_UP};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum CopyCommandClear {
@@ -28,9 +30,8 @@ impl CopyCommandContext<'_> {
                 .and_then(|key| registry.client(key))
                 .is_some_and(|client| {
                     client
-                        .tty
-                        .mouse_drag_flag
-                        != 0
+                        .tty()
+                        .is_dragging()
                 })
         })
     }
@@ -41,8 +42,7 @@ impl CopyCommandContext<'_> {
         let set_paste = arguments.flag_count(b'P') == 0;
         let set_clipboard = arguments.flag_count(b'C') == 0;
         let expand = |format: &BStr| {
-            let mut tree =
-                FormatTree::new_for_keys(context.core(), crate::format::FormatContext::Jobs, None, None, 0, 0);
+            let mut tree = FormatTree::new(context.core(), None, None, FormatTag::None, FormatFlags::empty());
             tree.defaults_by_key(self.client, self.session, self.winlink, Some(context.pane_key()));
             tree.expand(format)
         };
@@ -65,36 +65,31 @@ impl CopyCommandContext<'_> {
         CopyOutput::new(prefix, command, session, set_paste, set_clipboard)
     }
 
-    pub(super) fn expand_search_string(&self, context: &ModeCtx<'_>) -> i32 {
+    pub(super) fn expand_search_string(&self, context: &ModeCtx<'_>) -> bool {
         let arguments = &self.wargs;
         let Some(search) = arguments.string(0) else {
-            return 0;
+            return false;
         };
         if search.is_empty() {
-            return 0;
+            return false;
         }
         let original_arguments = self.args;
-        if original_arguments.flag_count(b'F') != 0 {
-            let mut tree =
-                FormatTree::new_for_keys(context.core(), crate::format::FormatContext::Jobs, None, None, 0, 0);
+        let search = if original_arguments.flag_count(b'F') != 0 {
+            let mut tree = FormatTree::new(context.core(), None, None, FormatTag::None, FormatFlags::empty());
             tree.defaults_by_key(None, None, None, Some(context.pane_key()));
             let expanded = tree.expand(search);
             if expanded.is_empty() {
-                return 0;
+                return false;
             }
-            let mut state = self
-                .state
-                .borrow_mut();
-
-            state.searchstr = Some(BString::from(c_string_bytes(&expanded)));
+            BString::from(c_string_bytes(&expanded))
         } else {
-            let mut state = self
-                .state
-                .borrow_mut();
-
-            state.searchstr = Some(BString::from(c_string_bytes(search)));
-        }
-        1
+            BString::from(c_string_bytes(search))
+        };
+        self.state
+            .borrow_mut()
+            .search_mut()
+            .replace_text(Some(search));
+        true
     }
 }
 pub(super) struct CopyCommand {
@@ -104,19 +99,11 @@ pub(super) struct CopyCommand {
     clear: CopyCommandClear,
     handler: fn(&mut ModeCtx<'_>, &mut CopyCommandContext<'_>) -> CopyCommandAction,
 }
-pub use crate::platform::libc_bindings::UCHAR_MAX;
-pub use crate::platform::libc_bindings::{INT_MAX, REG_NOTBOL, UINT_MAX};
-pub const MODEKEY_EMACS: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-pub const MODEKEY_VI: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const MOUSE_MASK_BUTTONS: ::core::ffi::c_int = 195 as ::core::ffi::c_int;
-pub const MOUSE_WHEEL_UP: ::core::ffi::c_int = 64 as ::core::ffi::c_int;
-pub const MOUSE_WHEEL_DOWN: ::core::ffi::c_int = 65 as ::core::ffi::c_int;
-
-pub const WINDOW_COPY_SEARCH_TIMEOUT: ::core::ffi::c_int = 10000 as ::core::ffi::c_int;
-pub const WINDOW_COPY_SEARCH_ALL_TIMEOUT: ::core::ffi::c_int = 200 as ::core::ffi::c_int;
-pub const WINDOW_COPY_SEARCH_MAX_LINE: ::core::ffi::c_int = 2000 as ::core::ffi::c_int;
-pub const WINDOW_COPY_DRAG_REPEAT_TIME: ::core::ffi::c_int = 50000 as ::core::ffi::c_int;
-pub const WINDOW_COPY_REFRESH_INTERVAL: ::core::ffi::c_int = 50000 as ::core::ffi::c_int;
+pub(super) const WINDOW_COPY_SEARCH_TIMEOUT: Duration = Duration::from_micros(10000);
+pub(super) const WINDOW_COPY_SEARCH_ALL_TIMEOUT: Duration = Duration::from_micros(200);
+pub(super) const WINDOW_COPY_SEARCH_MAX_LINE: u32 = 2000;
+pub(super) const WINDOW_COPY_DRAG_REPEAT_TIME: Duration = Duration::from_micros(50000);
+pub(super) const WINDOW_COPY_REFRESH_INTERVAL: Duration = Duration::from_micros(50000);
 
 pub(super) fn window_copy_cmd_cancel(
     _context: &mut ModeCtx<'_>,
@@ -152,18 +139,18 @@ macro_rules! copy_commands {
     };
 }
 
-static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
+static WINDOW_COPY_CMD_TABLE: [CopyCommand; 99] = copy_commands![
     CopyCommandSpec {
         command: b"append-selection\0",
         minargs: 0,
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_append_selection),
     },
@@ -173,11 +160,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_append_selection_and_cancel),
     },
@@ -187,8 +174,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -201,11 +188,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_begin_selection),
     },
@@ -215,8 +202,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -229,8 +216,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -243,11 +230,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_clear_selection),
     },
@@ -257,11 +244,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"CP",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 1 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 1,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_copy_end_of_line),
     },
@@ -271,11 +258,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"CP",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 1 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 1,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_copy_end_of_line_and_cancel),
     },
@@ -285,11 +272,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"CP",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 2 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 2,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_copy_pipe_end_of_line),
     },
@@ -299,11 +286,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"CP",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 2 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 2,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_copy_pipe_end_of_line_and_cancel),
     },
@@ -313,11 +300,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"CP",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 1 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 1,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_copy_line),
     },
@@ -327,11 +314,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"CP",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 1 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 1,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_copy_line_and_cancel),
     },
@@ -341,11 +328,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"CP",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 2 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 2,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_copy_pipe_line),
     },
@@ -355,11 +342,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"CP",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 2 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 2,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_copy_pipe_line_and_cancel),
     },
@@ -369,11 +356,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"CP",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 2 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 2,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_NEVER,
         f: Some(window_copy_cmd_copy_pipe_no_clear),
     },
@@ -383,11 +370,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"CP",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 2 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 2,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_copy_pipe),
     },
@@ -397,11 +384,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"CP",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 2 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 2,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_copy_pipe_and_cancel),
     },
@@ -411,11 +398,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"CP",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 1 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 1,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_NEVER,
         f: Some(window_copy_cmd_copy_selection_no_clear),
     },
@@ -425,11 +412,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"CP",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 1 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 1,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_copy_selection),
     },
@@ -439,11 +426,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"CP",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 1 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 1,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_copy_selection_and_cancel),
     },
@@ -453,8 +440,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -467,8 +454,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -481,8 +468,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -495,8 +482,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -509,8 +496,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -523,8 +510,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -537,8 +524,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -551,8 +538,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -565,8 +552,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 1 as ::core::ffi::c_int,
-            upper: 1 as ::core::ffi::c_int,
+            lower: 1,
+            upper: 1,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -579,8 +566,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -593,8 +580,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -607,8 +594,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -621,8 +608,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -635,8 +622,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -649,11 +636,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_EMACS_ONLY,
         f: Some(window_copy_cmd_jump_again),
     },
@@ -663,11 +650,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 1 as ::core::ffi::c_int,
-            upper: 1 as ::core::ffi::c_int,
+            lower: 1,
+            upper: 1,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_EMACS_ONLY,
         f: Some(window_copy_cmd_jump_backward),
     },
@@ -677,11 +664,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 1 as ::core::ffi::c_int,
-            upper: 1 as ::core::ffi::c_int,
+            lower: 1,
+            upper: 1,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_EMACS_ONLY,
         f: Some(window_copy_cmd_jump_forward),
     },
@@ -691,11 +678,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_EMACS_ONLY,
         f: Some(window_copy_cmd_jump_reverse),
     },
@@ -705,11 +692,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 1 as ::core::ffi::c_int,
-            upper: 1 as ::core::ffi::c_int,
+            lower: 1,
+            upper: 1,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_EMACS_ONLY,
         f: Some(window_copy_cmd_jump_to_backward),
     },
@@ -719,11 +706,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 1 as ::core::ffi::c_int,
-            upper: 1 as ::core::ffi::c_int,
+            lower: 1,
+            upper: 1,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_EMACS_ONLY,
         f: Some(window_copy_cmd_jump_to_forward),
     },
@@ -733,8 +720,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -747,8 +734,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -761,8 +748,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -775,8 +762,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -789,8 +776,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"o",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -803,8 +790,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"o",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -817,8 +804,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -831,8 +818,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -845,8 +832,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -859,8 +846,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -873,8 +860,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -887,8 +874,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -901,8 +888,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -915,11 +902,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_EMACS_ONLY,
         f: Some(window_copy_cmd_other_end),
     },
@@ -929,8 +916,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -943,8 +930,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -957,8 +944,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -971,11 +958,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 1 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 1,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_NEVER,
         f: Some(window_copy_cmd_pipe_no_clear),
     },
@@ -985,11 +972,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 1 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 1,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_pipe,),
     },
@@ -999,11 +986,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 1 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 1,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_pipe_and_cancel),
     },
@@ -1013,8 +1000,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -1027,8 +1014,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -1041,8 +1028,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -1055,8 +1042,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -1069,8 +1056,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -1083,11 +1070,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_rectangle_on),
     },
@@ -1097,11 +1084,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_rectangle_off),
     },
@@ -1111,11 +1098,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_rectangle_toggle),
     },
@@ -1125,8 +1112,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -1139,8 +1126,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -1153,8 +1140,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -1167,8 +1154,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -1181,8 +1168,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -1195,8 +1182,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -1209,8 +1196,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -1223,8 +1210,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: 0,
@@ -1237,8 +1224,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: 0,
@@ -1251,8 +1238,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: 0,
@@ -1265,8 +1252,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -1279,8 +1266,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"e",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -1293,8 +1280,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -1307,8 +1294,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -1321,11 +1308,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_search_again),
     },
@@ -1335,11 +1322,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 1 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 1,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_search_backward),
     },
@@ -1349,11 +1336,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 1 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 1,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_search_backward_text),
     },
@@ -1363,11 +1350,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 1 as ::core::ffi::c_int,
-            upper: 1 as ::core::ffi::c_int,
+            lower: 1,
+            upper: 1,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_search_backward_incremental),
     },
@@ -1377,11 +1364,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 1 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 1,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_search_forward),
     },
@@ -1391,11 +1378,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 1 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 1,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_search_forward_text),
     },
@@ -1405,11 +1392,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 1 as ::core::ffi::c_int,
-            upper: 1 as ::core::ffi::c_int,
+            lower: 1,
+            upper: 1,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_search_forward_incremental),
     },
@@ -1419,11 +1406,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_search_reverse),
     },
@@ -1433,11 +1420,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_select_line),
     },
@@ -1447,11 +1434,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_select_word),
     },
@@ -1461,11 +1448,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 1 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 1,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_selection_mode),
     },
@@ -1475,8 +1462,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -1489,8 +1476,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -1503,11 +1490,11 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
-        flags: 0 as ::core::ffi::c_int,
+        flags: 0,
         clear: CopyCommandClear::WINDOW_COPY_CMD_CLEAR_ALWAYS,
         f: Some(window_copy_cmd_stop_selection),
     },
@@ -1517,8 +1504,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -1531,8 +1518,8 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         maxargs: 0,
         args: ArgumentParseSpec {
             template: c"",
-            lower: 0 as ::core::ffi::c_int,
-            upper: 0 as ::core::ffi::c_int,
+            lower: 0,
+            upper: 0,
             cb: None,
         },
         flags: WINDOW_COPY_CMD_FLAG_READONLY,
@@ -1540,7 +1527,7 @@ static window_copy_cmd_table: [CopyCommand; 99] = copy_commands![
         f: Some(window_copy_cmd_top_line),
     },
 ];
-pub const WINDOW_COPY_CMD_FLAG_READONLY: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
+pub(super) const WINDOW_COPY_CMD_FLAG_READONLY: u32 = 0x1;
 pub(super) fn window_copy_mode_command(context: &mut ModeCtx<'_>, arguments: ModeCommandArgs<'_>) {
     let state = context.state::<CopyModeState>();
     let mut mouse = arguments.mouse;
@@ -1553,17 +1540,16 @@ pub(super) fn window_copy_mode_command(context: &mut ModeCtx<'_>, arguments: Mod
         .expect("nonempty argument list has a command");
     if let Some(mouse) = mouse.as_deref_mut()
         && mouse.valid
-        && !(mouse.button & MOUSE_MASK_BUTTONS as u32 == MOUSE_WHEEL_UP as u32
-            || mouse.button & MOUSE_MASK_BUTTONS as u32 == MOUSE_WHEEL_DOWN as u32)
+        && !matches!(mouse.button & BUTTON_MASK, WHEEL_UP | WHEEL_DOWN)
     {
-        window_copy_move_mouse(context.core(), mouse);
+        CopyCtx::new(context).move_mouse(mouse);
         if !window_copy_mode_is_current(context) {
             return;
         }
     }
     let mut action = CopyCommandAction::Move;
     let mut clear = CopyCommandClear::WINDOW_COPY_CMD_CLEAR_NEVER;
-    for entry in &window_copy_cmd_table {
+    for entry in &WINDOW_COPY_CMD_TABLE {
         if entry
             .name
             .to_bytes()
@@ -1579,17 +1565,20 @@ pub(super) fn window_copy_mode_command(context: &mut ModeCtx<'_>, arguments: Mod
                     .and_then(|key| registry.client(key))
                     .is_some_and(|client| {
                         client
-                            .flags
+                            .flags()
                             .intersects(crate::app::server_client::ClientFlags::READ_ONLY)
                     })
             });
         if readonly && !entry.readonly {
-            status_message_set(context.core(), arguments.client, -1, 1, 0, 0, |message| {
+            status_message_plain(context.core(), arguments.client, |message| {
                 message.bytes(b"client is read-only")
             });
             return;
         }
-        let parsed = match args_parse(&entry.args, original_arguments.values()) {
+        let parsed = match entry
+            .args
+            .parse(original_arguments.values())
+        {
             Ok(parsed) => parsed,
             Err(_) => break,
         };
@@ -1611,18 +1600,19 @@ pub(super) fn window_copy_mode_command(context: &mut ModeCtx<'_>, arguments: Mod
     }
     let has_search_marks = state
         .borrow()
-        .searchmark
-        .is_some();
+        .search()
+        .has_marks();
     if !command.starts_with(b"search-") && has_search_marks {
-        let keys = option_number(context.core(), context.window_owner(), b"mode-keys") as i32;
-        if clear == CopyCommandClear::WINDOW_COPY_CMD_CLEAR_EMACS_ONLY && keys == MODEKEY_VI {
+        let keys = ModeKeys::from(option_number(context.core(), context.window_owner(), b"mode-keys"));
+        if clear == CopyCommandClear::WINDOW_COPY_CMD_CLEAR_EMACS_ONLY && keys == ModeKeys::Vi {
             clear = CopyCommandClear::WINDOW_COPY_CMD_CLEAR_NEVER;
         }
         if clear != CopyCommandClear::WINDOW_COPY_CMD_CLEAR_NEVER {
             window_copy_clear_marks_ctx(context);
             let mut state = state.borrow_mut();
-            state.searchy = -1;
-            state.searchx = state.searchy;
+            state
+                .search_mut()
+                .clear_origin();
         }
         if action == CopyCommandAction::Move {
             action = CopyCommandAction::Redraw;
@@ -1630,7 +1620,10 @@ pub(super) fn window_copy_mode_command(context: &mut ModeCtx<'_>, arguments: Mod
     }
     context.set_prefix(1);
     if action == CopyCommandAction::Cancel {
-        window_pane_reset_mode(context.core(), context.pane_key());
+        context
+            .core()
+            .modes()
+            .reset_pane(context.pane_key());
     } else if action == CopyCommandAction::Redraw {
         window_copy_redraw_screen_ctx(context);
     } else if action == CopyCommandAction::Move {
@@ -1652,10 +1645,62 @@ pub(super) fn window_copy_dispatch<T>(
 mod tests {
     use super::*;
 
+    mod metadata {
+        use super::*;
+
+        /// Given the command table, when reading argument and clear policies, then translated defaults stay intact.
+        #[test]
+        fn argument_limits_and_clear_policies_match_the_command_contract() {
+            // Given
+            assert_eq!(WINDOW_COPY_CMD_TABLE.len(), 99);
+            for (name, template, upper, readonly, clear) in [
+                (c"append-selection", c"", 0, false, CopyCommandClear::Always),
+                (c"begin-selection", c"", 0, false, CopyCommandClear::Always),
+                (c"bottom-line", c"", 0, true, CopyCommandClear::EmacsOnly),
+                (c"copy-end-of-line", c"CP", 1, false, CopyCommandClear::Always),
+                (c"copy-pipe-end-of-line", c"CP", 2, false, CopyCommandClear::Always),
+            ] {
+                // When
+                let entry = WINDOW_COPY_CMD_TABLE
+                    .iter()
+                    .find(|entry| entry.name == name)
+                    .unwrap();
+                // Then
+                assert_eq!(
+                    entry
+                        .args
+                        .template,
+                    template,
+                    "{name:?}"
+                );
+                assert_eq!(
+                    (
+                        entry
+                            .args
+                            .lower,
+                        entry
+                            .args
+                            .upper
+                    ),
+                    (0, upper),
+                    "{name:?}"
+                );
+                assert!(
+                    entry
+                        .args
+                        .cb
+                        .is_none(),
+                    "{name:?} unexpectedly parses special arguments"
+                );
+                assert_eq!(entry.readonly, readonly, "{name:?}");
+                assert!(entry.clear == clear, "{name:?} clear policy changed");
+            }
+        }
+    }
+
     mod handlers {
         use super::*;
         use crate::config::options::{OPTIONS_TABLE, OptionKind, OptionScope};
-        use crate::mux::window::{window_empty, window_pane_set_mode};
 
         /// A registered copy pane with real mode dispatch, but no terminal client or PTY.
         fn with_copy_mode(run: impl FnOnce(&mut ModeCtx<'_>, &mut CopyCommandContext)) {
@@ -1690,71 +1735,40 @@ mod tests {
                         .set_default(&core, definition);
                 }
             }
-            let model = core.handle();
-            let mut window = Box::new(window_empty());
-            window.model = Some(model);
-            window.offset_deadline_order = Some(
-                core.allocate_deadline_order()
-                    .unwrap(),
-            );
-            let mut pane = Box::new(Pane::empty());
-            pane.model = Some(model);
-            pane.sx = 8;
-            pane.sy = 4;
-            pane.base_mut()
-                .init(&core, 8, 4, 0);
-            for (column, byte) in b"abcdef"
-                .iter()
-                .copied()
-                .enumerate()
-            {
-                pane.base_mut()
-                    .grid_mut()
-                    .set_cell(
-                        column as u32,
-                        0,
-                        &Cell {
-                            character: Utf8Char::from_byte(byte),
-                            ..Cell::default()
-                        },
-                    );
-            }
-            let pane_key = core.with_registry_mut(|registry| {
-                let window_key = registry
-                    .try_insert_window(window)
-                    .unwrap_or_else(|_| panic!("window fixture"));
-                let window = registry
-                    .window_mut(window_key)
-                    .unwrap();
-                window.key = Some(window_key);
-                pane.set_window(window);
-                assert_eq!(registry.pin_window(window_key), Ok(1));
-                let pane_key = registry
-                    .try_insert_pane(pane)
-                    .unwrap_or_else(|_| panic!("pane fixture"));
-                registry
+            let window = core
+                .windows()
+                .create_window(8, 4, 0, 0);
+            // Mode notifications release temporary pins; this unlinked fixture needs its own owner.
+            core.windows()
+                .retain_window(window, b"copy command fixture");
+            let pane_key = core
+                .panes()
+                .add(window, None, 0, Default::default());
+            core.with_registry_mut(|registry| {
+                let pane = registry
                     .pane_mut(pane_key)
-                    .unwrap()
-                    .key = Some(pane_key);
-                registry
-                    .window_mut(window_key)
-                    .unwrap()
-                    .panes
-                    .push(pane_key);
-                pane_key
+                    .unwrap();
+                for (column, byte) in b"abcdef"
+                    .iter()
+                    .copied()
+                    .enumerate()
+                {
+                    pane.base_mut()
+                        .grid_mut()
+                        .set_cell(
+                            column as u32,
+                            0,
+                            &Cell {
+                                character: Utf8Char::from_byte(byte),
+                                ..Cell::default()
+                            },
+                        );
+                }
             });
             let mut arguments = Args::default();
-            assert_eq!(
-                window_pane_set_mode(
-                    &core,
-                    pane_key,
-                    Some(pane_key),
-                    &window_copy_mode,
-                    None,
-                    None,
-                    Some(&mut arguments)
-                ),
-                0
+            assert!(
+                core.modes()
+                    .set_pane(pane_key, Some(pane_key), &WINDOW_COPY_MODE, None, None, Some(&mut arguments))
             );
             window_copy_with_current_mode(&core, pane_key, |context| {
                 let mut command = CopyCommandContext {
@@ -1769,7 +1783,10 @@ mod tests {
                 run(context, &mut command);
             })
             .expect("fixture mode remains live");
-            window_pane_reset_mode(&core, pane_key);
+            core.modes()
+                .reset_pane(pane_key);
+            core.windows()
+                .release_window(window, b"copy command fixture");
         }
 
         /// Given a copy cursor at column four, when left is repeated twice, then the table moves it to two.
@@ -1784,7 +1801,7 @@ mod tests {
                     .position_mut()
                     .x = 4;
                 context.set_prefix(2);
-                let entry = window_copy_cmd_table
+                let entry = WINDOW_COPY_CMD_TABLE
                     .iter()
                     .find(|entry| entry.name == c"cursor-left")
                     .unwrap();
@@ -1800,6 +1817,43 @@ mod tests {
                         .x,
                     2
                 );
+            });
+        }
+
+        /// Given a copy command with a client, when its drag starts and ends, then the command tracks the tty state.
+        #[test]
+        fn dragging_follows_the_client_tty() {
+            with_copy_mode(|context, command| {
+                // Given
+                let core = context.core();
+                let client = crate::app::server_client::test_support::register_test_client(core, b"copy-drag");
+                command.client = Some(client);
+                assert!(!command.is_dragging(core));
+
+                // When / Then
+                core.with_registry_mut(|registry| {
+                    let client = registry
+                        .client_mut(client)
+                        .unwrap();
+                    client
+                        .tty_mut()
+                        .note_drag(
+                            0,
+                            Point {
+                                x: 2,
+                                y: 1,
+                            },
+                        );
+                });
+                assert!(command.is_dragging(core));
+                core.with_registry_mut(|registry| {
+                    registry
+                        .client_mut(client)
+                        .unwrap()
+                        .tty_mut()
+                        .end_drag();
+                });
+                assert!(!command.is_dragging(core));
             });
         }
 
@@ -1844,7 +1898,7 @@ mod tests {
             // Given
             with_copy_mode(|context, command| {
                 for name in [c"search-forward", c"search-backward-text"] {
-                    let entry = window_copy_cmd_table
+                    let entry = WINDOW_COPY_CMD_TABLE
                         .iter()
                         .find(|entry| entry.name == name)
                         .unwrap();
@@ -1856,9 +1910,294 @@ mod tests {
                         command
                             .state
                             .borrow()
-                            .searchtype,
-                        CopySearchOrJump::Off
+                            .search()
+                            .last_search(),
+                        None
                     );
+                }
+            });
+        }
+
+        /// Given copy text and both search directions, when searching, then cursor placement and pane history agree.
+        #[test]
+        fn search_directions_preserve_cursor_and_regex_history() {
+            // Given
+            with_copy_mode(|context, command| {
+                for (text, regex, direction, start, expected) in [
+                    (b"bc".as_slice(), false, SearchDirection::Forward, 0, 3),
+                    (b"bc", false, SearchDirection::Backward, 5, 1),
+                    (b"b[cd]", true, SearchDirection::Forward, 0, 3),
+                    (b"bc", true, SearchDirection::Forward, 0, 3),
+                ] {
+                    {
+                        let mut state = command
+                            .state
+                            .borrow_mut();
+                        state
+                            .search_mut()
+                            .replace_text(Some(BString::from(text)));
+                        state
+                            .cursor_mut()
+                            .position_mut()
+                            .x = start;
+                    }
+                    // When
+                    let found = window_copy_search_ctx(context, direction, regex);
+                    // Then
+                    assert!(found, "text={text:?}, direction={direction:?}");
+                    let state = command
+                        .state
+                        .borrow();
+                    assert_eq!(
+                        state
+                            .position()
+                            .x,
+                        expected,
+                        "text={text:?}, direction={direction:?}"
+                    );
+                    assert_eq!(
+                        state
+                            .search()
+                            .counts(),
+                        (Some(1), false)
+                    );
+                    context
+                        .core()
+                        .with_registry(|registry| {
+                            let pane = registry
+                                .pane(context.pane_key())
+                                .unwrap();
+                            assert_eq!(pane.search(), (Some(text.as_bstr()), text == b"b[cd]"));
+                        });
+                }
+            });
+        }
+
+        /// Given valid, absent and invalid patterns, when searching and rescanning, then failures clear only marks.
+        #[test]
+        fn search_and_mark_failures_preserve_text() {
+            // Given
+            with_copy_mode(|context, command| {
+                for (text, regex, found, scanned, count) in [
+                    (b"bc".as_slice(), false, true, true, Some(1)),
+                    (b"zz", false, false, true, Some(0)),
+                    (b"[", true, false, false, None),
+                ] {
+                    command
+                        .state
+                        .borrow_mut()
+                        .search_mut()
+                        .replace_text(Some(BString::from(text)));
+                    // When
+                    assert_eq!(
+                        window_copy_search_ctx(context, SearchDirection::Forward, regex),
+                        found,
+                        "text={text:?}"
+                    );
+                    assert_eq!(
+                        window_copy_search_marks_ctx(context, None, regex, false),
+                        scanned,
+                        "text={text:?}"
+                    );
+                    // Then
+                    let state = command
+                        .state
+                        .borrow();
+                    assert_eq!(
+                        state
+                            .search()
+                            .text(),
+                        Some(text.as_bstr())
+                    );
+                    if scanned {
+                        assert_eq!(
+                            state
+                                .search()
+                                .counts(),
+                            (count, false)
+                        );
+                    } else {
+                        assert!(
+                            !state
+                                .search()
+                                .has_marks()
+                        );
+                    }
+                }
+            });
+        }
+
+        /// Given literal and format-expanded arguments, when accepted, then empty input keeps the remembered search.
+        #[test]
+        fn expanded_search_accepts_only_nonempty_arguments() {
+            // Given
+            with_copy_mode(|context, command| {
+                let entry = WINDOW_COPY_CMD_TABLE
+                    .iter()
+                    .find(|entry| entry.name == c"search-forward")
+                    .unwrap();
+                for (text, expand, accepted, expected) in [
+                    (b"raw\xff".as_slice(), false, true, b"raw\xff".as_slice()),
+                    (b"", false, false, b"raw\xff"),
+                    (b"#{copy_cursor_x}", true, true, b"0"),
+                    (b"#{@missing}", true, false, b"0"),
+                ] {
+                    let mut arguments = Args::default();
+                    if expand {
+                        arguments.set(b'F', None, false);
+                    }
+                    let values = [
+                        crate::command::arguments::ArgValue::String(BString::from("search-forward")),
+                        crate::command::arguments::ArgValue::String(BString::from(text)),
+                    ];
+                    let expanded_command = CopyCommandContext {
+                        args: &arguments,
+                        wargs: entry
+                            .args
+                            .parse(&values)
+                            .unwrap(),
+                        mouse: None,
+                        client: None,
+                        session: None,
+                        winlink: None,
+                        state: command
+                            .state
+                            .clone(),
+                    };
+                    // When
+                    assert_eq!(expanded_command.expand_search_string(context), accepted, "text={text:?}");
+                    // Then
+                    assert_eq!(
+                        command
+                            .state
+                            .borrow()
+                            .search()
+                            .text(),
+                        Some(expected.as_bstr())
+                    );
+                }
+            });
+        }
+
+        /// Given line numbers disabled by configuration, when forced and cleared, then the override stays explicit.
+        #[test]
+        fn line_number_enable_and_force_preserve_override_policy() {
+            // Given
+            with_copy_mode(|context, command| {
+                let window = context.window_key();
+                context
+                    .core()
+                    .with_registry_mut(|registry| {
+                        registry
+                            .window_mut(window)
+                            .unwrap()
+                            .options_mut()
+                            .set_number(b"copy-mode-line-numbers", 0);
+                    });
+                for (enabled, force, expected) in [
+                    (true, false, CopyLineNumberOverride::Configured),
+                    (true, true, CopyLineNumberOverride::Forced),
+                    (false, true, CopyLineNumberOverride::Off),
+                ] {
+                    // When
+                    window_copy_set_line_numbers_ctx(context, enabled, force);
+                    // Then
+                    assert_eq!(
+                        command
+                            .state
+                            .borrow()
+                            .line_numbers(),
+                        expected
+                    );
+                }
+            });
+        }
+
+        /// Given each configured line-number mode, when the public setter enables and disables it,
+        /// then configuration is respected and the format boundary remains a decimal boolean.
+        #[test]
+        fn public_line_number_setter_respects_configuration_and_format_bytes() {
+            // Given
+            with_copy_mode(|context, command| {
+                let window = context.window_key();
+                for configured in 0..=4 {
+                    context
+                        .core()
+                        .with_registry_mut(|registry| {
+                            let window = registry
+                                .window_mut(window)
+                                .unwrap();
+                            window
+                                .options_mut()
+                                .set_number(b"copy-mode-line-numbers", configured);
+                        });
+                    for enabled in [true, false, true] {
+                        // When
+                        window_copy_set_line_numbers(context.core(), context.pane_key(), enabled);
+                        let mut tree =
+                            FormatTree::new(context.core(), None, None, FormatTag::None, FormatFlags::empty());
+                        window_copy_mode_formats(context, &mut tree);
+
+                        // Then
+                        let expected = if enabled && configured != 0 { b"1" } else { b"0" };
+                        assert_eq!(
+                            tree.expand(b"#{copy_line_numbers}"),
+                            expected.as_slice(),
+                            "configured={configured}, enabled={enabled}"
+                        );
+                        let expected_override = if enabled {
+                            CopyLineNumberOverride::Configured
+                        } else {
+                            CopyLineNumberOverride::Off
+                        };
+                        assert_eq!(
+                            command
+                                .state
+                                .borrow()
+                                .line_numbers(),
+                            expected_override
+                        );
+                    }
+                }
+            });
+        }
+
+        /// Given line numbers disabled by configuration, when on, off and toggle are dispatched,
+        /// then enabling forces them on and formats expose exactly zero or one.
+        #[test]
+        fn line_number_commands_force_toggle_and_clear_visible_numbers() {
+            // Given
+            with_copy_mode(|context, command| {
+                let window = context.window_key();
+                context
+                    .core()
+                    .with_registry_mut(|registry| {
+                        let window = registry
+                            .window_mut(window)
+                            .unwrap();
+                        window
+                            .options_mut()
+                            .set_number(b"copy-mode-line-numbers", 0);
+                    });
+                for (name, expected) in [
+                    (c"line-numbers-off", b"0"),
+                    (c"line-numbers-on", b"1"),
+                    (c"line-numbers-toggle", b"0"),
+                    (c"line-numbers-toggle", b"1"),
+                    (c"line-numbers-off", b"0"),
+                ] {
+                    // When
+                    let entry = WINDOW_COPY_CMD_TABLE
+                        .iter()
+                        .find(|entry| entry.name == name)
+                        .unwrap();
+                    assert_eq!((entry.handler)(context, command), CopyCommandAction::Nothing, "{name:?}");
+                    let mut tree =
+                        FormatTree::new(context.core(), None, None, FormatTag::None, FormatFlags::empty());
+                    window_copy_mode_formats(context, &mut tree);
+
+                    // Then
+                    assert_eq!(tree.expand(b"#{copy_line_numbers}"), expected.as_slice());
                 }
             });
         }
@@ -1884,7 +2223,7 @@ mod tests {
                     let data = command
                         .state
                         .borrow();
-                    ptr::from_ref(&*data.backing)
+                    ptr::from_ref(&**data.backing())
                 };
                 context
                     .core()
@@ -1912,14 +2251,14 @@ mod tests {
                     .state
                     .borrow();
                 assert_eq!(
-                    data.backing
+                    data.backing()
                         .grid()
                         .cell(0, 0)
                         .character
                         .first_byte(),
                     0xff
                 );
-                assert_eq!(ptr::from_ref(&*data.backing), backing_address);
+                assert_eq!(ptr::from_ref(&**data.backing()), backing_address);
             });
         }
     }

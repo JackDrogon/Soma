@@ -6,64 +6,6 @@ pub(super) struct TreePrompt<'a> {
     tree: &'a ModeTree,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    mod clearing {
-        use super::*;
-
-        /// Given an owned tree prompt, when cleared, then its release callback sees an empty prompt slot.
-        #[test]
-        fn release_callbacks_can_reenter_the_cleared_tree() {
-            // Given
-            let core = crate::app::core::test_core();
-            let tree = super::super::super::test_support::tree();
-            let released = Rc::new(StdCell::new(false));
-            let callback_tree = tree.clone();
-            let callback_released = Rc::clone(&released);
-            let prompt = prompt_create(
-                &core,
-                PromptOptions {
-                    callbacks: Some(PromptCallbacks {
-                        input: None,
-                        on_free: Some(Box::new(move || {
-                            assert!(!callback_tree.has_prompt(), "prompt slot must be cleared before release");
-                            callback_released.set(true);
-                        })),
-                    }),
-                    ..PromptOptions::default()
-                },
-            );
-            {
-                let mut state = tree
-                    .0
-                    .borrow_mut();
-                state.prompt = Some(Rc::new(RefCell::new(*prompt)));
-                state
-                    .screen
-                    .borrow_mut()
-                    .mode
-                    .insert(ScreenMode::CURSOR);
-            }
-            // When
-            tree.clear_prompt();
-            // Then
-            assert!(released.get(), "release callback was not called");
-            assert!(
-                !tree
-                    .0
-                    .borrow()
-                    .screen
-                    .borrow()
-                    .mode
-                    .contains(ScreenMode::CURSOR)
-            );
-            tree.clear_prompt();
-        }
-    }
-}
-
 impl<'a> TreePrompt<'a> {
     pub(super) fn new(tree: &'a ModeTree) -> Self {
         Self {
@@ -89,10 +31,7 @@ impl<'a> TreePrompt<'a> {
         };
         drop(prompt);
         self.tree
-            .screen()
-            .borrow_mut()
-            .mode
-            .remove(ScreenMode::CURSOR);
+            .with_screen_mut(|screen| screen.remove_mode(ScreenMode::CURSOR));
     }
     pub(super) fn prompt_accept(
         tree: ModeTree,
@@ -112,14 +51,16 @@ impl<'a> TreePrompt<'a> {
     }
 
     /// Installs a prompt whose callbacks stop routing once this tree mode is gone.
-    pub fn set_prompt(
+    pub(super) fn set_prompt(
         &self,
         core: &crate::app::core::CoreState,
         client: Option<crate::mux::model::ClientKey>,
-        prompt: &[u8],
-        input: &[u8],
-        prompt_type: PromptKind,
-        flags: i32,
+        TreePromptSpec {
+            message: prompt,
+            input,
+            kind: prompt_type,
+            flags,
+        }: TreePromptSpec<'_>,
         mut input_callback: ModeTreePromptCallback,
     ) {
         let session = core.with_registry(|registry| {
@@ -160,11 +101,11 @@ impl<'a> TreePrompt<'a> {
             prompt: BString::from(c_string_bytes(prompt)),
             input: BString::from(c_string_bytes(input)),
             kind: prompt_type,
-            flags: flags | PROMPT_ISMODE,
+            flags: flags | PromptFlags::IS_MODE,
             callbacks: Some(callbacks),
             ..PromptOptions::from_options(core, owner)
         };
-        let prompt = prompt_create(core, options);
+        let prompt = Prompt::new(core, options);
         {
             let mut state = self
                 .tree
@@ -182,11 +123,10 @@ impl<'a> TreePrompt<'a> {
             .draw(core);
         core.with_registry_mut(|registry| {
             if let Some(pane) = registry.pane_mut(pane) {
-                pane.flags
-                    .insert(crate::mux::window::PaneFlags::REDRAW);
+                pane.insert_flags(crate::mux::window::PaneFlags::REDRAW);
             }
         });
-        if flags & PROMPT_SINGLE != 0 && flags & PROMPT_ACCEPT != 0 && client.is_some() {
+        if flags.contains(PromptFlags::SINGLE | PromptFlags::ACCEPT) && client.is_some() {
             let tree = self
                 .tree
                 .clone();
@@ -195,6 +135,61 @@ impl<'a> TreePrompt<'a> {
             });
             core.command_queues()
                 .append(client, callback);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod clearing {
+        use super::*;
+
+        /// Given an owned tree prompt, when cleared, then its release callback sees an empty prompt slot.
+        #[test]
+        fn release_callbacks_can_reenter_the_cleared_tree() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let tree = super::super::super::test_support::tree();
+            let released = Rc::new(StdCell::new(false));
+            let callback_tree = tree.clone();
+            let callback_released = Rc::clone(&released);
+            let prompt = Prompt::new(
+                &core,
+                PromptOptions {
+                    callbacks: Some(PromptCallbacks {
+                        input: None,
+                        on_free: Some(Box::new(move || {
+                            assert!(!callback_tree.has_prompt(), "prompt slot must be cleared before release");
+                            callback_released.set(true);
+                        })),
+                    }),
+                    ..PromptOptions::default()
+                },
+            );
+            {
+                let mut state = tree
+                    .0
+                    .borrow_mut();
+                state.prompt = Some(Rc::new(RefCell::new(*prompt)));
+                state
+                    .screen
+                    .borrow_mut()
+                    .as_deref_mut()
+                    .unwrap()
+                    .insert_mode(ScreenMode::CURSOR);
+            }
+            // When
+            tree.clear_prompt();
+            // Then
+            assert!(released.get(), "release callback was not called");
+            assert!(!tree.with_screen(|screen| {
+                screen
+                    .mode()
+                    .contains(ScreenMode::CURSOR)
+            }));
+            tree.clear_prompt();
         }
     }
 }

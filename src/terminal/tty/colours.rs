@@ -29,19 +29,17 @@ pub(super) struct ColourCapabilities {
 impl ColourCapabilities {
     pub(super) fn of(term: &TermCaps) -> Self {
         let has = |code| term.has(code);
-        let has_256_colours = term
-            .flags
-            .contains(TermFlags::COLOURS_256);
+        let flags = term.flags();
+        let has_256_colours = flags.contains(TermFlags::COLOURS_256);
         ColourCapabilities {
             count: if has_256_colours {
                 256
             } else {
-                term.number(TtyCode::TTYC_COLORS) as u32
+                term.number(TtyCode::TTYC_COLORS)
+                    .unwrap_or(0) as u32
             },
             has_256_colours,
-            has_rgb_colours: term
-                .flags
-                .contains(TermFlags::RGB_COLOURS),
+            has_rgb_colours: flags.contains(TermFlags::RGB_COLOURS),
             bold_is_not_bright: has(TtyCode::TTYC_NOBR),
             setaf: has(TtyCode::TTYC_SETAF),
             setab: has(TtyCode::TTYC_SETAB),
@@ -242,7 +240,8 @@ impl ColourWriter for TtyColourWriter<'_, '_> {
     }
 
     fn reset(&mut self) {
-        cursor::tty_reset_output(self.tty, self.out);
+        self.tty
+            .reset_output(self.out);
     }
 
     fn sgr(&mut self, parameter: u32) {
@@ -464,6 +463,28 @@ mod tests {
     mod colour_selection {
         use super::*;
 
+        /// Given no colors capability, when selecting a bright foreground, then it uses the basic bold fallback.
+        #[test]
+        fn missing_colour_count_keeps_the_basic_bold_fallback() {
+            // Given
+            let term = TermCaps::new(None, b"no-colors", None);
+            let capabilities = ColourCapabilities::of(&term);
+            let mut cell = Cell {
+                foreground: Colour::Bright(AnsiColour::Red),
+                ..GRID_DEFAULT_CELL
+            };
+            // When
+            select_foreground(&mut cell, None, None, &capabilities);
+            // Then
+            assert_eq!(capabilities.count, 0, "missing colors gained a colour count");
+            assert_eq!(cell.foreground, Colour::Basic(AnsiColour::Red));
+            assert!(
+                cell.attributes
+                    .contains(CellAttributes::BRIGHT),
+                "bright fallback lost bold"
+            );
+        }
+
         /// Given a cell opting out of the pane palette, when selected, then its basic colour stays intact.
         #[test]
         fn no_palette_preserves_the_requested_colour() {
@@ -483,9 +504,9 @@ mod tests {
     enum Output {
         Reset,
         Sgr(u32),
-        Code(u32),
-        Number(u32, i32),
-        Rgb(u32, u8, u8, u8),
+        Code(TtyCode),
+        Number(TtyCode, i32),
+        Rgb(TtyCode, u8, u8, u8),
     }
 
     struct Recorder {
@@ -508,15 +529,15 @@ mod tests {
         }
         fn code(&mut self, code: TtyCode) {
             self.outputs
-                .push(Output::Code(code.0));
+                .push(Output::Code(code));
         }
         fn code_number(&mut self, code: TtyCode, number: i32) {
             self.outputs
-                .push(Output::Number(code.0, number));
+                .push(Output::Number(code, number));
         }
         fn code_rgb(&mut self, code: TtyCode, red: u8, green: u8, blue: u8) {
             self.outputs
-                .push(Output::Rgb(code.0, red, green, blue));
+                .push(Output::Rgb(code, red, green, blue));
         }
     }
 
@@ -646,7 +667,7 @@ mod tests {
     }
 
     fn default_cell() -> Cell {
-        grid_default_cell
+        GRID_DEFAULT_CELL
     }
 
     fn cell(fg: Colour, bg: Colour, us: Colour) -> Cell {
@@ -696,8 +717,8 @@ mod tests {
     #[test]
     fn pinned_colour_choices() {
         use Output::{Number, Reset, Rgb, Sgr};
-        const SETAF: u32 = TtyCode::TTYC_SETAF.0;
-        const SETAB: u32 = TtyCode::TTYC_SETAB.0;
+        const SETAF: TtyCode = TtyCode::TTYC_SETAF;
+        const SETAB: TtyCode = TtyCode::TTYC_SETAB;
         let caps = capability_sets();
         let (full, no_rgb, sixteen, eight) = (caps[0], caps[1], caps[4], caps[6]);
         let no_setaf = ColourCapabilities {
@@ -754,7 +775,7 @@ mod tests {
                 default,
                 false,
                 Colour::Rgb(0x12, 0x34, 0x56),
-                vec![Rgb(TtyCode::TTYC_SETRGBF.0, 0x12, 0x34, 0x56)],
+                vec![Rgb(TtyCode::TTYC_SETRGBF, 0x12, 0x34, 0x56)],
             ),
             (
                 "rgb palette",
@@ -789,10 +810,89 @@ mod tests {
         let underline = cell(Colour::Default, Colour::Default, Colour::Bright(red));
         let (selected, recorder) = run(underline, default, None, None, &no_setulc1);
         assert_eq!(selected.underline_colour, Colour::Rgb(0xff, 0, 0));
-        assert_eq!(recorder.outputs, vec![Number(TtyCode::TTYC_SETULC.0, 0xff0000)]);
+        assert_eq!(recorder.outputs, vec![Number(TtyCode::TTYC_SETULC, 0xff0000)]);
         let flipped = cell(Colour::Palette(8), Colour::Basic(black), Colour::Default);
         let (cell, _) = run(flipped, default, None, None, &eight);
         assert_eq!(cell.foreground, Colour::Basic(white));
+    }
+
+    mod extended_capability_choices {
+        use super::*;
+
+        /// Given every setaf/setab combination, when writing a palette colour, then tmux's fallback is retained.
+        #[test]
+        fn palette_uses_the_foreground_capability_or_falls_back_to_background() {
+            // Given
+            for setaf in [false, true] {
+                for setab in [false, true] {
+                    let capabilities = ColourCapabilities {
+                        setaf,
+                        setab,
+                        ..FULL
+                    };
+                    for background in [false, true] {
+                        let mut recorder = Recorder {
+                            cell: default_cell(),
+                            outputs: Vec::new(),
+                        };
+                        // When
+                        write_extended_colour(&mut recorder, Colour::Palette(200), background, &capabilities);
+                        // Then
+                        let expected = if !background && setaf {
+                            vec![Output::Number(TtyCode::TTYC_SETAF, 200)]
+                        } else if setab {
+                            vec![Output::Number(TtyCode::TTYC_SETAB, 200)]
+                        } else {
+                            Vec::new()
+                        };
+                        assert_eq!(
+                            recorder.outputs, expected,
+                            "setaf={setaf}, setab={setab}, background={background}"
+                        );
+                    }
+                }
+            }
+        }
+
+        /// Given every RGB capability combination, when writing RGB, then foreground priority and fallback hold.
+        #[test]
+        fn rgb_uses_the_foreground_capability_or_falls_back_to_background() {
+            // Given
+            for setrgbf in [false, true] {
+                for setrgbb in [false, true] {
+                    let capabilities = ColourCapabilities {
+                        setrgbf,
+                        setrgbb,
+                        ..FULL
+                    };
+                    for background in [false, true] {
+                        let mut recorder = Recorder {
+                            cell: default_cell(),
+                            outputs: Vec::new(),
+                        };
+                        // When
+                        write_extended_colour(
+                            &mut recorder,
+                            Colour::Rgb(0x12, 0x34, 0x56),
+                            background,
+                            &capabilities,
+                        );
+                        // Then
+                        let expected = if !background && setrgbf {
+                            vec![Output::Rgb(TtyCode::TTYC_SETRGBF, 0x12, 0x34, 0x56)]
+                        } else if setrgbb {
+                            vec![Output::Rgb(TtyCode::TTYC_SETRGBB, 0x12, 0x34, 0x56)]
+                        } else {
+                            Vec::new()
+                        };
+                        assert_eq!(
+                            recorder.outputs, expected,
+                            "setrgbf={setrgbf}, setrgbb={setrgbb}, background={background}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

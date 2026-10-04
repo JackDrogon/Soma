@@ -5,7 +5,7 @@ use crate::config::options::OptionOwner;
 
 use crate::app::log::LogBytes;
 use crate::platform::compat::strtonum::strtonum;
-use crate::platform::is_c_space;
+use crate::platform::{hex_float_magnitude, is_c_space};
 use crate::terminal::tty::TtyFlags;
 use crate::terminal::tty_term::TermFlags;
 use core::ffi::CStr;
@@ -263,6 +263,7 @@ const ENCODED_THEME: i32 = 0x4000000;
 const ENCODED_DEFAULT: i32 = 8;
 const ENCODED_TERMINAL: i32 = 9;
 const ENCODED_BRIGHT_BASE: i32 = 90;
+// Options and formats (including pane_fg) expose tmux's -1 encoding for Unset.
 const ENCODED_UNSET: i32 = -1;
 
 impl From<Colour> for i32 {
@@ -398,12 +399,7 @@ impl TryFrom<&[u8]> for Colour {
 impl Colour {
     /// Parses option text into the encoded number stored by an option tree.
     pub(crate) fn parse_option(text: &[u8]) -> Result<i64, InvalidColour> {
-        let number = Self::try_from(text).map_or(-1, |colour| i64::from(i32::from(colour)));
-        // C could not tell an encoding of -1 from a failed parse, so it refuses both.
-        if number == -1 {
-            return Err(InvalidColour);
-        }
-        Ok(number)
+        Self::try_from(text).map(|colour| i64::from(i32::from(colour)))
     }
 }
 
@@ -503,21 +499,23 @@ impl Colour {
         let mut term_flags = TermFlags::COLOURS_256 | TermFlags::RGB_COLOURS;
         if let Some(client) = client
             && client
-                .tty
-                .flags
+                .tty()
+                .flags()
                 .contains(TtyFlags::OPENED)
-            && let Some(term) = client
-                .tty
-                .term
-                .as_deref()
+            && client
+                .tty()
+                .has_term()
         {
-            term_flags = term.flags;
+            term_flags = client
+                .tty()
+                .term()
+                .flags();
         }
 
         // Step 1: resolve a theme colour. tmux's -1 carries the theme flag with an
         // index past the theme table, which resolves to the default colour.
         let colour = match (self, client) {
-            (Colour::Theme(theme), Some(client)) => client.theme_colours[theme.index()],
+            (Colour::Theme(theme), Some(client)) => client.theme_colours()[theme.index()],
             (Colour::Theme(theme), None) => Colour::Basic(theme.terminal_colour()),
             (Colour::Unset, _) => Colour::Default,
             (other, _) => other,
@@ -1518,91 +1516,6 @@ impl<'a> SscanfCursor<'a> {
     }
 }
 
-/// The value of a hexadecimal float's digits after `0x`, rounded to nearest
-/// even as `strtod` does; `digits` has the shape [`SscanfCursor::double`] accepts.
-fn hex_float_magnitude(digits: &[u8]) -> f64 {
-    let (mantissa, exponent) = match digits
-        .iter()
-        .position(|byte| byte.eq_ignore_ascii_case(&b'p'))
-    {
-        Some(marker) => (&digits[..marker], &digits[marker + 1..]),
-        None => (digits, &b""[..]),
-    };
-
-    // Step 1: the binary exponent. It saturates far beyond anything the
-    // mantissa digits of a real input could offset.
-    const EXPONENT_LIMIT: i64 = 1 << 40;
-    let (negative, exponent_digits) = match exponent.split_first() {
-        Some((b'-', rest)) => (true, rest),
-        Some((b'+', rest)) => (false, rest),
-        _ => (false, exponent),
-    };
-    let magnitude = exponent_digits
-        .iter()
-        .fold(0i64, |value, &digit| (value * 10 + i64::from(digit - b'0')).min(EXPONENT_LIMIT));
-    let mut scale = if negative { -magnitude } else { magnitude };
-
-    // Step 2: the significand. At least 61 significant bits are kept, enough
-    // to round to 53; later digits only matter as "nonzero".
-    let mut significand = 0u64;
-    let mut inexact = false;
-    let mut after_point = false;
-    for &byte in mantissa {
-        let Some(digit) = hex_digit(byte) else {
-            after_point = true;
-            continue;
-        };
-        if significand >> 60 == 0 {
-            significand = significand << 4 | u64::from(digit);
-            if after_point {
-                scale -= 4;
-            }
-        } else {
-            inexact |= digit != 0;
-            if !after_point {
-                scale += 4;
-            }
-        }
-    }
-    round_to_f64(significand, scale, inexact)
-}
-
-/// `significand * 2^exponent` rounded to the nearest `f64`, ties to even;
-/// `inexact` says nonzero bits below the significand were dropped.
-fn round_to_f64(significand: u64, exponent: i64, inexact: bool) -> f64 {
-    if significand == 0 {
-        return 0.0;
-    }
-    let shift = significand.leading_zeros();
-    let (significand, exponent) = (significand << shift, exponent - i64::from(shift));
-    let leading_bit = exponent + 63;
-    if leading_bit > 1023 {
-        return f64::INFINITY;
-    }
-    // 53 bits for a normal value, fewer as it sinks below 2^-1022.
-    let kept = (leading_bit + 1075).min(53);
-    if kept < 0 {
-        return 0.0;
-    }
-    let dropped = 64 - kept as u32;
-    let mantissa = significand
-        .checked_shr(dropped)
-        .unwrap_or(0);
-    let remainder = significand & (u64::MAX >> kept);
-    let half = 1u64 << (dropped - 1);
-    let round_up = remainder > half || (remainder == half && (inexact || mantissa & 1 == 1));
-    let mantissa = mantissa + u64::from(round_up);
-
-    // The rounded value is representable, so scaling it by a power of two is exact.
-    let scale = exponent + i64::from(dropped);
-    let power_of_two = if scale >= -1022 {
-        f64::from_bits(((scale + 1023) as u64) << 52)
-    } else {
-        f64::from_bits(1 << (scale + 1074))
-    };
-    mantissa as f64 * power_of_two
-}
-
 /// A pane's colour overrides: default foreground and background, plus the
 /// palette entries set by OSC 4 and by the `pane-colours` option.
 ///
@@ -1610,8 +1523,8 @@ fn round_to_f64(significand: u64, exponent: i64, inexact: bool) -> f64 {
 /// only in that clearing an entry of an absent table reports no change.
 #[derive(Clone, Default)]
 pub struct ColourPalette {
-    pub foreground: Colour,
-    pub background: Colour,
+    foreground: Colour,
+    background: Colour,
     /// Entries set by the application (OSC 4); these win over the option.
     overrides: Option<Box<PaletteTable>>,
     /// Entries from the `pane-colours` option.
@@ -1621,6 +1534,26 @@ pub struct ColourPalette {
 type PaletteTable = [Option<Colour>; 256];
 
 impl ColourPalette {
+    /// The pane's default foreground, before indexed palette substitution.
+    pub fn foreground(&self) -> Colour {
+        self.foreground
+    }
+
+    /// The pane's default background, before indexed palette substitution.
+    pub fn background(&self) -> Colour {
+        self.background
+    }
+
+    /// Applies a default foreground from options or OSC 10/110.
+    pub fn set_foreground(&mut self, colour: Colour) {
+        self.foreground = colour;
+    }
+
+    /// Applies a default background from options or OSC 11/111.
+    pub fn set_background(&mut self, colour: Colour) {
+        self.background = colour;
+    }
+
     /// The replacement for `colour` if the palette overrides it
     /// (`colour_palette_get`). Only the sixteen basic colours and palette
     /// entries can be overridden; the bright ones map to entries 8-15.
@@ -1668,13 +1601,9 @@ impl ColourPalette {
             .options(owner)
             .with_entry(b"pane-colours", |option| {
                 let option = option.expect("pane-colours has a global default");
-                if option
+                option
                     .array_items()
-                    .next()
-                    .is_none()
-                {
-                    return None;
-                }
+                    .next()?;
                 let mut table = Box::new([None; 256]);
                 for (index, entry) in (0..).zip(table.iter_mut()) {
                     let item = option.array_item_at(index);
@@ -1712,6 +1641,27 @@ mod tests {
 
     mod encoding {
         use super::*;
+
+        /// Given an unset colour, when crossing the numeric option/format boundary, then tmux's -1 remains distinct.
+        #[test]
+        fn unset_keeps_its_user_visible_number_and_name() {
+            // Given / When / Then
+            assert_eq!(i32::from(Colour::Unset), -1, "unset format number");
+            assert_eq!(Colour::try_from(-1), Ok(Colour::Unset), "unset option number");
+            assert_eq!(Colour::Unset.to_string(), "none", "unset display name");
+            assert_eq!(Colour::Unset.to_rgb(), None, "unset has no RGB value");
+        }
+
+        /// Given colour option text, when parsed, then invalid and unset names fail rather than storing -1.
+        #[test]
+        fn option_text_rejects_unset_and_invalid_names() {
+            // Given / When / Then
+            for text in [b"none".as_slice(), b"-1", b"", b"not-a-colour"] {
+                assert_eq!(Colour::parse_option(text), Err(InvalidColour), "{text:?}");
+            }
+            assert_eq!(Colour::parse_option(b"red"), Ok(1), "basic colour option");
+            assert_eq!(Colour::parse_option(b"#123456"), Ok(0x2123456), "RGB colour option");
+        }
 
         #[test]
         fn matches_the_c_integers() {
@@ -1885,9 +1835,11 @@ mod tests {
             assert_eq!(parse_x11("nosuchcolour"), None);
         }
 
+        type X11Case = (&'static str, Option<(u8, u8, u8)>);
+
         /// Odd forms whose results tmux got from glibc `sscanf`, checked
         /// against it when the byte parser replaced it.
-        const SSCANF_QUIRKS: &[(&str, Option<(u8, u8, u8)>)] = &[
+        const SSCANF_QUIRKS: &[X11Case] = &[
             // Hex fields: width counts sign and prefix; a sign negates.
             ("rgb:f/ff/fff", Some((0x0f, 0xff, 0xff))),
             ("rgb:-1/+f/00", Some((0xff, 0x0f, 0x00))),
@@ -1978,20 +1930,15 @@ mod tests {
 
         #[test]
         fn background_brightness_picks_the_theme() {
-            // ClientTheme has no Debug, so compare the raw values.
-            let theme = |colour: Colour| {
-                colour
-                    .background_theme()
-                    .0
-            };
-            let (dark, light) = (ClientTheme::THEME_DARK.0, ClientTheme::THEME_LIGHT.0);
+            let theme = Colour::background_theme;
+            let (dark, light) = (ClientTheme::THEME_DARK, ClientTheme::THEME_LIGHT);
             assert_eq!(theme(Colour::Basic(AnsiColour::Black)), dark);
             assert_eq!(theme(Colour::Bright(AnsiColour::Black)), dark);
             assert_eq!(theme(Colour::Basic(AnsiColour::White)), light);
             assert_eq!(theme(Colour::Rgb(127, 127, 128)), dark);
             assert_eq!(theme(Colour::Rgb(128, 128, 128)), light);
             assert_eq!(theme(Colour::Palette(231)), light);
-            assert_eq!(theme(Colour::Default), ClientTheme::THEME_UNKNOWN.0);
+            assert_eq!(theme(Colour::Default), ClientTheme::THEME_UNKNOWN);
         }
 
         #[test]
@@ -2010,6 +1957,74 @@ mod tests {
 
     mod palette {
         use super::*;
+
+        /// Given an empty pane-colours option, when reloaded, then no option table is retained.
+        #[test]
+        fn empty_option_reload_discards_entries_but_keeps_application_overrides() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let mut palette = ColourPalette::default();
+            palette.set(5, Some(Colour::Palette(50)));
+            {
+                let mut options = core
+                    .global_window_options()
+                    .borrow_mut();
+                let definition =
+                    crate::config::options::OptionDef::find(b"pane-colours").expect("pane-colours definition");
+                options.set_default(&core, definition);
+                let option = options
+                    .get_only_mut(b"pane-colours")
+                    .expect("pane-colours default");
+                option
+                    .array_set(&core, b"6", b"colour101", false)
+                    .expect("set option colour");
+            }
+            palette.update_from_options(&core, OptionOwner::GlobalWindow);
+            assert_eq!(palette.get(Colour::Palette(6)), Some(Colour::Palette(101)));
+            {
+                let mut options = core
+                    .global_window_options()
+                    .borrow_mut();
+                let option = options
+                    .get_only_mut(b"pane-colours")
+                    .expect("pane-colours default");
+                option.array_clear();
+            }
+
+            // When
+            palette.update_from_options(&core, OptionOwner::GlobalWindow);
+
+            // Then
+            assert_eq!(palette.get(Colour::Palette(5)), Some(Colour::Palette(50)));
+            assert_eq!(palette.get(Colour::Palette(6)), None);
+            assert!(
+                palette
+                    .option_entries
+                    .is_none()
+            );
+        }
+
+        /// Given cloned application colours, when one palette resets, then the clone keeps its overrides.
+        #[test]
+        fn resetting_does_not_change_a_cloned_palette() {
+            // Given
+            let mut palette = ColourPalette {
+                foreground: Colour::Palette(1),
+                background: Colour::Rgb(2, 3, 4),
+                ..ColourPalette::default()
+            };
+            palette.set(9, Some(Colour::Palette(42)));
+            let copy = palette.clone();
+
+            // When
+            palette.reset();
+
+            // Then
+            assert_eq!((palette.foreground, palette.background), (Colour::Default, Colour::Default));
+            assert_eq!((copy.foreground, copy.background), (Colour::Palette(1), Colour::Rgb(2, 3, 4)));
+            assert_eq!(palette.get(Colour::Palette(9)), None);
+            assert_eq!(copy.get(Colour::Palette(9)), Some(Colour::Palette(42)));
+        }
 
         #[test]
         fn starts_empty_with_default_colours() {

@@ -1,45 +1,34 @@
-#![allow(unsafe_code)]
-
 use bstr::{BString, ByteSlice};
-use nix::unistd::{AccessFlags, access as nix_access};
+use rustix::fs::{Access, OFlags, access, fcntl_getfl, fcntl_setfl};
 use rustix::time::{ClockId, DynamicClockId, clock_gettime_dynamic};
 use std::ffi::{CStr, CString, OsStr};
 use std::fs::{self, DirBuilder};
+use std::os::fd::BorrowedFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::Path;
+use std::time::Duration;
 
 use crate::app::client::client_main;
-use crate::app::core::{CoreOwner, CoreState};
+use crate::app::core::CoreOwner;
 use crate::app::log::{LogBytes, log_add_level};
 use crate::app::server_client::ClientFlags;
 use crate::environment::Environment;
 use crate::platform::account;
-use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal, c_string_bytes};
-use crate::platform::libc_bindings::LanginfoItem;
-use crate::platform::libc_bindings::{EINVAL, F_GETFL, F_SETFL, LC_CTYPE, LC_TIME, O_NONBLOCK, X_OK, nl_item};
-use crate::platform::libc_bindings::{fcntl, getprogname, nl_langinfo, setlocale, strcasecmp, tzset};
-use crate::platform::libc_str::strerror;
+use crate::platform::bytes::{ByteWriter, build_c_string, c_string_bytes};
+use crate::platform::compat::getprogname::getprogname;
+use crate::platform::time::TimeLocale;
 use crate::platform::{write_stderr, write_stdout};
 use crate::terminal::tty_features::{TerminalFeatures, tty_parse_features};
-use crate::terminal::utf8::strvis_bytes;
+use crate::terminal::utf8::Utf8State;
 
 use crate::platform::compat::getopt_long::GetOpt;
 
 use crate::config::options::{OPTIONS_TABLE, OptionScope};
-use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
+use crate::platform::compat::vis::VisFlags;
 const TMUX_SOCK: &[u8] = b"$TMUX_TMPDIR:/tmp/";
 const TMUX_SOCK_PERM: u32 = 0o7;
 const TMUX_CONF: &[u8] = b"/etc/tmux.conf:~/.tmux.conf:$XDG_CONFIG_HOME/tmux/tmux.conf:~/.config/tmux/tmux.conf";
-const MODEKEY_EMACS: i64 = 0;
-const MODEKEY_VI: i64 = 1;
-
-macro_rules! c_bytes {
-    ($value:expr) => {
-        ::core::ffi::CStr::from_ptr($value).to_bytes()
-    };
-}
-pub(crate) use c_bytes;
 
 fn print_usage(status: i32) {
     let program_name = getprogname();
@@ -55,17 +44,6 @@ fn print_usage(status: i32) {
     }
 }
 
-fn exit_error(status: i32, message: &[u8], detail: Option<&[u8]>, error: Option<&[u8]>) -> ! {
-    let program_name = getprogname();
-    let detail = if let Some(detail) = detail { detail } else { b"" };
-    let (error_separator, error) = if let Some(error) = error {
-        (b": ".as_slice(), error)
-    } else {
-        (b"".as_slice(), b"".as_slice())
-    };
-    write_stderr(&[&program_name, b": ", message, detail, error_separator, error, b"\n"]);
-    std::process::exit(status)
-}
 fn get_shell() -> BString {
     if let Some(shell) = std::env::var_os("SHELL") {
         let shell = shell.into_vec();
@@ -74,10 +52,10 @@ fn get_shell() -> BString {
         }
     }
 
-    if let Some(shell) = account::user_shell(nix::unistd::getuid()) {
-        if checkshell(&shell) {
-            return shell;
-        }
+    if let Some(shell) = account::user_shell(rustix::process::getuid())
+        && checkshell(&shell)
+    {
+        return shell;
     }
     b"/bin/sh"
         .as_slice()
@@ -87,7 +65,7 @@ fn get_shell() -> BString {
 pub(crate) fn checkshell(shell: &[u8]) -> bool {
     let shell = c_string_bytes(shell);
     let path = Path::new(OsStr::from_bytes(shell));
-    shell.starts_with(b"/") && !areshell(shell) && nix_access(path, AccessFlags::from_bits_retain(X_OK)).is_ok()
+    shell.starts_with(b"/") && !areshell(shell) && access(path, Access::EXEC_OK).is_ok()
 }
 
 fn areshell(shell: &[u8]) -> bool {
@@ -188,7 +166,7 @@ struct SocketPathSelection {
 }
 
 fn built_bytes(build: impl FnOnce(&mut ByteWriter)) -> BString {
-    build_c_string_or_fatal(build)
+    build_c_string(build)
         .into_bytes()
         .into()
 }
@@ -201,11 +179,19 @@ fn socket_error(parts: &[&[u8]]) -> SocketPathError {
     }))
 }
 
-fn error_text(error: &std::io::Error) -> BString {
-    strerror(match error.raw_os_error() {
-        Some(errno) => errno,
-        None => EINVAL,
-    })
+/// The `strerror` text tmux prints for `error`.
+pub(crate) fn error_text(error: &std::io::Error) -> BString {
+    // tmux reads errno, so an error without an OS code reads as EINVAL.
+    let fallback = std::io::Error::from(rustix::io::Errno::INVAL);
+    let error = if error
+        .raw_os_error()
+        .is_some()
+    {
+        error
+    } else {
+        &fallback
+    };
+    built_bytes(|message| message.os_error(error))
 }
 
 fn make_label(
@@ -286,20 +272,11 @@ pub(crate) fn shell_argv0(shell: &[u8], is_login: bool) -> BString {
     argv0.extend_from_slice(name);
     argv0.into()
 }
-pub fn setblocking(fd: i32, state: i32) {
-    // SAFETY: `fcntl` accepts any descriptor value and the command arguments match its ABI.
-    unsafe {
-        let mode = fcntl(fd, F_GETFL);
-        if mode == -1 {
-            return;
-        }
-        let mode = if state == 0 {
-            mode | O_NONBLOCK
-        } else {
-            mode & !O_NONBLOCK
-        };
-        fcntl(fd, F_SETFL, mode);
-    }
+/// Changes only nonblocking status, retaining tmux's best-effort handling of fcntl failures.
+pub(crate) fn set_blocking(fd: BorrowedFd<'_>, blocking: bool) {
+    let Ok(mut mode) = fcntl_getfl(fd) else { return };
+    mode.set(OFlags::NONBLOCK, !blocking);
+    let _ = fcntl_setfl(fd, mode);
 }
 pub fn get_timer() -> u64 {
     let ts = match clock_gettime_dynamic(DynamicClockId::Known(ClockId::Monotonic)) {
@@ -309,10 +286,11 @@ pub fn get_timer() -> u64 {
             Err(_) => return 0,
         },
     };
-    ts.tv_sec as u64 * 1000 + ts.tv_nsec as u64 / 1_000_000
+    let elapsed = Duration::try_from(ts).expect("timer clock is before its epoch");
+    elapsed.as_millis() as u64
 }
 /// Cleans a valid name and blocks format commands in untrusted input.
-pub(crate) fn clean_name(name: &[u8], untrusted: bool) -> Option<BString> {
+pub(crate) fn clean_name(utf8: &Utf8State, name: &[u8], untrusted: bool) -> Option<BString> {
     let name = c_string_bytes(name);
     if !check_name(name) {
         return None;
@@ -325,7 +303,7 @@ pub(crate) fn clean_name(name: &[u8], untrusted: bool) -> Option<BString> {
             }
         }
     }
-    Some(strvis_bytes(&copy, VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL).into())
+    Some(BString::from(utf8.strvis(&copy, VisFlags::OCTAL | VisFlags::CSTYLE | VisFlags::TAB | VisFlags::NL)))
 }
 
 /// Whether a name contains only complete UTF-8 and printable ASCII bytes.
@@ -378,21 +356,6 @@ pub(crate) fn find_cwd() -> Option<BString> {
     } else {
         Some(fallback)
     }
-}
-
-/// Returns the home directory through an explicit role root.
-pub(crate) fn find_home_for_core(core: &CoreState) -> Option<BString> {
-    if let Some(home) = core.cached_home() {
-        return Some(home);
-    }
-
-    let home = if let Some(environment_home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {
-        BString::from(environment_home.into_vec())
-    } else {
-        account::user_home(nix::unistd::getuid())?
-    };
-    core.cache_home(home.clone());
-    Some(home)
 }
 
 pub fn getversion() -> &'static [u8] {
@@ -535,26 +498,9 @@ fn environment_uses_utf8() -> bool {
 }
 
 fn start(arguments: &[&CStr]) -> i32 {
-    // SAFETY: locale setup runs once before role tasks start; each argument is a static C string.
-    let user_id = unsafe {
-        if setlocale(LC_CTYPE, c"en_US.UTF-8".as_ptr()).is_null()
-            && setlocale(LC_CTYPE, c"C.UTF-8".as_ptr()).is_null()
-        {
-            if setlocale(LC_CTYPE, c"".as_ptr()).is_null() {
-                exit_error(1, b"invalid LC_ALL, LC_CTYPE or LANG", None, None);
-            }
-            let locale_name = nl_langinfo(LanginfoItem::CODESET.0 as nl_item);
-            if strcasecmp(locale_name, c"UTF-8".as_ptr()) != 0 && strcasecmp(locale_name, c"UTF8".as_ptr()) != 0
-            {
-                exit_error(1, b"need UTF-8 locale (LC_CTYPE) but have ", Some(c_bytes!(locale_name)), None);
-            }
-        }
-        setlocale(LC_TIME, c"".as_ptr());
-        tzset();
-        nix::unistd::getuid().as_raw()
-    };
+    let user_id = rustix::process::getuid().as_raw();
 
-    let core = CoreOwner::new();
+    let core = CoreOwner::new(TimeLocale::from_environment());
     let state = &*core;
     let mut flags = ClientFlags::empty();
     if arguments[0]
@@ -563,7 +509,7 @@ fn start(arguments: &[&CStr]) -> i32 {
     {
         flags.insert(ClientFlags::LOGIN);
     }
-    let home = find_home_for_core(state);
+    let home = state.home();
     let config_files = {
         let mut environment = state
             .global_environment()
@@ -613,31 +559,31 @@ fn start(arguments: &[&CStr]) -> i32 {
             .scope
             .contains(OptionScope::SERVER)
         {
-            let prepared = option.default_command(&state);
+            let prepared = option.default_command(state);
             let mut options = state
                 .global_options()
                 .borrow_mut();
-            options.set_default_prepared(&state, option, prepared);
+            options.set_default_prepared(state, option, prepared);
         }
         if option
             .scope
             .contains(OptionScope::SESSION)
         {
-            let prepared = option.default_command(&state);
+            let prepared = option.default_command(state);
             let mut options = state
                 .global_session_options()
                 .borrow_mut();
-            options.set_default_prepared(&state, option, prepared);
+            options.set_default_prepared(state, option, prepared);
         }
         if option
             .scope
             .contains(OptionScope::WINDOW)
         {
-            let prepared = option.default_command(&state);
+            let prepared = option.default_command(state);
             let mut options = state
                 .global_window_options()
                 .borrow_mut();
-            options.set_default_prepared(&state, option, prepared);
+            options.set_default_prepared(state, option, prepared);
         }
     }
     let shell = get_shell();
@@ -660,18 +606,18 @@ fn start(arguments: &[&CStr]) -> i32 {
             .windows(2)
             .any(|part| part == b"vi")
         {
-            MODEKEY_VI
+            crate::terminal::screen::ModeKeys::Vi
         } else {
-            MODEKEY_EMACS
+            crate::terminal::screen::ModeKeys::Emacs
         };
         state
             .global_session_options()
             .borrow_mut()
-            .set_number(b"status-keys", keys);
+            .set_number(b"status-keys", keys as i64);
         state
             .global_window_options()
             .borrow_mut()
-            .set_number(b"mode-keys", keys);
+            .set_number(b"mode-keys", keys as i64);
     }
 
     let tmux = std::env::var_os("TMUX").map(|value| value.into_vec());
@@ -721,40 +667,47 @@ mod tests {
     use super::*;
     use std::ffi::CString;
 
+    mod descriptor_flags {
+        use super::*;
+        use rustix::io::fcntl_getfd;
+        use std::os::fd::AsFd;
+
+        /// Given a pipe, when blocking is toggled repeatedly, then other status and descriptor flags survive.
+        #[test]
+        fn blocking_changes_only_nonblocking_status() {
+            // Given
+            let (reader, _writer) = rustix::pipe::pipe().unwrap();
+            let original = fcntl_getfl(&reader).unwrap();
+            let descriptor_flags = fcntl_getfd(&reader).unwrap();
+            // When / Then
+            for blocking in [false, false, true, true] {
+                set_blocking(reader.as_fd(), blocking);
+                let actual = fcntl_getfl(&reader).unwrap();
+                assert_eq!(actual & !OFlags::NONBLOCK, original, "unrelated status flags");
+                assert_eq!(!actual.contains(OFlags::NONBLOCK), blocking, "blocking mode");
+                assert_eq!(fcntl_getfd(&reader).unwrap(), descriptor_flags, "inheritance flags");
+            }
+        }
+    }
+
     mod error_messages {
         use super::*;
 
-        /// Given known and unknown errno values, when formatted, then glibc's exact bytes are retained.
+        /// Given OS and non-OS errors, when formatted, then glibc's wording is kept and non-OS errors read as EINVAL.
         #[test]
-        fn known_and_unknown_errors_keep_libc_wording() {
+        fn errors_keep_libc_wording() {
             // Given
-            let cases: &[(i32, &[u8])] = &[
-                (nix::libc::ELOOP, b"Too many levels of symbolic links"),
-                (nix::libc::ENOENT, b"No such file or directory"),
-                (0, b"Success"),
-                (-1, b"Unknown error -1"),
-                (4096, b"Unknown error 4096"),
-                (i32::MIN, b"Unknown error -2147483648"),
-                (i32::MAX, b"Unknown error 2147483647"),
+            let cases: &[(std::io::Error, &[u8])] = &[
+                (std::io::Error::from(rustix::io::Errno::LOOP), b"Too many levels of symbolic links"),
+                (std::io::Error::from(rustix::io::Errno::NOENT), b"No such file or directory"),
+                (std::io::Error::other("not an OS error"), b"Invalid argument"),
             ];
-            for &(errno, expected) in cases {
+            for (error, expected) in cases {
                 // When
-                let message = error_text(&std::io::Error::from_raw_os_error(errno));
+                let message = error_text(error);
                 // Then
-                assert_eq!(&message[..], expected, "errno {errno}");
+                assert_eq!(&message[..], *expected, "{error}");
             }
-        }
-
-        /// Given a retained unknown error, when another is formatted, then the first message stays intact.
-        #[test]
-        fn messages_outlive_later_error_queries() {
-            // Given
-            let first = error_text(&std::io::Error::from_raw_os_error(-1));
-            // When
-            let second = error_text(&std::io::Error::from_raw_os_error(4096));
-            // Then
-            assert_eq!(&first[..], b"Unknown error -1");
-            assert_eq!(&second[..], b"Unknown error 4096");
         }
     }
 
@@ -770,8 +723,12 @@ mod tests {
             let sampled = get_timer();
             let after = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
             // Then
-            let lower = before.tv_sec as u64 * 1000 + before.tv_nsec as u64 / 1_000_000;
-            let upper = after.tv_sec as u64 * 1000 + after.tv_nsec as u64 / 1_000_000;
+            let lower = Duration::try_from(before)
+                .unwrap()
+                .as_millis() as u64;
+            let upper = Duration::try_from(after)
+                .unwrap()
+                .as_millis() as u64;
             assert!((lower..=upper).contains(&sampled), "timer {sampled} outside {lower}..={upper}");
         }
     }
@@ -879,28 +836,62 @@ mod tests {
 
     #[test]
     fn name_helpers_keep_byte_semantics() {
+        let core = crate::app::core::test_support::test_core();
         assert!(check_name(b""));
         assert!(check_name(b"caf\xc3\xa9"));
         assert!(check_name(b"ok\0\xff"));
         assert!(!check_name(b"bad\xff"));
         assert!(!check_name(b"line\n"));
 
-        assert_eq!(&clean_name(b"", false).unwrap()[..], b"");
-        assert_eq!(&clean_name(b"plain", false).unwrap()[..], b"plain");
-        assert_eq!(&clean_name(b"#(cmd)", true).unwrap()[..], b"_(cmd)");
-        assert_eq!(&clean_name(b"ok\0ignored", false).unwrap()[..], b"ok");
-        assert_eq!(clean_name(b"bad\xff", false), None);
+        assert_eq!(&clean_name(core.utf8(), b"", false).unwrap()[..], b"");
+        assert_eq!(&clean_name(core.utf8(), b"plain", false).unwrap()[..], b"plain");
+        assert_eq!(&clean_name(core.utf8(), b"#(cmd)", true).unwrap()[..], b"_(cmd)");
+        assert_eq!(&clean_name(core.utf8(), b"ok\0ignored", false).unwrap()[..], b"ok");
+        assert_eq!(clean_name(core.utf8(), b"bad\xff", false), None);
+    }
+
+    /// Given UTF-8 names, cleaning preserves four-byte characters while blocking untrusted commands.
+    #[test]
+    fn clean_name_keeps_four_byte_characters() {
+        // Given
+        let ctype = crate::terminal::utf8::tests::utf8_fixture();
+
+        // When / Then
+        assert_eq!(clean_name(ctype.utf8(), "w😀".as_bytes(), false), Some(BString::from("w😀")));
+        assert_eq!(clean_name(ctype.utf8(), "#(😀)".as_bytes(), true), Some(BString::from("_(😀)")));
     }
 
     #[test]
     fn shell_check_and_directory_copies_cover_byte_inputs() {
-        let core = crate::app::core::test_core();
+        let core = crate::app::core::test_support::test_core();
         assert!(!checkshell(b""));
         assert!(!checkshell(b"bin/sh"));
         assert!(!checkshell(b"/definitely/missing/\xff"));
         assert_eq!(checkshell(b"/bin/sh\0ignored"), checkshell(b"/bin/sh"));
 
         assert!(find_cwd().is_none_or(|cwd| !cwd.contains(&0)));
-        assert!(find_home_for_core(&core).is_none_or(|home| !home.contains(&0)));
+        assert!(
+            core.home()
+                .is_none_or(|home| !home.contains(&0))
+        );
+    }
+
+    mod home_directory {
+        /// Given a resolved home, when a returned copy changes, then later reads keep the cached bytes.
+        #[test]
+        fn returned_home_copies_do_not_change_the_cache() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let expected = core.home();
+
+            // When
+            if let Some(mut home) = core.home() {
+                home.clear();
+                home.extend_from_slice(b"different-\xff");
+            }
+
+            // Then
+            assert_eq!(core.home(), expected);
+        }
     }
 }

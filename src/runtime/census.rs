@@ -26,7 +26,6 @@
 //! resource's lifetime.
 
 #[cfg(soma_internal_resource_probe)]
-#[cfg(soma_internal_resource_probe)]
 use crate::app::driver::IoContext;
 use crate::runtime::witness;
 
@@ -314,16 +313,6 @@ impl ResourceCensus {
             .msg_reserved += reserved;
     }
 
-    pub(crate) fn add_byte_credits(&mut self, capacity: usize, available: usize) {
-        let held = self.checked_difference(capacity, available, "byte credits exceed the credit pool");
-        self.snapshot
-            .byte_capacity += capacity;
-        self.snapshot
-            .byte_available += available;
-        self.snapshot
-            .byte_held += held;
-    }
-
     /// Payload an owner currently holds, with the storage that backs it.
     pub(crate) fn add_payload(&mut self, bytes: usize, storage: usize) {
         if storage < bytes {
@@ -398,12 +387,12 @@ pub(crate) fn collect(io: &mut IoContext<'_>) -> NativeResourceSnapshot {
     io.core()
         .control_clients()
         .census(&mut census);
-    io.jobs
+    io.jobs()
         .census(&mut census);
     io.core()
         .client_files()
         .census_client_files(&mut census);
-    crate::process::proc::census(io.core(), &mut census);
+    crate::process::proc::census(io, &mut census);
     io.census_ttys(&mut census);
     census.cover(OwnerFamily::Transit);
     census.cover(OwnerFamily::TransportLocals);
@@ -427,19 +416,20 @@ pub(crate) fn collect_after_owners() -> NativeResourceSnapshot {
     census.finish()
 }
 
-/// TEST-ONLY one-line observation of a real native snapshot.
-///
-/// libtest captures stdout unless `--nocapture` is set, so this stays out of
-/// ordinary test output. The prefix is the stable parse key; the rest is
-/// [`NativeResourceSnapshot::fields`] taken from the snap the test already
-/// holds. Nothing here edits a count.
 #[cfg(test)]
-pub(crate) fn emit_native_resource_proof(
-    case: &'static str,
-    phase: &'static str,
-    snapshot: NativeResourceSnapshot,
-) {
-    println!("native-resource-proof case={case} phase={phase} {}", snapshot.fields());
+pub(crate) mod test_support {
+    #![cfg(soma_internal_resource_probe)]
+
+    use super::NativeResourceSnapshot;
+
+    /// Emits an already-collected snapshot under the proof parser's stable prefix.
+    pub(crate) fn emit_native_resource_proof(
+        case: &'static str,
+        phase: &'static str,
+        snapshot: NativeResourceSnapshot,
+    ) {
+        println!("native-resource-proof case={case} phase={phase} {}", snapshot.fields());
+    }
 }
 
 #[cfg(test)]
@@ -486,10 +476,9 @@ mod tests {
     fn disagreeing_witnesses_fault_instead_of_saturating() {
         let mut census = ResourceCensus::new();
         census.add_message_slots(4, 3, 2);
-        census.add_byte_credits(10, 12);
         census.add_payload(16, 8);
         let snapshot = census.finish();
-        assert_eq!(snapshot.faults, 3);
+        assert_eq!(snapshot.faults, 2);
         assert_eq!(snapshot.first_fault, Some("message slots exceed the channel capacity"));
         assert_eq!(snapshot.msg_reserved, 0);
         assert_eq!(snapshot.byte_held, 0);
@@ -534,22 +523,19 @@ mod tests {
         use std::os::unix::net::UnixStream as StdUnixStream;
         use std::time::Duration;
 
-        use nix::fcntl::{FcntlArg, OFlag, fcntl};
-        use nix::unistd::pipe2;
+        use rustix::pipe::{PipeFlags, fcntl_setpipe_size, pipe_with};
         use tokio::net::UnixStream;
         use tokio::task::{JoinSet, LocalSet};
 
+        use super::super::test_support::emit_native_resource_proof;
         use super::super::*;
         use crate::app::driver::IoState;
         use crate::app::endpoint::NativeEndpoint;
         use crate::runtime::build_current_thread;
-        use crate::runtime::flow::{
-            DestructiveReadResult, IoTaskExit, ReadAttemptOutcome, ResourceFlowProducer, TransitBytes,
-            data_entry,
-        };
+        use crate::runtime::flow::{IoTaskExit, ResourceFlowProducer, TransitBytes, data_entry};
         use crate::runtime::io::{
-            HandoffEndpoint, IoResources, IoTaskKind, ModelLink, QuiesceIntent, QuiesceOutcome, TaskFailure,
-            TaskMetadata, UnregisteredResource,
+            IoResources, IoTaskKind, ModelLink, QuiesceIntent, QuiesceOutcome, TaskFailure, TaskMetadata,
+            UnregisteredResource,
         };
         use crate::runtime::witness::watch;
 
@@ -703,10 +689,7 @@ mod tests {
                     IoTaskExit::new(
                         source,
                         ResourceFlowProducer::new(source, data_entry().0)
-                            .read_fence(crate::runtime::flow::TerminalCause::Drained),
-                        ResourceFlowProducer::new(source, data_entry().0)
                             .write_fence(crate::runtime::flow::TerminalCause::Drained),
-                        crate::runtime::flow::TaskResiduals::default(),
                     )
                 }));
                 resources.track_reserved_task(handle.id(), metadata);
@@ -771,8 +754,9 @@ mod tests {
                 let mut tasks = JoinSet::new();
                 let handle = tasks.spawn_local(watch(pending::<IoTaskExit>()));
                 resources
-                    .try_track_task(handle.id(), metadata)
-                    .unwrap_or_else(|_| panic!("failed to track the census test task"));
+                    .try_reserve_task(metadata)
+                    .unwrap_or_else(|_| panic!("failed to reserve the census test task"));
+                resources.track_reserved_task(handle.id(), metadata);
 
                 drop(resources);
                 let abandoned = collect_after_owners();
@@ -857,34 +841,6 @@ mod tests {
         }
 
         #[test]
-        fn a_rejected_admission_hands_its_descriptor_back_still_counted() {
-            let runtime = build_current_thread().expect("failed to build the census test runtime");
-            let local = LocalSet::new();
-            runtime.block_on(local.run_until(async {
-                let start = baseline();
-                let (stream, mut peer) = StdUnixStream::pair().expect("failed to create a socket pair");
-                let mut resources = IoResources::default();
-                resources.fail_next_admission_for_test(crate::runtime::io::AdmissionStage::Registration);
-                let rejected = resources
-                    .try_register(UnregisteredResource::stream(tokio_stream(stream)), ModelLink::Role)
-                    .expect_err("the injected admission failure did not reject the stream")
-                    .into_resource()
-                    .expect("the rejected admission dropped its descriptor");
-
-                // Rollback returns ownership to the caller. The descriptor never
-                // closed, so the census must not pretend a registration failure freed
-                // anything.
-                assert_eq!(census_of(&resources).roots, start.roots);
-                assert_eq!(baseline().owned_fds, start.owned_fds + 1);
-                assert_peer_open(&mut peer);
-
-                drop(rejected);
-                assert_eq!(baseline().owned_fds, start.owned_fds);
-                assert_peer_closed(&mut peer);
-            }));
-        }
-
-        #[test]
         fn a_leased_descriptor_survives_the_owner_that_registered_it() {
             let runtime = build_current_thread().expect("failed to build the census test runtime");
             let local = LocalSet::new();
@@ -944,57 +900,6 @@ mod tests {
             }));
         }
 
-        #[test]
-        fn a_handed_off_descriptor_stays_owned_until_its_new_owner_drops_it() {
-            let runtime = build_current_thread().expect("failed to build the census test runtime");
-            let local = LocalSet::new();
-            runtime.block_on(local.run_until(async {
-                let start = baseline();
-                emit_native_resource_proof(
-                    "a_handed_off_descriptor_stays_owned_until_its_new_owner_drops_it",
-                    "baseline",
-                    start,
-                );
-                let (stream, mut peer) = StdUnixStream::pair().expect("failed to create a socket pair");
-                let mut resources = IoResources::default();
-                let resource = resources
-                    .try_register(UnregisteredResource::stream(tokio_stream(stream)), ModelLink::Role)
-                    .expect("failed to register the census test stream");
-                resources
-                    .begin_quiesce(resource, QuiesceIntent::Handoff)
-                    .expect("failed to begin the census test handoff");
-                let QuiesceOutcome::HandedOff(HandoffEndpoint::Stream(handed_off)) = resources
-                    .finish_quiesce(resource)
-                    .expect("failed to finish the census test handoff")
-                else {
-                    panic!("the census test stream was not handed off");
-                };
-
-                // The root is gone, so a table walk now reports nothing -- but the
-                // descriptor moved, it did not close.
-                let after_handoff = census_of(&resources);
-                emit_native_resource_proof(
-                    "a_handed_off_descriptor_stays_owned_until_its_new_owner_drops_it",
-                    "retained",
-                    after_handoff,
-                );
-                assert_eq!(after_handoff.roots, start.roots);
-                assert_eq!(after_handoff.owned_fds, start.owned_fds + 1);
-                assert_eq!(after_handoff.faults, 0);
-                assert_peer_open(&mut peer);
-
-                drop(handed_off);
-                let released = census_of(&resources);
-                emit_native_resource_proof(
-                    "a_handed_off_descriptor_stays_owned_until_its_new_owner_drops_it",
-                    "released",
-                    released,
-                );
-                assert_eq!(released.owned_fds, start.owned_fds);
-                assert_peer_closed(&mut peer);
-            }));
-        }
-
         /// The bounded check must not treat a still-open copy as EOF. A timeout or
         /// WouldBlock here is the leak being rejected, not a close.
         #[test]
@@ -1033,97 +938,10 @@ mod tests {
         }
 
         #[test]
-        fn a_held_message_slot_and_byte_credit_stay_visible_until_the_chunk_is_dropped() {
+        fn an_epoch_advanced_write_is_ignored_without_faulting() {
             let runtime = build_current_thread().expect("failed to build the census test runtime");
             let local = LocalSet::new();
             runtime.block_on(local.run_until(async {
-                let start = baseline();
-                emit_native_resource_proof(
-                    "a_held_message_slot_and_byte_credit_stay_visible_until_the_chunk_is_dropped",
-                    "baseline",
-                    start,
-                );
-                let (stream, _peer) = StdUnixStream::pair().expect("failed to create a socket pair");
-                let mut resources = IoResources::default();
-                let resource = resources
-                    .try_register(UnregisteredResource::stream(tokio_stream(stream)), ModelLink::Role)
-                    .expect("failed to register the census test stream");
-                let source = resources
-                    .source(resource)
-                    .expect("resource disappeared");
-
-                let (sender, mut receiver) = data_entry();
-                let pool = |receiver: &crate::runtime::flow::DataEntryReceiver| {
-                    let mut census = ResourceCensus::new();
-                    sender.census(&mut census, receiver.queued());
-                    census.finish()
-                };
-
-                let idle = pool(&receiver);
-                assert_eq!(idle.msg_available, idle.msg_capacity);
-                assert_eq!(idle.msg_queued, 0);
-                assert_eq!(idle.msg_reserved, 0);
-                assert_eq!(idle.byte_available, idle.byte_capacity);
-                assert_eq!(idle.byte_held, 0);
-
-                let mut producer = ResourceFlowProducer::new(source, sender.clone());
-                let outcome = producer
-                    .try_read_ready(8, |storage| {
-                        storage[..8].copy_from_slice(b"abcdefgh");
-                        DestructiveReadResult::Read(8)
-                    })
-                    .expect("failed to publish the census test payload");
-                assert!(matches!(outcome, ReadAttemptOutcome::Enqueued));
-
-                let queued = pool(&receiver);
-                emit_native_resource_proof(
-                    "a_held_message_slot_and_byte_credit_stay_visible_until_the_chunk_is_dropped",
-                    "retained",
-                    queued,
-                );
-                assert_eq!(queued.msg_queued, 1);
-                assert_eq!(queued.msg_available, queued.msg_capacity - 1);
-                assert_eq!(queued.msg_reserved, 0);
-                assert_eq!(queued.byte_held, 8);
-                assert_eq!(queued.payload_bytes, start.payload_bytes + 8);
-
-                // Taking the chunk out of the queue does not return its credit: the
-                // consumer now holds the payload, so the credit is still committed and
-                // the bytes are still counted.
-                let crate::runtime::flow::TryDataEntry::Ready(fact) = receiver.try_recv_entry() else {
-                    panic!("the census test payload disappeared");
-                };
-                let dequeued = pool(&receiver);
-                assert_eq!(dequeued.msg_queued, 0);
-                assert_eq!(dequeued.msg_available, dequeued.msg_capacity);
-                assert_eq!(dequeued.byte_held, 8);
-                assert_eq!(dequeued.payload_bytes, start.payload_bytes + 8);
-
-                // A dequeued chunk outlives the resource table that produced it, and
-                // the payload has to stay visible for as long as it really exists.
-                drop(resources);
-                assert_eq!(baseline().payload_bytes, start.payload_bytes + 8);
-
-                drop(fact);
-                let released = pool(&receiver);
-                emit_native_resource_proof(
-                    "a_held_message_slot_and_byte_credit_stay_visible_until_the_chunk_is_dropped",
-                    "released",
-                    released,
-                );
-                assert_eq!(released.byte_held, 0);
-                assert_eq!(released.byte_available, released.byte_capacity);
-                assert_eq!(released.payload_bytes, start.payload_bytes);
-                assert_eq!(released.faults, 0);
-            }));
-        }
-
-        #[test]
-        fn a_stale_payload_stays_counted_until_someone_drops_it() {
-            let runtime = build_current_thread().expect("failed to build the census test runtime");
-            let local = LocalSet::new();
-            runtime.block_on(local.run_until(async {
-                let start = baseline();
                 let (stream, _peer) = StdUnixStream::pair().expect("failed to create a socket pair");
                 let mut resources = IoResources::default();
                 let resource = resources
@@ -1136,18 +954,18 @@ mod tests {
                 let (sender, mut receiver) = data_entry();
                 let mut producer = ResourceFlowProducer::new(source, sender);
                 producer
-                    .try_read_ready(12, |storage| {
-                        storage[..12].copy_from_slice(b"stale-chunk!");
-                        DestructiveReadResult::Read(12)
-                    })
-                    .expect("failed to publish the census test payload");
+                    .report_write(12)
+                    .await
+                    .expect("failed to publish the census test write");
 
-                // Advancing the epoch makes the queued chunk stale: no owner will ever
-                // accept it. The bytes are still allocated, so they are still owned.
+                // A previous epoch cannot advance the resumed resource's write fence.
                 resources
-                    .advance_epoch_for_test(resource)
-                    .expect("failed to advance the census test epoch");
-                assert_eq!(baseline().payload_bytes, start.payload_bytes + 12);
+                    .begin_quiesce(resource, QuiesceIntent::Suspend)
+                    .expect("failed to begin census test suspension");
+                assert!(matches!(resources.finish_quiesce(resource), Ok(QuiesceOutcome::Suspended)));
+                resources
+                    .resume(resource)
+                    .expect("failed to resume the census test resource");
 
                 let crate::runtime::flow::TryDataEntry::Ready(stale) = receiver.try_recv_entry() else {
                     panic!("the stale census test payload disappeared");
@@ -1160,8 +978,6 @@ mod tests {
                     "the epoch-advanced fact was not treated as stale"
                 );
 
-                // `observe_data` consumed the stale fact, and with it the payload.
-                assert_eq!(baseline().payload_bytes, start.payload_bytes);
                 assert_eq!(baseline().faults, 0);
             }));
         }
@@ -1255,12 +1071,12 @@ mod tests {
             let local = LocalSet::new();
             runtime.block_on(local.run_until(async {
                 // Given
-                let (_reader, writer) = pipe2(OFlag::O_NONBLOCK).expect("failed to create a pipe");
-                fcntl(&writer, FcntlArg::F_SETPIPE_SZ(4096)).expect("failed to size the census test pipe");
-                while nix::unistd::write(&writer, b"x").is_ok() {}
+                let (_reader, writer) = pipe_with(PipeFlags::NONBLOCK).expect("failed to create a pipe");
+                fcntl_setpipe_size(&writer, 4096).expect("failed to size the census test pipe");
+                while rustix::io::write(&writer, b"x").is_ok() {}
 
                 let start = write_path_report(None);
-                let mut state = IoState::default();
+                let mut state = crate::app::driver::test_support::io_state();
                 // No reads: the endpoint under test is the writing end of a pipe.
                 let mut endpoint = NativeEndpoint::create(OwnedFd::from(writer), ModelLink::Role, false, true);
                 endpoint.open(&mut state.context());

@@ -22,7 +22,6 @@ mod tests {
     use super::super::*;
     use super::*;
     use crate::terminal::tty::tests::Fixture;
-    use crate::terminal::tty_term::tty_term_apply;
 
     mod queries {
         use super::*;
@@ -30,28 +29,20 @@ mod tests {
         /// A started VT100-like terminal with clipboard query support.
         fn terminal() -> Fixture {
             let fixture = Fixture::new();
-            let mut term = TermCaps::unregistered_for_test();
-            term.flags = TermFlags::VT100_LIKE;
-            tty_term_apply(&mut term, b"Ms=clipboard::%p1%s::%p2%s", true);
-            let key = fixture
-                .tty()
-                .client_key();
-            let native = &*fixture
-                .tty()
-                .native;
+            let capabilities = [b"clear=clear".as_slice(), b"cup=cursor", b"XT=1", b"Ms=clipboard:%p1%s:%p2%s"]
+                .map(bstr::BString::from);
+            let term = tty_term_create(fixture.core(), fixture.client_key(), b"test", &capabilities)
+                .expect("VT100 terminal capabilities");
+            let key = fixture.client_key();
             fixture
                 .core()
                 .with_registry_mut(|registry| {
-                    let tty = &mut registry
+                    let tty = registry
                         .client_mut(key)
                         .unwrap()
-                        .tty;
+                        .tty_mut();
                     tty.term = Some(term);
                     tty.flags = TtyFlags::STARTED;
-                    tty.native
-                        .resource = native.resource;
-                    tty.native
-                        .source = native.source;
                 });
             fixture
         }
@@ -62,14 +53,10 @@ mod tests {
                 .core()
                 .with_registry(|registry| {
                     read(
-                        &registry
-                            .client(
-                                fixture
-                                    .tty()
-                                    .client_key(),
-                            )
+                        registry
+                            .client(fixture.client_key())
                             .unwrap()
-                            .tty,
+                            .tty(),
                     )
                 })
         }
@@ -80,27 +67,16 @@ mod tests {
                 .core()
                 .with_registry_mut(|registry| {
                     update(
-                        &mut registry
-                            .client_mut(
-                                fixture
-                                    .tty()
-                                    .client_key(),
-                            )
+                        registry
+                            .client_mut(fixture.client_key())
                             .unwrap()
-                            .tty,
+                            .tty_mut(),
                     )
                 });
         }
 
         fn output_bytes(fixture: &Fixture) -> Vec<u8> {
-            read(fixture, |tty| {
-                tty.output
-                    .chunks()
-                    .iter()
-                    .flatten()
-                    .copied()
-                    .collect()
-            })
+            crate::terminal::tty::test_support::tty_bytes(fixture.core(), fixture.client_key())
         }
 
         /// Given some device replies already received, when sending requests, then missing queries precede colours.
@@ -110,13 +86,7 @@ mod tests {
             let fixture = terminal();
             update(&fixture, |tty| tty.flags |= TtyFlags::HAVE_DA2 | TtyFlags::HAVE_SYNC);
             // When
-            TtyClient::new(
-                fixture.core(),
-                fixture
-                    .tty()
-                    .client_key(),
-            )
-            .send_requests();
+            TtyClient::new(fixture.core(), fixture.client_key()).send_requests();
             // Then
             let bytes = output_bytes(&fixture);
             assert_eq!(bytes, [b"\x1b[c\x1b[>q".as_slice(), COLOUR_QUERIES].concat(), "request bytes");
@@ -136,12 +106,7 @@ mod tests {
             let fixture = terminal();
             update(&fixture, |tty| tty.flags = TtyFlags::empty());
             // When
-            let client = TtyClient::new(
-                fixture.core(),
-                fixture
-                    .tty()
-                    .client_key(),
-            );
+            let client = TtyClient::new(fixture.core(), fixture.client_key());
             client.send_requests();
             client.repeat_requests(true);
             client.clipboard_query();
@@ -165,12 +130,7 @@ mod tests {
             let fixture = terminal();
             update(&fixture, |tty| tty.last_requests = request_time());
             // When
-            let client = TtyClient::new(
-                fixture.core(),
-                fixture
-                    .tty()
-                    .client_key(),
-            );
+            let client = TtyClient::new(fixture.core(), fixture.client_key());
             client.repeat_requests(false);
             // Then
             assert_eq!(read(&fixture, Tty::output_len), 0, "unforced repeat");
@@ -195,12 +155,7 @@ mod tests {
             let _entered = runtime.enter();
             let fixture = terminal();
             // When
-            let client = TtyClient::new(
-                fixture.core(),
-                fixture
-                    .tty()
-                    .client_key(),
-            );
+            let client = TtyClient::new(fixture.core(), fixture.client_key());
             client.clipboard_query();
             client.clipboard_query();
             // Then

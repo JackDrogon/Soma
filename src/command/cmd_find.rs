@@ -1,6 +1,6 @@
 use crate::app::core::CoreState;
 use crate::app::log::LogBytes;
-use crate::app::server::{marked_pane_state, server_check_marked};
+use crate::app::server_actions::ServerActions;
 use crate::command::cmd::CmdError;
 use crate::command::command_queues::CommandQueues;
 use crate::command::target_finder::TargetFinder;
@@ -8,7 +8,7 @@ use crate::mux::model::{ClientKey, ModelRegistry, PaneKey, SessionKey, WinLinkKe
 pub use crate::mux::session::Session;
 
 use crate::config::options::OptionOwner;
-use crate::mux::window::{Direction, window_find_string};
+use crate::mux::window::Direction;
 pub use crate::mux::window::{Pane, WinLink, Window};
 use crate::platform::bytes::ByteWriter;
 use crate::platform::compat::strtonum::strtonum;
@@ -19,7 +19,6 @@ use std::fmt;
 use std::ptr;
 
 use crate::command::cmd_queue::QueueItemId;
-use crate::platform::libc_bindings::INT_MAX;
 /// A resolved target: the session, winlink, window and pane a lookup found.
 ///
 /// The objects are held by registry key, not address. A state kept across
@@ -33,9 +32,8 @@ pub struct FindState {
     winlink: Option<WinLinkKey>,
     window: Option<WindowKey>,
     pane: Option<PaneKey>,
-    /// The window index; -1 when there is none, which is also what the spawn
-    /// and link code this feeds reads as "none".
-    pub index: i32,
+    /// The window index, if one was selected.
+    index: Option<i32>,
 }
 
 impl Default for FindState {
@@ -46,16 +44,57 @@ impl Default for FindState {
 
 impl FindState {
     /// Nothing found and no flags: the all-zero state a calloc'ed or
-    /// `memset` C structure started with. `index` is 0 here, not the -1 that
-    /// [`cmd_find_clear_state`] uses for "no index".
+    /// `memset` C structure started with. Its index remains `Some(0)` for
+    /// readers of a default state; [`Self::clear`] instead leaves it unset.
     pub const EMPTY: Self = FindState {
         flags: FindFlags::empty(),
         session: None,
         winlink: None,
         window: None,
         pane: None,
-        index: 0,
+        index: Some(0),
     };
+
+    /// Clears every target identity and marks the index unset, with the requested lookup flags.
+    pub(crate) fn clear(&mut self, flags: FindFlags) {
+        *self = Self {
+            flags,
+            index: None,
+            ..Self::default()
+        };
+    }
+
+    /// The window index, if one is set.
+    pub(crate) fn index(&self) -> Option<i32> {
+        self.index
+    }
+
+    pub(crate) fn set_index(&mut self, index: Option<i32>) {
+        self.index = index;
+    }
+
+    /// Whether no identity is stored, regardless of flags, index or registry liveness.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.session
+            .is_none()
+            && self
+                .winlink
+                .is_none()
+            && self
+                .window
+                .is_none()
+            && self
+                .pane
+                .is_none()
+    }
+
+    /// Copies the source target and index while preserving this lookup's own flags.
+    pub(crate) fn copy_from(&mut self, source: &Self) {
+        *self = Self {
+            flags: self.flags,
+            ..*source
+        };
+    }
 
     /// Returns the stored session key without checking whether it still resolves.
     #[inline]
@@ -70,7 +109,7 @@ impl FindState {
 
     /// Records the session found.
     pub fn set_session(&mut self, session: Option<&Session>) {
-        self.session = session.and_then(|session| session.key);
+        self.session = session.and_then(|session| session.key());
     }
 
     /// Returns the stored winlink key without checking whether it still resolves.
@@ -86,7 +125,7 @@ impl FindState {
 
     /// Records the winlink found.
     pub fn set_winlink(&mut self, winlink: Option<&WinLink>) {
-        self.winlink = winlink.and_then(|winlink| winlink.key);
+        self.winlink = winlink.and_then(|winlink| winlink.key());
     }
 
     /// Returns the stored window key without checking whether it still resolves.
@@ -103,7 +142,7 @@ impl FindState {
 
     /// Records the window found.
     pub fn set_window(&mut self, window: Option<&Window>) {
-        self.window = window.and_then(|window| window.key);
+        self.window = window.and_then(|window| window.key());
     }
 
     /// Returns the stored pane key without checking whether it still resolves.
@@ -119,7 +158,7 @@ impl FindState {
 
     /// Records the pane found.
     pub fn set_pane(&mut self, pane: Option<&Pane>) {
-        self.pane = pane.and_then(|pane| pane.key);
+        self.pane = pane.and_then(|pane| pane.key());
     }
 }
 
@@ -279,14 +318,14 @@ fn relative_count(digits: &[u8]) -> Option<i32> {
     if digits.is_empty() {
         return Some(1);
     }
-    let count = strtonum(digits, 1, INT_MAX.into()).ok()?;
+    let count = strtonum(digits, 1, i32::MAX.into()).ok()?;
     // Bounded by `INT_MAX` just above.
     Some(count as i32)
 }
 
 /// An index from 0 to `INT_MAX`, or `None` when `name` is not one.
 fn target_index(name: &[u8]) -> Option<i32> {
-    let index = strtonum(name, 0, INT_MAX.into()).ok()?;
+    let index = strtonum(name, 0, i32::MAX.into()).ok()?;
     // Bounded by `INT_MAX` just above.
     Some(index as i32)
 }
@@ -337,11 +376,6 @@ enum NameMatch {
 /// A lookup that named nothing; any error has been reported already.
 struct TargetNotFound;
 
-/// The most recently active attached client, scoped to the session when it has clients.
-pub(crate) fn cmd_find_best_client(core: &CoreState, session: SessionKey) -> Option<ClientKey> {
-    core.with_registry(|registry| TargetFinder::new(registry).best_client(session))
-}
-
 /// Why a named target could not be selected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FindError {
@@ -391,11 +425,11 @@ impl FindState {
         let Some(key) = TargetFinder::new(registry).best_winlink(session, window) else {
             return false;
         };
-        self.winlink = Some(key);
-        self.index = registry
+        let winlink = registry
             .winlink(key)
-            .expect("matched link is live")
-            .idx;
+            .expect("matched link is live");
+        self.winlink = Some(key);
+        self.index = Some(winlink.index());
         true
     }
 
@@ -407,11 +441,11 @@ impl FindState {
         let winlink = registry
             .winlink(key)
             .expect("resolved winlink is live");
-        self.index = winlink.idx;
+        self.index = Some(winlink.index());
         self.window = winlink.window_key();
     }
 
-    /// A session-only target keeps its caller's index sentinel.
+    /// A session-only target preserves its caller's optional index.
     fn use_session_current(&mut self, registry: &ModelRegistry) {
         let session = registry
             .session(
@@ -448,7 +482,7 @@ impl FindState {
                         .expect("link has a window"),
                 )
                 .expect("linked window is live");
-            if matches(&window.name) {
+            if matches(window.name()) {
                 if self
                     .winlink
                     .is_some()
@@ -572,7 +606,7 @@ impl FindState {
                 let Some(count) = relative_count(digits) else {
                     return false;
                 };
-                let current = current_winlink_ref.idx;
+                let current = current_winlink_ref.index();
                 if self
                     .flags
                     .contains(FindFlags::WINDOW_INDEX)
@@ -586,7 +620,7 @@ impl FindState {
                     let Some(index) = index else {
                         return false;
                     };
-                    self.index = index;
+                    self.index = Some(index);
                     return true;
                 }
                 self.winlink = Some(
@@ -639,7 +673,7 @@ impl FindState {
                     .flags
                     .contains(FindFlags::WINDOW_INDEX)
                 {
-                    self.index = index;
+                    self.index = Some(index);
                     return true;
                 }
             }
@@ -677,7 +711,7 @@ impl FindState {
         }
         // Not an ID: only the place to look comes from the current state; the
         // pane is what this lookup finds.
-        cmd_find_copy_state(self, current);
+        self.copy_from(current);
         self.set_pane(None);
         if self.get_pane_with_window(core, name) {
             return true;
@@ -829,33 +863,14 @@ impl FindState {
             }
         }
 
-        let pane = window_find_string(core, window_key, name);
+        let pane = core
+            .windows()
+            .find_string(window_key, name);
         self.pane = pane;
         pane.is_some()
     }
 }
 
-pub fn cmd_find_clear_state(state: &mut FindState, flags: FindFlags) {
-    *state = FindState {
-        flags,
-        index: -1,
-        ..FindState::default()
-    };
-}
-pub fn cmd_find_empty_state(state: &FindState) -> i32 {
-    (state
-        .session
-        .is_none()
-        && state
-            .winlink
-            .is_none()
-        && state
-            .window
-            .is_none()
-        && state
-            .pane
-            .is_none()) as i32
-}
 impl FindState {
     /// Checks that all stored identities still form one live target in this root.
     pub(crate) fn is_valid(&self, core: &CoreState) -> bool {
@@ -868,15 +883,15 @@ impl FindState {
             let Some(session_state) = registry.session(session) else {
                 return false;
             };
-            if registry.session_key_by_name(&session_state.name) != Some(session) {
+            if registry.session_key_by_name(session_state.name()) != Some(session) {
                 return false;
             }
             let Some(winlink_state) = registry.winlink(winlink) else {
                 return false;
             };
             if session_state
-                .windows
-                .get(&winlink_state.idx)
+                .windows()
+                .get(&winlink_state.index())
                 != Some(&winlink)
                 || winlink_state.window_key() != Some(window)
             {
@@ -889,17 +904,10 @@ impl FindState {
                 .pane(pane)
                 .is_some()
                 && window
-                    .panes
+                    .panes()
                     .contains(&pane)
         })
     }
-}
-/// Copies what `source` found into `destination`, keeping the destination's
-/// own flags.
-pub fn cmd_find_copy_state(destination: &mut FindState, source: &FindState) {
-    let flags = destination.flags;
-    *destination = *source;
-    destination.flags = flags;
 }
 /// Logs what `state` points at, one line per part, under `prefix`.
 impl FindState {
@@ -913,9 +921,9 @@ impl FindState {
                     crate::log_debug!(
                         "{prefix}: s=${} {}",
                         session
-                            .id
+                            .id()
                             .get(),
-                        LogBytes(&session.name)
+                        LogBytes(session.name())
                     );
                 }
                 None => crate::log_debug!("{prefix}: s=none"),
@@ -934,12 +942,12 @@ impl FindState {
                     // C printed the index as unsigned, including its negative sentinel.
                     crate::log_debug!(
                         "{prefix}: wl={} {} w=@{} {}",
-                        winlink.idx as u32,
+                        winlink.index() as u32,
                         i32::from(winlink.window_key() == self.window),
                         window
-                            .id
+                            .id()
                             .get(),
-                        LogBytes(&window.name),
+                        LogBytes(window.name()),
                     );
                 }
                 None => crate::log_debug!("{prefix}: wl=none"),
@@ -950,22 +958,21 @@ impl FindState {
             {
                 Some(pane) => crate::log_debug!(
                     "{prefix}: wp=%{}",
-                    pane.id
+                    pane.id()
                         .get()
                 ),
                 None => crate::log_debug!("{prefix}: wp=none"),
             }
         });
-        if self.index == -1 {
-            crate::log_debug!("{prefix}: idx=none");
-        } else {
-            crate::log_debug!("{prefix}: idx={}", self.index);
+        match self.index {
+            Some(index) => crate::log_debug!("{prefix}: idx={index}"),
+            None => crate::log_debug!("{prefix}: idx=none"),
         }
     }
 
-    /// Selects a session's current window, preserving the unset window-index sentinel.
+    /// Selects a session's current window, leaving the window index unset.
     pub(crate) fn fill_from_session(&mut self, core: &CoreState, session: SessionKey, flags: FindFlags) {
-        cmd_find_clear_state(self, flags);
+        self.clear(flags);
         self.session = Some(session);
         core.with_registry(|registry| self.use_session_current(registry));
         self.log(core, "cmd_find_from_session");
@@ -973,7 +980,7 @@ impl FindState {
 
     /// Selects a link and its active pane without replacing the unset index.
     pub(crate) fn fill_from_winlink(&mut self, core: &CoreState, winlink: WinLinkKey, flags: FindFlags) {
-        cmd_find_clear_state(self, flags);
+        self.clear(flags);
         self.winlink = Some(winlink);
         core.with_registry(|registry| {
             let winlink = registry
@@ -994,7 +1001,7 @@ impl FindState {
         window: WindowKey,
         flags: FindFlags,
     ) -> bool {
-        cmd_find_clear_state(self, flags);
+        self.clear(flags);
         self.session = Some(session);
         self.window = Some(window);
         let found = core.with_registry(|registry| {
@@ -1005,7 +1012,7 @@ impl FindState {
             true
         });
         if !found {
-            cmd_find_clear_state(self, flags);
+            self.clear(flags);
             return false;
         }
         self.log(core, "cmd_find_from_session_window");
@@ -1014,7 +1021,7 @@ impl FindState {
 
     /// Selects the best session containing a window and its active pane.
     pub(crate) fn fill_from_window(&mut self, core: &CoreState, window: WindowKey, flags: FindFlags) -> bool {
-        cmd_find_clear_state(self, flags);
+        self.clear(flags);
         self.window = Some(window);
         let found = core.with_registry(|registry| {
             if !self.best_session_with_window(registry) || !self.best_winlink_with_window(registry) {
@@ -1024,7 +1031,7 @@ impl FindState {
             true
         });
         if !found {
-            cmd_find_clear_state(self, flags);
+            self.clear(flags);
             return false;
         }
         self.log(core, "cmd_find_from_window");
@@ -1039,7 +1046,7 @@ impl FindState {
         pane: PaneKey,
         flags: FindFlags,
     ) {
-        cmd_find_clear_state(self, flags);
+        self.clear(flags);
         self.winlink = Some(winlink);
         core.with_registry(|registry| {
             let winlink = registry
@@ -1047,7 +1054,7 @@ impl FindState {
                 .expect("target link is live");
             self.session = winlink.session_key();
             self.window = winlink.window_key();
-            self.index = winlink.idx;
+            self.index = Some(winlink.index());
         });
         self.pane = Some(pane);
         self.log(core, "cmd_find_from_winlink_pane");
@@ -1072,7 +1079,7 @@ impl FindState {
 
     /// Selects the best available session in registry name order.
     pub(crate) fn fill_from_nothing(&mut self, core: &CoreState, flags: FindFlags) -> bool {
-        cmd_find_clear_state(self, flags);
+        self.clear(flags);
         let found = core.with_registry(|registry| {
             self.session =
                 TargetFinder::new(registry).best_session(TargetFinder::new(registry).session_keys(), flags);
@@ -1086,7 +1093,7 @@ impl FindState {
             true
         });
         if !found {
-            cmd_find_clear_state(self, flags);
+            self.clear(flags);
             return false;
         }
         self.log(core, "cmd_find_from_nothing");
@@ -1103,7 +1110,7 @@ impl FindState {
         let Some(client) = client else {
             return self.fill_from_nothing(core, flags);
         };
-        cmd_find_clear_state(self, flags);
+        self.clear(flags);
         let found = core.with_registry(|registry| {
             let client = registry
                 .client(client)
@@ -1137,8 +1144,9 @@ impl FindState {
 
     /// Selects a mouse pane without assigning a window index.
     pub(crate) fn fill_from_mouse(&mut self, core: &CoreState, mouse: &MouseEvent, flags: FindFlags) -> bool {
-        cmd_find_clear_state(self, flags);
-        let Some((pane, session, winlink)) = crate::command::cmd::cmd_mouse_pane(core, mouse) else {
+        self.clear(flags);
+        let target = core.with_registry(|registry| TargetFinder::new(registry).mouse_pane_target(mouse));
+        let Some((pane, session, winlink)) = target else {
             return false;
         };
         self.session = Some(session);
@@ -1179,7 +1187,7 @@ pub(crate) fn find_target_bytes(
         find_flag_names(flags),
     );
     let mut state = FindState::default();
-    cmd_find_clear_state(&mut state, flags);
+    state.clear(flags);
 
     let resolved = match cmd_find_pick_current(core, item, current, flags) {
         Some(current) => {
@@ -1230,9 +1238,12 @@ fn cmd_find_pick_current(
     current: FindState,
     flags: FindFlags,
 ) -> Option<FindState> {
-    if server_check_marked(core) != 0 && flags.contains(FindFlags::DEFAULT_MARKED) {
+    if ServerActions::new(core).has_valid_mark() && flags.contains(FindFlags::DEFAULT_MARKED) {
         crate::log_debug!("cmd_find_target: current is marked pane");
-        return Some(marked_pane_state(core));
+        return Some(
+            core.server_state()
+                .marked_pane(),
+        );
     }
     if current.is_valid(core) {
         crate::log_debug!("cmd_find_target: current is from queue");
@@ -1319,13 +1330,15 @@ impl FindState {
             }
             b"=" | b"{mouse}" => self.resolve_mouse_target(core, item, kind),
             b"~" | b"{marked}" => {
-                if server_check_marked(core) == 0 {
+                if !ServerActions::new(core).has_valid_mark() {
                     return Err(cmd_find_report(core, item, self.flags, |message| {
                         message.bytes(b"no marked target")
                     }));
                 }
-                let marked = marked_pane_state(core);
-                cmd_find_copy_state(self, &marked);
+                let marked = core
+                    .server_state()
+                    .marked_pane();
+                self.copy_from(&marked);
                 Ok(())
             }
             _ => self.resolve_parts(core, item, current, target, kind),
@@ -1334,10 +1347,10 @@ impl FindState {
 
     /// Copies the current state; a window index target leaves the index unset.
     fn use_current(&mut self, current: &FindState) {
-        cmd_find_copy_state(self, current);
+        self.copy_from(current);
         let flags = self.flags;
         if flags.contains(FindFlags::WINDOW_INDEX) {
-            self.index = -1;
+            self.index = None;
         }
     }
 
@@ -1464,7 +1477,7 @@ impl FindState {
         }
         let lookup = match (session, window, pane) {
             (Some(_), None, None) => {
-                self.index = -1;
+                self.index = None;
                 core.with_registry(|registry| self.use_session_current(registry));
                 PartsLookup::Found
             }
@@ -1603,10 +1616,238 @@ pub(super) fn find_client(
 mod tests {
     use super::*;
     use crate::app::core::CoreState;
-    use crate::app::server_client::Client;
     use crate::config::options::{OptionScope, OptionStore};
     use crate::environment::Environment;
-    use crate::mux::session::{SessionFlags, SessionTime};
+    use crate::mux::session::{SessionInit, SessionTime};
+
+    mod state_operations {
+        use super::*;
+
+        /// Given a zero-initialized target, when read before clearing, then its index is explicitly zero.
+        #[test]
+        fn empty_and_default_states_keep_the_zero_index() {
+            // Given
+            let states = [FindState::EMPTY, FindState::default()];
+
+            // When / Then
+            for state in states {
+                assert!(state.is_empty(), "zero-initialized state has an identity");
+                assert_eq!(state.index(), Some(0), "zero-initialized index must remain observable");
+            }
+        }
+
+        /// Given an empty target, when an index is set or removed, then zero remains distinct from no index.
+        #[test]
+        fn setting_an_index_preserves_zero_and_the_largest_valid_index() {
+            // Given
+            let mut state = FindState::default();
+
+            for index in [None, Some(0), Some(7), Some(i32::MAX), None] {
+                // When
+                state.set_index(index);
+
+                // Then
+                assert_eq!(state.index(), index, "index changed after setting {index:?}");
+                assert!(state.is_empty(), "setting an index created a target identity");
+            }
+        }
+
+        /// Given zero, explicit and unset indices, when copied, then the index follows the source exactly.
+        #[test]
+        fn copying_preserves_present_and_absent_indices() {
+            // Given
+            let mut cleared = FindState::default();
+            cleared.clear(FindFlags::EXACT_WINDOW);
+            let mut indexed = FindState::default();
+            indexed.set_index(Some(7));
+            let mut destination = FindState {
+                flags: FindFlags::QUIET,
+                ..FindState::default()
+            };
+
+            for source in [FindState::default(), indexed, cleared] {
+                // When
+                destination.copy_from(&source);
+
+                // Then
+                assert_eq!(destination.index(), source.index(), "copy changed the source index");
+                assert_eq!(destination.flags, FindFlags::QUIET, "copy changed destination flags");
+            }
+        }
+
+        /// Given a current target, when reused for a window-index lookup, then only the index is removed.
+        #[test]
+        fn current_window_index_targets_leave_the_destination_index_unset() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let session = core.with_registry_mut(|registry| insert_session(registry, b"current-index", 0, 0));
+            let winlink = link_window(&core, session, 7, b"window");
+            let mut current = FindState::default();
+            current.fill_from_session(&core, session, FindFlags::empty());
+            assert!(current.get_window_with_session(&core, b"7"));
+
+            for flags in [FindFlags::QUIET, FindFlags::QUIET | FindFlags::WINDOW_INDEX] {
+                let mut target = FindState::default();
+                target.clear(flags);
+
+                // When
+                target.use_current(&current);
+
+                // Then
+                let expected = if flags.contains(FindFlags::WINDOW_INDEX) {
+                    None
+                } else {
+                    Some(7)
+                };
+                assert_eq!(target.index(), expected, "current index changed for {flags:?}");
+                assert_eq!(target.flags, flags, "current target replaced lookup flags");
+                assert_eq!(target.winlink_key(), Some(winlink), "current winlink was not copied");
+                assert_eq!(target.pane_key(), current.pane_key(), "current pane was not copied");
+            }
+        }
+
+        /// Given an index lookup, when a missing or relative index is parsed, then valid indices need no link.
+        #[test]
+        fn window_index_targets_keep_zero_missing_indices_and_overflow_failures() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let session = core.with_registry_mut(|registry| insert_session(registry, b"index-target", 0, 0));
+            link_window(&core, session, 7, b"current");
+
+            for (name, expected) in [
+                (b"0".as_slice(), Some(0)),
+                (b"+4", Some(11)),
+                (b"2147483647", Some(i32::MAX)),
+                (b"+2147483647", None),
+                (b"-8", None),
+            ] {
+                let mut target = FindState::default();
+                target.fill_from_session(&core, session, FindFlags::WINDOW_INDEX);
+
+                // When
+                let found = target.get_window_with_session(&core, name);
+
+                // Then
+                assert_eq!(found, expected.is_some(), "lookup result changed for {name:?}");
+                assert_eq!(target.index(), expected, "parsed index changed for {name:?}");
+            }
+        }
+
+        /// Given a populated target, when cleared, then identities and index reset but requested flags remain.
+        #[test]
+        fn clearing_removes_all_identities_and_sets_the_unset_index() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let session = core.with_registry_mut(|registry| insert_session(registry, b"clear", 0, 0));
+            let winlink = link_window(&core, session, 7, b"window");
+            let mut state = FindState::default();
+            state.fill_from_winlink(&core, winlink, FindFlags::EXACT_WINDOW);
+
+            // When
+            state.clear(FindFlags::QUIET);
+
+            // Then
+            assert!(state.is_empty(), "cleared target kept an identity");
+            assert_eq!((state.session_key(), state.winlink_key()), (None, None));
+            assert_eq!((state.window_key(), state.pane_key()), (None, None));
+            assert_eq!(state.index(), None, "clear differs from the zero-initialized default");
+            assert_eq!(state.flags, FindFlags::QUIET);
+            assert_eq!(FindState::default().index(), Some(0));
+        }
+
+        /// Given different target flags, when copying, then identities and index follow the source, not its flags.
+        #[test]
+        fn copying_keeps_destination_flags_and_source_identities() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let session = core.with_registry_mut(|registry| insert_session(registry, b"copy", 0, 0));
+            let winlink = link_window(&core, session, 7, b"window");
+            let mut source = FindState::default();
+            source.fill_from_winlink(&core, winlink, FindFlags::EXACT_WINDOW);
+            source.set_index(Some(7));
+            let mut destination = FindState {
+                flags: FindFlags::QUIET,
+                ..FindState::default()
+            };
+
+            // When
+            destination.copy_from(&source);
+
+            // Then
+            assert_eq!(destination.flags, FindFlags::QUIET);
+            assert_eq!(destination.index(), Some(7));
+            assert_eq!(destination.session_key(), source.session_key());
+            assert_eq!(destination.winlink_key(), source.winlink_key());
+            assert_eq!(destination.window_key(), source.window_key());
+            assert_eq!(destination.pane_key(), source.pane_key());
+            assert!(!destination.is_empty());
+        }
+    }
+
+    mod registered_targets {
+        use super::*;
+
+        /// Given byte-named objects and a nonzero link index, when resolving a window, then all identities survive.
+        #[test]
+        fn byte_names_keep_the_session_link_window_and_active_pane() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let session = core.with_registry_mut(|registry| insert_session(registry, b"session-\xff", 0, 0));
+            let link = link_window(&core, session, 7, b"window-\xfe");
+            let (window, pane) = core.with_registry(|registry| {
+                let window = registry
+                    .winlink(link)
+                    .unwrap()
+                    .window_key()
+                    .unwrap();
+                let pane = registry
+                    .window(window)
+                    .unwrap()
+                    .active_key()
+                    .unwrap();
+                (window, pane)
+            });
+            let mut target = FindState {
+                session: Some(session),
+                ..FindState::default()
+            };
+
+            // When
+            assert!(target.get_window_with_session(&core, b"window-\xfe"));
+            assert!(target.get_pane_with_window(&core, b"1"));
+
+            // Then
+            assert_eq!(target.session_key(), Some(session), "session identity changed");
+            assert_eq!(target.winlink_key(), Some(link), "link identity changed");
+            assert_eq!(target.window_key(), Some(window), "window identity changed");
+            assert_eq!(target.pane_key(), Some(pane), "active pane changed");
+            assert_eq!(target.index(), Some(7), "window index changed");
+        }
+
+        /// Given a named attached client, when its exact name selects a session, then the client's session wins.
+        #[test]
+        fn an_attached_byte_named_client_selects_its_session() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let session = core.with_registry_mut(|registry| insert_session(registry, b"attached", 0, 0));
+            let client = crate::app::server_client::test_support::register_test_client_with_session(
+                &core,
+                b"client-\xff",
+                session,
+            );
+
+            // When / Then
+            core.with_registry(|registry| {
+                let finder = TargetFinder::new(registry);
+                assert_eq!(finder.client_target(b"client-\xff:"), Some(client), "byte client name changed");
+                assert_eq!(
+                    finder.session_target(b"client-\xff", FindFlags::EXACT_SESSION),
+                    Ok(session),
+                    "attached client no longer selects its session"
+                );
+            });
+        }
+    }
 
     mod parts {
         use super::*;
@@ -1615,7 +1856,9 @@ mod tests {
         #[test]
         fn parts_resolve_through_the_registry() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
+            let session = core.with_registry_mut(|registry| insert_session(registry, b"parts", 0, 0));
+            let winlink = link_window(&core, session, 0, b"window");
             core.with_registry_mut(|registry| {
                 let mut target = FindState::EMPTY;
                 assert!(
@@ -1638,8 +1881,6 @@ mod tests {
                         .pane_in(registry)
                         .is_none()
                 );
-                let session = insert_session(registry, &core, b"parts", 0, 0);
-                let winlink = link_window(registry, &core, session, 0, b"window");
                 let link = registry
                     .winlink(winlink)
                     .unwrap();
@@ -1658,7 +1899,7 @@ mod tests {
                 assert_eq!(
                     target
                         .pane_in(registry)
-                        .and_then(|pane| pane.key),
+                        .and_then(|pane| pane.key()),
                     Some(pane)
                 );
                 assert!(
@@ -1673,19 +1914,19 @@ mod tests {
                 assert_eq!(
                     target
                         .session_in(registry)
-                        .and_then(|session| session.key),
+                        .and_then(|session| session.key()),
                     Some(session)
                 );
                 assert_eq!(
                     target
                         .winlink_in(registry)
-                        .and_then(|winlink| winlink.key),
+                        .and_then(|winlink| winlink.key()),
                     Some(winlink)
                 );
                 assert_eq!(
                     target
                         .window_in(registry)
-                        .and_then(|window| window.key),
+                        .and_then(|window| window.key()),
                     Some(window)
                 );
 
@@ -1693,7 +1934,7 @@ mod tests {
                 registry
                     .window_mut(window)
                     .unwrap()
-                    .destroyed = true;
+                    .mark_destroyed();
                 assert!(
                     registry
                         .window(window)
@@ -1702,7 +1943,7 @@ mod tests {
                 assert_eq!(
                     target
                         .window_in(registry)
-                        .and_then(|window| window.key),
+                        .and_then(|window| window.key()),
                     Some(window)
                 );
 
@@ -1726,10 +1967,10 @@ mod tests {
         #[test]
         fn clearing_parts_keeps_the_copied_target_and_metadata() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
+            let session = core.with_registry_mut(|registry| insert_session(registry, b"copied", 0, 0));
+            let winlink = link_window(&core, session, 3, b"window");
             core.with_registry_mut(|registry| {
-                let session = insert_session(registry, &core, b"copied", 0, 0);
-                let winlink = link_window(registry, &core, session, 3, b"window");
                 let link = registry
                     .winlink(winlink)
                     .unwrap();
@@ -1748,7 +1989,7 @@ mod tests {
                 target.set_window(registry.window(window));
                 target.set_pane(registry.pane(pane));
                 target.flags = FindFlags::QUIET | FindFlags::WINDOW_INDEX;
-                target.index = 3;
+                target.set_index(Some(3));
                 let mut cleared = target;
 
                 // When
@@ -1783,7 +2024,7 @@ mod tests {
                         .is_none()
                 );
                 assert_eq!(cleared.flags, target.flags);
-                assert_eq!(cleared.index, target.index);
+                assert_eq!(cleared.index(), target.index());
                 assert_eq!(target.session_key(), Some(session));
                 assert_eq!(target.winlink_key(), Some(winlink));
                 assert_eq!(target.window_key(), Some(window));
@@ -1799,13 +2040,16 @@ mod tests {
         #[test]
         fn equal_activity_keeps_the_first_candidate() {
             // Given
-            let core = crate::app::core::test_core();
-            core.with_registry_mut(|registry| {
-                let first = insert_session(registry, &core, b"first", 0, 7);
-                let second = insert_session(registry, &core, b"second", 0, 7);
-                link_window(registry, &core, first, 0, b"one");
-                link_window(registry, &core, second, 0, b"two");
+            let core = crate::app::core::test_support::test_core();
+            let (first, second) = core.with_registry_mut(|registry| {
+                let first = insert_session(registry, b"first", 0, 7);
+                let second = insert_session(registry, b"second", 0, 7);
+                (first, second)
+            });
+            link_window(&core, first, 0, b"one");
+            link_window(&core, second, 0, b"two");
 
+            core.with_registry(|registry| {
                 // When / Then
                 assert_eq!(
                     TargetFinder::new(registry).best_session([first, second], FindFlags::empty()),
@@ -1826,21 +2070,20 @@ mod tests {
         #[test]
         fn validation_rejects_panes_removed_from_the_target_window() {
             // Given
-            let core = crate::app::core::test_core();
-            let (winlink, pane) = core.with_registry_mut(|registry| {
-                let session = insert_session(registry, &core, b"validation", 0, 0);
-                let winlink = link_window(registry, &core, session, 0, b"window");
+            let core = crate::app::core::test_support::test_core();
+            let session = core.with_registry_mut(|registry| insert_session(registry, b"validation", 0, 0));
+            let winlink = link_window(&core, session, 0, b"window");
+            let pane = core.with_registry(|registry| {
                 let window = registry
                     .winlink(winlink)
                     .unwrap()
                     .window_key()
                     .unwrap();
-                let pane = registry
+                registry
                     .window(window)
                     .unwrap()
                     .active_key()
-                    .unwrap();
-                (winlink, pane)
+                    .unwrap()
             });
             let mut target = FindState::default();
             target.fill_from_winlink_pane(&core, winlink, pane, FindFlags::empty());
@@ -1869,10 +2112,10 @@ mod tests {
         #[test]
         fn copied_targets_do_not_rebind_removed_panes() {
             // Given
-            let core = crate::app::core::test_core();
-            let (session, winlink, window, pane) = core.with_registry_mut(|registry| {
-                let session = insert_session(registry, &core, b"identity", 0, 0);
-                let winlink = link_window(registry, &core, session, 3, b"window");
+            let core = crate::app::core::test_support::test_core();
+            let session = core.with_registry_mut(|registry| insert_session(registry, b"identity", 0, 0));
+            let winlink = link_window(&core, session, 3, b"window");
+            let (window, pane) = core.with_registry(|registry| {
                 let window = registry
                     .winlink(winlink)
                     .unwrap()
@@ -1883,7 +2126,7 @@ mod tests {
                     .unwrap()
                     .active_key()
                     .unwrap();
-                (session, winlink, window, pane)
+                (window, pane)
             });
             let mut state = FindState::default();
             state.fill_from_winlink_pane(&core, winlink, pane, FindFlags::QUIET);
@@ -1914,18 +2157,18 @@ mod tests {
                     .is_none()),
                 "removed pane resolved"
             );
-            assert_eq!(copied.index, 3);
+            assert_eq!(copied.index(), Some(3));
             assert_eq!(copied.flags, FindFlags::QUIET);
         }
 
-        /// Given a registered session and link, when each target source is selected, then index sentinels stay exact.
+        /// Given a registered session and link, when each target source is selected, then optional indices stay exact.
         #[test]
         fn source_kinds_keep_their_window_index_contract() {
             // Given
-            let core = crate::app::core::test_core();
-            let (session, winlink, window, pane) = core.with_registry_mut(|registry| {
-                let session = insert_session(registry, &core, b"source", 0, 0);
-                let winlink = link_window(registry, &core, session, 7, b"window");
+            let core = crate::app::core::test_support::test_core();
+            let session = core.with_registry_mut(|registry| insert_session(registry, b"source", 0, 0));
+            let winlink = link_window(&core, session, 7, b"window");
+            let (window, pane) = core.with_registry(|registry| {
                 let window = registry
                     .winlink(winlink)
                     .unwrap()
@@ -1936,25 +2179,25 @@ mod tests {
                     .unwrap()
                     .active_key()
                     .unwrap();
-                (session, winlink, window, pane)
+                (window, pane)
             });
             let flags = FindFlags::QUIET;
             let mut state = FindState::default();
 
             // When / Then
             state.fill_from_session(&core, session, flags);
-            assert_eq!(state.index, -1, "session source keeps the unset index");
+            assert_eq!(state.index(), None, "session source keeps the unset index");
             state.fill_from_winlink(&core, winlink, flags);
-            assert_eq!(state.index, -1, "link source keeps the unset index");
+            assert_eq!(state.index(), None, "link source keeps the unset index");
             state.fill_from_winlink_pane(&core, winlink, pane, flags);
-            assert_eq!(state.index, 7, "explicit link and pane select the link index");
+            assert_eq!(state.index(), Some(7), "explicit link and pane select the link index");
             assert!(state.fill_from_window(&core, window, flags));
-            assert_eq!(state.index, 7, "window source selects its matching link index");
+            assert_eq!(state.index(), Some(7), "window source selects its matching link index");
             assert!(state.fill_from_pane(&core, pane, flags));
             assert_eq!(state.pane_key(), Some(pane), "pane source retains the named pane");
             assert!(state.fill_from_session_window(&core, session, window, flags));
             assert!(state.fill_from_client(&core, None, flags), "clientless source selects the best session");
-            assert_eq!(state.index, 7, "best-session source takes its current link index");
+            assert_eq!(state.index(), Some(7), "best-session source takes its current link index");
             assert_eq!(state.flags, flags, "source selection preserves requested flags");
         }
 
@@ -1962,11 +2205,11 @@ mod tests {
         #[test]
         fn mouse_panes_cannot_cross_window_membership() {
             // Given
-            let core = crate::app::core::test_core();
-            let mouse = core.with_registry_mut(|registry| {
-                let session = insert_session(registry, &core, b"mouse", 0, 0);
-                let first = link_window(registry, &core, session, 0, b"first");
-                let second = link_window(registry, &core, session, 1, b"second");
+            let core = crate::app::core::test_support::test_core();
+            let session = core.with_registry_mut(|registry| insert_session(registry, b"mouse", 0, 0));
+            let first = link_window(&core, session, 0, b"first");
+            let second = link_window(&core, session, 1, b"second");
+            let mouse = core.with_registry(|registry| {
                 let first_window = registry
                     .winlink(first)
                     .unwrap()
@@ -1984,21 +2227,24 @@ mod tests {
                     .unwrap();
                 MouseEvent {
                     valid: true,
-                    session_id: registry
-                        .session(session)
-                        .unwrap()
-                        .id
-                        .get() as i32,
-                    window_id: registry
-                        .window(first_window)
-                        .unwrap()
-                        .id
-                        .get() as i32,
-                    pane_id: registry
-                        .pane(pane)
-                        .unwrap()
-                        .id
-                        .get() as i32,
+                    session_id: Some(
+                        registry
+                            .session(session)
+                            .unwrap()
+                            .id(),
+                    ),
+                    window_id: Some(
+                        registry
+                            .window(first_window)
+                            .unwrap()
+                            .id(),
+                    ),
+                    pane_id: Some(
+                        registry
+                            .pane(pane)
+                            .unwrap()
+                            .id(),
+                    ),
                     ..MouseEvent::default()
                 }
             });
@@ -2009,26 +2255,62 @@ mod tests {
 
             // Then
             assert!(!found, "foreign pane unexpectedly became a mouse target");
-            assert_eq!(cmd_find_empty_state(&state), 1, "failed mouse selection must clear all objects");
-            assert_eq!(state.index, -1, "failed mouse selection keeps the unset index");
+            assert!(state.is_empty(), "failed mouse selection must clear all objects");
+            assert_eq!(state.index(), None, "failed mouse selection keeps the unset index");
             assert_eq!(state.flags, FindFlags::QUIET, "failed selection keeps caller flags");
+        }
+
+        /// Given a mouse without explicit window or pane IDs, when selected, then current link and pane are used.
+        #[test]
+        fn mouse_defaults_to_the_current_link_and_active_pane() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let session = core.with_registry_mut(|registry| insert_session(registry, b"mouse-default", 0, 0));
+            let link = link_window(&core, session, 7, b"current");
+            let mouse = core.with_registry(|registry| MouseEvent {
+                valid: true,
+                session_id: Some(
+                    registry
+                        .session(session)
+                        .unwrap()
+                        .id(),
+                ),
+                window_id: None,
+                pane_id: None,
+                ..MouseEvent::default()
+            });
+            let mut state = FindState::default();
+            // When
+            assert!(state.fill_from_mouse(&core, &mouse, FindFlags::QUIET));
+            // Then
+            assert_eq!(state.session_key(), Some(session));
+            assert_eq!(state.winlink_key(), Some(link));
+            assert_eq!(state.index(), None, "mouse targets keep the unset window index");
+            assert!(
+                state
+                    .pane_key()
+                    .is_some()
+            );
+            // When / Then
+            assert!(!state.fill_from_mouse(&core, &MouseEvent::default(), FindFlags::QUIET));
+            assert!(state.is_empty());
         }
     }
 
     mod errors {
         use super::*;
-        use crate::platform::bytes::build_c_string_or_fatal;
+        use crate::platform::bytes::build_c_string;
 
         /// Given a current session, when session, window or pane lookup fails, then diagnostics retain raw bytes.
         #[test]
         fn missing_target_messages_preserve_the_named_part() {
             crate::app::driver::run_role(|| async {
                 // Given
-                let owner = crate::app::core::test_core();
+                let owner = crate::app::core::test_support::test_core();
                 let root = owner.shared_state();
                 let core = root.as_ref();
                 let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-                core.with_config_state(|state| state.set_finished(true));
+                crate::config::cfg::test_support::finish_loading(&mut driver.io_context());
                 let definition = crate::config::options::OptionDef::find(b"message-limit").unwrap();
                 {
                     let mut options = core
@@ -2037,9 +2319,9 @@ mod tests {
                     options.set_default(core, definition);
                     options.set_number(b"message-limit", 100);
                 }
-                let current = core.with_registry_mut(|registry| {
-                    let session = insert_session(registry, core, b"live", 0, 0);
-                    link_window(registry, core, session, 0, b"window");
+                let session = core.with_registry_mut(|registry| insert_session(registry, b"live", 0, 0));
+                link_window(core, session, 0, b"window");
+                let current = core.with_registry(|registry| {
                     let mut current = FindState {
                         session: Some(session),
                         ..FindState::default()
@@ -2060,14 +2342,14 @@ mod tests {
                     (b"live:window.\xff".as_slice(), b"message: can't find pane: \xff"),
                 ] {
                     // When
-                    let target = build_c_string_or_fatal(|output| output.bytes(target));
+                    let target = build_c_string(|output| output.bytes(target));
                     let mut state = FindState::default();
                     let result =
                         state.resolve_parts(core, item, &current, target.to_bytes(), TargetKind::Session);
 
                     // Then
                     assert!(result.is_err(), "missing target unexpectedly resolved");
-                    let messages = crate::app::server::server_messages_newest_first(core);
+                    let messages = crate::app::server_actions::ServerActions::new(core).messages_newest_first();
                     assert_eq!(
                         messages[0]
                             .text
@@ -2087,154 +2369,92 @@ mod tests {
         }
     }
 
-    fn insert_session(
-        registry: &mut ModelRegistry,
-        core: &CoreState,
-        name: &[u8],
-        attached: u32,
-        time: i64,
-    ) -> SessionKey {
-        let session = Box::new(Session {
-            id: registry.allocate_session_id(),
-            model: Some(core.handle()),
-            key: None,
-            name: BString::from(name),
-            cwd: None,
-            creation_time: SessionTime::default(),
-            last_attached_time: SessionTime::default(),
-            activity_time: SessionTime {
-                tv_sec: time,
-                tv_usec: 0,
+    fn insert_session(registry: &mut ModelRegistry, name: &[u8], attached: u32, time: i64) -> SessionKey {
+        let mut session = Session::create(
+            SessionInit {
+                prefix: None,
+                name: None,
+                cwd: None,
+                environment: Box::<Environment>::default(),
+                options: Box::new(OptionStore::new(Some(OptionScope::SESSION))),
+                termios: None,
             },
-            lock_deadline_order: None,
-            curw: None,
-            lastw: Vec::new(),
-            windows: Default::default(),
-            statusat: 0,
-            statuslines: 0,
-            options: Box::new(OptionStore::new(Some(OptionScope::SESSION))),
-            flags: SessionFlags::empty(),
-            attached,
-            tio: None,
-            environ: Box::<Environment>::default(),
-        });
-        let key = registry
-            .try_insert_session(session)
-            .unwrap_or_else(|_| panic!("session fixture"));
+            registry.allocate_session_id(),
+            BString::from(name),
+            SessionTime::default(),
+        );
+        session.touch_activity(SessionTime::from_second(time).unwrap());
+        for _ in 0..attached {
+            session.note_attached_client();
+        }
+        let key = registry.insert_session(Box::new(session));
         registry
             .session_mut(key)
             .unwrap()
-            .key = Some(key);
+            .bind_key(key);
         assert_eq!(registry.index_session(key), None);
         key
     }
 
-    fn link_window(
-        registry: &mut ModelRegistry,
-        core: &CoreState,
-        session: SessionKey,
-        index: i32,
-        name: &[u8],
-    ) -> WinLinkKey {
-        let mut window = Box::new(crate::mux::window::window_empty());
-        window.id = registry.allocate_window_id();
-        window.name = BString::from(name);
-        window.model = Some(core.handle());
-        window.sx = 80;
-        window.sy = 24;
-        window
-            .options
-            .set_number(b"pane-base-index", 1);
-        window
-            .options
-            .set_number(b"pane-border-status", 0);
+    /// Three indexed panes with the first active and the second remembered as the last pane.
+    fn link_window(core: &CoreState, session: SessionKey, index: i32, name: &[u8]) -> WinLinkKey {
+        let window = crate::command::test_support::window(
+            core,
+            crate::geometry::Size {
+                width: 80,
+                height: 24,
+            },
+        );
+        let mut previous = None;
         for _ in 0..3 {
-            let mut pane = Box::new(Pane::empty());
-            pane.id = registry.allocate_pane_id();
-            pane.model = Some(core.handle());
-            let key = registry
-                .try_insert_pane(pane)
-                .unwrap_or_else(|_| panic!("pane fixture"));
-            registry
-                .pane_mut(key)
-                .unwrap()
-                .key = Some(key);
-            assert_eq!(registry.index_pane(key), None);
-            if window
-                .active_key()
+            previous = Some(
+                core.panes()
+                    .add(window, previous, 0, Default::default()),
+            );
+        }
+        core.with_registry_mut(|registry| {
+            let state = registry
+                .window_mut(window)
+                .unwrap();
+            state.rename(BString::from(name));
+            state
+                .options_mut()
+                .set_number(b"pane-base-index", 1);
+            state
+                .options_mut()
+                .set_number(b"pane-border-status", 0);
+            let first = state.panes()[0];
+            let second = state.panes()[1];
+            state.set_active(Some(first));
+            state
+                .last_panes_mut()
+                .push(second);
+        });
+        let link = core
+            .sessions()
+            .attach(session, window, index)
+            .unwrap();
+        core.with_registry_mut(|registry| {
+            let owner = registry
+                .session_mut(session)
+                .unwrap();
+            if owner
+                .current_key()
                 .is_none()
             {
-                window.set_active(Some(key));
+                owner.set_current_key(Some(link));
             }
-            window
-                .panes
-                .push(key);
-            window
-                .z_order
-                .push(key);
-        }
-        let panes = window
-            .panes
-            .clone();
-        window
-            .last_panes
-            .push(panes[1]);
-        let window = registry
-            .try_insert_window(window)
-            .unwrap_or_else(|_| panic!("window fixture"));
-        registry
-            .window_mut(window)
-            .unwrap()
-            .key = Some(window);
-        assert_eq!(registry.index_window(window), None);
-        for key in panes {
-            registry
-                .pane_mut(key)
-                .unwrap()
-                .window = Some(window);
-        }
-        let link = Box::new(WinLink {
-            idx: index,
-            model: core.handle(),
-            key: None,
-            session,
-            window_key: Some(window),
-            flags: 0,
         });
-        let link = registry
-            .try_insert_winlink(link)
-            .unwrap_or_else(|_| panic!("link fixture"));
-        registry
-            .winlink_mut(link)
-            .unwrap()
-            .key = Some(link);
-        registry
-            .window_mut(window)
-            .unwrap()
-            .winlinks
-            .push(link);
-        let owner = registry
-            .session_mut(session)
-            .unwrap();
-        owner
-            .windows
-            .insert(index, link);
-        if owner
-            .curw
-            .is_none()
-        {
-            owner.curw = Some(link);
-        }
         link
     }
 
     #[test]
     fn session_lookup_keeps_exact_prefix_pattern_id_and_client_precedence() {
-        let core = crate::app::core::test_core();
-        core.with_registry_mut(|registry| {
-            let alpha = insert_session(registry, &core, b"alpha", 0, 1);
-            let alpine = insert_session(registry, &core, b"alpine", 0, 2);
-            let raw = insert_session(registry, &core, b"\xff", 0, 3);
+        let core = crate::app::core::test_support::test_core();
+        let alpine = core.with_registry_mut(|registry| {
+            let alpha = insert_session(registry, b"alpha", 0, 1);
+            let alpine = insert_session(registry, b"alpine", 0, 2);
+            let raw = insert_session(registry, b"\xff", 0, 3);
             let flags = FindFlags::empty();
             assert_eq!(TargetFinder::new(registry).session_target(b"alpha", flags), Ok(alpha));
             assert_eq!(TargetFinder::new(registry).session_target(b"alph", flags), Ok(alpha));
@@ -2251,12 +2471,11 @@ mod tests {
                 Err(FindError::Missing)
             );
             assert_eq!(TargetFinder::new(registry).session_target(b"\xff", flags), Ok(raw));
-            let mut client = Box::new(Client::empty());
-            client.set_session(registry.session(alpine));
-            client.name = Some(BString::from(b"alph"));
-            let client = registry
-                .try_insert_client(client)
-                .unwrap_or_else(|_| panic!("client fixture"));
+            alpine
+        });
+        let client =
+            crate::app::server_client::test_support::register_test_client_with_session(&core, b"alph", alpine);
+        core.with_registry(|registry| {
             assert_eq!(TargetFinder::new(registry).client_target(b"alph:"), Some(client));
             assert_eq!(
                 TargetFinder::new(registry).session_target(b"alph", FindFlags::EXACT_SESSION),
@@ -2267,13 +2486,16 @@ mod tests {
 
     #[test]
     fn best_session_filters_invalid_and_prefers_unattached_before_recency() {
-        let core = crate::app::core::test_core();
+        let core = crate::app::core::test_support::test_core();
+        let (older, newer, invalid) = core.with_registry_mut(|registry| {
+            let older = insert_session(registry, b"older", 0, 1);
+            let newer = insert_session(registry, b"newer", 1, 9);
+            let invalid = insert_session(registry, b"invalid", 0, 20);
+            (older, newer, invalid)
+        });
+        link_window(&core, older, 0, b"one");
+        link_window(&core, newer, 0, b"two");
         core.with_registry_mut(|registry| {
-            let older = insert_session(registry, &core, b"older", 0, 1);
-            let newer = insert_session(registry, &core, b"newer", 1, 9);
-            let invalid = insert_session(registry, &core, b"invalid", 0, 20);
-            link_window(registry, &core, older, 0, b"one");
-            link_window(registry, &core, newer, 0, b"two");
             assert_eq!(
                 TargetFinder::new(registry).best_session([invalid, older, newer], FindFlags::empty()),
                 Some(newer)
@@ -2289,18 +2511,17 @@ mod tests {
 
     #[test]
     fn window_lookup_preserves_index_offsets_specials_and_ambiguous_partial_state() {
-        let core = crate::app::core::test_core();
-        let (session, first, second, last) = core.with_registry_mut(|registry| {
-            let session = insert_session(registry, &core, b"session", 0, 0);
-            let first = link_window(registry, &core, session, 2, b"alpha");
-            let second = link_window(registry, &core, session, 5, b"alpine");
-            let last = link_window(registry, &core, session, 9, b"omega");
+        let core = crate::app::core::test_support::test_core();
+        let session = core.with_registry_mut(|registry| insert_session(registry, b"session", 0, 0));
+        let first = link_window(&core, session, 2, b"alpha");
+        let second = link_window(&core, session, 5, b"alpine");
+        let last = link_window(&core, session, 9, b"omega");
+        core.with_registry_mut(|registry| {
             registry
                 .session_mut(session)
                 .unwrap()
-                .lastw
+                .last_windows_mut()
                 .push(second);
-            (session, first, second, last)
         });
         let mut state = FindState {
             session: Some(session),
@@ -2325,20 +2546,21 @@ mod tests {
         assert!(state.get_window_with_session(&core, b"omega"));
         state.flags = FindFlags::WINDOW_INDEX;
         assert!(state.get_window_with_session(&core, b"+7"));
-        assert_eq!(state.index, 9);
+        assert_eq!(state.index(), Some(9));
         assert_eq!(state.winlink, Some(first));
         assert!(state.get_window_with_session(&core, b"3"));
-        assert_eq!(state.index, 3);
+        assert_eq!(state.index(), Some(3));
         assert_eq!(state.winlink, None);
         assert!(!state.get_window_with_session(&core, b"-3"));
     }
 
     #[test]
     fn pane_lookup_preserves_base_index_offset_history_id_and_membership() {
-        let core = crate::app::core::test_core();
-        let (window, panes, other) = core.with_registry_mut(|registry| {
-            let session = insert_session(registry, &core, b"session", 0, 0);
-            let link = link_window(registry, &core, session, 0, b"window");
+        let core = crate::app::core::test_support::test_core();
+        let session = core.with_registry_mut(|registry| insert_session(registry, b"session", 0, 0));
+        let link = link_window(&core, session, 0, b"window");
+        let other = link_window(&core, session, 1, b"other");
+        let (window, panes, other) = core.with_registry(|registry| {
             let window = registry
                 .winlink(link)
                 .unwrap()
@@ -2349,7 +2571,6 @@ mod tests {
                 .unwrap()
                 .pane_keys()
                 .collect();
-            let other = link_window(registry, &core, session, 1, b"other");
             let other = registry
                 .winlink(other)
                 .unwrap()
@@ -2380,10 +2601,10 @@ mod tests {
 
     #[test]
     fn pane_direction_targets_use_geometry_and_wrap_at_the_window_edge() {
-        let core = crate::app::core::test_core();
-        let (window, panes) = core.with_registry_mut(|registry| {
-            let session = insert_session(registry, &core, b"session", 0, 0);
-            let link = link_window(registry, &core, session, 0, b"window");
+        let core = crate::app::core::test_support::test_core();
+        let session = core.with_registry_mut(|registry| insert_session(registry, b"session", 0, 0));
+        let link = link_window(&core, session, 0, b"window");
+        let (window, panes) = core.with_registry(|registry| {
             let window = registry
                 .winlink(link)
                 .unwrap()
@@ -2394,19 +2615,30 @@ mod tests {
                 .unwrap()
                 .pane_keys()
                 .collect();
-            for (&key, (x, width)) in panes
-                .iter()
-                .zip([(0, 20), (21, 20), (42, 38)])
-            {
-                let pane = registry
-                    .pane_mut(key)
-                    .unwrap();
-                pane.xoff = x;
-                pane.sx = width;
-                pane.sy = 24;
-            }
             (window, panes)
         });
+        for (&key, (x, width)) in panes
+            .iter()
+            .zip([(0, 20), (21, 20), (42, 38)])
+        {
+            crate::mux::window::window_pane_resize(
+                &core,
+                key,
+                crate::geometry::Size {
+                    width,
+                    height: 24,
+                },
+            );
+            core.with_registry_mut(|registry| {
+                registry
+                    .pane_mut(key)
+                    .unwrap()
+                    .set_position(crate::geometry::Point {
+                        x,
+                        y: 0,
+                    });
+            });
+        }
         let mut state = FindState {
             window: Some(window),
             ..FindState::default()
@@ -2421,22 +2653,25 @@ mod tests {
 
     #[test]
     fn best_client_filters_sessions_preserves_ties_and_ignores_detached_clients() {
-        let core = crate::app::core::test_core();
+        let core = crate::app::core::test_support::test_core();
+        let (attached, other) = core.with_registry_mut(|registry| {
+            let attached = insert_session(registry, b"attached", 1, 1);
+            let other = insert_session(registry, b"other", 0, 2);
+            (attached, other)
+        });
+        let mut keys = Vec::new();
+        for (session, seconds) in [(attached, 1), (attached, 1), (other, 2)] {
+            let key =
+                crate::app::server_client::test_support::register_test_client_with_session(&core, b"", session);
+            core.with_registry_mut(|registry| {
+                registry
+                    .client_mut(key)
+                    .unwrap()
+                    .touch_activity(jiff::Timestamp::from_second(seconds).unwrap());
+            });
+            keys.push(key);
+        }
         core.with_registry_mut(|registry| {
-            let attached = insert_session(registry, &core, b"attached", 1, 1);
-            let other = insert_session(registry, &core, b"other", 0, 2);
-            let mut keys = Vec::new();
-            for (session, seconds) in [(attached, 1), (attached, 1), (other, 2)] {
-                let mut client = Box::new(Client::empty());
-                client.set_session(registry.session(session));
-                client
-                    .activity_time
-                    .tv_sec = seconds;
-                let key = registry
-                    .try_insert_client(client)
-                    .unwrap_or_else(|_| panic!("client fixture"));
-                keys.push(key);
-            }
             assert_eq!(TargetFinder::new(registry).best_client(attached), Some(keys[0]));
             assert_eq!(TargetFinder::new(registry).best_client(other), Some(keys[2]));
             assert!(registry.detach_client(keys[2]));

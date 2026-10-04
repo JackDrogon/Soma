@@ -2,17 +2,16 @@
 
 use super::error::OptionError;
 use super::table::{OPTION_NAME_ALIASES, OPTIONS_TABLE};
-use super::value::text_or_fatal;
+use super::value::owned_text;
 use crate::app::tmux::checkshell;
 use crate::command::cmd::CmdList;
 use crate::config::key_string::Key;
 use crate::format::has_format;
-use crate::platform::bytes::c_string_bytes;
-use crate::platform::bytes::try_build_bytes;
+use crate::platform::bytes::{build_bytes, c_string_bytes};
 use crate::platform::fnmatch;
 use crate::terminal::colour::Colour;
-use crate::terminal::grid::grid_default_cell;
-use crate::terminal::style::{Style, StyleHyperlinkStore, style_parse_colour};
+use crate::terminal::grid::GRID_DEFAULT_CELL;
+use crate::terminal::style::{Style, StyleHyperlinkStore};
 use crate::terminal::utf8::Utf8State;
 use bstr::BString;
 use std::rc::Rc;
@@ -164,9 +163,7 @@ impl OptionDef {
     /// Renders a number-backed value according to this definition's kind.
     pub(crate) fn format_number(&self, utf8: &Utf8State, number: i64) -> BString {
         match self.kind {
-            OptionKind::Number => {
-                text_or_fatal(try_build_bytes(|message| write!(message, "{number}")), "xvasprintf")
-            }
+            OptionKind::Number => owned_text(build_bytes(|message| write!(message, "{number}"))),
             OptionKind::Key => Key::from(number as u64).name(utf8, false),
             OptionKind::Colour => match Colour::try_from(number as i32) {
                 Ok(colour) => BString::from(colour.to_string()),
@@ -196,19 +193,19 @@ impl OptionDef {
             .flags
             .contains(OptionFlags::STYLE)
             && !has_format(value)
-        {
-            if style
-                .parse(links, grid_default_cell, value)
+            && style
+                .parse(links, GRID_DEFAULT_CELL, value)
                 .is_err()
-            {
-                return Err(OptionError::quoting("invalid style", value));
-            }
+        {
+            return Err(OptionError::quoting("invalid style", value));
         }
         if self
             .flags
             .contains(OptionFlags::COLOUR)
             && !has_format(value)
-            && style_parse_colour(&mut style, grid_default_cell, value).is_err()
+            && style
+                .parse_colour(GRID_DEFAULT_CELL, value)
+                .is_err()
         {
             return Err(OptionError::quoting("invalid colour", value));
         }
@@ -372,5 +369,41 @@ mod tests {
                     .to_owned()),
             Err(BString::from("unknown value: ON"))
         );
+    }
+
+    mod validation {
+        use super::*;
+
+        /// Given style text or a deferred format, when validated, then only malformed literal styles fail.
+        #[test]
+        fn formats_bypass_literal_style_validation_and_errors_keep_the_value() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let definition = OptionDef::find(b"status-style").expect("status-style schema");
+            for (value, expected) in [
+                (b"fg=red".as_slice(), None),
+                (b"#{missing}".as_slice(), None),
+                (b"fg=not-a-colour".as_slice(), Some(b"invalid style: fg=not-a-colour".as_slice())),
+            ] {
+                // When
+                let result = core.with_style_hyperlinks(|links| definition.validate(links, value));
+
+                // Then
+                let error = result
+                    .err()
+                    .map(|error| {
+                        error
+                            .message()
+                            .to_owned()
+                    });
+                assert_eq!(
+                    error
+                        .as_ref()
+                        .map(|error| error.as_slice()),
+                    expected,
+                    "style {value:?}"
+                );
+            }
+        }
     }
 }

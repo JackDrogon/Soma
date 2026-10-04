@@ -8,7 +8,7 @@ pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 use crate::command::cmd::CmdEntryFlags;
-pub static cmd_show_environment_entry: CommandEntry = CommandEntry {
+pub static CMD_SHOW_ENVIRONMENT_ENTRY: CommandEntry = CommandEntry {
     name: c"show-environment",
     alias: Some(c"showenv"),
     args: ArgumentParseSpec {
@@ -37,7 +37,7 @@ fn cmd_show_environment_escape(value: &[u8]) -> Vec<u8> {
     }
     escaped
 }
-fn cmd_show_environment_print(arguments: &Args, ctx: &CmdCtx<'_, '_>, entry: EnvironmentEntryView) {
+fn print_environment_entry(arguments: &Args, ctx: &CmdCtx<'_, '_>, entry: EnvironmentEntryView) {
     if (arguments.flag_count(b'h') != 0) != entry.is_hidden() {
         return;
     }
@@ -116,7 +116,7 @@ fn cmd_show_environment_exec(
             let session = target
                 .session_in(registry)
                 .expect("command target session is registered");
-            Environment::clone(&session.environ)
+            Environment::clone(session.environ())
         })
     };
     if let Some(name) = name {
@@ -127,11 +127,29 @@ fn cmd_show_environment_exec(
             });
             return Err(CmdError);
         };
-        cmd_show_environment_print(arguments, ctx, entry);
+        print_environment_entry(arguments, ctx, entry);
         return Ok(CmdFlow::Normal);
     }
     for entry in environment.entries() {
-        cmd_show_environment_print(arguments, ctx, entry);
+        print_environment_entry(arguments, ctx, entry);
     }
     Ok(CmdFlow::Normal)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod shell_output {
+        use super::*;
+
+        /// Given shell metacharacters and non-UTF-8 bytes, when quoted, then only double-quote specials escape.
+        #[test]
+        fn escaping_preserves_raw_bytes_and_quotes_shell_specials() {
+            // Given
+            let value = b"$`\"\\'\xff\n";
+            // When / Then
+            assert_eq!(cmd_show_environment_escape(value), b"\\$\\`\\\"\\\\'\xff\n");
+        }
+    }
 }

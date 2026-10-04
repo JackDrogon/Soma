@@ -3,6 +3,650 @@ pub mod job;
 pub(crate) mod job_driver;
 pub(crate) mod pane;
 pub mod proc;
+use core::ffi::c_char;
+use std::ffi::CStr;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::unix::ffi::OsStringExt;
+use std::ptr;
+
+use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, SigmaskHow};
+use nix::unistd::{Pid, setpgid};
+use rustix::fs::{Mode, OFlags, open};
+use rustix::process::chdir;
+use rustix::stdio::{dup2_stderr, dup2_stdin, dup2_stdout};
+
+use crate::app::tmux::shell_argv0_name;
+use crate::environment::{Environment, EnvironmentEntryView};
+use crate::process::exec::ChildExec;
+use crate::process::proc::{
+    PROC_SIGNAL_DEFAULTS_AFTER_BACKEND, PROC_SIGNAL_DEFAULTS_BEFORE_BACKEND, reset_signal_dispositions,
+};
+
+/// Ends a forked child at once: no atexit handlers, stdio flush or Rust destructors.
+#[allow(unsafe_code)]
+pub(crate) fn _exit(status: i32) -> ! {
+    // SAFETY: `_exit` has no preconditions and is async-signal-safe, so it is sound
+    // in any process state, including a child between fork and exec.
+    unsafe { nix::libc::_exit(status) }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ExecSignalState {
+    old_mask: SigSet,
+    default_action: SigAction,
+}
+
+impl ExecSignalState {
+    pub(crate) fn prepare(old_mask: SigSet) -> Self {
+        Self {
+            old_mask,
+            default_action: SigAction::new(SigHandler::SigDfl, SaFlags::SA_RESTART, SigSet::empty()),
+        }
+    }
+
+    /// Blocks signals in the spawning thread; both fork branches restore the
+    /// saved mask explicitly, so the child never runs a restoring destructor.
+    pub(crate) fn block_all() -> Self {
+        let mut old_mask = SigSet::empty();
+        let _ = nix::sys::signal::sigprocmask(SigmaskHow::SIG_BLOCK, Some(&SigSet::all()), Some(&mut old_mask));
+        Self::prepare(old_mask)
+    }
+
+    pub(crate) fn reset_dispositions(&self) {
+        reset_signal_dispositions(PROC_SIGNAL_DEFAULTS_BEFORE_BACKEND, &self.default_action);
+        reset_signal_dispositions(PROC_SIGNAL_DEFAULTS_AFTER_BACKEND, &self.default_action);
+    }
+
+    pub(crate) fn restore_mask(&self) {
+        let _ = nix::sys::signal::sigprocmask(SigmaskHow::SIG_SETMASK, Some(&self.old_mask), None);
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ChildCString<'a> {
+    value: Option<&'a CStr>,
+}
+
+impl<'a> ChildCString<'a> {
+    pub(crate) fn borrowed(value: Option<&'a CStr>) -> Self {
+        Self {
+            value,
+        }
+    }
+}
+
+pub(crate) struct PreparedShellArgv0 {
+    bytes: Vec<u8>,
+}
+
+impl PreparedShellArgv0 {
+    pub(crate) fn prepare(shell: &CStr, is_login: bool) -> Self {
+        let name = shell_argv0_name(shell.to_bytes());
+        let length = name.len() + usize::from(is_login) + 1;
+        let mut bytes = Vec::with_capacity(length);
+        if is_login {
+            bytes.push(b'-');
+        }
+        bytes.extend_from_slice(name);
+        bytes.push(0);
+        Self {
+            bytes,
+        }
+    }
+
+    pub(crate) fn as_c_str(&self) -> &CStr {
+        CStr::from_bytes_with_nul(&self.bytes).expect("prepared shell basename contains NUL")
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ChildArgv<'a> {
+    pointers: &'a [*const c_char],
+    program: Option<&'a CStr>,
+}
+
+impl<'a> ChildArgv<'a> {
+    pub(crate) fn entries(self) -> &'a [*const c_char] {
+        self.pointers
+    }
+}
+
+pub(crate) struct PreparedArgv<'a> {
+    pointers: Vec<*const c_char>,
+    program: Option<&'a CStr>,
+}
+
+impl<'a> PreparedArgv<'a> {
+    /// Borrows every argument through child exec and prepares the terminal null before fork.
+    pub(crate) fn from_words(words: &[&'a CStr]) -> Self {
+        let mut pointers = Vec::with_capacity(words.len() + 1);
+        pointers.extend(
+            words
+                .iter()
+                .map(|word| word.as_ptr()),
+        );
+        pointers.push(ptr::null());
+        Self {
+            pointers,
+            program: words
+                .first()
+                .copied(),
+        }
+    }
+
+    pub(crate) fn child_view(&self) -> ChildArgv<'_> {
+        ChildArgv {
+            pointers: &self.pointers,
+            program: self.program,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ChildEnvp<'a> {
+    pointers: &'a [*const c_char],
+    bytes: &'a [u8],
+}
+
+/// A stable NUL-terminated envp snapshot prepared before fork.
+pub(crate) struct ProcessEnvironment {
+    bytes: Vec<u8>,
+    pointers: Vec<*const c_char>,
+}
+
+impl ProcessEnvironment {
+    /// Captures the current process environment and builds its pointer table.
+    pub(crate) fn capture() -> Self {
+        let mut bytes = Vec::new();
+        let mut offsets = Vec::new();
+        for (name, value) in std::env::vars_os() {
+            offsets.push(bytes.len());
+            bytes.extend_from_slice(&name.into_vec());
+            bytes.push(b'=');
+            bytes.extend_from_slice(&value.into_vec());
+            bytes.push(0);
+        }
+        let mut pointers = offsets
+            .into_iter()
+            .map(|offset| {
+                bytes[offset..]
+                    .as_ptr()
+                    .cast()
+            })
+            .collect::<Vec<_>>();
+        pointers.push(ptr::null());
+        Self {
+            bytes,
+            pointers,
+        }
+    }
+
+    /// Borrows the snapshot for an exec attempt.
+    pub(crate) fn child_view(&self) -> ChildEnvp<'_> {
+        ChildEnvp::borrowed(&self.bytes, &self.pointers)
+    }
+}
+
+impl<'a> ChildEnvp<'a> {
+    fn borrowed(bytes: &'a [u8], pointers: &'a [*const c_char]) -> Self {
+        Self {
+            pointers,
+            bytes,
+        }
+    }
+
+    fn entries(self) -> impl Iterator<Item = &'a [u8]> + Clone {
+        self.bytes
+            .split_inclusive(|byte| *byte == 0)
+    }
+
+    pub(crate) fn with_variable(self, name: &[u8], value: &[u8]) -> PreparedEnvironmentVariant<'static> {
+        prepare_environment_variant(self, name, value, MissingVariablePosition::End)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum PwdMode<'a> {
+    Preserve,
+    Set(&'a CStr),
+}
+
+pub(crate) struct PreparedEnvironment {
+    bytes: Vec<u8>,
+    pointers: Vec<*const c_char>,
+}
+
+/// Keeps one stable envp variant alive until the child calls exec.
+pub(crate) enum PreparedEnvironmentVariant<'a> {
+    Borrowed(&'a PreparedEnvironment),
+    Owned {
+        bytes: Vec<u8>,
+        pointers: Vec<*const c_char>,
+    },
+}
+
+// A preserved environment borrows its prepared base. Replaced variables are
+// copied into one owned buffer so chained variants never borrow a moved sibling.
+// Every owner remains in the parent stack through fork; the child only uses its
+// borrowed view and must exec or _exit without running Drop.
+
+impl PreparedEnvironment {
+    pub(crate) fn prepare(environment: &Environment) -> Self {
+        let mut byte_count = 0usize;
+        let mut entry_count = 0usize;
+        for entry in environment.entries() {
+            if environment_entry_is_exported(entry) {
+                let Some(value) = entry.value() else {
+                    continue;
+                };
+                let name = entry.name();
+                byte_count += name.len() + 1 + value.len() + 1;
+                entry_count += 1;
+            }
+        }
+
+        let pointer_count = entry_count + 1;
+        let mut bytes = Vec::with_capacity(byte_count);
+        let mut pointers = Vec::with_capacity(pointer_count);
+
+        for entry in environment.entries() {
+            if environment_entry_is_exported(entry) {
+                let Some(value) = entry.value() else {
+                    continue;
+                };
+                let offset = bytes.len();
+                bytes.extend_from_slice(entry.name());
+                bytes.push(b'=');
+                bytes.extend_from_slice(&value);
+                bytes.push(0);
+                pointers.push(
+                    bytes[offset..]
+                        .as_ptr()
+                        .cast(),
+                );
+            }
+        }
+
+        // The complete byte count was reserved before any pointer was taken;
+        // later entries cannot relocate this exec table's backing allocation.
+        pointers.push(ptr::null());
+        Self {
+            bytes,
+            pointers,
+        }
+    }
+
+    pub(crate) fn child_view(&self) -> ChildEnvp<'_> {
+        ChildEnvp::borrowed(&self.bytes, &self.pointers)
+    }
+
+    pub(crate) fn variant(&self, pwd: PwdMode<'_>) -> PreparedEnvironmentVariant<'_> {
+        match pwd {
+            PwdMode::Preserve => PreparedEnvironmentVariant::Borrowed(self),
+            PwdMode::Set(value) => self.with_pwd(value),
+        }
+    }
+
+    pub(crate) fn with_pwd(&self, value: &CStr) -> PreparedEnvironmentVariant<'_> {
+        prepare_environment_variant(self.child_view(), b"PWD", value.to_bytes(), MissingVariablePosition::Sorted)
+    }
+}
+
+impl PreparedEnvironmentVariant<'_> {
+    pub(crate) fn child_view(&self) -> ChildEnvp<'_> {
+        let (bytes, pointers) = match self {
+            PreparedEnvironmentVariant::Borrowed(environment) => (&environment.bytes, &environment.pointers),
+            PreparedEnvironmentVariant::Owned {
+                bytes,
+                pointers,
+            } => (bytes, pointers),
+        };
+        ChildEnvp::borrowed(bytes, pointers)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum MissingVariablePosition {
+    Sorted,
+    End,
+}
+
+fn environment_entry_is_exported(entry: EnvironmentEntryView) -> bool {
+    if entry.is_hidden()
+        || entry
+            .value()
+            .is_none()
+    {
+        return false;
+    }
+    let name = entry.name();
+    !name.is_empty() && !name.contains(&b'=')
+}
+
+fn prepare_environment_variant(
+    source: ChildEnvp<'_>,
+    name: &[u8],
+    value: &[u8],
+    missing_position: MissingVariablePosition,
+) -> PreparedEnvironmentVariant<'static> {
+    let source_entries = source.entries();
+    let source_count = source_entries
+        .clone()
+        .count();
+    let existing = source_entries
+        .clone()
+        .position(|entry| environment_name(entry) == name);
+    // Keep the exported C-string prefix, including for raw late SHELL values.
+    let value = crate::platform::bytes::c_string_bytes(value);
+    let replacement_length = name.len() + 1 + value.len() + 1;
+    let source_bytes = source_entries
+        .clone()
+        .map(<[u8]>::len)
+        .sum::<usize>();
+    let replaced_length = match existing {
+        Some(index) => source_entries
+            .clone()
+            .nth(index)
+            .expect("indexed environment entry disappeared")
+            .len(),
+        None => 0,
+    };
+    let byte_count = source_bytes - replaced_length + replacement_length;
+    let capacity = source_count + usize::from(existing.is_none()) + 1;
+    let mut bytes = Vec::with_capacity(byte_count);
+    let mut pointers = Vec::with_capacity(capacity);
+
+    let mut inserted = false;
+    for (index, entry) in source_entries.enumerate() {
+        let pointer_name = environment_name(entry);
+        if existing == Some(index) {
+            append_environment_variable(&mut bytes, &mut pointers, name, value);
+            inserted = true;
+        } else {
+            if !inserted && matches!(missing_position, MissingVariablePosition::Sorted) && pointer_name > name {
+                append_environment_variable(&mut bytes, &mut pointers, name, value);
+                inserted = true;
+            }
+            append_environment_entry(&mut bytes, &mut pointers, entry);
+        }
+    }
+    if !inserted {
+        append_environment_variable(&mut bytes, &mut pointers, name, value);
+    }
+    pointers.push(ptr::null());
+    PreparedEnvironmentVariant::Owned {
+        bytes,
+        pointers,
+    }
+}
+
+fn append_environment_entry(bytes: &mut Vec<u8>, pointers: &mut Vec<*const c_char>, entry: &[u8]) {
+    let offset = bytes.len();
+    bytes.extend_from_slice(entry);
+    pointers.push(
+        bytes[offset..]
+            .as_ptr()
+            .cast(),
+    );
+}
+
+fn append_environment_variable(
+    bytes: &mut Vec<u8>,
+    pointers: &mut Vec<*const c_char>,
+    name: &[u8],
+    value: &[u8],
+) {
+    let offset = bytes.len();
+    bytes.extend_from_slice(name);
+    bytes.push(b'=');
+    bytes.extend_from_slice(value);
+    bytes.push(0);
+    pointers.push(
+        bytes[offset..]
+            .as_ptr()
+            .cast(),
+    );
+}
+
+fn environment_name(entry: &[u8]) -> &[u8] {
+    let bytes = &entry[..entry.len() - 1];
+    let equals = bytes
+        .iter()
+        .position(|byte| *byte == b'=')
+        .unwrap_or(bytes.len());
+    &bytes[..equals]
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct JobEnvironment<'a> {
+    exec: ChildExec<'a>,
+}
+
+impl<'a> JobEnvironment<'a> {
+    pub(crate) fn new(exec: ChildExec<'a>) -> Self {
+        Self {
+            exec,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct JobEnvironmentCandidates<'a> {
+    pub(crate) preserve: JobEnvironment<'a>,
+    pub(crate) requested: JobEnvironment<'a>,
+    pub(crate) home: JobEnvironment<'a>,
+    pub(crate) root: JobEnvironment<'a>,
+}
+
+// Raw views in this data borrow parent-side preparation owners kept alive
+// through fork. The child must terminate with exec or _exit, never via Drop.
+pub(crate) struct JobSpawnData<'a> {
+    signal_state: ExecSignalState,
+    sockets: Option<[BorrowedFd<'a>; 2]>,
+    show_stderr: bool,
+    cwd: ChildCString<'a>,
+    home: ChildCString<'a>,
+    environments: JobEnvironmentCandidates<'a>,
+}
+
+impl<'a> JobSpawnData<'a> {
+    pub(crate) fn prepare(
+        signal_state: ExecSignalState,
+        sockets: Option<[BorrowedFd<'a>; 2]>,
+        show_stderr: bool,
+        cwd: ChildCString<'a>,
+        home: ChildCString<'a>,
+        environments: JobEnvironmentCandidates<'a>,
+    ) -> Self {
+        Self {
+            signal_state,
+            sockets,
+            show_stderr,
+            cwd,
+            home,
+            environments,
+        }
+    }
+}
+
+#[inline(never)]
+#[allow(unsafe_code)]
+pub(crate) fn job_child_exec(spawn: &JobSpawnData<'_>) -> ! {
+    spawn
+        .signal_state
+        .reset_dispositions();
+    spawn
+        .signal_state
+        .restore_mask();
+
+    let mut environment = spawn
+        .environments
+        .preserve;
+    if let Some(cwd) = spawn
+        .cwd
+        .value
+    {
+        if chdir(cwd).is_ok() {
+            environment = spawn
+                .environments
+                .requested;
+        } else if let Some(home) = spawn
+            .home
+            .value
+        {
+            if chdir(home).is_ok() {
+                environment = spawn
+                    .environments
+                    .home;
+            } else if chdir(c"/").is_ok() {
+                environment = spawn
+                    .environments
+                    .root;
+            } else {
+                _exit(1);
+            }
+        } else if chdir(c"/").is_ok() {
+            environment = spawn
+                .environments
+                .root;
+        } else {
+            _exit(1);
+        }
+    }
+    // SAFETY: these inherited descriptors are valid until closed after dup2; their
+    // owners never run Drop in the child. close and close_range are async-signal-safe.
+    unsafe {
+        if let Some([parent, child]) = spawn.sockets {
+            let mut close_child = true;
+            if dup2_stdin(child).is_err() {
+                _exit(1);
+            }
+            close_child = close_child && child.as_raw_fd() != 0;
+            if dup2_stdout(child).is_err() {
+                _exit(1);
+            }
+            close_child = close_child && child.as_raw_fd() != 1;
+            if spawn.show_stderr {
+                if dup2_stderr(child).is_err() {
+                    _exit(1);
+                }
+                close_child = close_child && child.as_raw_fd() != 2;
+            } else {
+                let Ok(null_fd) = open(c"/dev/null", OFlags::RDWR, Mode::empty()) else {
+                    _exit(1);
+                };
+                if dup2_stderr(&null_fd).is_err() {
+                    _exit(1);
+                }
+                if null_fd.as_raw_fd() != 2 {
+                    drop(null_fd);
+                } else {
+                    std::mem::forget(null_fd);
+                }
+            }
+            if close_child {
+                rustix::io::close(child.as_raw_fd());
+            }
+            rustix::io::close(parent.as_raw_fd());
+        }
+        let _ = nix::libc::close_range(3, u32::MAX, 0);
+    }
+    environment
+        .exec
+        .exec_in_child();
+    _exit(1);
+}
+
+pub(crate) struct PipePaneSpawnData<'a> {
+    exec: ChildExec<'a>,
+    signal_state: ExecSignalState,
+    parent_pipe: BorrowedFd<'a>,
+    child_pipe: BorrowedFd<'a>,
+    pipe_to_stdin: bool,
+    pipe_from_stdout: bool,
+}
+
+impl<'a> PipePaneSpawnData<'a> {
+    /// Borrows parent-owned sockets and exec storage that remain live in both fork branches.
+    pub(crate) fn prepare(
+        exec: ChildExec<'a>,
+        old_mask: SigSet,
+        pipes: [BorrowedFd<'a>; 2],
+        pipe_to_stdin: bool,
+        pipe_from_stdout: bool,
+    ) -> Self {
+        Self {
+            exec,
+            signal_state: ExecSignalState::prepare(old_mask),
+            parent_pipe: pipes[0],
+            child_pipe: pipes[1],
+            pipe_to_stdin,
+            pipe_from_stdout,
+        }
+    }
+}
+
+/// Runs the pipe-pane child from `fork` to `exec` (or `_exit`).
+///
+/// # Safety
+/// Call only in the child `fork` just created, before anything else runs there.
+/// The prepared exec view in `spawn` must borrow parent-owned storage kept alive
+/// through the fork (the child reads its copy-on-write image and never drops it),
+/// and the child must make only async-signal-safe calls: it does not allocate,
+/// lock or unwind.
+#[inline(never)]
+#[allow(unsafe_code)]
+pub(crate) unsafe fn pipe_pane_child_exec(spawn: &PipePaneSpawnData<'_>) -> ! {
+    // SAFETY: preparation owners outlive fork in the parent and this child
+    // only reads their COW copy. Descriptor setup uses async-signal-safe calls;
+    // no allocation, locks or Drop run before exec or the unconditional _exit.
+    spawn
+        .signal_state
+        .reset_dispositions();
+    spawn
+        .signal_state
+        .restore_mask();
+    // SAFETY: only the child's inherited descriptor copies are closed; the parent
+    // retains ownership. No owners run Drop after close_range, and all setup is async-signal-safe.
+    unsafe {
+        rustix::io::close(
+            spawn
+                .parent_pipe
+                .as_raw_fd(),
+        );
+
+        if setpgid(Pid::from_raw(0), Pid::from_raw(0)).is_err() {
+            _exit(1);
+        }
+
+        let Ok(null_fd) = open(c"/dev/null", OFlags::WRONLY, Mode::empty()) else {
+            _exit(1);
+        };
+        let child = spawn.child_pipe;
+        let stdin = if spawn.pipe_to_stdin { child } else { null_fd.as_fd() };
+        if dup2_stdin(stdin).is_err() {
+            _exit(1);
+        }
+        let stdout = if spawn.pipe_from_stdout { child } else { null_fd.as_fd() };
+        if dup2_stdout(stdout).is_err() {
+            _exit(1);
+        }
+        if spawn.pipe_from_stdout && child.as_raw_fd() != 1 {
+            rustix::io::close(child.as_raw_fd());
+        }
+        if dup2_stderr(&null_fd).is_err() {
+            _exit(1);
+        }
+        // The inherited descriptor owners never run Drop after close_range.
+        std::mem::forget(null_fd);
+        let _ = nix::libc::close_range(3, u32::MAX, 0);
+    }
+    spawn
+        .exec
+        .exec_in_child();
+    _exit(1);
+}
+
 #[cfg(test)]
 #[allow(unsafe_code)]
 pub(crate) mod tests {
@@ -19,8 +663,8 @@ pub(crate) mod tests {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::ffi::{CStr, CString};
     use std::fs::Permissions;
-    use std::io::{Read, Write};
-    use std::os::fd::AsRawFd;
+    use std::io::{self, Read, Write};
+    use std::os::fd::{AsFd, AsRawFd};
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixStream;
     use std::process::Command;
@@ -34,7 +678,7 @@ pub(crate) mod tests {
         use std::os::unix::ffi::{OsStrExt, OsStringExt};
         use std::path::{Path, PathBuf};
 
-        use crate::app::core::test_core;
+        use crate::app::core::test_support::test_core;
         use crate::app::driver::{RoleDriver, run_role};
         use crate::environment::Environment;
         use crate::process::exec::{SearchErrorAction, classify_execvp_search_error};
@@ -353,19 +997,25 @@ pub(crate) mod tests {
             cwd: &CString,
         ) {
             assert_eq!(
-                classify_execvp_search_error(nix::errno::Errno::EACCES as i32),
+                classify_execvp_search_error(&std::io::Error::from(rustix::io::Errno::ACCESS)),
                 SearchErrorAction::ContinueAfterAccessDenied
             );
             for errno in [
-                nix::errno::Errno::ENOENT as i32,
-                nix::errno::Errno::ESTALE as i32,
-                nix::errno::Errno::ENOTDIR as i32,
-                nix::errno::Errno::ENODEV as i32,
-                nix::errno::Errno::ETIMEDOUT as i32,
+                rustix::io::Errno::NOENT,
+                rustix::io::Errno::STALE,
+                rustix::io::Errno::NOTDIR,
+                rustix::io::Errno::NODEV,
+                rustix::io::Errno::TIMEDOUT,
             ] {
-                assert_eq!(classify_execvp_search_error(errno), SearchErrorAction::Continue);
+                assert_eq!(
+                    classify_execvp_search_error(&std::io::Error::from(errno)),
+                    SearchErrorAction::Continue
+                );
             }
-            assert_eq!(classify_execvp_search_error(nix::errno::Errno::EIO as i32), SearchErrorAction::Return);
+            assert_eq!(
+                classify_execvp_search_error(&std::io::Error::from(rustix::io::Errno::IO)),
+                SearchErrorAction::Return
+            );
 
             let not_directory = fixture
                 .root
@@ -462,49 +1112,274 @@ pub(crate) mod tests {
         }
     }
 
-    use crate::app::core::test_core;
+    use crate::app::core::test_support::test_core;
     use crate::app::driver::{RoleDriver, run_role};
     use crate::environment::Environment;
     use crate::geometry::Size;
-    use crate::platform::libc_bindings::{_exit, sigset_t};
+    use crate::process::_exit;
     use crate::process::exec::{ChildExec, PreparedExec};
-    use crate::process::job::{JobCallbacks, JobCommand, JobFlags, job_check_died, job_dispatch, job_run};
-    use crate::process::preparation_faults::{
-        clear_preparation_allocation_failure, fail_preparation_allocation_at, preparation_allocation_count,
+    use crate::process::job::{
+        JobCallbacks, JobCommand, JobFlags, JobSpec, job_check_died, job_dispatch, job_run,
     };
     use crate::process::{
         ChildEnvp, ExecSignalState, PipePaneSpawnData, PreparedArgv, PreparedEnvironment, ProcessEnvironment,
         pipe_pane_child_exec,
     };
-    use crate::runtime::identity::JobId;
-    use nix::errno::Errno;
-    use nix::fcntl::{FcntlArg, FdFlag, fcntl};
     use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, SigmaskHow, Signal, kill, sigprocmask};
     use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
-    use nix::unistd::{ForkResult, Pid, dup, fork, getpid};
+    use nix::unistd::{ForkResult, Pid, fork};
+    use rustix::io::{FdFlags, dup, fcntl_getfd, fcntl_setfd};
     use std::cell::RefCell;
     use std::rc::Rc;
 
     const CHILD_TEST: &str = "process::tests::process_spawn_contract_child";
     pub(crate) const CHILD_DEADLINE: Duration = Duration::from_secs(2);
     pub(crate) const ALLOCATOR_FAILURE: i32 = 90;
+    const TEST_JOB_SIZE: Size = Size {
+        width: 80,
+        height: 24,
+    };
+
+    mod given_child_descriptors {
+        use super::*;
+        use crate::process::{Mode, OFlags, open};
+
+        /// Given child-side null descriptors, when opened and duplicated, then access modes and inheritance survive.
+        #[test]
+        fn null_descriptors_keep_access_modes_and_no_cloexec() {
+            // Given
+            for flags in [OFlags::RDWR, OFlags::WRONLY] {
+                // When
+                let descriptor = open(c"/dev/null", flags, Mode::empty()).unwrap();
+                let duplicate = dup(&descriptor).unwrap();
+
+                // Then
+                assert_eq!(fcntl_getfd(&descriptor).unwrap(), FdFlags::empty());
+                assert_eq!(fcntl_getfd(&duplicate).unwrap(), FdFlags::empty());
+                let mut file = std::fs::File::from(duplicate);
+                file.write_all(b"discarded")
+                    .unwrap();
+                let read = file.read(&mut [0]);
+                if flags == OFlags::RDWR {
+                    assert_eq!(read.unwrap(), 0);
+                } else {
+                    assert_eq!(
+                        read.unwrap_err()
+                            .raw_os_error(),
+                        Some(rustix::io::Errno::BADF.raw_os_error())
+                    );
+                }
+            }
+        }
+    }
 
     mod given_prepared_process_inputs {
         use super::*;
+        use crate::process::{PreparedShellArgv0, PwdMode};
+
+        /// Given shell paths, when argv0 is prepared, then basename and trailing-slash bytes are preserved.
+        #[test]
+        fn shell_names_preserve_empty_trailing_slash_and_non_utf8_bytes() {
+            // Given
+            let cases: [(&[u8], &[u8]); 5] = [
+                (b"/bin/sh", b"sh"),
+                (b"sh", b"sh"),
+                (b"", b""),
+                (b"/bin/", b"/bin/"),
+                (b"/raw/shell-\xff", b"shell-\xff"),
+            ];
+            for (shell, expected) in cases {
+                let shell = CString::new(shell).unwrap();
+
+                // When
+                let prepared = PreparedShellArgv0::prepare(&shell, false);
+                let argv0 = prepared.as_c_str();
+
+                // Then
+                assert_eq!(argv0.to_bytes(), expected, "shell {shell:?}");
+                assert_eq!(
+                    argv0
+                        .as_ptr()
+                        .cast::<u8>(),
+                    prepared
+                        .bytes
+                        .as_ptr()
+                );
+            }
+        }
+
+        /// Given a raw shell basename, when preparing a login shell, then exactly one dash precedes it.
+        #[test]
+        fn login_argv0_prefixes_the_raw_basename() {
+            // Given
+            let shell = CString::new(b"/raw/-shell-\xfe".as_slice()).unwrap();
+
+            // When
+            let prepared = PreparedShellArgv0::prepare(&shell, true);
+            let argv0 = prepared.as_c_str();
+
+            // Then
+            assert_eq!(argv0.to_bytes(), b"--shell-\xfe");
+            assert_eq!(
+                argv0
+                    .as_ptr()
+                    .cast::<u8>(),
+                prepared
+                    .bytes
+                    .as_ptr()
+            );
+        }
+
+        /// Given many raw entries, when a larger variant is prepared, then every table keeps its backing stable.
+        #[test]
+        fn large_environment_variants_keep_all_entries_and_the_base_snapshot() {
+            // Given
+            let mut environment = Environment::default();
+            let value = vec![b'x'; 512];
+            for index in 0..64 {
+                environment.set(format!("ENTRY_{index:02}").as_bytes(), &value, false);
+            }
+            environment.set(b"RAW", b"value-\xff", false);
+            let prepared = PreparedEnvironment::prepare(&environment);
+            let before = environment_entries(prepared.child_view());
+
+            // When
+            let pwd = prepared.with_pwd(c"/selected");
+            let shell = pwd
+                .child_view()
+                .with_variable(b"SHELL", b"/raw/\xfe\0ignored");
+            let entries = environment_entries(shell.child_view());
+
+            // Then
+            assert_eq!(entries.len(), before.len() + 2);
+            assert!(
+                entries
+                    .iter()
+                    .any(|entry| entry == b"PWD=/selected")
+            );
+            assert_eq!(
+                entries
+                    .last()
+                    .unwrap(),
+                b"SHELL=/raw/\xfe"
+            );
+            for entry in &before {
+                assert!(entries.contains(entry), "missing original entry {entry:?}");
+            }
+            assert_eq!(environment_entries(prepared.child_view()), before);
+        }
+
+        /// Given no words, when argv is prepared, then only the terminal null is emitted.
+        #[test]
+        fn empty_arguments_have_no_program_and_one_terminal_null() {
+            // When
+            let prepared = PreparedArgv::from_words(&[]);
+            let view = prepared.child_view();
+
+            // Then
+            assert_eq!(view.entries(), &[ptr::null()]);
+            assert_eq!(view.program, None);
+        }
+
+        /// Given an empty word and raw bytes, when argv is prepared, then neither ends the argument table.
+        #[test]
+        fn empty_and_non_utf8_words_keep_their_positions() {
+            // Given
+            let raw = CString::new(b"raw-\xff".as_slice()).unwrap();
+            let words = [c"", raw.as_c_str(), c"tail"];
+
+            // When
+            let prepared = PreparedArgv::from_words(&words);
+            let view = prepared.child_view();
+
+            // Then
+            assert_eq!(view.program, Some(c""));
+            assert_eq!(view.entries(), &[words[0].as_ptr(), raw.as_ptr(), words[2].as_ptr(), ptr::null()]);
+        }
+
+        /// Given a prepared base, when preserved, then the exact backing and pointer table are borrowed.
+        #[test]
+        fn preserving_environment_reuses_the_base_snapshot() {
+            // Given
+            let mut environment = Environment::default();
+            environment.set(b"PWD", b"raw-\xfe", false);
+            let prepared = PreparedEnvironment::prepare(&environment);
+
+            // When
+            let preserved = prepared.variant(PwdMode::Preserve);
+
+            // Then
+            assert_eq!(
+                preserved
+                    .child_view()
+                    .pointers
+                    .as_ptr(),
+                prepared
+                    .child_view()
+                    .pointers
+                    .as_ptr()
+            );
+            assert_eq!(environment_entries(preserved.child_view()), [b"PWD=raw-\xfe".to_vec()]);
+        }
+
+        /// Given PWD prefixes but no PWD, when a raw cwd is selected, then PWD is inserted in name order.
+        #[test]
+        fn missing_pwd_is_inserted_without_replacing_prefix_names() {
+            // Given
+            let mut environment = Environment::default();
+            for (name, value) in
+                [(b"PW".as_slice(), b"before".as_slice()), (b"PWD-", b"dash"), (b"PX", b"after")]
+            {
+                environment.set(name, value, false);
+            }
+            let prepared = PreparedEnvironment::prepare(&environment);
+            let cwd = CString::new(b"/raw/\xff".as_slice()).unwrap();
+
+            // When
+            let selected = prepared.variant(PwdMode::Set(&cwd));
+
+            // Then
+            assert_eq!(
+                environment_entries(selected.child_view()),
+                [b"PW=before".to_vec(), b"PWD=/raw/\xff".to_vec(), b"PWD-=dash".to_vec(), b"PX=after".to_vec()]
+            );
+            assert_eq!(
+                environment_entries(prepared.child_view()),
+                [b"PW=before".to_vec(), b"PWD-=dash".to_vec(), b"PX=after".to_vec()]
+            );
+        }
+
+        /// Given an old PWD, when an empty cwd is selected, then only PWD changes and the base stays intact.
+        #[test]
+        fn empty_pwd_is_exported_without_mutating_the_base() {
+            // Given
+            let mut environment = Environment::default();
+            environment.set(b"PWD", b"old", false);
+            environment.set(b"RAW", b"value-\xfe", false);
+            let prepared = PreparedEnvironment::prepare(&environment);
+
+            // When
+            let selected = prepared.variant(PwdMode::Set(c""));
+
+            // Then
+            assert_eq!(
+                environment_entries(selected.child_view()),
+                [b"PWD=".to_vec(), b"RAW=value-\xfe".to_vec()]
+            );
+            assert_eq!(
+                environment_entries(prepared.child_view()),
+                [b"PWD=old".to_vec(), b"RAW=value-\xfe".to_vec()]
+            );
+        }
 
         #[test]
         fn raw_arguments_keep_their_borrowed_strings_and_terminal_null() {
             let first = CString::new(b"raw-\xff".as_slice()).unwrap();
             let second = c"second";
-            let prepared = PreparedArgv::from_words(&[first.as_c_str(), second]).unwrap();
+            let prepared = PreparedArgv::from_words(&[first.as_c_str(), second]);
             let view = prepared.child_view();
 
-            assert!(!view.prep_failed());
-            assert_eq!(
-                view.entries()
-                    .unwrap(),
-                &[first.as_ptr(), second.as_ptr(), ptr::null()]
-            );
+            assert_eq!(view.entries(), &[first.as_ptr(), second.as_ptr(), ptr::null()]);
         }
 
         #[test]
@@ -512,31 +1387,15 @@ pub(crate) mod tests {
             let mut environment = Environment::default();
             environment.set(b"PWD", b"old", false);
             environment.set(b"RAW", b"value-\xfe", false);
-            let prepared = PreparedEnvironment::prepare(&environment).unwrap();
-            let selected = prepared
-                .with_pwd(c"/selected")
-                .unwrap();
+            let prepared = PreparedEnvironment::prepare(&environment);
+            let selected = prepared.variant(PwdMode::Set(c"/selected"));
             let base_view = prepared.child_view();
             let selected_view = selected.child_view();
-            let base_pointers = base_view
-                .pointers
-                .unwrap();
-            let selected_pointers = selected_view
-                .pointers
-                .unwrap();
+            let base_pointers = base_view.pointers;
+            let selected_pointers = selected_view.pointers;
 
-            assert_eq!(
-                base_view
-                    .bytes
-                    .unwrap(),
-                b"PWD=old\0RAW=value-\xfe\0"
-            );
-            assert_eq!(
-                selected_view
-                    .bytes
-                    .unwrap(),
-                b"PWD=/selected\0RAW=value-\xfe\0"
-            );
+            assert_eq!(base_view.bytes, b"PWD=old\0RAW=value-\xfe\0");
+            assert_eq!(selected_view.bytes, b"PWD=/selected\0RAW=value-\xfe\0");
             assert!(
                 base_pointers
                     .last()
@@ -551,12 +1410,6 @@ pub(crate) mod tests {
             );
         }
     }
-    // Command argv pointers are allocation 0, base environment bytes and pointers
-    // are 1 and 2, then requested-cwd PWD backing and pointers are 3 and 4.
-    const JOB_BASE_ENV_BYTES_ALLOCATION: usize = 1;
-    const JOB_BASE_ENV_POINTER_ALLOCATION: usize = 2;
-    const JOB_REQUESTED_PWD_BACKING_ALLOCATION: usize = 3;
-    const JOB_REQUESTED_PWD_POINTER_ALLOCATION: usize = 4;
     const INHERITED_FD_MINIMUM: i32 = 200;
     const EXPECTED_RESET_SIGNALS: [Signal; 11] = [
         Signal::SIGPIPE,
@@ -574,9 +1427,6 @@ pub(crate) mod tests {
 
     static FORBID_CHILD_ALLOCATIONS: AtomicBool = AtomicBool::new(false);
     static ALLOCATION_ALLOWED_PID: AtomicUsize = AtomicUsize::new(0);
-    static JOB_COMPLETED: AtomicBool = AtomicBool::new(false);
-    static JOB_COMPLETION_STATUS: AtomicUsize = AtomicUsize::new(0);
-    static JOB_COMPLETION_OUTPUT_LENGTH: AtomicUsize = AtomicUsize::new(0);
 
     fn child_allocations_are_forbidden() -> bool {
         FORBID_CHILD_ALLOCATIONS.load(Ordering::Relaxed)
@@ -600,7 +1450,7 @@ pub(crate) mod tests {
                 _exit(ALLOCATOR_FAILURE);
             }
             allocation_stats::ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-            System.alloc(layout)
+            unsafe { System.alloc(layout) }
         }
 
         unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
@@ -608,7 +1458,7 @@ pub(crate) mod tests {
                 _exit(ALLOCATOR_FAILURE);
             }
             allocation_stats::ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-            System.alloc_zeroed(layout)
+            unsafe { System.alloc_zeroed(layout) }
         }
 
         unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
@@ -616,14 +1466,14 @@ pub(crate) mod tests {
                 _exit(ALLOCATOR_FAILURE);
             }
             allocation_stats::ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-            System.realloc(pointer, layout, new_size)
+            unsafe { System.realloc(pointer, layout, new_size) }
         }
 
         unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
             if child_allocations_are_forbidden() {
                 _exit(ALLOCATOR_FAILURE);
             }
-            System.dealloc(pointer, layout);
+            unsafe { System.dealloc(pointer, layout) };
         }
     }
 
@@ -724,8 +1574,12 @@ pub(crate) mod tests {
             let pid = Pid::from_raw(self.pid);
             let mut kill_sent = false;
             loop {
-                match waitpid(pid, Some(WaitPidFlag::WNOHANG)) {
-                    Ok(WaitStatus::Exited(..) | WaitStatus::Signaled(..)) | Err(Errno::ECHILD) => {
+                match waitpid(pid, Some(WaitPidFlag::WNOHANG)).map_err(io::Error::from) {
+                    Ok(WaitStatus::Exited(..) | WaitStatus::Signaled(..)) => {
+                        self.reaped = true;
+                        return;
+                    }
+                    Err(error) if error.raw_os_error() == Some(rustix::io::Errno::CHILD.raw_os_error()) => {
                         self.reaped = true;
                         return;
                     }
@@ -842,11 +1696,8 @@ pub(crate) mod tests {
             }
         }
 
-        pub(crate) fn previous(&self) -> sigset_t {
-            signal_mask_bits(
-                self.previous
-                    .as_ref(),
-            )
+        pub(crate) fn previous(&self) -> SigSet {
+            self.previous
         }
 
         pub(crate) fn restore(&mut self) {
@@ -870,14 +1721,9 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn last_errno() -> i32 {
-        Errno::last_raw()
-    }
-
-    // The production child ABI still consumes the fixed Linux signal-mask mirror.
-    fn signal_mask_bits(mask: &nix::libc::sigset_t) -> sigset_t {
-        // SAFETY: both types are the same Linux x86_64 libc sigset_t layout.
-        // Copy all bits, including real-time signals absent from nix::Signal.
-        unsafe { std::mem::transmute(*mask) }
+        io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap()
     }
 
     fn private_child(case: &str) -> std::process::ExitStatus {
@@ -962,20 +1808,8 @@ pub(crate) mod tests {
 
     #[test]
     fn wp2d_exec_conformance_contracts_run_in_private_processes() {
-        for case in [
-            "wp2d-candidate",
-            "job-unselected-env-backing-oom",
-            "job-unselected-env-pointer-oom",
-            "job-selected-base-bytes-oom",
-            "job-selected-base-pointer-oom",
-            "job-selected-cwd-backing-oom",
-            "job-selected-cwd-pointer-oom",
-            "job-selected-argv-pointer-oom",
-            "wp2d-prepared-exec-oom",
-        ] {
-            let status = private_child(case);
-            assert!(status.success(), "private {case} test failed: {status}");
-        }
+        let status = private_child("wp2d-candidate");
+        assert!(status.success(), "private exec conformance test failed: {status}");
     }
 
     #[test]
@@ -1032,26 +1866,6 @@ pub(crate) mod tests {
             "job-preparation" => job_preparation_contracts(),
             "job-raw-exec" => job_raw_exec_contracts(),
             "wp2d-candidate" => exec_conformance::run_candidate_exec_conformance(),
-            "job-unselected-env-backing-oom" => {
-                job_unselected_environment_oom_is_ignored(JOB_REQUESTED_PWD_BACKING_ALLOCATION)
-            }
-            "job-unselected-env-pointer-oom" => {
-                job_unselected_environment_oom_is_ignored(JOB_REQUESTED_PWD_POINTER_ALLOCATION)
-            }
-            "job-selected-base-bytes-oom" => {
-                job_selected_environment_oom_is_asynchronous(JOB_BASE_ENV_BYTES_ALLOCATION)
-            }
-            "job-selected-base-pointer-oom" => {
-                job_selected_environment_oom_is_asynchronous(JOB_BASE_ENV_POINTER_ALLOCATION)
-            }
-            "job-selected-cwd-backing-oom" => {
-                job_selected_environment_oom_is_asynchronous(JOB_REQUESTED_PWD_BACKING_ALLOCATION)
-            }
-            "job-selected-cwd-pointer-oom" => {
-                job_selected_environment_oom_is_asynchronous(JOB_REQUESTED_PWD_POINTER_ALLOCATION)
-            }
-            "job-selected-argv-pointer-oom" => job_selected_argv_oom_is_asynchronous(),
-            "wp2d-prepared-exec-oom" => prepared_exec_oom_matrix(),
             "job-socket-stderr" => job_socket_stderr_contract(),
             "job-pty" => job_pty_contract(),
             unknown => panic!("unknown spawn case: {unknown}"),
@@ -1079,14 +1893,14 @@ pub(crate) mod tests {
     }
 
     fn spawn_shell(command: &[u8], pipe_to_stdin: bool, pipe_from_stdout: bool) -> SpawnedChild {
-        spawn_shell_with_child_fd(command, pipe_to_stdin, pipe_from_stdout, None)
+        spawn_shell_with_setup_failure(command, pipe_to_stdin, pipe_from_stdout, false)
     }
 
-    fn spawn_shell_with_child_fd(
+    fn spawn_shell_with_setup_failure(
         command: &[u8],
         pipe_to_stdin: bool,
         pipe_from_stdout: bool,
-        child_fd_override: Option<i32>,
+        fail_open: bool,
     ) -> SpawnedChild {
         let command = CString::new(command).expect("test command contains NUL");
         let (parent_pipe, child_pipe) = UnixStream::pair().expect("failed to create test socketpair");
@@ -1096,29 +1910,26 @@ pub(crate) mod tests {
         parent_pipe
             .set_write_timeout(Some(CHILD_DEADLINE))
             .expect("failed to set write deadline");
-        let parent_fd = parent_pipe.as_raw_fd();
-        let child_fd = child_pipe.as_raw_fd();
-
-        let prepared_argv = PreparedArgv::from_words(&[c"sh", c"-c", command.as_c_str()])
-            .expect("failed to prepare pipe-pane argv");
+        let prepared_argv = PreparedArgv::from_words(&[c"sh", c"-c", command.as_c_str()]);
         let environment = ProcessEnvironment::capture();
         let environment_view = environment.child_view();
-        let prepared_path = PreparedExec::prepare_path_for(c"/bin/sh", environment_view)
-            .expect("failed to prepare pipe-pane path");
+        let prepared_path = PreparedExec::prepare_path_for(c"/bin/sh", environment_view);
         let prepared_exec =
-            PreparedExec::prepare(prepared_argv.child_view(), environment_view, &prepared_path, c"/bin/sh")
-                .expect("failed to prepare pipe-pane exec");
+            PreparedExec::prepare(prepared_argv.child_view(), environment_view, &prepared_path, c"/bin/sh");
 
         let mut signal_mask = SignalMaskGuard::block_all();
         let spawn = PipePaneSpawnData::prepare(
             ChildExec::borrowed(&prepared_exec),
             signal_mask.previous(),
-            [parent_fd, child_fd_override.unwrap_or(child_fd)],
+            [parent_pipe.as_fd(), child_pipe.as_fd()],
             pipe_to_stdin,
             pipe_from_stdout,
         );
 
-        let child = fork_test_child(ForkChildAction::PipePane(&spawn));
+        let child = fork_test_child(ForkChildAction::PipePane {
+            spawn: &spawn,
+            fail_open,
+        });
         drop(child_pipe);
         signal_mask.restore();
 
@@ -1180,20 +1991,11 @@ pub(crate) mod tests {
             "failed to duplicate a unique high FD, result {inherited_fd}, errno {}",
             last_errno()
         );
-        let original_flags = fcntl(&inherited, FcntlArg::F_GETFD).expect("failed to inspect inherited FD flags");
-        assert_ne!(original_flags, -1, "failed to inspect inherited FD flags, errno {}", last_errno());
-        let original_flags = FdFlag::from_bits_retain(original_flags);
-        assert_eq!(
-            fcntl(&inherited, FcntlArg::F_SETFD(original_flags & !FdFlag::FD_CLOEXEC))
-                .expect("failed to clear inherited FD CLOEXEC"),
-            0,
-            "failed to clear inherited FD CLOEXEC, errno {}",
-            last_errno()
-        );
-        let inheritable_flags =
-            fcntl(&inherited, FcntlArg::F_GETFD).expect("failed to recheck inherited FD flags");
-        assert_ne!(inheritable_flags, -1, "failed to recheck inherited FD flags, errno {}", last_errno());
-        assert_eq!(inheritable_flags & FdFlag::FD_CLOEXEC.bits(), 0, "test FD remains CLOEXEC");
+        let original_flags = fcntl_getfd(&inherited).expect("failed to inspect inherited FD flags");
+        fcntl_setfd(&inherited, original_flags & !FdFlags::CLOEXEC)
+            .expect("failed to clear inherited FD CLOEXEC");
+        let inheritable_flags = fcntl_getfd(&inherited).expect("failed to recheck inherited FD flags");
+        assert!(!inheritable_flags.contains(FdFlags::CLOEXEC), "test FD remains CLOEXEC");
 
         let inherited_fd = inherited.as_raw_fd();
         let command =
@@ -1232,7 +2034,7 @@ pub(crate) mod tests {
     }
 
     fn setup_failure_exits_one() {
-        let mut child = spawn_shell_with_child_fd(b"exit 77", true, false, Some(-1));
+        let mut child = spawn_shell_with_setup_failure(b"exit 77", true, false, true);
         let status = child
             .child
             .wait_exited();
@@ -1297,9 +2099,15 @@ pub(crate) mod tests {
         assert!(unwind.is_err(), "unwind control did not panic");
 
         let _fallback_child = OwnedChild::new(pid);
-        let result = waitpid(Pid::from_raw(pid), Some(WaitPidFlag::WNOHANG));
+        let result = waitpid(Pid::from_raw(pid), Some(WaitPidFlag::WNOHANG)).map_err(io::Error::from);
         assert!(result.is_err(), "OwnedChild left child {pid} waitable: {result:?}");
-        assert_eq!(result, Err(Errno::ECHILD), "waitpid({pid}) did not report ECHILD");
+        assert_eq!(
+            result
+                .unwrap_err()
+                .raw_os_error(),
+            Some(rustix::io::Errno::CHILD.raw_os_error()),
+            "waitpid({pid}) did not report ECHILD"
+        );
     }
 
     fn signal_dispositions_and_mask_are_preserved() {
@@ -1319,10 +2127,9 @@ pub(crate) mod tests {
             "signal-mask fixture did not distinguish inherited and restored states"
         );
 
-        let spawn =
-            PipePaneSpawnData::prepare(ChildExec::failed(), parent_mask.previous(), [-1, -1], false, false);
+        let signal_state = ExecSignalState::prepare(parent_mask.previous());
         let mut child = fork_test_child(ForkChildAction::SignalState {
-            signal_state: &spawn.signal_state,
+            signal_state: &signal_state,
             expected_mask: &expected_mask,
         });
 
@@ -1338,7 +2145,7 @@ pub(crate) mod tests {
 
     // nix cannot query a disposition without replacing it. Keep the libc query
     // together with installation so the fixture never fabricates a handler pointer.
-    fn signal_action(signal: Signal, action: Option<&SigAction>) -> nix::Result<nix::libc::sigaction> {
+    fn signal_action(signal: Signal, action: Option<&SigAction>) -> io::Result<(nix::libc::sigaction, bool)> {
         let action = action
             .copied()
             .map(nix::libc::sigaction::from);
@@ -1346,17 +2153,21 @@ pub(crate) mod tests {
         let mut previous = nix::libc::sigaction::from(default);
         // SAFETY: initialized action storage stays live; callers only install
         // SigIgn/SigDfl, never a Rust handler. Querying with null changes nothing.
-        let result = unsafe {
-            nix::libc::sigaction(
+        // The fixed Linux signal range includes real-time signals absent from nix::Signal.
+        unsafe {
+            let result = nix::libc::sigaction(
                 signal as i32,
                 action
                     .as_ref()
                     .map_or(ptr::null(), ptr::from_ref),
                 &mut previous,
-            )
-        };
-        Errno::result(result)?;
-        Ok(previous)
+            );
+            if result != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let mask_empty = (1..=64).all(|signum| nix::libc::sigismember(&previous.sa_mask, signum) == 0);
+            Ok((previous, mask_empty))
+        }
     }
 
     fn inspect_exec_signal_state(expected_mask: &SigSet) -> i32 {
@@ -1365,7 +2176,7 @@ pub(crate) mod tests {
             .enumerate()
         {
             let failure_base = 10 + signal_index as i32 * 5;
-            let Ok(action) = signal_action(signal, None) else {
+            let Ok((action, mask_empty)) = signal_action(signal, None) else {
                 return failure_base;
             };
             if action.sa_sigaction != nix::libc::SIG_DFL {
@@ -1374,13 +2185,13 @@ pub(crate) mod tests {
             if action.sa_flags & SaFlags::SA_RESTART.bits() == 0 {
                 return failure_base + 2;
             }
-            if signal_mask_bits(&action.sa_mask).__val[0] != 0 {
+            if !mask_empty {
                 return failure_base + 3;
             }
         }
 
         for (signal, failure) in [(Signal::SIGTTIN, 70), (Signal::SIGTTOU, 71)] {
-            let Ok(action) = signal_action(signal, None) else {
+            let Ok((action, _)) = signal_action(signal, None) else {
                 return failure;
             };
             if action.sa_sigaction != nix::libc::SIG_IGN {
@@ -1398,15 +2209,17 @@ pub(crate) mod tests {
     }
 
     enum ForkChildAction<'a> {
-        PipePane(&'a PipePaneSpawnData<'a>),
-        Exec(ChildExec<'a>),
+        PipePane {
+            spawn: &'a PipePaneSpawnData<'a>,
+            fail_open: bool,
+        },
         SignalState {
             signal_state: &'a ExecSignalState,
             expected_mask: &'a SigSet,
         },
     }
 
-    // All three child paths share the same fork/exec safety and allocator contract.
+    // Both child paths share the same fork/exec safety and allocator contract.
     fn fork_test_child(action: ForkChildAction<'_>) -> OwnedChild {
         // SAFETY: parent-owned preparations remain live until the child exits.
         // The child only runs allocation-free, async-signal-safe probes/trampolines
@@ -1419,10 +2232,22 @@ pub(crate) mod tests {
                 Ok(ForkResult::Child) => {
                     FORBID_CHILD_ALLOCATIONS.store(true, Ordering::Relaxed);
                     match action {
-                        ForkChildAction::PipePane(spawn) => pipe_pane_child_exec(spawn),
-                        ForkChildAction::Exec(exec) => {
-                            exec.exec_in_child();
-                            _exit(1);
+                        ForkChildAction::PipePane {
+                            spawn,
+                            fail_open,
+                        } => {
+                            if fail_open {
+                                // Force EMFILE at the real /dev/null open boundary, without fabricating an FD.
+                                let limit = rustix::process::Rlimit {
+                                    current: Some(0),
+                                    maximum: Some(0),
+                                };
+                                if rustix::process::setrlimit(rustix::process::Resource::Nofile, limit).is_err()
+                                {
+                                    _exit(82);
+                                }
+                            }
+                            pipe_pane_child_exec(spawn)
                         }
                         ForkChildAction::SignalState {
                             signal_state,
@@ -1431,7 +2256,7 @@ pub(crate) mod tests {
                             signal_state.reset_dispositions();
                             signal_state.restore_mask();
                             let result = inspect_exec_signal_state(expected_mask);
-                            if kill(getpid(), Signal::SIGSTOP).is_err() {
+                            if kill(Pid::from_raw(std::process::id() as i32), Signal::SIGSTOP).is_err() {
                                 _exit(81);
                             }
                             _exit(result);
@@ -1464,14 +2289,9 @@ pub(crate) mod tests {
     }
 
     fn environment_entries(view: ChildEnvp<'_>) -> Vec<Vec<u8>> {
-        assert!(!view.prep_failed());
         // Check the actual OS table against its backing storage without dereferencing it.
-        let pointers = view
-            .pointers
-            .expect("prepared environment pointer table");
-        let bytes = view
-            .bytes
-            .expect("prepared environment backing storage");
+        let pointers = view.pointers;
+        let bytes = view.bytes;
         let mut entries = Vec::new();
         for (index, bytes) in bytes
             .split_inclusive(|byte| *byte == 0)
@@ -1528,15 +2348,7 @@ pub(crate) mod tests {
         set_environment_entry(&mut environment, b"BAD=NAME", Some(b"invalid"), false);
         set_environment_entry(&mut environment, b"NOVALUE", None, false);
 
-        for allocation in [0, 1] {
-            fail_preparation_allocation_at(allocation);
-            assert!(
-                PreparedEnvironment::prepare(&environment).is_err(),
-                "base preparation allocation {allocation} unexpectedly succeeded"
-            );
-            clear_preparation_allocation_failure();
-        }
-        let prepared = PreparedEnvironment::prepare(&environment).expect("base environment prep failed");
+        let prepared = PreparedEnvironment::prepare(&environment);
         assert_eq!(
             environment_entries(prepared.child_view()),
             [
@@ -1553,9 +2365,7 @@ pub(crate) mod tests {
         );
 
         let pwd = CString::new(b"/raw/\xfe".as_slice()).unwrap();
-        let pwd_variant = prepared
-            .with_pwd(&pwd)
-            .expect("PWD variant prep failed");
+        let pwd_variant = prepared.with_pwd(&pwd);
         assert_eq!(
             environment_entries(pwd_variant.child_view()),
             [
@@ -1572,8 +2382,7 @@ pub(crate) mod tests {
         );
         let late_shell = pwd_variant
             .child_view()
-            .with_variable(b"SHELL", b"/bin/custom-shell")
-            .expect("late SHELL variant prep failed");
+            .with_variable(b"SHELL", b"/bin/custom-shell");
         assert_eq!(
             environment_entries(late_shell.child_view()),
             [
@@ -1594,11 +2403,9 @@ pub(crate) mod tests {
         set_environment_entry(&mut visible_shell_environment, b"ALPHA", Some(b"first"), false);
         set_environment_entry(&mut visible_shell_environment, b"SHELL", Some(b"old"), false);
         set_environment_entry(&mut visible_shell_environment, b"ZED", Some(b"last"), false);
-        let visible_shell = PreparedEnvironment::prepare(&visible_shell_environment).unwrap();
+        let visible_shell = PreparedEnvironment::prepare(&visible_shell_environment);
         let visible_base = visible_shell.child_view();
-        let visible_late = visible_base
-            .with_variable(b"SHELL", b"/bin/new")
-            .unwrap();
+        let visible_late = visible_base.with_variable(b"SHELL", b"/bin/new");
         assert_eq!(
             environment_entries(visible_late.child_view()),
             [b"ALPHA=first".to_vec(), b"SHELL=/bin/new".to_vec(), b"ZED=last".to_vec(),]
@@ -1607,52 +2414,27 @@ pub(crate) mod tests {
         let raw0 = CString::new(b"raw-\xff".as_slice()).unwrap();
         let raw1 = CString::new(b"second".as_slice()).unwrap();
         let words = [raw0.as_c_str(), raw1.as_c_str()];
-        fail_preparation_allocation_at(0);
-        assert!(PreparedArgv::from_words(&words).is_err());
-        clear_preparation_allocation_failure();
-        let prepared_argv = PreparedArgv::from_words(&words).unwrap();
+        let prepared_argv = PreparedArgv::from_words(&words);
         let child_argv = prepared_argv.child_view();
-        assert!(!child_argv.prep_failed());
-        let pointers = child_argv
-            .entries()
-            .unwrap();
+        let pointers = child_argv.entries();
         assert_eq!(pointers[0], raw0.as_ptr());
         assert_eq!(raw0.to_bytes(), b"raw-\xff");
         assert_eq!(pointers[1], raw1.as_ptr());
         assert_eq!(raw1.to_bytes(), b"second");
         assert!(pointers[2].is_null());
 
-        fail_preparation_allocation_at(0);
-        assert!(
-            prepared
-                .with_pwd(c"/unused")
-                .is_err()
-        );
-        let selected = prepared
-            .with_pwd(c"/selected")
-            .unwrap();
+        let selected = prepared.with_pwd(c"/selected");
         assert!(
             environment_entries(selected.child_view())
                 .iter()
                 .any(|entry| entry == b"PWD=/selected")
         );
-        clear_preparation_allocation_failure();
-
-        let unselected = prepared
-            .with_pwd(c"/unused")
-            .unwrap();
-        fail_preparation_allocation_at(0);
-        assert!(
-            prepared
-                .with_pwd(c"/selected")
-                .is_err()
-        );
+        let unselected = prepared.with_pwd(c"/unused");
         assert!(
             environment_entries(unselected.child_view())
                 .iter()
                 .any(|entry| entry == b"PWD=/unused")
         );
-        clear_preparation_allocation_failure();
 
         assert_parent_environment_unchanged(parent_environment);
     }
@@ -1666,7 +2448,7 @@ pub(crate) mod tests {
                 .as_slice()
                 .into(),
         );
-        core.with_config_state(|state| state.set_finished(false));
+        assert!(!core.with_config_state(crate::config::cfg::ConfigState::is_finished));
     }
 
     type CapturedJobOutput = Rc<RefCell<Option<(Vec<u8>, i32)>>>;
@@ -1675,20 +2457,17 @@ pub(crate) mod tests {
     fn job_output_capture() -> (JobCallbacks, CapturedJobOutput) {
         let captured = Rc::new(RefCell::new(None));
         let completed = Rc::clone(&captured);
-        let callbacks = JobCallbacks {
-            complete: Some(Box::new(move |job, io| {
-                let status = io
-                    .jobs
-                    .status(job)
-                    .expect("completed job status");
-                let output = io
-                    .jobs
-                    .take_output(job)
-                    .expect("completed job output");
-                *completed.borrow_mut() = Some((output, status));
-            })),
-            ..Default::default()
-        };
+        let callbacks = JobCallbacks::default().on_complete(move |job, io| {
+            let status = io
+                .jobs()
+                .status(job)
+                .expect("completed job status");
+            let output = io
+                .jobs_mut()
+                .take_output(job)
+                .expect("completed job output");
+            *completed.borrow_mut() = Some((output, status));
+        });
         (callbacks, captured)
     }
 
@@ -1704,21 +2483,18 @@ pub(crate) mod tests {
             .collect();
         let parent_environment = parent_environment_snapshot();
         let (callbacks, captured) = job_output_capture();
-        let job = job_run(
+        job_run(
             &mut driver.io_context(),
-            JobCommand::Argv(&argv),
-            environment,
-            None,
-            cwd.map(CStr::to_bytes),
-            callbacks,
-            JobFlags::empty(),
-            Size {
-                width: 80,
-                height: 24,
+            JobSpec {
+                environment,
+                cwd: cwd.map(CStr::to_bytes),
+                size: TEST_JOB_SIZE,
+                ..JobSpec::new(JobCommand::Argv(&argv))
             },
+            callbacks,
         )
         .expect("raw job startup failed");
-        let result = completed_job_output(driver, job, captured).await;
+        let result = completed_job_output(driver, captured).await;
         assert_parent_environment_unchanged(parent_environment);
         result
     }
@@ -1732,51 +2508,37 @@ pub(crate) mod tests {
         let (callbacks, captured) = job_output_capture();
         let job = job_run(
             &mut driver.io_context(),
-            JobCommand::Shell(command.to_bytes()),
-            None,
-            None,
-            None,
-            callbacks,
-            flags,
-            Size {
-                width: 80,
-                height: 24,
+            JobSpec {
+                flags,
+                size: TEST_JOB_SIZE,
+                ..JobSpec::new(JobCommand::Shell(command.to_bytes()))
             },
+            callbacks,
         )
         .expect("command job startup failed");
         if let Some(input) = input {
-            driver
-                .io_context()
-                .jobs
+            let mut io = driver.io_context();
+            io.jobs_mut()
                 .write(job, input)
                 .expect("command job input was not accepted");
         }
-        completed_job_output(driver, job, captured).await
+        completed_job_output(driver, captured).await
     }
 
-    async fn completed_job_output(
-        driver: &mut RoleDriver,
-        job: JobId,
-        captured: CapturedJobOutput,
-    ) -> (Vec<u8>, i32) {
+    async fn completed_job_output(driver: &mut RoleDriver, captured: CapturedJobOutput) -> (Vec<u8>, i32) {
         use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 
-        let pid = driver
-            .io_context()
-            .jobs
-            .process_id(job)
-            .expect("job child pid");
         let mut reaped = false;
         tokio::time::timeout(CHILD_DEADLINE, async {
             loop {
                 if !reaped {
-                    let status = match waitpid(pid, Some(WaitPidFlag::WNOHANG)).expect("job child wait") {
-                        WaitStatus::Exited(_, code) => Some(code << 8),
-                        WaitStatus::Signaled(_, signal, _) => Some(signal as i32),
+                    let status = match waitpid(None, Some(WaitPidFlag::WNOHANG)).expect("job child wait") {
+                        WaitStatus::Exited(pid, code) => Some((pid, code << 8)),
+                        WaitStatus::Signaled(pid, signal, _) => Some((pid, signal as i32)),
                         WaitStatus::StillAlive => None,
                         status => panic!("unexpected job child status: {status:?}"),
                     };
-                    if let Some(status) = status {
+                    if let Some((pid, status)) = status {
                         job_check_died(&mut driver.io_context(), pid.as_raw(), status);
                         reaped = true;
                     }
@@ -1874,221 +2636,6 @@ pub(crate) mod tests {
         .expect("failed to create job test runtime");
     }
 
-    fn start_preparation_failure_job(
-        io: &mut crate::app::driver::IoContext<'_>,
-        cwd: &CStr,
-        allocation: usize,
-    ) -> (Option<JobId>, CapturedJobOutput) {
-        let (callbacks, captured) = job_output_capture();
-        fail_preparation_allocation_at(allocation);
-        let _allocator_trap = ForkAllocatorTrapGuard::enable();
-        let job = job_run(
-            io,
-            JobCommand::Shell(b"printf unselected-candidate-ok"),
-            None,
-            None,
-            Some(cwd.to_bytes()),
-            callbacks,
-            JobFlags::empty(),
-            Size {
-                width: 80,
-                height: 24,
-            },
-        );
-        clear_preparation_allocation_failure();
-        (job, captured)
-    }
-
-    fn job_unselected_environment_oom_is_ignored(allocation: usize) {
-        let core = test_core();
-        initialize_job_globals(&core);
-        let (output, status) = run_role(|| async move {
-            let mut driver = RoleDriver::start(core).expect("failed to start OOM job driver");
-            let (job, captured) = start_preparation_failure_job(
-                &mut driver.io_context(),
-                c"/definitely-missing-wp3-job-cwd",
-                allocation,
-            );
-            let job = job.expect("parent reported an unselected prep failure");
-            let result = completed_job_output(&mut driver, job, captured).await;
-            driver
-                .shutdown()
-                .await
-                .expect("OOM job driver shutdown failed");
-            result
-        })
-        .expect("failed to create OOM job runtime");
-        assert_eq!(output, b"unselected-candidate-ok");
-        assert_eq!(exit_code(status), Some(0));
-    }
-
-    fn record_job_completion(job: JobId, io: &mut crate::app::driver::IoContext<'_>) {
-        let status = io
-            .jobs
-            .status(job)
-            .expect("a completing job is still registered");
-        let output = io
-            .jobs
-            .take_output(job)
-            .expect("a completing job is still registered");
-        JOB_COMPLETION_STATUS.store(status as usize, Ordering::SeqCst);
-        JOB_COMPLETION_OUTPUT_LENGTH.store(output.len(), Ordering::SeqCst);
-        JOB_COMPLETED.store(true, Ordering::SeqCst);
-    }
-
-    fn job_selected_environment_oom_is_asynchronous(allocation: usize) {
-        let core = test_core();
-        initialize_job_globals(&core);
-        JOB_COMPLETED.store(false, Ordering::SeqCst);
-        JOB_COMPLETION_STATUS.store(0, Ordering::SeqCst);
-        JOB_COMPLETION_OUTPUT_LENGTH.store(usize::MAX, Ordering::SeqCst);
-
-        let parent_environment = parent_environment_snapshot();
-        run_role(|| async move {
-            let mut driver = RoleDriver::start(core).expect("failed to start selected OOM driver");
-            fail_preparation_allocation_at(allocation);
-            let _allocator_trap = ForkAllocatorTrapGuard::enable();
-            let job = job_run(
-                &mut driver.io_context(),
-                JobCommand::Shell(b"printf selected-command-ran"),
-                None,
-                None,
-                Some(b"/"),
-                JobCallbacks {
-                    complete: Some(Box::new(record_job_completion)),
-                    ..JobCallbacks::default()
-                },
-                JobFlags::empty(),
-                Size {
-                    width: 80,
-                    height: 24,
-                },
-            );
-            clear_preparation_allocation_failure();
-            let job = job.expect("selected prep OOM became a synchronous startup error");
-            let process_id = driver
-                .io_context()
-                .jobs
-                .process_id(job)
-                .expect("new job has no process");
-            let pid = process_id.as_raw();
-            let mut child = OwnedChild::new(pid);
-            let status = child.wait_exited();
-            assert_eq!(exit_code(status), Some(1));
-            assert_ne!(exit_code(status), Some(ALLOCATOR_FAILURE));
-            job_check_died(&mut driver.io_context(), pid, status);
-            let deadline = tokio::time::Instant::now() + CHILD_DEADLINE;
-            while !JOB_COMPLETED.load(Ordering::SeqCst) {
-                tokio::time::timeout_at(deadline, driver.wait_for_progress())
-                    .await
-                    .expect("job EOF completion timed out")
-                    .expect("job EOF wait failed");
-                dispatch_job_test_turn(&mut driver);
-            }
-            driver
-                .shutdown()
-                .await
-                .expect("selected OOM driver shutdown failed");
-        })
-        .expect("failed to create selected OOM runtime");
-        assert!(JOB_COMPLETED.load(Ordering::SeqCst), "job EOF completion did not run");
-        assert_eq!(exit_code(JOB_COMPLETION_STATUS.load(Ordering::SeqCst) as i32), Some(1));
-        assert_eq!(JOB_COMPLETION_OUTPUT_LENGTH.load(Ordering::SeqCst), 0);
-        assert_parent_environment_unchanged(parent_environment);
-    }
-
-    fn job_selected_argv_oom_is_asynchronous() {
-        {
-            let core = test_core();
-            initialize_job_globals(&core);
-            let argv = [bstr::BString::from("/bin/true")];
-            let parent_environment = parent_environment_snapshot();
-            let (output, status) = run_role(|| async move {
-                let mut driver = RoleDriver::start(core).expect("failed to start argv OOM driver");
-                fail_preparation_allocation_at(0);
-                let _allocator_trap = ForkAllocatorTrapGuard::enable();
-                let (callbacks, captured) = job_output_capture();
-                let job = job_run(
-                    &mut driver.io_context(),
-                    JobCommand::Argv(&argv),
-                    None,
-                    None,
-                    None,
-                    callbacks,
-                    JobFlags::empty(),
-                    Size {
-                        width: 80,
-                        height: 24,
-                    },
-                );
-                clear_preparation_allocation_failure();
-                let job = job.expect("argv pointer preparation OOM became a synchronous startup error");
-                let result = completed_job_output(&mut driver, job, captured).await;
-                driver
-                    .shutdown()
-                    .await
-                    .expect("argv OOM driver shutdown failed");
-                result
-            })
-            .expect("failed to create argv OOM runtime");
-            assert!(output.is_empty());
-            assert_eq!(exit_code(status), Some(1));
-            assert_ne!(exit_code(status), Some(ALLOCATOR_FAILURE));
-            assert_parent_environment_unchanged(parent_environment);
-        }
-    }
-
-    fn prepared_exec_oom_matrix() {
-        let mut environment = Environment::default();
-        set_environment_entry(&mut environment, b"PATH", Some(b"/bin"), false);
-        let prepared_environment = PreparedEnvironment::prepare(&environment).unwrap();
-        let argument = CString::new("/bin/true").unwrap();
-        let prepared_argv = PreparedArgv::from_words(&[argument.as_c_str()]).unwrap();
-        let argv = prepared_argv.child_view();
-        let envp = prepared_environment.child_view();
-        let shell = c"/bin/sh";
-
-        fail_preparation_allocation_at(usize::MAX);
-        let counted_path = PreparedExec::prepare_path(argv, envp).unwrap();
-        let counted_exec = PreparedExec::prepare(argv, envp, &counted_path, shell).unwrap();
-        let allocation_count = preparation_allocation_count();
-        clear_preparation_allocation_failure();
-        assert_eq!(
-            allocation_count, 4,
-            "path storage, candidate metadata, and shell fallback must remain fallible"
-        );
-
-        let selected_path = PreparedExec::prepare_path(argv, envp).unwrap();
-        let selected_exec = PreparedExec::prepare(argv, envp, &selected_path, shell).unwrap();
-        for allocation in 0..allocation_count {
-            fail_preparation_allocation_at(allocation);
-            let failed_path = PreparedExec::prepare_path(argv, envp);
-            let failed_exec = failed_path
-                .as_ref()
-                .ok()
-                .and_then(|path| PreparedExec::prepare(argv, envp, path, shell).ok());
-            clear_preparation_allocation_failure();
-            assert!(failed_exec.is_none(), "prepared exec allocation {allocation} unexpectedly succeeded");
-
-            assert_eq!(
-                exit_code(run_child_exec(ChildExec::failed())),
-                Some(1),
-                "selected prepared-exec OOM {allocation} was not asynchronous"
-            );
-            assert_eq!(
-                exit_code(run_child_exec(ChildExec::borrowed(&selected_exec))),
-                Some(0),
-                "unselected prepared-exec OOM {allocation} changed the selected branch"
-            );
-        }
-        drop(counted_exec);
-    }
-
-    fn run_child_exec(exec: ChildExec<'_>) -> i32 {
-        let _allocator_trap = ForkAllocatorTrapGuard::enable();
-        fork_test_child(ForkChildAction::Exec(exec)).wait_exited()
-    }
-
     fn job_socket_stderr_contract() {
         {
             let core = test_core();
@@ -2136,21 +2683,17 @@ pub(crate) mod tests {
             run_role(|| async move {
                 let mut driver = RoleDriver::start(core).expect("failed to start PTY job driver");
                 let (callbacks, captured) = job_output_capture();
-                let job = job_run(
+                job_run(
                     &mut driver.io_context(),
-                    JobCommand::Shell(b"printf pty-output"),
-                    None,
-                    None,
-                    None,
-                    callbacks,
-                    JobFlags::PTY,
-                    Size {
-                        width: 80,
-                        height: 24,
+                    JobSpec {
+                        flags: JobFlags::PTY,
+                        size: TEST_JOB_SIZE,
+                        ..JobSpec::new(JobCommand::Shell(b"printf pty-output"))
                     },
+                    callbacks,
                 )
                 .expect("PTY job startup failed");
-                let (output, status) = completed_job_output(&mut driver, job, captured).await;
+                let (output, status) = completed_job_output(&mut driver, captured).await;
                 assert_eq!(exit_code(status), Some(0));
                 assert!(
                     output
@@ -2174,812 +2717,4 @@ pub(crate) mod tests {
         assert!(nix::libc::SIG_DFL == 0);
         assert!(Signal::SIGUSR1 as i32 != Signal::SIGUSR2 as i32);
     };
-}
-
-use core::ffi::c_char;
-use std::ffi::CStr;
-use std::os::unix::ffi::OsStringExt;
-use std::ptr;
-
-use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, SigmaskHow};
-
-use crate::app::tmux::shell_argv0_name;
-use crate::environment::{Environment, EnvironmentEntryView};
-use crate::platform::libc_bindings::{
-    _PATH_DEVNULL, _exit, O_RDWR, O_WRONLY, STDERR_FILENO, STDIN_FILENO, STDOUT_FILENO, chdir, close, closefrom,
-    dup2, open, setpgid, sigset_t,
-};
-use crate::process::exec::ChildExec;
-use crate::process::proc::{
-    PROC_SIGNAL_DEFAULTS_AFTER_BACKEND, PROC_SIGNAL_DEFAULTS_BEFORE_BACKEND, reset_signal_dispositions,
-};
-
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct PreparationError;
-
-/// Test-only fault injection for exec preparation: fail the Nth allocation point.
-#[cfg(test)]
-pub(crate) mod preparation_faults {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    static ALLOCATION_COUNT: AtomicUsize = AtomicUsize::new(0);
-    static FAILURE_AT: AtomicUsize = AtomicUsize::new(usize::MAX);
-
-    pub(crate) fn fail_preparation_allocation_at(index: usize) {
-        ALLOCATION_COUNT.store(0, Ordering::SeqCst);
-        FAILURE_AT.store(index, Ordering::SeqCst);
-    }
-
-    pub(crate) fn clear_preparation_allocation_failure() {
-        FAILURE_AT.store(usize::MAX, Ordering::SeqCst);
-        ALLOCATION_COUNT.store(0, Ordering::SeqCst);
-    }
-
-    pub(crate) fn preparation_allocation_count() -> usize {
-        ALLOCATION_COUNT.load(Ordering::SeqCst)
-    }
-
-    /// Counts one allocation point; true when it is the one armed to fail.
-    pub(super) fn next_allocation_fails() -> bool {
-        let index = ALLOCATION_COUNT.fetch_add(1, Ordering::SeqCst);
-        FAILURE_AT.load(Ordering::SeqCst) == index
-    }
-}
-
-fn try_reserve<T>(items: &mut Vec<T>, additional: usize) -> Result<(), PreparationError> {
-    if additional == 0 {
-        return Ok(());
-    }
-    preparation_allocation_point()?;
-    items
-        .try_reserve_exact(additional)
-        .map_err(|_| PreparationError)
-}
-
-pub(crate) fn preparation_allocation_point() -> Result<(), PreparationError> {
-    #[cfg(test)]
-    if preparation_faults::next_allocation_fails() {
-        return Err(PreparationError);
-    }
-    Ok(())
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct ExecSignalState {
-    old_mask: SigSet,
-    default_action: SigAction,
-}
-
-impl ExecSignalState {
-    #[allow(unsafe_code)]
-    pub(crate) fn prepare(old_mask: sigset_t) -> Self {
-        // SAFETY: the initialized mask uses the fixed Linux libc ABI mirror.
-        // Conversion only copies its bits, with no allocation, locks or handler.
-        let old_mask = unsafe {
-            SigSet::from_sigset_t_unchecked(std::mem::transmute::<sigset_t, nix::libc::sigset_t>(old_mask))
-        };
-        Self::with_mask(old_mask)
-    }
-
-    /// Blocks signals in the spawning thread; both fork branches restore the
-    /// saved mask explicitly, so the child never runs a restoring destructor.
-    pub(crate) fn block_all() -> Self {
-        let mut old_mask = SigSet::empty();
-        let _ = nix::sys::signal::sigprocmask(SigmaskHow::SIG_BLOCK, Some(&SigSet::all()), Some(&mut old_mask));
-        Self::with_mask(old_mask)
-    }
-
-    fn with_mask(old_mask: SigSet) -> Self {
-        Self {
-            old_mask,
-            default_action: SigAction::new(SigHandler::SigDfl, SaFlags::SA_RESTART, SigSet::empty()),
-        }
-    }
-
-    pub(crate) fn reset_dispositions(&self) {
-        reset_signal_dispositions(PROC_SIGNAL_DEFAULTS_BEFORE_BACKEND, &self.default_action);
-        reset_signal_dispositions(PROC_SIGNAL_DEFAULTS_AFTER_BACKEND, &self.default_action);
-    }
-
-    pub(crate) fn restore_mask(&self) {
-        let _ = nix::sys::signal::sigprocmask(SigmaskHow::SIG_SETMASK, Some(&self.old_mask), None);
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct ChildCString<'a> {
-    value: Option<&'a CStr>,
-    prep_failed: bool,
-}
-
-impl<'a> ChildCString<'a> {
-    pub(crate) fn borrowed(value: Option<&'a CStr>) -> Self {
-        Self {
-            value,
-            prep_failed: false,
-        }
-    }
-
-    pub(crate) fn failed(value: Option<&'a CStr>) -> Self {
-        Self {
-            value,
-            prep_failed: true,
-        }
-    }
-
-    pub(crate) fn pointer(self) -> *const c_char {
-        self.value
-            .map_or(ptr::null(), CStr::as_ptr)
-    }
-
-    pub(crate) fn prep_failed(self) -> bool {
-        self.prep_failed
-    }
-}
-
-pub(crate) struct PreparedShellArgv0 {
-    bytes: Vec<u8>,
-}
-
-impl PreparedShellArgv0 {
-    #[allow(unsafe_code)]
-    pub(crate) unsafe fn prepare(shell: *const c_char, is_login: bool) -> Result<Self, PreparationError> {
-        let name = shell_argv0_name(CStr::from_ptr(shell).to_bytes());
-        let length = name.len() + usize::from(is_login) + 1;
-        let mut bytes = Vec::new();
-        try_reserve(&mut bytes, length)?;
-        if is_login {
-            bytes.push(b'-');
-        }
-        bytes.extend_from_slice(name);
-        bytes.push(0);
-        Ok(Self {
-            bytes,
-        })
-    }
-
-    pub(crate) fn child_view(&self) -> ChildCString<'_> {
-        let value = CStr::from_bytes_with_nul(&self.bytes).expect("prepared shell basename contains NUL");
-        ChildCString::borrowed(Some(value))
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct ChildArgv<'a> {
-    pointers: Option<&'a [*const c_char]>,
-    program: Option<&'a CStr>,
-    prep_failed: bool,
-}
-
-impl<'a> ChildArgv<'a> {
-    pub(crate) fn failed() -> Self {
-        Self {
-            pointers: None,
-            program: None,
-            prep_failed: true,
-        }
-    }
-
-    pub(crate) fn pointers(self) -> *const *const c_char {
-        self.pointers
-            .map_or(ptr::null(), <[*const c_char]>::as_ptr)
-    }
-
-    pub(crate) fn entries(self) -> Option<&'a [*const c_char]> {
-        self.pointers
-    }
-
-    pub(crate) fn prep_failed(self) -> bool {
-        self.prep_failed
-    }
-}
-
-pub(crate) struct PreparedArgv<'a> {
-    pointers: Vec<*const c_char>,
-    program: Option<&'a CStr>,
-}
-
-impl<'a> PreparedArgv<'a> {
-    /// # Safety
-    /// `argv` has `argc` initialized entries; its non-null strings are valid,
-    /// immutable C strings for `'a`, including through fork and child exec.
-    #[allow(unsafe_code)]
-    pub(crate) unsafe fn prepare(argc: i32, argv: *mut *mut c_char) -> Result<Self, PreparationError> {
-        let count = usize::try_from(argc).map_err(|_| PreparationError)?;
-        if count == 0 {
-            return Self::prepare_strings(std::iter::empty());
-        }
-        let pointers = std::slice::from_raw_parts(argv, count);
-        Self::prepare_strings(
-            pointers
-                .iter()
-                .map(|&pointer| {
-                    if pointer.is_null() {
-                        None
-                    } else {
-                        Some(CStr::from_ptr(pointer))
-                    }
-                }),
-        )
-    }
-
-    pub(crate) fn from_words(words: &[&'a CStr]) -> Result<Self, PreparationError> {
-        Self::prepare_strings(
-            words
-                .iter()
-                .copied()
-                .map(Some),
-        )
-    }
-
-    fn prepare_strings(
-        mut strings: impl ExactSizeIterator<Item = Option<&'a CStr>>,
-    ) -> Result<Self, PreparationError> {
-        let count = strings.len();
-        let mut pointers = Vec::new();
-        try_reserve(&mut pointers, count + 1)?;
-        let program = strings
-            .next()
-            .flatten();
-        if count != 0 {
-            pointers.push(program.map_or(ptr::null(), CStr::as_ptr));
-        }
-        pointers.extend(strings.map(|string| string.map_or(ptr::null(), CStr::as_ptr)));
-        pointers.push(ptr::null());
-        Ok(Self {
-            pointers,
-            program,
-        })
-    }
-
-    pub(crate) fn child_view(&self) -> ChildArgv<'_> {
-        ChildArgv {
-            pointers: Some(&self.pointers),
-            program: self.program,
-            prep_failed: false,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct ChildEnvp<'a> {
-    pointers: Option<&'a [*const c_char]>,
-    bytes: Option<&'a [u8]>,
-    prep_failed: bool,
-}
-
-/// A stable NUL-terminated envp snapshot prepared before fork.
-pub(crate) struct ProcessEnvironment {
-    bytes: Vec<u8>,
-    pointers: Vec<*const c_char>,
-}
-
-impl ProcessEnvironment {
-    /// Captures the current process environment and builds its pointer table.
-    pub(crate) fn capture() -> Self {
-        let mut bytes = Vec::new();
-        let mut offsets = Vec::new();
-        for (name, value) in std::env::vars_os() {
-            offsets.push(bytes.len());
-            bytes.extend_from_slice(&name.into_vec());
-            bytes.push(b'=');
-            bytes.extend_from_slice(&value.into_vec());
-            bytes.push(0);
-        }
-        let mut pointers = offsets
-            .into_iter()
-            .map(|offset| {
-                bytes[offset..]
-                    .as_ptr()
-                    .cast()
-            })
-            .collect::<Vec<_>>();
-        pointers.push(ptr::null());
-        Self {
-            bytes,
-            pointers,
-        }
-    }
-
-    /// Borrows the snapshot for an exec attempt.
-    pub(crate) fn child_view(&self) -> ChildEnvp<'_> {
-        ChildEnvp::borrowed(&self.bytes, &self.pointers)
-    }
-}
-
-impl<'a> ChildEnvp<'a> {
-    pub(crate) fn failed() -> Self {
-        Self {
-            pointers: None,
-            bytes: None,
-            prep_failed: true,
-        }
-    }
-
-    fn borrowed(bytes: &'a [u8], pointers: &'a [*const c_char]) -> Self {
-        Self {
-            pointers: Some(pointers),
-            bytes: Some(bytes),
-            prep_failed: false,
-        }
-    }
-
-    pub(crate) fn pointers(self) -> *const *const c_char {
-        self.pointers
-            .map_or(ptr::null(), <[*const c_char]>::as_ptr)
-    }
-
-    fn entries(self) -> Option<impl Iterator<Item = &'a [u8]> + Clone> {
-        Some(
-            self.bytes?
-                .split_inclusive(|byte| *byte == 0),
-        )
-    }
-
-    pub(crate) fn prep_failed(self) -> bool {
-        self.prep_failed
-    }
-
-    pub(crate) fn with_variable(
-        self,
-        name: &[u8],
-        value: &[u8],
-    ) -> Result<PreparedEnvironmentVariant<'static>, PreparationError> {
-        prepare_environment_variant(self, name, value, MissingVariablePosition::End)
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum PwdMode {
-    Preserve,
-    Set(*const c_char),
-}
-
-pub(crate) struct PreparedEnvironment {
-    bytes: Vec<u8>,
-    pointers: Vec<*const c_char>,
-}
-
-/// Keeps one stable envp variant alive until the child calls exec.
-pub(crate) enum PreparedEnvironmentVariant<'a> {
-    Borrowed(&'a PreparedEnvironment),
-    Owned {
-        bytes: Vec<u8>,
-        pointers: Vec<*const c_char>,
-    },
-}
-
-// A preserved environment borrows its prepared base. Replaced variables are
-// copied into one owned buffer so chained variants never borrow a moved sibling.
-// Every owner remains in the parent stack through fork; the child only uses its
-// borrowed view and must exec or _exit without running Drop.
-
-impl PreparedEnvironment {
-    pub(crate) fn prepare(environment: &Environment) -> Result<Self, PreparationError> {
-        let mut byte_count = 0usize;
-        let mut entry_count = 0usize;
-        for entry in environment.entries() {
-            if environment_entry_is_exported(entry) {
-                let Some(value) = entry.value() else {
-                    continue;
-                };
-                let name = entry.name();
-                byte_count += name.len() + 1 + value.len() + 1;
-                entry_count += 1;
-            }
-        }
-
-        let pointer_count = entry_count + 1;
-        let mut bytes = Vec::new();
-        let mut pointers = Vec::new();
-        try_reserve(&mut bytes, byte_count)?;
-        try_reserve(&mut pointers, pointer_count)?;
-
-        for entry in environment.entries() {
-            if environment_entry_is_exported(entry) {
-                let Some(value) = entry.value() else {
-                    continue;
-                };
-                let offset = bytes.len();
-                bytes.extend_from_slice(entry.name());
-                bytes.push(b'=');
-                bytes.extend_from_slice(&value);
-                bytes.push(0);
-                pointers.push(
-                    bytes[offset..]
-                        .as_ptr()
-                        .cast(),
-                );
-            }
-        }
-
-        // The complete byte count was reserved before any pointer was taken;
-        // later entries cannot relocate this exec table's backing allocation.
-        pointers.push(ptr::null());
-        Ok(Self {
-            bytes,
-            pointers,
-        })
-    }
-
-    pub(crate) fn child_view(&self) -> ChildEnvp<'_> {
-        ChildEnvp::borrowed(&self.bytes, &self.pointers)
-    }
-
-    #[allow(unsafe_code)]
-    pub(crate) unsafe fn variant(
-        &self,
-        pwd: PwdMode,
-    ) -> Result<PreparedEnvironmentVariant<'_>, PreparationError> {
-        match pwd {
-            PwdMode::Preserve => Ok(PreparedEnvironmentVariant::Borrowed(self)),
-            PwdMode::Set(value) => self.with_pwd(CStr::from_ptr(value)),
-        }
-    }
-
-    pub(crate) fn with_pwd(&self, value: &CStr) -> Result<PreparedEnvironmentVariant<'_>, PreparationError> {
-        prepare_environment_variant(self.child_view(), b"PWD", value.to_bytes(), MissingVariablePosition::Sorted)
-    }
-}
-
-impl PreparedEnvironmentVariant<'_> {
-    pub(crate) fn child_view(&self) -> ChildEnvp<'_> {
-        let (bytes, pointers) = match self {
-            PreparedEnvironmentVariant::Borrowed(environment) => (&environment.bytes, &environment.pointers),
-            PreparedEnvironmentVariant::Owned {
-                bytes,
-                pointers,
-            } => (bytes, pointers),
-        };
-        ChildEnvp::borrowed(bytes, pointers)
-    }
-}
-
-#[derive(Clone, Copy)]
-enum MissingVariablePosition {
-    Sorted,
-    End,
-}
-
-fn environment_entry_is_exported(entry: EnvironmentEntryView) -> bool {
-    if entry.is_hidden()
-        || entry
-            .value()
-            .is_none()
-    {
-        return false;
-    }
-    let name = entry.name();
-    !name.is_empty() && !name.contains(&b'=')
-}
-
-fn prepare_environment_variant(
-    source: ChildEnvp<'_>,
-    name: &[u8],
-    value: &[u8],
-    missing_position: MissingVariablePosition,
-) -> Result<PreparedEnvironmentVariant<'static>, PreparationError> {
-    if source.prep_failed() {
-        return Err(PreparationError);
-    }
-    let source_entries = source
-        .entries()
-        .ok_or(PreparationError)?;
-    let source_count = source_entries
-        .clone()
-        .count();
-    let existing = source_entries
-        .clone()
-        .position(|entry| environment_name(entry) == name);
-    // Keep the exported C-string prefix, including for raw late SHELL values.
-    let value = crate::platform::bytes::c_string_bytes(value);
-    let replacement_length = name.len() + 1 + value.len() + 1;
-    let source_bytes = source_entries
-        .clone()
-        .map(<[u8]>::len)
-        .sum::<usize>();
-    let replaced_length = match existing {
-        Some(index) => source_entries
-            .clone()
-            .nth(index)
-            .expect("indexed environment entry disappeared")
-            .len(),
-        None => 0,
-    };
-    let byte_count = source_bytes - replaced_length + replacement_length;
-    let capacity = source_count + usize::from(existing.is_none()) + 1;
-    let mut bytes = Vec::new();
-    let mut pointers = Vec::new();
-    try_reserve(&mut bytes, byte_count)?;
-    try_reserve(&mut pointers, capacity)?;
-
-    let mut inserted = false;
-    for (index, entry) in source_entries.enumerate() {
-        let pointer_name = environment_name(entry);
-        if existing == Some(index) {
-            append_environment_variable(&mut bytes, &mut pointers, name, value);
-            inserted = true;
-        } else {
-            if !inserted && matches!(missing_position, MissingVariablePosition::Sorted) && pointer_name > name {
-                append_environment_variable(&mut bytes, &mut pointers, name, value);
-                inserted = true;
-            }
-            append_environment_entry(&mut bytes, &mut pointers, entry);
-        }
-    }
-    if !inserted {
-        append_environment_variable(&mut bytes, &mut pointers, name, value);
-    }
-    pointers.push(ptr::null());
-    Ok(PreparedEnvironmentVariant::Owned {
-        bytes,
-        pointers,
-    })
-}
-
-fn append_environment_entry(bytes: &mut Vec<u8>, pointers: &mut Vec<*const c_char>, entry: &[u8]) {
-    let offset = bytes.len();
-    bytes.extend_from_slice(entry);
-    pointers.push(
-        bytes[offset..]
-            .as_ptr()
-            .cast(),
-    );
-}
-
-fn append_environment_variable(
-    bytes: &mut Vec<u8>,
-    pointers: &mut Vec<*const c_char>,
-    name: &[u8],
-    value: &[u8],
-) {
-    let offset = bytes.len();
-    bytes.extend_from_slice(name);
-    bytes.push(b'=');
-    bytes.extend_from_slice(value);
-    bytes.push(0);
-    pointers.push(
-        bytes[offset..]
-            .as_ptr()
-            .cast(),
-    );
-}
-
-fn environment_name(entry: &[u8]) -> &[u8] {
-    let bytes = &entry[..entry.len() - 1];
-    let equals = bytes
-        .iter()
-        .position(|byte| *byte == b'=')
-        .unwrap_or(bytes.len());
-    &bytes[..equals]
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct JobEnvironment<'a> {
-    exec: ChildExec<'a>,
-}
-
-impl<'a> JobEnvironment<'a> {
-    pub(crate) fn new(exec: ChildExec<'a>) -> Self {
-        Self {
-            exec,
-        }
-    }
-
-    pub(crate) fn failed() -> Self {
-        Self {
-            exec: ChildExec::failed(),
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct JobEnvironmentCandidates<'a> {
-    pub(crate) preserve: JobEnvironment<'a>,
-    pub(crate) requested: JobEnvironment<'a>,
-    pub(crate) home: JobEnvironment<'a>,
-    pub(crate) root: JobEnvironment<'a>,
-}
-
-// Raw views in this data borrow parent-side preparation owners kept alive
-// through fork. The child must terminate with exec or _exit, never via Drop.
-pub(crate) struct JobSpawnData<'a> {
-    signal_state: ExecSignalState,
-    parent_fd: i32,
-    child_fd: i32,
-    pty: bool,
-    show_stderr: bool,
-    cwd: ChildCString<'a>,
-    home: ChildCString<'a>,
-    environments: JobEnvironmentCandidates<'a>,
-}
-
-impl<'a> JobSpawnData<'a> {
-    pub(crate) fn prepare(
-        signal_state: ExecSignalState,
-        socket_fds: [i32; 2],
-        pty: bool,
-        show_stderr: bool,
-        cwd: ChildCString<'a>,
-        home: ChildCString<'a>,
-        environments: JobEnvironmentCandidates<'a>,
-    ) -> Self {
-        Self {
-            signal_state,
-            parent_fd: socket_fds[0],
-            child_fd: socket_fds[1],
-            pty,
-            show_stderr,
-            cwd,
-            home,
-            environments,
-        }
-    }
-}
-
-#[inline(never)]
-#[allow(unsafe_code)]
-pub(crate) unsafe fn job_child_exec(spawn: &JobSpawnData<'_>) -> ! {
-    // SAFETY: all borrowed strings, tables and masks were prepared in the
-    // parent and stay immutable in this child's COW image. Only POSIX child
-    // setup calls run here, with no allocation, locks or Rust destructors;
-    // descriptor copies are closed only after dup2 and failure always _exits.
-    spawn
-        .signal_state
-        .reset_dispositions();
-    spawn
-        .signal_state
-        .restore_mask();
-
-    let mut environment = spawn
-        .environments
-        .preserve;
-    let cwd = spawn
-        .cwd
-        .pointer();
-    let home = spawn
-        .home
-        .pointer();
-    if !cwd.is_null() {
-        if chdir(cwd) == 0 {
-            environment = spawn
-                .environments
-                .requested;
-        } else if !home.is_null() {
-            if spawn
-                .home
-                .prep_failed()
-            {
-                _exit(1);
-            }
-            if chdir(home) == 0 {
-                environment = spawn
-                    .environments
-                    .home;
-            } else if chdir(c"/".as_ptr()) == 0 {
-                environment = spawn
-                    .environments
-                    .root;
-            } else {
-                _exit(1);
-            }
-        } else if chdir(c"/".as_ptr()) == 0 {
-            environment = spawn
-                .environments
-                .root;
-        } else {
-            _exit(1);
-        }
-    }
-    if !spawn.pty {
-        let mut do_close = true;
-        if dup2(spawn.child_fd, STDIN_FILENO) == -1 {
-            _exit(1);
-        }
-        do_close = do_close && spawn.child_fd != STDIN_FILENO;
-        if dup2(spawn.child_fd, STDOUT_FILENO) == -1 {
-            _exit(1);
-        }
-        do_close = do_close && spawn.child_fd != STDOUT_FILENO;
-        if spawn.show_stderr {
-            if dup2(spawn.child_fd, STDERR_FILENO) == -1 {
-                _exit(1);
-            }
-            do_close = do_close && spawn.child_fd != STDERR_FILENO;
-        } else {
-            let null_fd = open(_PATH_DEVNULL.as_ptr(), O_RDWR);
-            if null_fd == -1 || dup2(null_fd, STDERR_FILENO) == -1 {
-                _exit(1);
-            }
-            if null_fd != STDERR_FILENO {
-                close(null_fd);
-            }
-        }
-        if do_close {
-            close(spawn.child_fd);
-        }
-        close(spawn.parent_fd);
-    }
-    closefrom(STDERR_FILENO + 1);
-
-    environment
-        .exec
-        .exec_in_child();
-    _exit(1);
-}
-
-pub(crate) struct PipePaneSpawnData<'a> {
-    exec: ChildExec<'a>,
-    signal_state: ExecSignalState,
-    parent_pipe_fd: i32,
-    child_pipe_fd: i32,
-    pipe_to_stdin: bool,
-    pipe_from_stdout: bool,
-}
-
-impl<'a> PipePaneSpawnData<'a> {
-    pub(crate) fn prepare(
-        exec: ChildExec<'a>,
-        old_mask: sigset_t,
-        pipe_fds: [i32; 2],
-        pipe_to_stdin: bool,
-        pipe_from_stdout: bool,
-    ) -> Self {
-        Self {
-            exec,
-            signal_state: ExecSignalState::prepare(old_mask),
-            parent_pipe_fd: pipe_fds[0],
-            child_pipe_fd: pipe_fds[1],
-            pipe_to_stdin,
-            pipe_from_stdout,
-        }
-    }
-}
-
-// The prepared exec view borrows parent-owned storage kept alive through fork.
-#[inline(never)]
-#[allow(unsafe_code)]
-pub(crate) unsafe fn pipe_pane_child_exec(spawn: &PipePaneSpawnData<'_>) -> ! {
-    // SAFETY: preparation owners outlive fork in the parent and this child
-    // only reads their COW copy. Descriptor setup uses async-signal-safe calls;
-    // no allocation, locks or Drop run before exec or the unconditional _exit.
-    spawn
-        .signal_state
-        .reset_dispositions();
-    spawn
-        .signal_state
-        .restore_mask();
-    close(spawn.parent_pipe_fd);
-
-    if setpgid(0, 0) == -1 {
-        _exit(1);
-    }
-
-    let null_fd = open(_PATH_DEVNULL.as_ptr(), O_WRONLY);
-    if spawn.pipe_to_stdin {
-        if dup2(spawn.child_pipe_fd, STDIN_FILENO) == -1 {
-            _exit(1);
-        }
-    } else if dup2(null_fd, STDIN_FILENO) == -1 {
-        _exit(1);
-    }
-    if spawn.pipe_from_stdout {
-        if dup2(spawn.child_pipe_fd, STDOUT_FILENO) == -1 {
-            _exit(1);
-        }
-        if spawn.child_pipe_fd != STDOUT_FILENO {
-            close(spawn.child_pipe_fd);
-        }
-    } else if dup2(null_fd, STDOUT_FILENO) == -1 {
-        _exit(1);
-    }
-    if dup2(null_fd, STDERR_FILENO) == -1 {
-        _exit(1);
-    }
-    closefrom(STDERR_FILENO + 1);
-
-    spawn
-        .exec
-        .exec_in_child();
-    _exit(1);
 }

@@ -1,5 +1,6 @@
 use super::*;
 use crate::mux::model::ModelRegistry;
+use crate::mux::spawn::SpawnFlags;
 
 /// Pane identity, membership and lifecycle commits under an exclusive registry borrow.
 pub(super) struct PaneRecordsMut<'a> {
@@ -13,17 +14,14 @@ impl<'a> PaneRecordsMut<'a> {
         }
     }
 
-    pub(super) fn create_pane(&mut self, mut pane: Box<Pane>) -> PaneKey {
+    pub(super) fn create_pane(&mut self, pane: Box<Pane>) -> PaneKey {
         let registry = &mut *self.registry;
-        pane.id = registry.allocate_pane_id();
-        let key = match registry.try_insert_pane(pane) {
-            Ok(key) => key,
-            Err(_) => crate::fatalx!("failed to register pane"),
-        };
+        let id = registry.allocate_pane_id();
+        let key = registry.insert_pane(pane);
         registry
             .pane_mut(key)
             .expect("new pane disappeared")
-            .key = Some(key);
+            .bind(id, key);
         let _ = registry.index_pane(key);
         key
     }
@@ -33,25 +31,25 @@ impl<'a> PaneRecordsMut<'a> {
         window: WindowKey,
         pane: PaneKey,
         other: Option<PaneKey>,
-        flags: i32,
+        flags: SpawnFlags,
     ) {
         let registry = &mut *self.registry;
         let pane_id = registry
             .pane(pane)
             .expect("new pane disappeared")
-            .id;
+            .id();
         let window = registry
             .window_mut(window)
             .expect("pane parent disappeared");
-        let is_before = flags & SPAWN_BEFORE != 0;
+        let is_before = flags.contains(SpawnFlags::BEFORE);
         let index = if window
-            .panes
+            .panes()
             .is_empty()
         {
             crate::log_debug!(
                 "window_add_pane: @{} at start",
                 window
-                    .id
+                    .id()
                     .get()
             );
             0
@@ -59,56 +57,51 @@ impl<'a> PaneRecordsMut<'a> {
             crate::log_debug!(
                 "window_add_pane: @{} {} %{}",
                 window
-                    .id
+                    .id()
                     .get(),
                 if is_before { "before" } else { "after" },
                 pane_id.get()
             );
-            if flags & SPAWN_FULLSIZE != 0 {
+            if flags.contains(SpawnFlags::FULLSIZE) {
                 if is_before {
                     0
                 } else {
                     window
-                        .panes
+                        .panes()
                         .len()
                 }
-            } else if !is_before && flags & SPAWN_FLOATING != 0 {
+            } else if !is_before && flags.contains(SpawnFlags::FLOATING) {
                 window
-                    .panes
+                    .panes()
                     .len()
             } else {
                 let other = other.expect("new pane has no neighbor");
                 let index = window
-                    .panes
+                    .panes()
                     .iter()
                     .position(|&key| key == other)
                     .expect("pane not in window");
                 index + usize::from(!is_before)
             }
         };
-        window
-            .panes
-            .insert(index, pane);
-        if flags & SPAWN_FLOATING == 0 {
+        let z_index = if !flags.contains(SpawnFlags::FLOATING) {
             window
-                .z_order
-                .push(pane);
-            return;
-        }
-        let index = match window.modal_key() {
-            Some(modal) => {
-                window
-                    .z_order
-                    .iter()
-                    .position(|&key| key == modal)
-                    .expect("modal pane not in z order")
-                    + 1
+                .z_order()
+                .len()
+        } else {
+            match window.modal_key() {
+                Some(modal) => {
+                    window
+                        .z_order()
+                        .iter()
+                        .position(|&key| key == modal)
+                        .expect("modal pane not in z order")
+                        + 1
+                }
+                None => 0,
             }
-            None => 0,
         };
-        window
-            .z_order
-            .insert(index, pane);
+        window.insert_pane_at(index, z_index, pane);
     }
 
     pub(super) fn lose_pane(
@@ -122,35 +115,23 @@ impl<'a> PaneRecordsMut<'a> {
         let window = registry
             .window_mut(window)
             .expect("pane parent disappeared");
-        if window.modal_last == Some(pane) {
-            window.modal_last = None;
-        }
-        if window.was_zoomed == Some(pane) {
-            window.was_zoomed = None;
-        }
+        // Remember the modal fallback before forgetting the lost pane clears it.
+        let previous_modal = (window.modal_key() == Some(pane))
+            .then_some(window.modal_last_key())
+            .flatten()
+            .filter(|&key| {
+                key != pane
+                    && window
+                        .panes()
+                        .contains(&key)
+            });
+        window.forget_pane(pane);
         window
-            .last_panes
+            .last_panes_mut()
             .retain(|&key| key != pane);
-        let was_modal = window.modal == Some(pane);
-        if window.active != Some(pane) {
-            if was_modal {
-                window.modal = None;
-                window.modal_last = None;
-            }
+        if window.active_key() != Some(pane) {
             return None;
         }
-        let previous_modal = if was_modal {
-            let previous_modal = window.modal_last;
-            window.modal = None;
-            window.modal_last = None;
-            previous_modal.filter(|key| {
-                window
-                    .panes
-                    .contains(key)
-            })
-        } else {
-            None
-        };
         let active = previous_modal
             .or_else(|| {
                 window
@@ -159,16 +140,15 @@ impl<'a> PaneRecordsMut<'a> {
             })
             .or(previous)
             .or(next);
-        window.active = active;
+        window.set_active_key(active);
         if let Some(active) = active {
             window
-                .last_panes
+                .last_panes_mut()
                 .retain(|&key| key != active);
             registry
                 .pane_mut(active)
                 .expect("new active pane disappeared")
-                .flags
-                .insert(PaneFlags::CHANGED);
+                .insert_flags(PaneFlags::CHANGED);
         }
         active
     }
@@ -186,15 +166,13 @@ impl<'a> PaneRecordsMut<'a> {
         if let Some(parent) = parent
             && let Some(window) = registry.window_mut(parent)
             && let Some(pending) = window
-                .pending_lifecycle
+                .pending_lifecycle_mut()
                 .as_mut()
         {
-            pending
-                .queued
-                .push_back(WindowQueuedAction::Pane {
-                    pane: key,
-                    action,
-                });
+            pending.enqueue(WindowQueuedAction::Pane {
+                pane: key,
+                action,
+            });
             return PaneLifecycleResult::Pending;
         }
         registry
@@ -207,32 +185,96 @@ impl<'a> PaneRecordsMut<'a> {
         let registry = &mut *self.registry;
         let pending = registry
             .window(key)?
-            .pending_lifecycle
-            .as_ref()?;
-        assert_eq!(key, pending.window, "window lifecycle key mismatch");
+            .pending_lifecycle()?;
+        assert_eq!(key, pending.window(), "window lifecycle key mismatch");
         let panes = PaneRecords::new(registry);
-        if pending
-            .respawn
-            .is_none()
-            || panes.window_has_pending_pane_lifecycle(key)
-        {
+        if !pending.has_respawn() || panes.window_has_pending_pane_lifecycle(key) {
             return None;
         }
-        let initial_close = if pending
-            .close
-            .is_none()
-        {
-            Some(panes.window_close_set(key))
-        } else {
-            None
-        };
         let pending = registry
             .window_mut(key)?
-            .pending_lifecycle
+            .pending_lifecycle_mut()
             .as_mut()?;
-        pending
-            .close
-            .take()
-            .or(initial_close)
+        if let Some(close) = pending.take_close() {
+            return Some(close);
+        }
+        Some(PaneRecords::new(registry).window_close_set(key))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod lost_selection {
+        use super::*;
+
+        /// Given an active modal pane, when lost, then its remembered selection is restored before neighbors.
+        #[test]
+        fn losing_the_modal_pane_restores_the_previous_selection() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let (window, left, right) = crate::mux::layout::test_support::split_window(&core, 81, 24);
+            core.with_registry_mut(|registry| {
+                let owner = registry
+                    .window_mut(window)
+                    .unwrap();
+                owner.set_active_key(Some(left));
+                owner.begin_modal(right);
+                owner.set_active_key(Some(right));
+
+                // When
+                let selected = PaneRecordsMut::new(registry).lose_pane(window, right, None, None);
+
+                // Then
+                assert_eq!(selected, Some(left), "remembered selection wins");
+                let owner = registry
+                    .window(window)
+                    .unwrap();
+                assert_eq!(owner.active_key(), Some(left), "active selection committed");
+                assert_eq!(owner.modal_key(), None, "lost modal pane cleared");
+                assert!(
+                    registry
+                        .pane(left)
+                        .unwrap()
+                        .flags()
+                        .contains(PaneFlags::CHANGED),
+                    "replacement redraw"
+                );
+            });
+        }
+
+        /// Given a remembered pane lost before the modal pane, when both are lost, then a neighbor is selected.
+        #[test]
+        fn losing_the_remembered_pane_clears_the_modal_fallback() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let (window, left, right) = crate::mux::layout::test_support::split_window(&core, 81, 24);
+            core.with_registry_mut(|registry| {
+                let owner = registry
+                    .window_mut(window)
+                    .unwrap();
+                owner.set_active_key(Some(left));
+                owner.begin_modal(right);
+                owner.set_active_key(Some(right));
+
+                // When / Then
+                assert_eq!(PaneRecordsMut::new(registry).lose_pane(window, left, None, None), None);
+                assert_eq!(
+                    registry
+                        .window(window)
+                        .unwrap()
+                        .modal_key(),
+                    Some(right),
+                    "modal remains"
+                );
+                assert_eq!(PaneRecordsMut::new(registry).lose_pane(window, right, None, None), None);
+                let owner = registry
+                    .window(window)
+                    .unwrap();
+                assert_eq!(owner.active_key(), None, "lost fallback is not resurrected");
+                assert_eq!(owner.modal_key(), None, "modal cleared");
+            });
+        }
     }
 }

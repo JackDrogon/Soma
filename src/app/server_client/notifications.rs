@@ -1,36 +1,11 @@
 use super::*;
 
-pub(super) fn client_notification(core: &CoreState, client: ClientKey) -> Box<NotificationData> {
-    let mut target = FindState::default();
-    let mut event = NotificationData::new();
-    target.fill_from_client(core, Some(client), FindFlags::empty());
-    event.set_target_keys(core, &target);
-    event.set_client_key(core, b"client", client);
-    if let Some(session) = target.session_key() {
-        event.set_session_key(core, b"session", session);
-    }
-    if let Some(window) = target.window_key() {
-        event.set_window_key(core, b"window", window);
-    }
-    let index = core.with_registry(|registry| {
-        let winlink = registry.winlink(target.winlink_key()?)?;
-        Some(winlink.idx)
-    });
-    if let Some(index) = index.or((target.index != -1).then_some(target.index)) {
-        event.set_int(b"window_index", index);
-    }
-    if let Some(pane) = target.pane_key() {
-        event.set_pane_key(core, b"pane", pane);
-    }
-    event
-}
-
 pub(super) fn server_client_fire_session_changed(
     core: &CoreState,
     client: ClientKey,
     old_session: Option<SessionKey>,
 ) {
-    let mut event = client_notification(core, client);
+    let mut event = ClientView::new(core, client).notification();
     if let Some(session) = event.session_key(b"session") {
         event.set_session_key(core, b"new_session", session);
     }
@@ -39,29 +14,6 @@ pub(super) fn server_client_fire_session_changed(
     }
     core.events()
         .fire(Notification::ClientSessionChanged(event));
-}
-
-pub(super) fn server_client_fire_resized(core: &CoreState, client: ClientKey, old_width: u32, old_height: u32) {
-    let mut event = client_notification(core, client);
-    let size = core.with_registry(|registry| {
-        let client = registry
-            .client(client)
-            .expect("resized client disappeared");
-        crate::geometry::Size {
-            width: client
-                .tty
-                .width,
-            height: client
-                .tty
-                .height,
-        }
-    });
-    event.set_uint(b"width", size.width);
-    event.set_uint(b"height", size.height);
-    event.set_uint(b"old_width", old_width);
-    event.set_uint(b"old_height", old_height);
-    core.events()
-        .fire(Notification::ClientResized(event));
 }
 
 #[cfg(test)]
@@ -79,21 +31,20 @@ mod tests {
         #[test]
         fn resize_payload_keeps_sizes_and_allows_subscriber_reentry() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
+            let key = test_support::register_test_client(&core, b"resized");
             let client = core.with_registry_mut(|registry| {
-                let key = registry
-                    .try_insert_client(Box::new(Client::empty()))
-                    .unwrap_or_else(|_| panic!("client fixture"));
                 let client = registry
                     .client_mut(key)
                     .unwrap();
-                client.set_registry_identity(core.handle(), key);
-                client
-                    .tty
-                    .width = 100;
-                client
-                    .tty
-                    .height = 30;
+                let tty = client.tty_mut();
+                tty.set_size(
+                    crate::geometry::Size {
+                        width: 100,
+                        height: 30,
+                    },
+                    tty.cell_pixels(),
+                );
                 key
             });
             let values = Rc::new(RefCell::new(BTreeMap::new()));
@@ -120,13 +71,12 @@ mod tests {
                             registry
                                 .client_mut(client)
                                 .unwrap()
-                                .flags
-                                .insert(ClientFlags::FOCUSED);
+                                .set_focused(true);
                         });
                 });
 
             // When
-            server_client_fire_resized(&core, client, 80, 24);
+            ClientView::new(&core, client).fire_resized(80, 24);
 
             // Then
             let values = values.borrow();
@@ -152,7 +102,7 @@ mod tests {
                     registry
                         .client(client)
                         .unwrap()
-                        .flags
+                        .flags()
                         .contains(ClientFlags::FOCUSED)
                 );
                 assert!(registry.detach_client(client));

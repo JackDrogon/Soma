@@ -24,16 +24,19 @@ pub(super) fn window_customize_write_hook_fire(
     fire_time: i64,
 ) -> i32 {
     if fire_time != 0 {
-        let time = PrettyTime::new(fire_time, false).format();
-        return i32::from(ctx.write_text(cx, sx, sy, false, &grid_default_cell, |out| {
+        let time = PrettyTime::new(fire_time, false).format(
+            ctx.core()
+                .time_locale(),
+        );
+        return i32::from(ctx.write_text(cx, sx, sy, false, &GRID_DEFAULT_CELL, |out| {
             write!(out, "This hook has been fired {fire_count} times, last ");
             out.bytes(&time);
             out.bytes(b".");
         }));
     }
-    return i32::from(ctx.write_text(cx, sx, sy, false, &grid_default_cell, |out| {
+    i32::from(ctx.write_text(cx, sx, sy, false, &GRID_DEFAULT_CELL, |out| {
         write!(out, "This hook has been fired {fire_count} times.")
-    }));
+    }))
 }
 /// Writes a labelled value: the label in the default cell, then the value in
 /// the dimmer one this mode uses for everything a user can change.
@@ -49,21 +52,21 @@ pub(super) fn window_customize_write_value(
     build: impl FnOnce(&mut ByteWriter),
 ) -> i32 {
     let cursor_y = ctx
-        .screen
-        .cursor_y;
+        .screen()
+        .cursor_y();
     if sy == 0 {
         return 0;
     }
-    if !ctx.write_text(cx, sx, sy, true, &grid_default_cell, |out| out.bytes(label)) {
+    if !ctx.write_text(cx, sx, sy, true, &GRID_DEFAULT_CELL, |out| out.bytes(label)) {
         return 0;
     }
     sy -= ctx
-        .screen
-        .cursor_y
+        .screen()
+        .cursor_y()
         - cursor_y;
     let cell = Cell {
         foreground: Colour::Theme(ThemeColour::LightGrey),
-        ..grid_default_cell
+        ..GRID_DEFAULT_CELL
     };
     i32::from(ctx.write_text(cx, sx, sy, more != 0, &cell, build))
 }
@@ -71,7 +74,7 @@ pub(super) fn window_customize_write_value(
 /// Appends a value followed by its unit, the shape every value line in the
 /// option view shares. An option with no unit carries empty strings for both
 /// the separator and the unit, so the line reads the same either way.
-pub(super) fn window_customize_value_with_unit(out: &mut ByteWriter, value: &[u8], space: &[u8], unit: &[u8]) {
+fn write_value_with_unit(out: &mut ByteWriter, value: &[u8], space: &[u8], unit: &[u8]) {
     out.bytes(value);
     out.bytes(space);
     out.bytes(unit);
@@ -90,7 +93,7 @@ pub(super) fn window_customize_draw_waiting(context: &ModeCtx<'_>) {
             state
                 .tree
                 .clone(),
-            spawn_get_editor_pid(Some(editor)),
+            editor.pid(),
         )
     };
     tree.draw_waiting(context.core(), Some(pid));
@@ -112,7 +115,7 @@ fn window_customize_draw_example(
     example: PreviewExample<'_>,
     tree: &mut FormatTree,
 ) -> bool {
-    let mut cell = grid_default_cell;
+    let mut cell = GRID_DEFAULT_CELL;
     match example {
         PreviewExample::Foreground(foreground) => cell.foreground = foreground,
         PreviewExample::Style {
@@ -120,11 +123,13 @@ fn window_customize_draw_example(
             colour_only,
         } => {
             let expanded = tree.expand(value);
-            let mut style = Style::from(grid_default_cell);
+            let mut style = Style::from(GRID_DEFAULT_CELL);
             let parsed = if colour_only {
-                style_parse_colour(&mut style, grid_default_cell, &expanded).is_ok()
+                style
+                    .parse_colour(GRID_DEFAULT_CELL, &expanded)
+                    .is_ok()
             } else {
-                core.with_style_hyperlinks(|links| style.parse(links, grid_default_cell, &expanded))
+                core.with_style_hyperlinks(|links| style.parse(links, GRID_DEFAULT_CELL, &expanded))
                     .is_ok()
             };
             if parsed {
@@ -135,16 +140,16 @@ fn window_customize_draw_example(
     draw.write(core, |ctx| {
         let draw_y = size.height
             - (ctx
-                .screen
-                .cursor_y
+                .screen()
+                .cursor_y()
                 - origin.y);
-        if !ctx.write_text(origin.x, size.width, draw_y, true, &grid_default_cell, |out| out.bytes(label)) {
+        if !ctx.write_text(origin.x, size.width, draw_y, true, &GRID_DEFAULT_CELL, |out| out.bytes(label)) {
             return false;
         }
         let draw_y = size.height
             - (ctx
-                .screen
-                .cursor_y
+                .screen()
+                .cursor_y()
                 - origin.y);
         ctx.write_text(origin.x, size.width, draw_y, false, &cell, |out| out.bytes(b"EXAMPLE"))
     })
@@ -162,8 +167,8 @@ fn write_preview_value(
     draw.write(core, |writer| {
         let remaining = size.height
             - (writer
-                .screen
-                .cursor_y
+                .screen()
+                .cursor_y()
                 - origin.y);
         window_customize_write_value(writer, origin.x, size.width, remaining, 0, label, build) != 0
     })
@@ -228,7 +233,7 @@ impl CustomizeDraw<'_> {
             None => b"This option doesn't have a description.",
         };
         if !draw.write(core, |ctx| {
-            ctx.write_text(cx, sx, sy, false, &grid_default_cell, |out| out.bytes(description))
+            ctx.write_text(cx, sx, sy, false, &GRID_DEFAULT_CELL, |out| out.bytes(description))
         }) {
             return;
         }
@@ -236,8 +241,8 @@ impl CustomizeDraw<'_> {
             ctx.cursor_move(
                 Some(cx),
                 Some(
-                    ctx.screen
-                        .cursor_y
+                    ctx.screen()
+                        .cursor_y()
                         + 1,
                 ),
                 false,
@@ -262,11 +267,11 @@ impl CustomizeDraw<'_> {
                 cx,
                 sx,
                 sy - (ctx
-                    .screen
-                    .cursor_y
+                    .screen()
+                    .cursor_y()
                     - cy),
                 false,
-                &grid_default_cell,
+                &GRID_DEFAULT_CELL,
                 |out| {
                     if option.is_monitor {
                         out.bytes(b"This is a monitor hook.");
@@ -301,11 +306,11 @@ impl CustomizeDraw<'_> {
                             cx,
                             sx,
                             sy - (ctx
-                                .screen
-                                .cursor_y
+                                .screen()
+                                .cursor_y()
                                 - cy),
                             false,
-                            &grid_default_cell,
+                            &GRID_DEFAULT_CELL,
                             |out| out.bytes(b"This is an array hook."),
                         )
                     }) {
@@ -317,8 +322,8 @@ impl CustomizeDraw<'_> {
                             cx,
                             sx,
                             sy - (ctx
-                                .screen
-                                .cursor_y
+                                .screen()
+                                .cursor_y()
                                 - cy),
                             option.fire_count,
                             option.fire_time,
@@ -332,11 +337,11 @@ impl CustomizeDraw<'_> {
                         cx,
                         sx,
                         sy - (ctx
-                            .screen
-                            .cursor_y
+                            .screen()
+                            .cursor_y()
                             - cy),
                         false,
-                        &grid_default_cell,
+                        &GRID_DEFAULT_CELL,
                         |out| {
                             out.bytes(b"This is an array option, key ");
                             out.bytes(array_key);
@@ -351,11 +356,11 @@ impl CustomizeDraw<'_> {
                     cx,
                     sx,
                     sy - (ctx
-                        .screen
-                        .cursor_y
+                        .screen()
+                        .cursor_y()
                         - cy),
                     false,
-                    &grid_default_cell,
+                    &GRID_DEFAULT_CELL,
                     |out| out.bytes(b"This is an array option."),
                 )
             }) {
@@ -369,8 +374,8 @@ impl CustomizeDraw<'_> {
             ctx.cursor_move(
                 Some(cx),
                 Some(
-                    ctx.screen
-                        .cursor_y
+                    ctx.screen()
+                        .cursor_y()
                         + 1,
                 ),
                 false,
@@ -385,7 +390,7 @@ impl CustomizeDraw<'_> {
         }
         if is_any_hook {
             if !write_preview_value(draw, core, origin, size, b"Hook command: ", |out| {
-                window_customize_value_with_unit(out, &option.value, space, unit)
+                write_value_with_unit(out, &option.value, space, unit)
             }) {
                 return;
             }
@@ -395,8 +400,8 @@ impl CustomizeDraw<'_> {
                     cx,
                     sx,
                     sy - (ctx
-                        .screen
-                        .cursor_y
+                        .screen()
+                        .cursor_y()
                         - cy),
                     option.fire_count,
                     option.fire_time,
@@ -406,7 +411,7 @@ impl CustomizeDraw<'_> {
                 return;
             }
         } else if !write_preview_value(draw, core, origin, size, b"Option value: ", |out| {
-            window_customize_value_with_unit(out, &option.value, space, unit)
+            write_value_with_unit(out, &option.value, space, unit)
         }) {
             return;
         }
@@ -506,7 +511,7 @@ impl CustomizeDraw<'_> {
         }
         if let Some(default_value) = default_value.as_ref()
             && !write_preview_value(draw, core, origin, size, b"The default is: ", |out| {
-                window_customize_value_with_unit(out, default_value, space, unit)
+                write_value_with_unit(out, default_value, space, unit)
             })
         {
             return;
@@ -515,8 +520,8 @@ impl CustomizeDraw<'_> {
             ctx.cursor_move(
                 Some(cx),
                 Some(
-                    ctx.screen
-                        .cursor_y
+                    ctx.screen()
+                        .cursor_y()
                         + 1,
                 ),
                 false,
@@ -556,9 +561,9 @@ impl CustomizeDraw<'_> {
                 let index = core.with_registry(|registry| {
                     registry
                         .winlink(target.winlink_key()?)
-                        .map(|link| link.idx)
+                        .map(|link| link.index())
                 });
-                let label = build_c_string_or_fatal(|label| {
+                let label = build_c_string(|label| {
                     write!(label, "Window value (from window {}): ", index.expect("customize window link"))
                 });
                 let value_origin = Point {
@@ -568,7 +573,7 @@ impl CustomizeDraw<'_> {
                     y: cy,
                 };
                 if !write_preview_value(draw, core, value_origin, size, label.to_bytes(), |out| {
-                    window_customize_value_with_unit(out, &window_value, space, unit)
+                    write_value_with_unit(out, &window_value, space, unit)
                 }) {
                     return;
                 }
@@ -581,7 +586,7 @@ impl CustomizeDraw<'_> {
                     y: cy,
                 };
                 write_preview_value(draw, core, value_origin, size, b"Global value: ", |out| {
-                    window_customize_value_with_unit(out, &global_value, space, unit)
+                    write_value_with_unit(out, &global_value, space, unit)
                 });
             }
         }

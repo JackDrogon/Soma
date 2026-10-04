@@ -1,6 +1,9 @@
 use super::*;
 use crate::geometry::{Point, Rect, Size};
+use crate::mux::WindowId;
 use crate::mux::model::PaneKey;
+use crate::mux::window::{PaneStatus, ScrollbarPosition, window_pane_status_get_range};
+use crate::terminal::tty_keys::mouse_button;
 use crate::ui::status_view::StatusView;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,39 +14,14 @@ struct MouseClassification {
     ignore: bool,
 }
 
-pub(super) enum DragCallback {
+pub(crate) enum DragCallback {
     Update,
     Release,
 }
 
-pub(super) fn dispatch_mouse_drag(core: &CoreState, key: ClientKey, mouse: &mut MouseEvent, kind: DragCallback) {
-    let dispatch = core.with_registry_mut(|registry| {
-        let client = registry
-            .client_mut(key)
-            .expect("drag client disappeared");
-        let callback = match kind {
-            DragCallback::Update => Some(
-                client
-                    .tty
-                    .mouse_drag_update
-                    .expect("drag update callback missing"),
-            ),
-            DragCallback::Release => {
-                client
-                    .tty
-                    .mouse_drag_release
-            }
-        };
-        callback
-    });
-    if let Some(callback) = dispatch {
-        // Drag effects may look up the client again, so release the registry first.
-        callback(core, key, mouse);
-    }
-}
-
 fn classify_mouse_event(core: &CoreState, client: &mut Client, event: &KeyEvent) -> Option<MouseClassification> {
     let mouse = &event.m;
+    let buttons = mouse.button & mouse_button::BUTTON_MASK;
     let position = Point {
         x: mouse.x,
         y: mouse.y,
@@ -58,23 +36,26 @@ fn classify_mouse_event(core: &CoreState, client: &mut Client, event: &KeyEvent)
         classification.event_type = KeyType::DoubleClick;
         classification.ignore = true;
         crate::log_debug!("double-click at {},{}", position.x, position.y);
-    } else if mouse.sgr_type != ' ' as u32
-        && mouse.sgr_button & MOUSE_MASK_DRAG != 0
-        && mouse.sgr_button & MOUSE_MASK_BUTTONS == 3
-        || mouse.sgr_type == ' ' as u32
-            && mouse.button & MOUSE_MASK_DRAG != 0
-            && mouse.button & MOUSE_MASK_BUTTONS == 3
-            && mouse.last_button & MOUSE_MASK_BUTTONS == 3
+    } else if mouse
+        .sgr_type
+        .is_some()
+        && mouse.sgr_button & mouse_button::DRAG != 0
+        && mouse.sgr_button & mouse_button::BUTTON_MASK == 3
+        || mouse
+            .sgr_type
+            .is_none()
+            && mouse.button & mouse_button::DRAG != 0
+            && buttons == 3
+            && mouse.last_button & mouse_button::BUTTON_MASK == 3
     {
         classification.event_type = KeyType::MouseMove;
         classification.button = 0;
         crate::log_debug!("move at {},{}", position.x, position.y);
-    } else if mouse.button & MOUSE_MASK_DRAG != 0 {
+    } else if mouse.button & mouse_button::DRAG != 0 {
         classification.event_type = KeyType::MouseDrag;
         if client
-            .tty
-            .mouse_drag_flag
-            != 0
+            .tty()
+            .is_dragging()
         {
             if mouse.x == mouse.last_x && mouse.y == mouse.last_y {
                 return None;
@@ -88,18 +69,16 @@ fn classify_mouse_event(core: &CoreState, client: &mut Client, event: &KeyEvent)
             classification.button = mouse.last_button;
             crate::log_debug!("drag start at {},{}", mouse.last_x, mouse.last_y);
         }
-    } else if mouse.button & MOUSE_MASK_BUTTONS == MOUSE_WHEEL_UP
-        || mouse.button & MOUSE_MASK_BUTTONS == MOUSE_WHEEL_DOWN
-    {
-        classification.event_type = if mouse.button & MOUSE_MASK_BUTTONS == MOUSE_WHEEL_UP {
+    } else if matches!(buttons, mouse_button::WHEEL_UP | mouse_button::WHEEL_DOWN) {
+        classification.event_type = if buttons == mouse_button::WHEEL_UP {
             KeyType::WheelUp
         } else {
             KeyType::WheelDown
         };
         crate::log_debug!("wheel at {},{}", position.x, position.y);
-    } else if mouse.button & MOUSE_MASK_BUTTONS == 3 {
+    } else if buttons == 3 {
         classification.event_type = KeyType::MouseUp;
-        classification.button = if mouse.sgr_type == 'm' as u32 {
+        classification.button = if mouse.sgr_type == Some(b'm') {
             mouse.sgr_button
         } else {
             mouse.last_button
@@ -112,32 +91,23 @@ fn classify_mouse_event(core: &CoreState, client: &mut Client, event: &KeyEvent)
                 .1,
         );
         if client
-            .flags
+            .flags()
             .contains(ClientFlags::DOUBLE_CLICK)
         {
             core.disarm(owner, DeadlineKind::ClientClick);
-            client
-                .flags
-                .remove(ClientFlags::DOUBLE_CLICK);
-            client
-                .flags
-                .insert(ClientFlags::TRIPLE_CLICK);
+            client.set_click_pending(ClientFlags::TRIPLE_CLICK);
             classification.event_type = KeyType::SecondClick;
             crate::log_debug!("second-click at {},{}", position.x, position.y);
         } else if client
-            .flags
+            .flags()
             .contains(ClientFlags::TRIPLE_CLICK)
         {
             core.disarm(owner, DeadlineKind::ClientClick);
-            client
-                .flags
-                .remove(ClientFlags::TRIPLE_CLICK);
+            client.set_click_pending(ClientFlags::empty());
             classification.event_type = KeyType::TripleClick;
             crate::log_debug!("triple-click at {},{}", position.x, position.y);
         } else {
-            client
-                .flags
-                .insert(ClientFlags::DOUBLE_CLICK);
+            client.set_click_pending(ClientFlags::DOUBLE_CLICK);
             crate::log_debug!("down at {},{}", position.x, position.y);
         }
     }
@@ -161,7 +131,7 @@ pub(super) fn server_client_check_mouse(core: &CoreState, client_key: ClientKey,
                 .client_current_window(client_key)
                 .expect("mouse window disappeared");
             let window_key = window
-                .key
+                .key()
                 .expect("mouse window has no key");
             let mouse = &event.m;
             crate::log_debug!(
@@ -173,32 +143,19 @@ pub(super) fn server_client_check_mouse(core: &CoreState, client_key: ClientKey,
                 mouse.last_x,
                 mouse.last_y,
                 client
-                    .tty
-                    .mouse_drag_flag,
+                    .tty()
+                    .drag_button(),
             );
             let last_pane_id = client
-                .tty
-                .mouse_last_pane;
-            let last_pane_key = if last_pane_id == -1 {
-                None
-            } else {
-                registry.pane_key_by_id(PaneId::new(last_pane_id as u32))
-            };
-            if last_pane_key.is_some() {
-                crate::log_debug!("{} mouse last pane %{}", LogBytes(client.name()), last_pane_id as u32);
+                .tty()
+                .last_mouse_pane();
+            let last_pane_key = last_pane_id.and_then(|id| registry.pane_key_by_id(PaneId::new(id)));
+            if let Some(id) = last_pane_id
+                && last_pane_key.is_some()
+            {
+                crate::log_debug!("{} mouse last pane %{}", LogBytes(client.name()), id);
             }
-            (
-                session_key,
-                session
-                    .id
-                    .get(),
-                session.option_owner(),
-                window_key,
-                window
-                    .id
-                    .get(),
-                last_pane_key,
-            )
+            (session_key, session.id(), session.option_owner(), window_key, window.id(), last_pane_key)
         });
     let mut pane_key = None;
     let mut px: u32 = 0;
@@ -217,19 +174,23 @@ pub(super) fn server_client_check_mouse(core: &CoreState, client_key: ClientKey,
     } = classification.position;
     let button = classification.button;
     let mouse = &mut event.m;
-    mouse.session_id = session_id as i32;
-    mouse.window_id = -1;
-    mouse.pane_id = -1;
+    mouse.session_id = Some(session_id);
+    mouse.window_id = None;
+    mouse.pane_id = None;
     mouse.ignore = classification.ignore;
     let status = StatusView::new(core);
     mouse.status_at = status.at_line(client_key);
     mouse.status_lines = status.line_size(client_key);
-    if mouse.status_at != -1
-        && y >= mouse.status_at as u32
+    if let Some(status_at) = mouse.status_at
+        && y >= status_at
         // A terminal reply can make the status start wrap past the tty height.
-        && y < (mouse.status_at as u32).wrapping_add(mouse.status_lines)
+        && y < status_at.wrapping_add(mouse.status_lines)
     {
-        let range = client_view.read(|client| status_get_range(client, x, y - mouse.status_at as u32));
+        let range = client_view.read(|client| {
+            client
+                .status_line()
+                .range(x, y - status_at)
+        });
         match range {
             None => loc = MouseLocation::StatusDefault,
             Some(range) => match range.range_type {
@@ -250,8 +211,8 @@ pub(super) fn server_client_check_mouse(core: &CoreState, client_key: ClientKey,
                     if found_pane.is_none() {
                         return Key::UNKNOWN;
                     }
-                    mouse.pane_id = range.range_argument as i32;
-                    crate::log_debug!("mouse range: pane %{}", mouse.pane_id);
+                    mouse.pane_id = Some(PaneId::new(range.range_argument));
+                    crate::log_debug!("mouse range: pane %{}", range.range_argument);
                     loc = MouseLocation::Status;
                 }
                 RangeType::Window => {
@@ -268,17 +229,13 @@ pub(super) fn server_client_check_mouse(core: &CoreState, client_key: ClientKey,
                                     .expect("mouse winlink window key"),
                             )
                             .expect("mouse window is live");
-                        Some(
-                            window
-                                .id
-                                .get() as i32,
-                        )
+                        Some(window.id())
                     });
                     let Some(window_id) = window_id else {
                         return Key::UNKNOWN;
                     };
-                    mouse.window_id = window_id;
-                    crate::log_debug!("mouse range: window @{}", mouse.window_id);
+                    mouse.window_id = Some(window_id);
+                    crate::log_debug!("mouse range: window {window_id}");
                     loc = MouseLocation::Status;
                 }
                 RangeType::Session => {
@@ -289,8 +246,8 @@ pub(super) fn server_client_check_mouse(core: &CoreState, client_key: ClientKey,
                     {
                         return Key::UNKNOWN;
                     }
-                    mouse.session_id = range.range_argument as i32;
-                    crate::log_debug!("mouse range: session ${}", mouse.session_id);
+                    mouse.session_id = Some(SessionId::new(range.range_argument));
+                    crate::log_debug!("mouse range: session ${}", range.range_argument);
                     loc = MouseLocation::Status;
                 }
                 RangeType::User => {
@@ -309,22 +266,24 @@ pub(super) fn server_client_check_mouse(core: &CoreState, client_key: ClientKey,
     if loc == MouseLocation::Nowhere
         && client_view.read(|client| {
             client
-                .tty
-                .mouse_scrolling
+                .tty()
+                .is_slider_scrolling()
         })
     {
         if let Some(last_pane) = last_pane_key {
             loc = MouseLocation::ScrollbarSlider;
             let (pane_id, window_id) = mouse_pane_ids(core, last_pane);
-            mouse.pane_id = pane_id as i32;
-            mouse.window_id = window_id as i32;
+            mouse.pane_id = Some(pane_id);
+            mouse.window_id = Some(window_id);
         }
     } else if loc == MouseLocation::Nowhere {
         px = x;
-        if mouse.status_at == 0 && y >= mouse.status_lines {
+        if mouse.status_at == Some(0) && y >= mouse.status_lines {
             py = y - mouse.status_lines;
-        } else if mouse.status_at > 0 && y >= mouse.status_at as u32 {
-            py = (mouse.status_at - 1) as u32;
+        } else if let Some(status_at) = mouse.bottom_status_row()
+            && y >= status_at
+        {
+            py = status_at - 1;
         } else {
             py = y;
         }
@@ -333,7 +292,7 @@ pub(super) fn server_client_check_mouse(core: &CoreState, client_key: ClientKey,
             size,
         } = client_view.read(|client| {
             client
-                .tty
+                .tty()
                 .viewport()
                 .area
         });
@@ -350,9 +309,8 @@ pub(super) fn server_client_check_mouse(core: &CoreState, client_key: ClientKey,
             server_client_update_scrollbar_hover(core, client_key, event_type, -1, -1);
             return Key::UNKNOWN;
         }
-        // Terminal mouse coordinates can reach u32::MAX before viewport translation.
-        px = px.wrapping_add(mouse.offset_x);
-        py = py.wrapping_add(mouse.offset_y);
+        px += mouse.offset_x;
+        py += mouse.offset_y;
         let modal_key = core.with_registry(|registry| {
             registry
                 .window_storage(window_key)
@@ -360,21 +318,15 @@ pub(super) fn server_client_check_mouse(core: &CoreState, client_key: ClientKey,
                 .modal_key()
         });
         if let Some(modal_pane) = modal_key
-            && !window_pane_contains(
-                core,
-                modal_pane,
-                Point {
-                    x: px,
-                    y: py,
-                },
-            )
+            && !core
+                .windows()
+                .pane_contains(modal_pane, px, py, false)
         {
             if last_pane_key == Some(modal_pane)
                 && client_view.read(|client| {
                     client
-                        .tty
-                        .mouse_drag_flag
-                        != 0
+                        .tty()
+                        .is_dragging()
                 })
                 && (event_type == KeyType::MouseDrag || event_type == KeyType::MouseUp)
             {
@@ -382,17 +334,21 @@ pub(super) fn server_client_check_mouse(core: &CoreState, client_key: ClientKey,
                 pane_key = Some(modal_pane);
                 loc = MouseLocation::Pane;
                 let (pane_id, window_id) = mouse_pane_ids(core, modal_pane);
-                mouse.pane_id = pane_id as i32;
-                mouse.window_id = window_id as i32;
+                mouse.pane_id = Some(pane_id);
+                mouse.window_id = Some(window_id);
             } else {
                 server_client_update_scrollbar_hover(core, client_key, event_type, -1, -1);
                 // Closing the modal pane must observe a committed, ended drag.
-                client_view.update(end_mouse_drag);
+                client_view.update(|client| {
+                    client
+                        .tty_mut()
+                        .end_drag()
+                });
                 let close_on_click = core.with_registry(|registry| {
                     registry
                         .pane(modal_pane)
                         .expect("modal mouse pane disappeared")
-                        .flags
+                        .flags()
                         .contains(PaneFlags::CLOSEONCLICK)
                 });
                 if close_on_click
@@ -421,74 +377,57 @@ pub(super) fn server_client_check_mouse(core: &CoreState, client_key: ClientKey,
             }
             let (pane_id, window_id) = mouse_pane_ids(core, pane);
             if loc == MouseLocation::Pane {
-                crate::log_debug!("mouse {x},{y} on pane %{pane_id}");
+                crate::log_debug!("mouse {x},{y} on pane {pane_id}");
             } else if loc == MouseLocation::Border {
                 if let Some(range) = window_pane_status_get_range(core, Some(pane), px, py) {
                     loc = MouseLocation::try_from((MouseLocation::Control0 as u32) + range.range_argument)
                         .expect("control ranges are 0-9");
                 }
-                crate::log_debug!("mouse on pane %{pane_id} border");
+                crate::log_debug!("mouse on pane {pane_id} border");
             } else if loc == MouseLocation::ScrollbarUp
                 || loc == MouseLocation::ScrollbarSlider
                 || loc == MouseLocation::ScrollbarDown
             {
-                crate::log_debug!("mouse on pane %{pane_id} scrollbar");
+                crate::log_debug!("mouse on pane {pane_id} scrollbar");
             }
-            mouse.pane_id = pane_id as i32;
-            mouse.window_id = window_id as i32;
+            mouse.pane_id = Some(pane_id);
+            mouse.window_id = Some(window_id);
         } else {
             loc = MouseLocation::Empty;
-            mouse.window_id = window_id as i32;
+            mouse.window_id = Some(window_id);
             crate::log_debug!("mouse {x},{y} on empty area");
         }
     } else {
         server_client_update_scrollbar_hover(core, client_key, event_type, -1, -1);
     }
-    let event_pane = match u32::try_from(mouse.pane_id) {
-        Ok(pane_id) => Some(PaneId::new(pane_id)),
-        Err(_) => None,
-    };
+    let event_pane = mouse.pane_id;
     if event_type == KeyType::MouseDown
         || event_type == KeyType::SecondClick
         || event_type == KeyType::TripleClick
     {
         let click_order = client_view.update(|client| {
-            if event_type != KeyType::MouseDown
-                && (mouse.button != client.click_button
-                    || Some(loc) != client.click_location
-                    || event_pane != client.click_pane)
-            {
+            if event_type != KeyType::MouseDown && !client.click_matches(mouse.button, loc, event_pane) {
                 event_type = KeyType::MouseDown;
                 crate::log_debug!("click sequence reset at {x},{y}");
-                client
-                    .flags
-                    .remove(ClientFlags::TRIPLE_CLICK);
-                client
-                    .flags
-                    .insert(ClientFlags::DOUBLE_CLICK);
+                client.set_click_pending(ClientFlags::DOUBLE_CLICK);
             }
             if event_type == KeyType::TripleClick || KEYC_CLICK_TIMEOUT == 0 {
                 return None;
             }
-            client.click_event = *mouse;
-            client.click_button = mouse.button;
-            client.click_location = Some(loc);
-            client.click_pane = event_pane;
             Some(
                 client
-                    .click_deadline_order
+                    .record_click(*mouse, loc, event_pane)
                     .expect("client missing click deadline order"),
             )
         });
         if let Some(click_order) = click_order {
             crate::log_debug!("click timer started");
-            core.try_arm(
+            core.arm(
                 deadline_owner,
                 DeadlineKind::ClientClick,
                 click_order,
                 Instant::now() + Duration::from_millis(KEYC_CLICK_TIMEOUT),
-            )
-            .unwrap_or_else(|_| crate::fatalx!("client click deadline registration failed"));
+            );
         }
     }
     let mut key = Key::UNKNOWN;
@@ -499,14 +438,17 @@ pub(super) fn server_client_check_mouse(core: &CoreState, client_key: ClientKey,
         && event_type != KeyType::TripleClick
         && client_view.read(|client| {
             client
-                .tty
-                .mouse_drag_flag
-                != 0
+                .tty()
+                .is_dragging()
         })
     {
         // The release callback sees the live drag, and may re-enter the registry.
-        dispatch_mouse_drag(core, client_key, mouse, DragCallback::Release);
-        client_view.update(end_mouse_drag);
+        client_view.dispatch_mouse_drag(mouse, DragCallback::Release);
+        client_view.update(|client| {
+            client
+                .tty_mut()
+                .end_drag()
+        });
         event_type = KeyType::MouseDragEnd;
     }
     if event_type == KeyType::MouseMove && loc == MouseLocation::Pane {
@@ -521,26 +463,30 @@ pub(super) fn server_client_check_mouse(core: &CoreState, client_key: ClientKey,
             && Some(pane) != active_key
             && option_number(core, session_owner, b"focus-follows-mouse") != 0
         {
-            window_redraw_active_switch(core, window_key, pane);
-            window_set_active_pane(core, window_key, pane, true);
+            core.windows()
+                .redraw_active_switch(window_key, pane);
+            core.windows()
+                .set_active_pane(window_key, pane, true);
             crate::app::server_actions::ServerActions::new(core).redraw_window_borders(window_key);
             crate::app::server_actions::ServerActions::new(core).status_window(window_key);
         }
     }
     if event_type == KeyType::MouseDrag {
         client_view.update(|client| {
-            let tty = &mut client.tty;
+            let tty = client.tty_mut();
             if tty
-                .mouse_drag_update
+                .drag_update()
                 .is_some()
             {
                 key = Key::DRAGGING;
             }
-            if tty.mouse_drag_flag == 0 {
-                tty.mouse_drag_x = px;
-                tty.mouse_drag_y = py;
-            }
-            tty.mouse_drag_flag = (button & MOUSE_MASK_BUTTONS) as i32 + 1;
+            tty.note_drag(
+                button,
+                Point {
+                    x: px,
+                    y: py,
+                },
+            );
         });
         if last_pane_key.is_none()
             && let Some(pane) = core
@@ -551,40 +497,38 @@ pub(super) fn server_client_check_mouse(core: &CoreState, client_key: ClientKey,
                 registry
                     .pane(pane)
                     .expect("mouse pane disappeared")
-                    .id
+                    .id()
                     .get()
             });
             client_view.update(|client| {
                 client
-                    .tty
-                    .mouse_last_pane = pane_id as i32
+                    .tty_mut()
+                    .set_last_mouse_pane(pane_id)
             });
         }
         if loc == MouseLocation::ScrollbarSlider {
             client_view.update(|client| {
-                let tty = &mut client.tty;
-                if !tty.mouse_scrolling {
-                    tty.mouse_scrolling = true;
-                    tty.mouse_slider_mpos = if mouse.status_at == 0 {
-                        (sl_mpos + mouse.status_lines) as i32
-                    } else {
-                        sl_mpos as i32
-                    };
-                }
+                let tty = client.tty_mut();
+                let grab = if mouse.status_at == Some(0) {
+                    (sl_mpos + mouse.status_lines) as i32
+                } else {
+                    sl_mpos as i32
+                };
+                tty.grab_slider(grab);
             });
         }
     }
     if key == Key::UNKNOWN {
-        let button_number: u32 = match button & MOUSE_MASK_BUTTONS {
-            MOUSE_BUTTON_1 => 1,
-            MOUSE_BUTTON_2 => 2,
-            MOUSE_BUTTON_3 => 3,
-            MOUSE_BUTTON_6 => 6,
-            MOUSE_BUTTON_7 => 7,
-            MOUSE_BUTTON_8 => 8,
-            MOUSE_BUTTON_9 => 9,
-            MOUSE_BUTTON_10 => 10,
-            MOUSE_BUTTON_11 => 11,
+        let button_number: u32 = match button & mouse_button::BUTTON_MASK {
+            mouse_button::LEFT => 1,
+            mouse_button::MIDDLE => 2,
+            mouse_button::RIGHT => 3,
+            mouse_button::BUTTON_6 => 6,
+            mouse_button::BUTTON_7 => 7,
+            mouse_button::BUTTON_8 => 8,
+            mouse_button::BUTTON_9 => 9,
+            mouse_button::BUTTON_10 => 10,
+            mouse_button::BUTTON_11 => 11,
             _ => 0,
         };
         key = Key::from(
@@ -593,13 +537,13 @@ pub(super) fn server_client_check_mouse(core: &CoreState, client_key: ClientKey,
                 | (loc as u64) << KEYC_MOUSE_LOCATION_SHIFT,
         );
     }
-    if button & MOUSE_MASK_META != 0 {
+    if button & mouse_button::META != 0 {
         key |= KeyModifiers::META;
     }
-    if button & MOUSE_MASK_CTRL != 0 {
+    if button & mouse_button::CTRL != 0 {
         key |= KeyModifiers::CTRL;
     }
-    if button & MOUSE_MASK_SHIFT != 0 {
+    if button & mouse_button::SHIFT != 0 {
         key |= KeyModifiers::SHIFT;
     }
     if log_get_level() != 0 {
@@ -608,18 +552,8 @@ pub(super) fn server_client_check_mouse(core: &CoreState, client_key: ClientKey,
     key
 }
 
-fn end_mouse_drag(client: &mut Client) {
-    let tty = &mut client.tty;
-    tty.mouse_drag_update = None;
-    tty.mouse_drag_release = None;
-    tty.mouse_drag_flag = 0;
-    tty.mouse_scrolling = false;
-    tty.mouse_slider_mpos = -1;
-    tty.mouse_last_pane = -1;
-}
-
 // Mouse targets use public IDs while their window may already be retained only as storage.
-fn mouse_pane_ids(core: &CoreState, key: PaneKey) -> (u32, u32) {
+fn mouse_pane_ids(core: &CoreState, key: PaneKey) -> (PaneId, WindowId) {
     core.with_registry(|registry| {
         let pane = registry
             .pane(key)
@@ -630,13 +564,7 @@ fn mouse_pane_ids(core: &CoreState, key: PaneKey) -> (u32, u32) {
                     .expect("mouse pane has no window"),
             )
             .expect("mouse pane window disappeared");
-        (
-            pane.id
-                .get(),
-            window
-                .id
-                .get(),
-        )
+        (pane.id(), window.id())
     })
 }
 
@@ -654,7 +582,7 @@ pub(super) fn server_client_update_scrollbar_hover(
         let window = registry.client_current_window(client)?;
         registry.window_pane_keys(
             window
-                .key
+                .key()
                 .expect("mouse window missing key"),
         )
     });
@@ -666,26 +594,32 @@ pub(super) fn server_client_update_scrollbar_hover(
             if !pane.is_visible(window) {
                 return None;
             }
+            let size = pane.size();
+            let position = pane.position();
             let width = pane
-                .scrollbar_style
+                .scrollbar_style()
                 .scrollbar_width() as u32;
             let pad = pane
-                .scrollbar_style
+                .scrollbar_style()
                 .scrollbar_pad() as u32;
             let mut total = width + pad;
-            if total == 0 || total > pane.sx {
-                total = pane.sx;
+            if total == 0 || total > size.width {
+                total = size.width;
             }
-            let (start, end) = if window.sb_pos == PANE_SCROLLBARS_LEFT {
-                (pane.xoff, pane.xoff + total as i32 - 1)
+            let (start, end) = if window
+                .scrollbar()
+                .1
+                == ScrollbarPosition::Left
+            {
+                (position.x, position.x + total as i32 - 1)
             } else {
-                let end = pane.xoff + pane.sx as i32 - 1;
+                let end = position.x + size.width as i32 - 1;
                 (end - total as i32 + 1, end)
             };
             Some(
                 pane.scrollbar_overlay(window, registry)
-                    && mouse_y >= pane.yoff
-                    && mouse_y < pane.yoff + pane.sy as i32
+                    && mouse_y >= position.y
+                    && mouse_y < position.y + size.height as i32
                     && mouse_x >= start
                     && mouse_x <= end,
             )
@@ -695,12 +629,14 @@ pub(super) fn server_client_update_scrollbar_hover(
             registry
                 .pane_mut(pane_key)
                 .expect("hover pane disappeared")
-                .sb_auto_hover = i32::from(hovered);
+                .set_scrollbar_hover(hovered);
         });
         if hovered {
-            window_pane_scrollbar_show(core, pane_key, true);
+            core.panes()
+                .show_scrollbar(pane_key, true);
         } else {
-            window_pane_scrollbar_start_timer(core, pane_key);
+            core.panes()
+                .start_scrollbar_timer(pane_key);
         }
     }
 }
@@ -712,7 +648,9 @@ pub(super) fn server_client_check_mouse_in_pane(
     mouse_y: i32,
 ) -> (MouseLocation, u32) {
     // Option queries borrow the registry themselves, before the geometry snapshot.
-    let pane_status = window_pane_get_pane_status(core, pane);
+    let pane_status = core
+        .panes()
+        .pane_status(pane);
     let pane_lines = core
         .panes()
         .pane_border_lines(pane);
@@ -730,39 +668,42 @@ pub(super) fn server_client_check_mouse_in_pane(
             let scrollbar_overlay = pane.scrollbar_overlay(window, registry);
             let scrollbar = if pane.scrollbar_visible(window, registry) {
                 let width = pane
-                    .scrollbar_style
+                    .scrollbar_style()
                     .scrollbar_width();
                 let width = if scrollbar_overlay {
-                    width.min(pane.sx as i32)
+                    width.min(
+                        pane.size()
+                            .width as i32,
+                    )
                 } else {
                     width
                 };
                 (
                     width,
-                    pane.scrollbar_style
+                    pane.scrollbar_style()
                         .scrollbar_pad(),
                 )
             } else {
                 (0, 0)
             };
             let area = Rect {
-                origin: Point {
-                    x: pane.xoff,
-                    y: pane.yoff,
-                },
-                size: Size {
-                    width: pane.sx,
-                    height: pane.sy,
-                },
+                origin: pane.position(),
+                size: pane.size(),
             };
-            let slider_top = pane.yoff + pane.sb_slider_y as i32;
+            let (slider_y, slider_height) = pane.scrollbar_slider();
+            let slider_top = area
+                .origin
+                .y
+                + slider_y as i32;
             (
                 window_key,
                 area,
                 slider_top,
-                slider_top + pane.sb_slider_h as i32 - 1,
-                pane.is_floating(&window.layout),
-                window.sb_pos,
+                slider_top + slider_height as i32 - 1,
+                pane.is_floating(window.layout()),
+                window
+                    .scrollbar()
+                    .1,
                 scrollbar_overlay,
                 scrollbar,
             )
@@ -776,15 +717,15 @@ pub(super) fn server_client_check_mouse_in_pane(
         height,
     } = area.size;
     let (mut scrollbar_width, mut scrollbar_pad) = scrollbar;
-    let pane_status_line = if pane_status == PANE_STATUS_TOP {
+    let pane_status_line = if pane_status == PaneStatus::Top {
         yoff - 1
-    } else if pane_status == PANE_STATUS_BOTTOM {
+    } else if pane_status == PaneStatus::Bottom {
         yoff + height as i32
     } else {
         -1
     };
     let mut border_left = xoff - 1;
-    if !scrollbar_overlay && sb_pos == PANE_SCROLLBARS_LEFT {
+    if !scrollbar_overlay && sb_pos == ScrollbarPosition::Left {
         border_left -= scrollbar_pad + scrollbar_width;
     }
     if scrollbar_overlay
@@ -794,7 +735,7 @@ pub(super) fn server_client_check_mouse_in_pane(
         && mouse_x >= xoff
         && mouse_x < xoff + width as i32
     {
-        let (scrollbar_start, scrollbar_end) = if sb_pos == PANE_SCROLLBARS_LEFT {
+        let (scrollbar_start, scrollbar_end) = if sb_pos == ScrollbarPosition::Left {
             let start = xoff;
             (start, start + scrollbar_width - 1)
         } else {
@@ -812,16 +753,18 @@ pub(super) fn server_client_check_mouse_in_pane(
         }
         return (MouseLocation::Pane, 0);
     }
-    if (pane_status != PANE_STATUS_OFF && mouse_y != pane_status_line && mouse_y != yoff + height as i32
+    if (pane_status != PaneStatus::Off && mouse_y != pane_status_line && mouse_y != yoff + height as i32
         || yoff == 0 && mouse_y < height as i32
         || mouse_y >= yoff && mouse_y < yoff + height as i32)
-        && (sb_pos == PANE_SCROLLBARS_RIGHT && mouse_x < xoff + width as i32 + scrollbar_pad + scrollbar_width
-            || sb_pos == PANE_SCROLLBARS_LEFT && mouse_x < xoff + width as i32 - scrollbar_pad - scrollbar_width)
+        && (sb_pos == ScrollbarPosition::Right
+            && mouse_x < xoff + width as i32 + scrollbar_pad + scrollbar_width
+            || sb_pos == ScrollbarPosition::Left
+                && mouse_x < xoff + width as i32 - scrollbar_pad - scrollbar_width)
     {
-        if sb_pos == PANE_SCROLLBARS_RIGHT
+        if sb_pos == ScrollbarPosition::Right
             && mouse_x >= xoff + width as i32 + scrollbar_pad
             && mouse_x < xoff + width as i32 + scrollbar_pad + scrollbar_width
-            || sb_pos == PANE_SCROLLBARS_LEFT
+            || sb_pos == ScrollbarPosition::Left
                 && mouse_x >= xoff - scrollbar_pad - scrollbar_width
                 && mouse_x < xoff - scrollbar_pad
         {
@@ -861,25 +804,35 @@ pub(super) fn server_client_check_mouse_in_pane(
             let scrollbar = if border_pane.reserves_scrollbar(window, registry) {
                 (
                     border_pane
-                        .scrollbar_style
+                        .scrollbar_style()
                         .scrollbar_width(),
                     border_pane
-                        .scrollbar_style
+                        .scrollbar_style()
                         .scrollbar_pad(),
                 )
             } else {
                 (0, 0)
             };
             Some((
-                border_pane.xoff,
-                border_pane.yoff,
-                border_pane.sx,
-                border_pane.sy,
-                border_pane.is_floating(&window.layout),
+                border_pane.position(),
+                border_pane.size(),
+                border_pane.is_floating(window.layout()),
                 scrollbar,
             ))
         });
-        let Some((x, y, width, height, floating, scrollbar)) = border else {
+        let Some((
+            Point {
+                x,
+                y,
+            },
+            Size {
+                width,
+                height,
+            },
+            floating,
+            scrollbar,
+        )) = border
+        else {
             continue;
         };
         if floating
@@ -894,7 +847,7 @@ pub(super) fn server_client_check_mouse_in_pane(
         let border_top = y - 1;
         let border_bottom = y + height as i32;
         border_left = x - 1;
-        let border_right = if sb_pos == PANE_SCROLLBARS_LEFT {
+        let border_right = if sb_pos == ScrollbarPosition::Left {
             border_left -= scrollbar_pad + scrollbar_width;
             x + width as i32
         } else {
@@ -922,6 +875,53 @@ pub(super) fn server_client_check_mouse_in_pane(
 mod tests {
     use super::*;
 
+    mod drag_lifecycle {
+        use super::*;
+
+        /// Given a drag with handlers and a slider grab, when ended, then all routing state is forgotten.
+        #[test]
+        fn ending_a_drag_clears_handlers_and_scrollbar_state() {
+            // Given
+            let mut client = Client::empty();
+            let tty = client.tty_mut();
+            tty.note_drag(
+                mouse_button::MIDDLE,
+                Point {
+                    x: 12,
+                    y: 7,
+                },
+            );
+            tty.set_last_mouse_pane(42);
+            tty.grab_slider(9);
+            tty.set_drag_update(Some(update));
+            tty.set_drag_release(Some(update));
+
+            // When
+            client
+                .tty_mut()
+                .end_drag();
+
+            // Then
+            let tty = client.tty();
+            assert!(!tty.is_dragging(), "ended drag retained its button");
+            assert!(
+                tty.drag_update()
+                    .is_none(),
+                "ended drag retained its update handler"
+            );
+            assert!(
+                tty.drag_release()
+                    .is_none(),
+                "ended drag retained its release handler"
+            );
+            assert_eq!(tty.last_mouse_pane(), None);
+            assert!(!tty.is_slider_scrolling(), "ended drag retained its slider grab");
+            assert_eq!(tty.slider_grab(), -1);
+        }
+
+        fn update(_: &CoreState, _: ClientKey, _: &MouseEvent) {}
+    }
+
     mod pane_hits {
         use super::*;
         use crate::config::options::OptionDef;
@@ -930,7 +930,7 @@ mod tests {
         #[test]
         fn split_body_border_and_outside() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let (_, left, _) = crate::mux::layout::test_support::split_window(&core, 81, 24);
             core.global_window_options()
                 .borrow_mut()
@@ -952,14 +952,14 @@ mod tests {
         #[test]
         fn timeout_double_click_is_not_forwarded() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let mut client = Client::empty();
             let event = KeyEvent {
                 key: Key::DOUBLECLICK,
                 m: MouseEvent {
                     x: 12,
                     y: 7,
-                    button: MOUSE_BUTTON_2 | MOUSE_MASK_CTRL,
+                    button: mouse_button::MIDDLE | mouse_button::CTRL,
                     ..MouseEvent::default()
                 },
                 ..KeyEvent::default()
@@ -990,16 +990,13 @@ mod tests {
         #[test]
         fn consecutive_presses_advance_then_restart_the_click_sequence() {
             // Given
-            let core = crate::app::core::test_core();
-            let client_key = core.with_registry_mut(|registry| {
-                registry
-                    .try_insert_client(Box::new(Client::empty()))
-                    .unwrap_or_else(|_| panic!("mouse client fixture"))
-            });
+            let core = crate::app::core::test_support::test_core();
+            let client_key =
+                core.with_registry_mut(|registry| registry.insert_client(Box::new(Client::empty())));
             let event = KeyEvent {
                 key: Key::MOUSE,
                 m: MouseEvent {
-                    button: MOUSE_BUTTON_1,
+                    button: mouse_button::LEFT,
                     ..MouseEvent::default()
                 },
                 ..KeyEvent::default()
@@ -1020,7 +1017,7 @@ mod tests {
                 // Then
                 assert_eq!(classified.event_type, event_type);
                 assert_eq!(
-                    view.read(|client| client.flags & (ClientFlags::DOUBLE_CLICK | ClientFlags::TRIPLE_CLICK)),
+                    view.read(|client| client.flags() & (ClientFlags::DOUBLE_CLICK | ClientFlags::TRIPLE_CLICK)),
                     click_flags,
                     "click sequence flags changed"
                 );
@@ -1031,18 +1028,18 @@ mod tests {
         #[test]
         fn wheel_reports_preserve_the_active_drag() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let mut client = Client::empty();
             client
-                .tty
-                .mouse_drag_flag = 2;
+                .tty_mut()
+                .note_drag(mouse_button::MIDDLE, Point::default());
             for (button, event_type) in
-                [(MOUSE_WHEEL_UP, KeyType::WheelUp), (MOUSE_WHEEL_DOWN, KeyType::WheelDown)]
+                [(mouse_button::WHEEL_UP, KeyType::WheelUp), (mouse_button::WHEEL_DOWN, KeyType::WheelDown)]
             {
                 let event = KeyEvent {
                     key: Key::MOUSE,
                     m: MouseEvent {
-                        button: button | MOUSE_MASK_SHIFT,
+                        button: button | mouse_button::SHIFT,
                         ..MouseEvent::default()
                     },
                     ..KeyEvent::default()
@@ -1061,8 +1058,8 @@ mod tests {
                 );
                 assert_eq!(
                     client
-                        .tty
-                        .mouse_drag_flag,
+                        .tty()
+                        .drag_button(),
                     2,
                     "wheel ended the drag"
                 );
@@ -1073,7 +1070,7 @@ mod tests {
         #[test]
         fn drag_start_uses_the_previous_report() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let mut client = Client::empty();
             let event = KeyEvent {
                 key: Key::MOUSE,
@@ -1082,8 +1079,8 @@ mod tests {
                     y: 7,
                     last_x: 10,
                     last_y: 5,
-                    button: MOUSE_MASK_DRAG | MOUSE_BUTTON_1,
-                    last_button: MOUSE_BUTTON_2,
+                    button: mouse_button::DRAG | mouse_button::LEFT,
+                    last_button: mouse_button::MIDDLE,
                     ..MouseEvent::default()
                 },
                 ..KeyEvent::default()
@@ -1101,18 +1098,18 @@ mod tests {
                     y: 5
                 }
             );
-            assert_eq!(classified.button, MOUSE_BUTTON_2);
+            assert_eq!(classified.button, mouse_button::MIDDLE);
         }
 
         /// Given an active drag without movement, when classified, then no duplicate update is dispatched.
         #[test]
         fn stationary_drag_has_no_event() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let mut client = Client::empty();
             client
-                .tty
-                .mouse_drag_flag = 1;
+                .tty_mut()
+                .note_drag(mouse_button::LEFT, Point::default());
             let event = KeyEvent {
                 key: Key::MOUSE,
                 m: MouseEvent {
@@ -1120,7 +1117,7 @@ mod tests {
                     y: 5,
                     last_x: 10,
                     last_y: 5,
-                    button: MOUSE_MASK_DRAG | MOUSE_BUTTON_1,
+                    button: mouse_button::DRAG | mouse_button::LEFT,
                     ..MouseEvent::default()
                 },
                 ..KeyEvent::default()
@@ -1134,15 +1131,15 @@ mod tests {
         #[test]
         fn sgr_release_preserves_its_button_and_modifiers() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let mut client = Client::empty();
             let event = KeyEvent {
                 key: Key::MOUSE,
                 m: MouseEvent {
                     button: 3,
-                    last_button: MOUSE_BUTTON_1,
-                    sgr_type: 'm' as u32,
-                    sgr_button: MOUSE_BUTTON_2 | MOUSE_MASK_CTRL,
+                    last_button: mouse_button::LEFT,
+                    sgr_type: Some(b'm'),
+                    sgr_button: mouse_button::MIDDLE | mouse_button::CTRL,
                     ..MouseEvent::default()
                 },
                 ..KeyEvent::default()
@@ -1153,7 +1150,7 @@ mod tests {
 
             // Then
             assert_eq!(classified.event_type, KeyType::MouseUp);
-            assert_eq!(classified.button, MOUSE_BUTTON_2 | MOUSE_MASK_CTRL);
+            assert_eq!(classified.button, mouse_button::MIDDLE | mouse_button::CTRL);
         }
     }
 }

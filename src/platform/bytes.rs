@@ -1,38 +1,34 @@
-//! Assembling one byte message with explicit allocation failure.
+//! Assembling one complete byte message before handing it to a sink.
 //!
 //! tmux builds a user-visible message with `xvasprintf` before handing it to a
-//! sink: the whole message exists first, and a failed allocation is fatal rather
-//! than a half-written line. This module is the native successor of that step,
-//! so it keeps the same shape:
-//!
-//! - one owned buffer per message, produced by [`try_build_bytes`];
-//! - every growth reserves before it writes, and the first failure keeps its real
-//!   [`TryReserveError`] cause;
-//! - after a failure the message is abandoned, so a partial message can never reach a sink.
+//! sink: the whole message exists first rather than a half-written line. This
+//! module keeps one owned buffer per message, produced by [`build_bytes`].
+//! Allocation failure takes Rust's default out-of-memory path.
 //!
 //! It is deliberately not a `printf` engine. Raw bytes (the old `%s`, `%c`)
 //! go through the byte methods, which accept non-UTF-8 and embedded NUL
 //! unchanged; only literals and numbers go through `write!`, where Rust's
 //! integer formatting matches C for the widths the callers actually pass.
 
-use std::collections::TryReserveError;
 use std::ffi::CString;
-use std::fmt;
+use std::{fmt, io};
 
-/// Builds one complete message, or reports why its allocation failed.
-///
-/// `build` cannot fail on its own: failures are recorded in the writer so call
-/// sites read as a plain sequence of appends.
-pub(crate) fn try_build_bytes(build: impl FnOnce(&mut ByteWriter)) -> Result<Vec<u8>, TryReserveError> {
+/// Builds one complete message. Allocation failure takes Rust's default
+/// out-of-memory path (abort), like every other allocation in the process.
+pub(crate) fn build_bytes(build: impl FnOnce(&mut ByteWriter)) -> Vec<u8> {
     let mut writer = ByteWriter {
         message: Vec::new(),
-        failure: None,
     };
     build(&mut writer);
-    match writer.failure {
-        Some(cause) => Err(cause),
-        None => Ok(writer.message),
-    }
+    writer.message
+}
+
+/// Builds one complete message as a C string ended at its first NUL.
+pub(crate) fn build_c_string(build: impl FnOnce(&mut ByteWriter)) -> CString {
+    let mut message = build_bytes(build);
+    let end = c_string_bytes(&message).len();
+    message.truncate(end);
+    CString::new(message).expect("the message was cut at its first NUL")
 }
 
 /// The part of `message` that a C string exposes: everything before the first
@@ -51,62 +47,15 @@ pub(crate) fn c_string_bytes(message: &[u8]) -> &[u8] {
     }
 }
 
-/// Builds one complete message as an owned NUL-terminated buffer.
-///
-/// This is [`try_build_bytes`] for the sinks that have not been migrated yet and
-/// still take a `const char *`. The message is cut at its first NUL by
-/// [`c_string_bytes`] before the terminator is appended, so the pointer handed
-/// out exposes exactly the bytes `xvasprintf` used to produce. The buffer stays
-/// owned by the caller, which keeps the pointer's lifetime visible at the call
-/// site rather than handing another allocation to C.
-pub(crate) fn try_build_c_string(build: impl FnOnce(&mut ByteWriter)) -> Result<Vec<u8>, TryReserveError> {
-    let message = try_build_bytes(build)?;
-    let view = c_string_bytes(&message);
-
-    let mut terminated = Vec::new();
-    terminated.try_reserve_exact(view.len() + 1)?;
-    terminated.extend_from_slice(view);
-    terminated.push(0);
-    Ok(terminated)
-}
-
-/// Builds one complete message as an owned C string, or ends the process.
-///
-/// Sinks that keep a message rather than borrow it inherited `xvasprintf`'s
-/// policy along with its result: there is no partial message worth showing, so a
-/// refused allocation is fatal under the diagnostic C reported.
-pub(crate) fn build_c_string_or_fatal(build: impl FnOnce(&mut ByteWriter)) -> CString {
-    // A refused reservation is the ENOMEM `vasprintf` reported.
-    let message =
-        try_build_c_string(build).unwrap_or_else(|_| crate::fatal!(nix::errno::Errno::ENOMEM, "xvasprintf"));
-    CString::from_vec_with_nul(message).expect("try_build_c_string ends the message at its first NUL")
-}
-
 /// Accumulates one message; see the module documentation for the contract.
 pub(crate) struct ByteWriter {
     message: Vec<u8>,
-    /// First allocation failure. Once set every later append is dropped, and
-    /// [`try_build_bytes`] reports the failure instead of the partial message.
-    failure: Option<TryReserveError>,
 }
 
 impl ByteWriter {
     /// Appends raw bytes. Non-UTF-8 and embedded NUL are kept as-is; deciding
     /// where the message ends belongs to the sink, not here.
     pub(crate) fn bytes(&mut self, bytes: &[u8]) {
-        if self
-            .failure
-            .is_some()
-        {
-            return;
-        }
-        if let Err(cause) = self
-            .message
-            .try_reserve(bytes.len())
-        {
-            self.failure = Some(cause);
-            return;
-        }
         self.message
             .extend_from_slice(bytes);
     }
@@ -122,6 +71,23 @@ impl ByteWriter {
                 .min(precision as usize)
         };
         self.bytes(&bytes[..taken]);
+    }
+
+    /// Appends the C library's description of `error` ("No such file or
+    /// directory"), the reason tmux prints after a failed operation.
+    pub(crate) fn os_error(&mut self, error: &io::Error) {
+        // std renders an OS error as "<C library description> (os error N)".
+        let text = error.to_string();
+        let suffix = format!(
+            " (os error {})",
+            error
+                .raw_os_error()
+                .unwrap_or_default()
+        );
+        let description = text
+            .strip_suffix(suffix.as_str())
+            .unwrap_or(&text);
+        self.bytes(description.as_bytes());
     }
 
     /// Appends one byte narrowed from an integer, the old `%c`. This is C's
@@ -153,29 +119,12 @@ impl ByteWriter {
     pub(crate) fn write_fmt(&mut self, arguments: fmt::Arguments<'_>) {
         let _ = fmt::Write::write_fmt(self, arguments);
     }
-
-    /// Records a real `try_reserve` failure so the abandon policy can be
-    /// exercised without needing the machine to actually run out of memory.
-    #[cfg(test)]
-    pub(crate) fn fail_allocation_for_test(&mut self) {
-        if let Err(cause) = self
-            .message
-            .try_reserve(usize::MAX)
-        {
-            self.failure = Some(cause);
-        }
-    }
 }
 
 impl fmt::Write for ByteWriter {
     fn write_str(&mut self, text: &str) -> fmt::Result {
         self.bytes(text.as_bytes());
-        // Stop `write!` from formatting the remaining arguments into a message
-        // that has already been abandoned.
-        match self.failure {
-            Some(_) => Err(fmt::Error),
-            None => Ok(()),
-        }
+        Ok(())
     }
 }
 
@@ -189,14 +138,62 @@ mod tests {
     //! against frozen C-library outputs from the original format strings and
     //! arguments, without a live variadic formatting oracle.
 
-    use std::ffi::{CStr, CString};
+    use std::ffi::CString;
+    use std::io;
 
-    use crate::platform::bytes::{c_string_bytes, try_build_bytes, try_build_c_string};
+    use crate::platform::bytes::{build_bytes, build_c_string, c_string_bytes};
 
     /// Builds a message and returns it as the sink would see it.
     fn built(build: impl FnOnce(&mut crate::platform::bytes::ByteWriter)) -> Vec<u8> {
-        let message = try_build_bytes(build).expect("message must fit");
+        let message = build_bytes(build);
         c_string_bytes(&message).to_vec()
+    }
+
+    mod complete_messages {
+        use super::*;
+
+        /// Given repeated raw appends and numbers, when the buffer grows, then their order and bytes are retained.
+        #[test]
+        fn growth_preserves_raw_bytes_and_formatted_suffixes() {
+            // Given
+            let chunk = [0xff; 257];
+            let mut expected = chunk.repeat(8);
+            expected.extend_from_slice(b"\0tail -2147483648 4294967295");
+            // When
+            let message = build_bytes(|writer| {
+                for _ in 0..8 {
+                    writer.bytes(&chunk);
+                }
+                writer.narrow_char(0);
+                writer.bytes(b"tail");
+                write!(writer, " {} {}", i32::MIN, u32::MAX);
+            });
+            // Then
+            assert_eq!(message, expected);
+        }
+
+        /// Given an empty or NUL-leading message, when built as a C string, then only its terminator is exposed.
+        #[test]
+        fn empty_and_nul_leading_messages_are_empty_c_strings() {
+            // Given
+            for input in [b"".as_slice(), b"\0tail"] {
+                // When
+                let message = build_c_string(|writer| writer.bytes(input));
+                // Then
+                assert_eq!(message.as_bytes_with_nul(), b"\0", "input {input:?}");
+            }
+        }
+
+        /// Given a non-UTF-8 message without NUL, when built as a C string, then exactly one terminator is added.
+        #[test]
+        fn raw_c_string_bytes_have_one_trailing_terminator() {
+            // Given
+            let input = b"caf\xe9\xff";
+            // When
+            let message = build_c_string(|writer| writer.bytes(input));
+            // Then
+            assert_eq!(message.as_bytes_with_nul(), b"caf\xe9\xff\0");
+        }
     }
 
     mod byte_arguments {
@@ -296,10 +293,7 @@ mod tests {
 
         assert_eq!(built(|writer| writer.bytes_precision(b"", 3)), b"");
         assert_eq!(built(|writer| writer.bytes_precision(value, 4)), b"caf\xe9");
-        assert_eq!(
-            try_build_bytes(|writer| writer.bytes_precision(value, -1)).expect("message must fit"),
-            value,
-        );
+        assert_eq!(build_bytes(|writer| writer.bytes_precision(value, -1)), value,);
     }
 
     #[test]
@@ -453,12 +447,11 @@ mod tests {
 
     #[test]
     fn writer_keeps_embedded_nul_and_the_sink_view_ends_at_it() {
-        let message = try_build_bytes(|writer| {
+        let message = build_bytes(|writer| {
             writer.bytes(b"head");
             writer.narrow_char(0);
             writer.bytes(b"tail");
-        })
-        .expect("message must fit");
+        });
 
         assert_eq!(message, b"head\0tail");
         assert_eq!(c_string_bytes(&message), b"head");
@@ -492,6 +485,39 @@ mod tests {
         });
 
         assert_eq!(native, b"No such file or directory: /tmp/\xfe.conf");
+    }
+
+    /// Every errno Linux defines reads as its C-locale description.
+    #[test]
+    fn os_errors_use_the_c_library_descriptions() {
+        let mut listing = Vec::new();
+        // Linux leaves 41 and 58 unassigned.
+        for errno in (1..=133).filter(|errno| !matches!(errno, 41 | 58)) {
+            let error = io::Error::from_raw_os_error(errno);
+            listing.extend_from_slice(&built(|writer| writer.os_error(&error)));
+            listing.push(b'\n');
+        }
+        // FNV-1a over the listing, taken from glibc's strerror_r in the C locale.
+        let digest = listing
+            .iter()
+            .fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+            });
+        assert_eq!(digest, 9_408_343_681_493_986_373, "listing:\n{}", String::from_utf8_lossy(&listing));
+        let not_found = io::Error::from(io::ErrorKind::NotFound);
+        assert_eq!(
+            built(|writer| writer.os_error(&io::Error::from_raw_os_error(2))),
+            b"No such file or directory"
+        );
+        assert_eq!(
+            built(|writer| writer.os_error(&io::Error::from_raw_os_error(11))),
+            b"Resource temporarily unavailable"
+        );
+        assert_eq!(
+            built(|writer| writer.os_error(&not_found)),
+            b"entity not found",
+            "a non-OS error keeps its text"
+        );
     }
 
     /// The `"%s %s not found"` shape from `cmd_server_access`, where both strings
@@ -529,24 +555,18 @@ mod tests {
         }
     }
 
-    /// `try_build_c_string` hands a pointer to sinks that still take a C string, so
+    /// `build_c_string` hands a pointer to sinks that still take a C string, so
     /// the buffer must end where `xvasprintf` would have ended it.
     #[test]
     fn c_string_build_terminates_and_stops_at_an_embedded_nul() {
-        let message = try_build_c_string(|writer| {
+        let message = build_c_string(|writer| {
             writer.bytes(b"head");
             writer.narrow_char(0);
             writer.bytes(b"tail");
-        })
-        .expect("message must fit");
+        });
 
-        assert_eq!(message, b"head\0");
-        assert_eq!(
-            CStr::from_bytes_with_nul(&message)
-                .expect("the builder supplies exactly one trailing NUL")
-                .to_bytes(),
-            b"head"
-        );
+        assert_eq!(message.as_bytes_with_nul(), b"head\0");
+        assert_eq!(message.as_bytes(), b"head");
     }
 
     /// An empty message still owns its terminator. `cmdq_error` relies on that when
@@ -554,20 +574,9 @@ mod tests {
     /// terminator leaves the message empty, which is what the C path did.
     #[test]
     fn empty_c_string_build_is_just_the_terminator() {
-        let message = try_build_c_string(|_| {}).expect("message must fit");
+        let message = build_c_string(|_| {});
 
-        assert_eq!(message, b"\0");
-    }
-
-    #[test]
-    fn c_string_build_propagates_allocation_failure() {
-        let failure = try_build_c_string(|writer| {
-            writer.bytes(b"head");
-            writer.fail_allocation_for_test();
-            writer.bytes(b"tail");
-        });
-
-        assert!(failure.is_err(), "a failed allocation must not produce a message");
+        assert_eq!(message.as_bytes_with_nul(), b"\0");
     }
 
     /// The `"%s\n"` shape used by `file_print` / `file_error` callers in
@@ -603,17 +612,5 @@ mod tests {
         let native = built(|writer| writer.bytes(b"\n"));
 
         assert_eq!(native, b"\n");
-    }
-
-    #[test]
-    fn allocation_failure_abandons_the_whole_message() {
-        let failure = try_build_bytes(|writer| {
-            writer.bytes(b"head");
-            writer.fail_allocation_for_test();
-            writer.bytes(b"tail");
-            write!(writer, " {}", 1u32);
-        });
-
-        assert!(failure.is_err(), "a failed allocation must not produce a message");
     }
 }

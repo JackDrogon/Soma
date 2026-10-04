@@ -41,11 +41,6 @@ impl JobId {
             None => None,
         }
     }
-
-    pub(crate) const fn get(self) -> u64 {
-        self.0
-            .get()
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -84,10 +79,6 @@ macro_rules! byte_offset {
 
         impl $name {
             pub(crate) const ZERO: Self = Self(0);
-
-            pub(crate) const fn new(value: u64) -> Self {
-                Self(value)
-            }
 
             pub(crate) const fn get(self) -> u64 {
                 self.0
@@ -143,6 +134,6 @@ mod tests {
 
     #[test]
     fn physical_offset_rejects_overflow() {
-        assert_eq!(PhysicalOffset::new(u64::MAX).checked_advance(1), None);
+        assert_eq!(PhysicalOffset(u64::MAX).checked_advance(1), None);
     }
 }

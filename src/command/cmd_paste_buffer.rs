@@ -6,12 +6,11 @@ use crate::command::cmd::{
 };
 use crate::mux::model::PaneKey;
 use crate::mux::window::PaneFlags;
-use crate::platform::libc_bindings::{VIS_NOSLASH, VIS_SAFE};
+use crate::platform::compat::vis::VisFlags;
 use crate::terminal::screen::ScreenMode;
-use crate::terminal::utf8::strvis_bytes;
 use std::borrow::Cow;
 
-pub static cmd_paste_buffer_entry: CommandEntry = CommandEntry {
+pub static CMD_PASTE_BUFFER_ENTRY: CommandEntry = CommandEntry {
     name: c"paste-buffer",
     alias: Some(c"pasteb"),
     args: ArgumentParseSpec {
@@ -34,7 +33,10 @@ fn write_paste_bytes(core: &CoreState, key: PaneKey, bytes: &[u8], literal: bool
     let bytes = if literal {
         Cow::Borrowed(bytes)
     } else {
-        Cow::Owned(strvis_bytes(bytes, VIS_SAFE | VIS_NOSLASH))
+        Cow::Owned(
+            core.utf8()
+                .strvis(bytes, VisFlags::SAFE | VisFlags::NOSLASH),
+        )
     };
     core.with_registry_mut(|registry| {
         registry
@@ -54,7 +56,7 @@ fn cmd_paste_buffer_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
         let pane = registry
             .pane(key)
             .expect("paste pane disappeared");
-        (pane.has_exited(), pane.flags)
+        (pane.has_exited(), pane.flags())
     });
     if exited {
         ctx.error_fmt(|message| message.bytes(b"target pane has exited"));
@@ -89,7 +91,7 @@ fn cmd_paste_buffer_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
                     let mode = registry
                         .pane(key)
                         .expect("paste pane disappeared")
-                        .with_screen(|screen| screen.mode);
+                        .with_screen(|screen| screen.mode());
                     mode.contains(ScreenMode::BRACKET_PASTE)
                 })
             {

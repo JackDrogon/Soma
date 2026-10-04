@@ -74,3 +74,46 @@ pub(crate) mod command_queues;
 pub mod option_target;
 pub(crate) mod target_finder;
 pub(crate) mod wait_channels;
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use crate::app::core::CoreState;
+    use crate::config::options::{OPTIONS_TABLE, OptionScope};
+    use crate::geometry::Size;
+    use crate::mux::model::WindowKey;
+
+    /// A registered window with the inherited defaults needed by production pane construction.
+    pub(crate) fn window(core: &CoreState, size: Size) -> WindowKey {
+        initialize_options(core);
+        core.windows()
+            .create_window(size.width, size.height, 0, 0)
+    }
+
+    /// Non-command defaults can be installed directly, without parsing while an option store is borrowed.
+    pub(crate) fn initialize_options(core: &CoreState) {
+        for definition in OPTIONS_TABLE {
+            if definition
+                .kind
+                .is_command()
+            {
+                continue;
+            }
+            let options = if definition
+                .scope
+                .contains(OptionScope::SERVER)
+            {
+                core.global_options()
+            } else if definition
+                .scope
+                .contains(OptionScope::SESSION)
+            {
+                core.global_session_options()
+            } else {
+                core.global_window_options()
+            };
+            options
+                .borrow_mut()
+                .set_default(core, definition);
+        }
+    }
+}

@@ -1,55 +1,26 @@
-//! Typed, bounded protocol fixtures for the native core/resource boundary.
-//!
-//! This module deliberately has no OS handles. Peer and listener tasks use
-//! these sequencing, admission, and terminal-fence rules at the core boundary;
-//! later resource families adopt the same protocol as their work packages land.
+//! Bounded write acknowledgements, terminal fences, and transport payload accounting.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io;
-use std::sync::Arc;
-
-use tokio::sync::mpsc::error::TrySendError;
-use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, TryAcquireError, mpsc};
+use tokio::sync::mpsc;
 
 use super::identity::{IoEpoch, PhysicalOffset, ResourceId};
 use super::witness::Payload;
 
-pub(crate) const IO_QUANTUM_BYTES: usize = 16 * 1024;
 pub(crate) const DATA_ENTRY_MESSAGE_CAPACITY: usize = 64;
-pub(crate) const DATA_ENTRY_BYTE_CAPACITY: usize = DATA_ENTRY_MESSAGE_CAPACITY * IO_QUANTUM_BYTES;
-pub(crate) const OUTPUT_MESSAGE_CAPACITY: usize = 32;
-pub(crate) const OUTPUT_CHUNK_BYTE_LIMIT: usize = IO_QUANTUM_BYTES;
-pub(crate) const LIFECYCLE_FACT_CAPACITY: usize = 8;
-pub(crate) const MAX_IN_FLIGHT_RESOURCE_STATES: usize = 256;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct WriteSequence(u64);
 
-macro_rules! sequence_type {
-    ($name:ident) => {
-        #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
-        pub(crate) struct $name(u64);
+impl WriteSequence {
+    const ZERO: Self = Self(0);
 
-        impl $name {
-            pub(crate) const ZERO: Self = Self(0);
-
-            pub(crate) const fn new(value: u64) -> Self {
-                Self(value)
-            }
-
-            pub(crate) const fn get(self) -> u64 {
-                self.0
-            }
-
-            fn checked_next(self) -> Option<Self> {
-                self.0.checked_add(1).map(Self)
-            }
-        }
-    };
+    fn checked_next(self) -> Option<Self> {
+        self.0
+            .checked_add(1)
+            .map(Self)
+    }
 }
-
-sequence_type!(ReadSequence);
-sequence_type!(WriteSequence);
-sequence_type!(OutputSequence);
-sequence_type!(LifecycleSequence);
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct TtyChunkSequence(u64);
@@ -111,10 +82,6 @@ impl TransportProgress {
         let next_sequence = state
             .next_sequence
             .checked_add(1)?;
-        state
-            .chunks
-            .try_reserve(1)
-            .ok()?;
         let sequence = TtyChunkSequence(state.next_sequence);
         state.submitted = submitted;
         state.next_sequence = next_sequence;
@@ -240,133 +207,30 @@ impl ResourceEpoch {
     }
 }
 
-pub(crate) struct ReadChunk {
-    source: ResourceEpoch,
-    sequence: ReadSequence,
-    payload: CreditedBytes,
-}
-
-impl ReadChunk {
-    pub(crate) const fn source(&self) -> ResourceEpoch {
-        self.source
-    }
-
-    pub(crate) const fn sequence(&self) -> ReadSequence {
-        self.sequence
-    }
-
-    pub(crate) fn bytes(&self) -> &[u8] {
-        self.payload
-            .as_slice()
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.payload
-            .len()
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct WriteProgress {
+pub(crate) struct DataFact {
     source: ResourceEpoch,
     sequence: WriteSequence,
-    physical_offset: PhysicalOffset,
-}
-
-impl WriteProgress {
-    pub(crate) const fn source(self) -> ResourceEpoch {
-        self.source
-    }
-
-    pub(crate) const fn sequence(self) -> WriteSequence {
-        self.sequence
-    }
-
-    pub(crate) const fn physical_offset(self) -> PhysicalOffset {
-        self.physical_offset
-    }
-}
-
-pub(crate) enum DataFact {
-    Read(ReadChunk),
-    Write(WriteProgress),
+    pub(crate) physical_offset: PhysicalOffset,
 }
 
 impl DataFact {
-    pub(crate) const fn source(&self) -> ResourceEpoch {
-        match self {
-            Self::Read(chunk) => chunk.source(),
-            Self::Write(progress) => progress.source(),
-        }
+    pub(crate) const fn source(self) -> ResourceEpoch {
+        self.source
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum AdmissionAction {
-    RetryAfterCapacity,
-    PropagateAllocationFailure,
-    RejectRequest,
-    FailClosedResource,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DataAdmissionError {
-    MessageSlotsFull,
     DataEntryClosed,
-    ByteCreditsExhausted,
-    ByteCreditsClosed,
-    StorageUnavailable,
-    InvalidReadLength {
-        requested: usize,
-    },
     SequenceExhausted,
     PhysicalOffsetOverflow,
     NoWriteProgress,
 }
 
-impl DataAdmissionError {
-    pub(crate) const fn action(self) -> AdmissionAction {
-        match self {
-            Self::MessageSlotsFull | Self::ByteCreditsExhausted => AdmissionAction::RetryAfterCapacity,
-            Self::StorageUnavailable => AdmissionAction::PropagateAllocationFailure,
-            Self::InvalidReadLength {
-                ..
-            }
-            | Self::SequenceExhausted
-            | Self::PhysicalOffsetOverflow
-            | Self::NoWriteProgress => AdmissionAction::RejectRequest,
-            Self::DataEntryClosed | Self::ByteCreditsClosed => AdmissionAction::FailClosedResource,
-        }
-    }
-}
-
-pub(crate) enum DestructiveReadResult {
-    Read(usize),
-    WouldBlock,
-    NoData,
-    Cancelled,
-    Failed(io::Error),
-}
-
-pub(crate) enum ReadAttemptOutcome {
-    Enqueued,
-    WouldBlock,
-    NoData,
-    Cancelled,
-    Failed(io::Error),
-    InvalidByteCount {
-        returned: usize,
-        capacity: usize,
-    },
-}
-
 #[derive(Clone)]
 pub(crate) struct DataEntrySender {
     sender: mpsc::Sender<DataFact>,
-    byte_credits: Arc<Semaphore>,
-    byte_capacity: usize,
-    #[cfg(test)]
-    storage_test_state: Arc<StorageTestState>,
 }
 
 pub(crate) struct DataEntryReceiver {
@@ -380,89 +244,15 @@ pub(crate) enum TryDataEntry {
 }
 
 pub(crate) fn data_entry() -> (DataEntrySender, DataEntryReceiver) {
-    DataEntrySender::with_limits(DATA_ENTRY_MESSAGE_CAPACITY, DATA_ENTRY_BYTE_CAPACITY)
-}
-
-impl DataEntrySender {
-    fn with_limits(message_capacity: usize, byte_capacity: usize) -> (Self, DataEntryReceiver) {
-        assert!(message_capacity > 0, "data entry must have a message slot");
-        assert!(byte_capacity > 0, "data entry must have byte credit");
-        let (sender, receiver) = mpsc::channel(message_capacity);
-        (
-            Self {
-                sender,
-                byte_credits: Arc::new(Semaphore::new(byte_capacity)),
-                byte_capacity,
-                #[cfg(test)]
-                storage_test_state: Arc::new(StorageTestState::default()),
-            },
-            DataEntryReceiver {
-                receiver,
-            },
-        )
-    }
-
-    fn try_reserve_message(&self) -> Result<mpsc::OwnedPermit<DataFact>, DataAdmissionError> {
-        self.sender
-            .clone()
-            .try_reserve_owned()
-            .map_err(|error| match error {
-                TrySendError::Full(_) => DataAdmissionError::MessageSlotsFull,
-                TrySendError::Closed(_) => DataAdmissionError::DataEntryClosed,
-            })
-    }
-
-    fn try_reserve_bytes(&self, length: usize) -> Result<OwnedSemaphorePermit, DataAdmissionError> {
-        let permits = u32::try_from(length).map_err(|_| DataAdmissionError::InvalidReadLength {
-            requested: length,
-        })?;
-        Arc::clone(&self.byte_credits)
-            .try_acquire_many_owned(permits)
-            .map_err(|error| match error {
-                TryAcquireError::NoPermits => DataAdmissionError::ByteCreditsExhausted,
-                TryAcquireError::Closed => DataAdmissionError::ByteCreditsClosed,
-            })
-    }
-
-    fn try_allocate(&self, length: usize) -> Result<PreparedStorage, DataAdmissionError> {
-        #[cfg(test)]
-        if self
-            .storage_test_state
-            .take_failure()
-        {
-            return Err(DataAdmissionError::StorageUnavailable);
-        }
-
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(length)
-            .map_err(|_| DataAdmissionError::StorageUnavailable)?;
-        bytes.resize(length, 0);
-        Ok(PreparedStorage {
-            witness: Payload::hold(bytes.len(), bytes.capacity()),
-            bytes,
-            #[cfg(test)]
-            allocation: StorageAllocation::new(Arc::clone(&self.storage_test_state), length),
-        })
-    }
-
-    #[cfg(test)]
-    fn fail_next_storage_allocation(&self) {
-        self.storage_test_state
-            .fail_next();
-    }
-
-    #[cfg(test)]
-    fn available_byte_credits(&self) -> usize {
-        self.byte_credits
-            .available_permits()
-    }
-
-    #[cfg(test)]
-    fn active_storage_bytes(&self) -> usize {
-        self.storage_test_state
-            .active_bytes()
-    }
+    let (sender, receiver) = mpsc::channel(DATA_ENTRY_MESSAGE_CAPACITY);
+    (
+        DataEntrySender {
+            sender,
+        },
+        DataEntryReceiver {
+            receiver,
+        },
+    )
 }
 
 impl DataEntryReceiver {
@@ -481,26 +271,15 @@ impl DataEntryReceiver {
             Err(mpsc::error::TryRecvError::Disconnected) => TryDataEntry::Closed,
         }
     }
-
-    #[cfg(test)]
-    fn try_recv(&mut self) -> Result<DataFact, mpsc::error::TryRecvError> {
-        self.receiver
-            .try_recv()
-    }
-
-    #[cfg(test)]
-    fn close(&mut self) {
-        self.receiver
-            .close();
-    }
 }
 
 impl DataEntrySender {
-    /// Report the shared data entry's message slots and byte credits.
+    /// Report the shared write acknowledgement entry's message slots.
     ///
     /// `queued` comes from the receiver because the sender cannot tell a
     /// message already in the queue from a permit a producer still holds; the
     /// difference is what makes an unreleased reservation visible.
+    #[cfg(soma_internal_resource_probe)]
     pub(crate) fn census(&self, census: &mut super::census::ResourceCensus, queued: usize) {
         census.add_message_slots(
             self.sender
@@ -509,77 +288,13 @@ impl DataEntrySender {
                 .capacity(),
             queued,
         );
-        census.add_byte_credits(
-            self.byte_capacity,
-            self.byte_credits
-                .available_permits(),
-        );
     }
 }
 
 impl DataEntryReceiver {
+    #[cfg(soma_internal_resource_probe)]
     pub(crate) fn queued(&self) -> usize {
         self.receiver
-            .len()
-    }
-}
-
-/// Storage reserved for one read, before the read decides how much of it is
-/// real payload.
-///
-/// The witness starts out covering the whole allocation, so a reservation
-/// abandoned before it is committed still counts against the role.
-struct PreparedStorage {
-    bytes: Vec<u8>,
-    witness: Payload,
-    #[cfg(test)]
-    allocation: StorageAllocation,
-}
-
-impl PreparedStorage {
-    fn writable(&mut self) -> &mut [u8] {
-        &mut self.bytes
-    }
-
-    /// Keep only the bytes the read actually produced. The allocation behind
-    /// them does not shrink, so the witness reports a shorter payload over the
-    /// same storage rather than pretending both fell together.
-    fn commit(mut self, length: usize, credits: OwnedSemaphorePermit) -> CreditedBytes {
-        self.bytes
-            .truncate(length);
-        let mut witness = self.witness;
-        witness.reshape(
-            self.bytes
-                .len(),
-            self.bytes
-                .capacity(),
-        );
-        CreditedBytes {
-            bytes: self.bytes,
-            credits,
-            witness,
-            #[cfg(test)]
-            allocation: self.allocation,
-        }
-    }
-}
-
-struct CreditedBytes {
-    bytes: Vec<u8>,
-    credits: OwnedSemaphorePermit,
-    #[expect(dead_code, reason = "the witness is the point; it is never read")]
-    witness: Payload,
-    #[cfg(test)]
-    allocation: StorageAllocation,
-}
-
-impl CreditedBytes {
-    fn as_slice(&self) -> &[u8] {
-        &self.bytes
-    }
-
-    fn len(&self) -> usize {
-        self.bytes
             .len()
     }
 }
@@ -587,7 +302,6 @@ impl CreditedBytes {
 pub(crate) struct ResourceFlowProducer {
     source: ResourceEpoch,
     data_entry: DataEntrySender,
-    next_read: ReadSequence,
     next_write: WriteSequence,
     physical_offset: PhysicalOffset,
 }
@@ -597,92 +311,9 @@ impl ResourceFlowProducer {
         Self {
             source,
             data_entry,
-            next_read: ReadSequence::ZERO,
             next_write: WriteSequence::ZERO,
             physical_offset: PhysicalOffset::ZERO,
         }
-    }
-
-    /// Reserves the message slot, byte credit, and fallible storage before the
-    /// closure may consume its source. The closure is synchronous by design, so
-    /// no reservation can be retained across a readiness wait.
-    pub(crate) fn try_read_ready(
-        &mut self,
-        requested: usize,
-        read: impl FnOnce(&mut [u8]) -> DestructiveReadResult,
-    ) -> Result<ReadAttemptOutcome, DataAdmissionError> {
-        if requested == 0
-            || requested > IO_QUANTUM_BYTES
-            || requested
-                > self
-                    .data_entry
-                    .byte_capacity
-        {
-            return Err(DataAdmissionError::InvalidReadLength {
-                requested,
-            });
-        }
-        let following_sequence = self
-            .next_read
-            .checked_next()
-            .ok_or(DataAdmissionError::SequenceExhausted)?;
-
-        let message = self
-            .data_entry
-            .try_reserve_message()?;
-        let credits = self
-            .data_entry
-            .try_reserve_bytes(requested)?;
-        let mut storage = self
-            .data_entry
-            .try_allocate(requested)?;
-
-        match read(storage.writable()) {
-            DestructiveReadResult::Read(0) | DestructiveReadResult::NoData => Ok(ReadAttemptOutcome::NoData),
-            DestructiveReadResult::Read(length) if length <= requested => {
-                let payload = storage.commit(length, credits);
-                message.send(DataFact::Read(ReadChunk {
-                    source: self.source,
-                    sequence: self.next_read,
-                    payload,
-                }));
-                self.next_read = following_sequence;
-                Ok(ReadAttemptOutcome::Enqueued)
-            }
-            DestructiveReadResult::Read(returned) => Ok(ReadAttemptOutcome::InvalidByteCount {
-                returned,
-                capacity: requested,
-            }),
-            DestructiveReadResult::WouldBlock => Ok(ReadAttemptOutcome::WouldBlock),
-            DestructiveReadResult::Cancelled => Ok(ReadAttemptOutcome::Cancelled),
-            DestructiveReadResult::Failed(error) => Ok(ReadAttemptOutcome::Failed(error)),
-        }
-    }
-
-    pub(crate) fn try_report_write(&mut self, written: usize) -> Result<(), DataAdmissionError> {
-        if written == 0 {
-            return Err(DataAdmissionError::NoWriteProgress);
-        }
-        let following_sequence = self
-            .next_write
-            .checked_next()
-            .ok_or(DataAdmissionError::SequenceExhausted)?;
-        let physical_offset = self
-            .physical_offset
-            .checked_advance(written)
-            .ok_or(DataAdmissionError::PhysicalOffsetOverflow)?;
-        let message = self
-            .data_entry
-            .try_reserve_message()?;
-
-        message.send(DataFact::Write(WriteProgress {
-            source: self.source,
-            sequence: self.next_write,
-            physical_offset,
-        }));
-        self.next_write = following_sequence;
-        self.physical_offset = physical_offset;
-        Ok(())
     }
 
     pub(crate) async fn report_write(&mut self, written: usize) -> Result<(), DataAdmissionError> {
@@ -704,22 +335,14 @@ impl ResourceFlowProducer {
             .reserve_owned()
             .await
             .map_err(|_| DataAdmissionError::DataEntryClosed)?;
-        message.send(DataFact::Write(WriteProgress {
+        message.send(DataFact {
             source: self.source,
             sequence: self.next_write,
             physical_offset,
-        }));
+        });
         self.next_write = following_sequence;
         self.physical_offset = physical_offset;
         Ok(())
-    }
-
-    pub(crate) const fn read_fence(&self, cause: TerminalCause) -> ReadTerminalFence {
-        ReadTerminalFence {
-            source: self.source,
-            next_sequence: self.next_read,
-            cause,
-        }
     }
 
     pub(crate) const fn write_fence(&self, cause: TerminalCause) -> WriteTerminalFence {
@@ -729,162 +352,6 @@ impl ResourceFlowProducer {
             physical_offset: self.physical_offset,
             cause,
         }
-    }
-
-    #[cfg(test)]
-    fn set_sequences_for_test(&mut self, read: ReadSequence, write: WriteSequence) {
-        self.next_read = read;
-        self.next_write = write;
-    }
-
-    #[cfg(test)]
-    fn set_physical_offset_for_test(&mut self, offset: PhysicalOffset) {
-        self.physical_offset = offset;
-    }
-}
-
-pub(crate) struct OutputChunk {
-    destination: ResourceEpoch,
-    sequence: OutputSequence,
-    bytes: Vec<u8>,
-    /// Held while the chunk owns the bytes. Returning them to the caller or
-    /// handing them to the writing task releases it, so the chunk and its new
-    /// owner never both report the same payload.
-    witness: Payload,
-}
-
-impl OutputChunk {
-    pub(crate) const fn destination(&self) -> ResourceEpoch {
-        self.destination
-    }
-
-    pub(crate) const fn sequence(&self) -> OutputSequence {
-        self.sequence
-    }
-
-    pub(crate) fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-
-    pub(crate) fn into_bytes(self) -> Vec<u8> {
-        self.bytes
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum OutputEnqueueErrorKind {
-    Full,
-    Closed,
-    ChunkTooLarge,
-    SequenceExhausted,
-}
-
-#[derive(Debug)]
-pub(crate) struct OutputEnqueueError {
-    kind: OutputEnqueueErrorKind,
-    bytes: Vec<u8>,
-}
-
-impl OutputEnqueueError {
-    pub(crate) const fn kind(&self) -> OutputEnqueueErrorKind {
-        self.kind
-    }
-
-    pub(crate) fn into_bytes(self) -> Vec<u8> {
-        self.bytes
-    }
-}
-
-pub(crate) struct OutputSender {
-    destination: ResourceEpoch,
-    sender: mpsc::Sender<OutputChunk>,
-    next_sequence: OutputSequence,
-}
-
-pub(crate) struct OutputReceiver {
-    receiver: mpsc::Receiver<OutputChunk>,
-}
-
-pub(crate) fn output_channel(destination: ResourceEpoch) -> (OutputSender, OutputReceiver) {
-    let (sender, receiver) = mpsc::channel(OUTPUT_MESSAGE_CAPACITY);
-    (
-        OutputSender {
-            destination,
-            sender,
-            next_sequence: OutputSequence::ZERO,
-        },
-        OutputReceiver {
-            receiver,
-        },
-    )
-}
-
-impl OutputSender {
-    pub(crate) fn try_enqueue(&mut self, bytes: Vec<u8>) -> Result<(), OutputEnqueueError> {
-        if bytes.len() > OUTPUT_CHUNK_BYTE_LIMIT {
-            return Err(OutputEnqueueError {
-                kind: OutputEnqueueErrorKind::ChunkTooLarge,
-                bytes,
-            });
-        }
-        let Some(following_sequence) = self
-            .next_sequence
-            .checked_next()
-        else {
-            return Err(OutputEnqueueError {
-                kind: OutputEnqueueErrorKind::SequenceExhausted,
-                bytes,
-            });
-        };
-        let chunk = OutputChunk {
-            witness: Payload::hold(bytes.len(), bytes.capacity()),
-            destination: self.destination,
-            sequence: self.next_sequence,
-            bytes,
-        };
-        match self
-            .sender
-            .try_send(chunk)
-        {
-            Ok(()) => {
-                self.next_sequence = following_sequence;
-                Ok(())
-            }
-            Err(error) => {
-                let kind = match &error {
-                    TrySendError::Full(_) => OutputEnqueueErrorKind::Full,
-                    TrySendError::Closed(_) => OutputEnqueueErrorKind::Closed,
-                };
-                Err(OutputEnqueueError {
-                    kind,
-                    bytes: error
-                        .into_inner()
-                        .into_bytes(),
-                })
-            }
-        }
-    }
-
-    pub(crate) const fn accepted_fence(&self) -> OutputSequence {
-        self.next_sequence
-    }
-
-    #[cfg(test)]
-    fn set_sequence_for_test(&mut self, sequence: OutputSequence) {
-        self.next_sequence = sequence;
-    }
-}
-
-impl OutputReceiver {
-    pub(crate) fn try_recv(&mut self) -> Result<OutputChunk, mpsc::error::TryRecvError> {
-        self.receiver
-            .try_recv()
-    }
-
-    #[cfg(test)]
-    fn close(&mut self) {
-        self.receiver
-            .close();
     }
 }
 
@@ -984,13 +451,6 @@ impl PendingWrite {
                     .capacity(),
             );
     }
-
-    /// The whole buffer and the cursor into it, so a test can tell a written
-    /// prefix that was dropped from one that is merely skipped.
-    #[cfg(test)]
-    pub(crate) fn parts(&self) -> (&[u8], usize) {
-        (&self.bytes, self.cursor)
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1028,13 +488,6 @@ pub(crate) enum TerminalCause {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct ReadTerminalFence {
-    source: ResourceEpoch,
-    next_sequence: ReadSequence,
-    cause: TerminalCause,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct WriteTerminalFence {
     source: ResourceEpoch,
     next_sequence: WriteSequence,
@@ -1042,193 +495,31 @@ pub(crate) struct WriteTerminalFence {
     cause: TerminalCause,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum TerminalFence {
-    Read(ReadTerminalFence),
-    Write(WriteTerminalFence),
-}
-
-impl TerminalFence {
-    const fn source(self) -> ResourceEpoch {
-        match self {
-            Self::Read(fence) => fence.source,
-            Self::Write(fence) => fence.source,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum LifecycleKind {
-    Terminal(TerminalFence),
-    CancelRequested,
-    CloseRequested,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct LifecycleFact {
-    source: ResourceEpoch,
-    sequence: LifecycleSequence,
-    kind: LifecycleKind,
-}
-
-impl LifecycleFact {
-    pub(crate) const fn source(self) -> ResourceEpoch {
-        self.source
-    }
-
-    pub(crate) const fn sequence(self) -> LifecycleSequence {
-        self.sequence
-    }
-
-    pub(crate) const fn kind(self) -> LifecycleKind {
-        self.kind
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum LifecycleAdmissionError {
-    StorageUnavailable,
-}
-
-#[derive(Debug)]
-pub(crate) struct LifecyclePublishError {
-    kind: LifecycleKind,
-}
-
-impl LifecyclePublishError {
-    pub(crate) const fn into_kind(self) -> LifecycleKind {
-        self.kind
-    }
-}
-
-pub(crate) struct LifecycleRoute {
-    source: ResourceEpoch,
-    next_sequence: LifecycleSequence,
-    facts: VecDeque<LifecycleFact>,
-    notification: Notify,
-}
-
-impl LifecycleRoute {
-    pub(crate) fn try_new(source: ResourceEpoch) -> Result<Self, LifecycleAdmissionError> {
-        let mut facts = VecDeque::new();
-        facts
-            .try_reserve_exact(LIFECYCLE_FACT_CAPACITY)
-            .map_err(|_| LifecycleAdmissionError::StorageUnavailable)?;
-        Ok(Self {
-            source,
-            next_sequence: LifecycleSequence::ZERO,
-            facts,
-            notification: Notify::new(),
-        })
-    }
-
-    pub(crate) fn publish(&mut self, kind: LifecycleKind) -> Result<(), LifecyclePublishError> {
-        if self
-            .facts
-            .len()
-            == LIFECYCLE_FACT_CAPACITY
-            || matches!(kind, LifecycleKind::Terminal(fence) if fence.source() != self.source)
-        {
-            return Err(LifecyclePublishError {
-                kind,
-            });
-        }
-        let Some(following_sequence) = self
-            .next_sequence
-            .checked_next()
-        else {
-            return Err(LifecyclePublishError {
-                kind,
-            });
-        };
-        self.facts
-            .push_back(LifecycleFact {
-                source: self.source,
-                sequence: self.next_sequence,
-                kind,
-            });
-        self.next_sequence = following_sequence;
-        self.notification
-            .notify_one();
-        Ok(())
-    }
-
-    pub(crate) async fn notified(&self) {
-        self.notification
-            .notified()
-            .await;
-    }
-
-    pub(crate) fn pop(&mut self) -> Option<LifecycleFact> {
-        self.facts
-            .pop_front()
-    }
-
-    #[cfg(test)]
-    fn set_sequence_for_test(&mut self, sequence: LifecycleSequence) {
-        self.next_sequence = sequence;
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct TaskResiduals {
-    pub(crate) read: Option<ReadChunk>,
-    pub(crate) output: Option<OutputChunk>,
-}
-
-impl TaskResiduals {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.read
-            .is_none()
-            && self
-                .output
-                .is_none()
-    }
-}
-
 pub(crate) struct IoTaskExit {
     source: ResourceEpoch,
-    read_fence: ReadTerminalFence,
     write_fence: WriteTerminalFence,
-    residuals: TaskResiduals,
 }
 
 impl IoTaskExit {
-    pub(crate) fn new(
-        source: ResourceEpoch,
-        read_fence: ReadTerminalFence,
-        write_fence: WriteTerminalFence,
-        residuals: TaskResiduals,
-    ) -> Self {
+    pub(crate) fn new(source: ResourceEpoch, write_fence: WriteTerminalFence) -> Self {
         Self {
             source,
-            read_fence,
             write_fence,
-            residuals,
         }
     }
 
     pub(crate) const fn source(&self) -> ResourceEpoch {
         self.source
     }
-
-    pub(crate) fn into_residuals(self) -> TaskResiduals {
-        self.residuals
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FlowProtocolError {
     StaleFact,
-    UnexpectedReadSequence {
-        expected: ReadSequence,
-        actual: ReadSequence,
-    },
     UnexpectedWriteSequence {
         expected: WriteSequence,
         actual: WriteSequence,
     },
-    ReadSequenceExhausted,
     WriteSequenceExhausted,
     PhysicalOffsetRegressed,
     DuplicateExit,
@@ -1237,22 +528,17 @@ pub(crate) enum FlowProtocolError {
 
 pub(crate) enum ExitObservation {
     Stale,
-    Current {
-        residuals: TaskResiduals,
-        terminal_ready: bool,
-    },
+    Current,
 }
 
 pub(crate) struct CoreFlowState {
     source: ResourceEpoch,
-    next_read: ReadSequence,
     next_write: WriteSequence,
     physical_offset: PhysicalOffset,
     terminal: Option<TerminalState>,
 }
 
 struct TerminalState {
-    read_fence: ReadTerminalFence,
     write_fence: WriteTerminalFence,
 }
 
@@ -1260,7 +546,6 @@ impl CoreFlowState {
     pub(crate) const fn new(source: ResourceEpoch) -> Self {
         Self {
             source,
-            next_read: ReadSequence::ZERO,
             next_write: WriteSequence::ZERO,
             physical_offset: PhysicalOffset::ZERO,
             terminal: None,
@@ -1268,57 +553,34 @@ impl CoreFlowState {
     }
 
     pub(crate) fn consume(&mut self, fact: DataFact) -> Result<bool, FlowProtocolError> {
-        match fact {
-            DataFact::Read(chunk) => {
-                if chunk.source != self.source {
-                    return Err(FlowProtocolError::StaleFact);
-                }
-                if chunk.sequence != self.next_read {
-                    return Err(FlowProtocolError::UnexpectedReadSequence {
-                        expected: self.next_read,
-                        actual: chunk.sequence,
-                    });
-                }
-                self.next_read = self
-                    .next_read
-                    .checked_next()
-                    .ok_or(FlowProtocolError::ReadSequenceExhausted)?;
-            }
-            DataFact::Write(progress) => {
-                if progress.source != self.source {
-                    return Err(FlowProtocolError::StaleFact);
-                }
-                if progress.sequence != self.next_write {
-                    return Err(FlowProtocolError::UnexpectedWriteSequence {
-                        expected: self.next_write,
-                        actual: progress.sequence,
-                    });
-                }
-                if progress.physical_offset <= self.physical_offset {
-                    return Err(FlowProtocolError::PhysicalOffsetRegressed);
-                }
-                self.next_write = self
-                    .next_write
-                    .checked_next()
-                    .ok_or(FlowProtocolError::WriteSequenceExhausted)?;
-                self.physical_offset = progress.physical_offset;
-            }
+        if fact.source != self.source {
+            return Err(FlowProtocolError::StaleFact);
         }
+        if fact.sequence != self.next_write {
+            return Err(FlowProtocolError::UnexpectedWriteSequence {
+                expected: self.next_write,
+                actual: fact.sequence,
+            });
+        }
+        if fact.physical_offset <= self.physical_offset {
+            return Err(FlowProtocolError::PhysicalOffsetRegressed);
+        }
+        self.next_write = self
+            .next_write
+            .checked_next()
+            .ok_or(FlowProtocolError::WriteSequenceExhausted)?;
+        self.physical_offset = fact.physical_offset;
         Ok(self.terminal_ready())
     }
 
-    pub(crate) fn observe_exit(&mut self, mut exit: IoTaskExit) -> Result<ExitObservation, FlowProtocolError> {
+    pub(crate) fn observe_exit(&mut self, exit: IoTaskExit) -> Result<ExitObservation, FlowProtocolError> {
         if exit.source != self.source {
             return Ok(ExitObservation::Stale);
         }
         if exit
-            .read_fence
+            .write_fence
             .source
             != self.source
-            || exit
-                .write_fence
-                .source
-                != self.source
         {
             return Err(FlowProtocolError::MismatchedExitFence);
         }
@@ -1336,29 +598,20 @@ impl CoreFlowState {
             return Err(FlowProtocolError::PhysicalOffsetRegressed);
         }
 
-        let residuals = std::mem::take(&mut exit.residuals);
         self.terminal = Some(TerminalState {
-            read_fence: exit.read_fence,
             write_fence: exit.write_fence,
         });
-        Ok(ExitObservation::Current {
-            residuals,
-            terminal_ready: self.terminal_ready(),
-        })
+        Ok(ExitObservation::Current)
     }
 
     pub(crate) fn terminal_ready(&self) -> bool {
         let Some(terminal) = &self.terminal else {
             return false;
         };
-        self.next_read
+        self.next_write
             == terminal
-                .read_fence
+                .write_fence
                 .next_sequence
-            && self.next_write
-                == terminal
-                    .write_fence
-                    .next_sequence
             && self.physical_offset
                 == terminal
                     .write_fence
@@ -1372,133 +625,117 @@ impl CoreFlowState {
     }
 }
 
-pub(crate) struct CoreFlowTable {
-    states: Vec<CoreFlowState>,
-    capacity: usize,
-}
-
-pub(crate) enum TrackFlowError {
-    AtCapacity(CoreFlowState),
-    StorageUnavailable(CoreFlowState),
-    AlreadyTracked(CoreFlowState),
-}
-
-impl CoreFlowTable {
-    pub(crate) fn new() -> Self {
-        Self {
-            states: Vec::new(),
-            capacity: MAX_IN_FLIGHT_RESOURCE_STATES,
-        }
-    }
-
-    pub(crate) fn try_track(&mut self, state: CoreFlowState) -> Result<(), TrackFlowError> {
-        if self
-            .states
-            .iter()
-            .any(|tracked| tracked.source == state.source)
-        {
-            return Err(TrackFlowError::AlreadyTracked(state));
-        }
-        if self
-            .states
-            .len()
-            == self.capacity
-        {
-            return Err(TrackFlowError::AtCapacity(state));
-        }
-        if self
-            .states
-            .try_reserve(1)
-            .is_err()
-        {
-            return Err(TrackFlowError::StorageUnavailable(state));
-        }
-        self.states
-            .push(state);
-        Ok(())
-    }
-
-    #[cfg(test)]
-    fn with_capacity_for_test(capacity: usize) -> Self {
-        Self {
-            states: Vec::new(),
-            capacity,
-        }
-    }
-}
-
 #[cfg(test)]
-#[derive(Default)]
-struct StorageTestState {
-    fail_next: std::sync::atomic::AtomicBool,
-    active_bytes: std::sync::atomic::AtomicUsize,
-}
+mod tests {
+    use super::*;
+    #[cfg(soma_internal_resource_probe)]
+    use crate::runtime::witness::{LiveCounts, live_counts};
 
-#[cfg(test)]
-impl StorageTestState {
-    fn fail_next(&self) {
-        self.fail_next
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-    }
-
-    fn take_failure(&self) -> bool {
-        self.fail_next
-            .swap(false, std::sync::atomic::Ordering::SeqCst)
-    }
-
-    fn active_bytes(&self) -> usize {
-        self.active_bytes
-            .load(std::sync::atomic::Ordering::SeqCst)
-    }
-}
-
-#[cfg(test)]
-struct StorageAllocation {
-    state: Arc<StorageTestState>,
-    bytes: usize,
-}
-
-#[cfg(test)]
-impl StorageAllocation {
-    fn new(state: Arc<StorageTestState>, bytes: usize) -> Self {
-        state
-            .active_bytes
-            .fetch_add(bytes, std::sync::atomic::Ordering::SeqCst);
-        Self {
-            state,
-            bytes,
-        }
-    }
-}
-
-#[cfg(test)]
-impl Drop for StorageAllocation {
-    fn drop(&mut self) {
-        self.state
-            .active_bytes
-            .fetch_sub(self.bytes, std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
-#[cfg(test)]
-pub(crate) mod test_support {
-    use super::TransportProgress;
-
-    pub(crate) fn transport_totals(progress: &TransportProgress) -> (u64, u64, u64) {
+    fn transport_totals(progress: &TransportProgress) -> (u64, u64, u64) {
         let state = progress
             .state
             .borrow();
         (state.submitted, state.physical, state.discarded)
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use std::cell::Cell;
+    mod write_fences {
+        use super::*;
 
-    use super::test_support::transport_totals;
-    use super::*;
-    use crate::runtime::witness::{LiveCounts, live_counts};
+        /// Given an empty entry, when a zero-byte write is reported, then neither a fact nor a fence advances.
+        #[tokio::test(flavor = "current_thread")]
+        async fn zero_progress_leaves_the_entry_and_fence_unchanged() {
+            // Given
+            let (entry, mut receiver) = data_entry();
+            let mut producer = ResourceFlowProducer::new(source(1, 1), entry);
+            let before = producer.write_fence(TerminalCause::Drained);
+
+            // When / Then
+            assert_eq!(
+                producer
+                    .report_write(0)
+                    .await,
+                Err(DataAdmissionError::NoWriteProgress)
+            );
+            assert_eq!(producer.write_fence(TerminalCause::Drained), before);
+            assert!(matches!(receiver.try_recv_entry(), TryDataEntry::Empty));
+        }
+
+        /// Given two published writes, when the task exits before consumption, then the fence waits for both.
+        #[tokio::test(flavor = "current_thread")]
+        async fn exit_waits_for_every_published_write() {
+            // Given
+            let endpoint = source(1, 1);
+            let (entry, mut receiver) = data_entry();
+            let mut producer = ResourceFlowProducer::new(endpoint, entry);
+            producer
+                .report_write(3)
+                .await
+                .expect("first write");
+            producer
+                .report_write(5)
+                .await
+                .expect("second write");
+            let mut flow = CoreFlowState::new(endpoint);
+
+            // When
+            let exit = IoTaskExit::new(endpoint, producer.write_fence(TerminalCause::Drained));
+            let observed = flow
+                .observe_exit(exit)
+                .expect("task exit");
+
+            // Then
+            assert!(matches!(observed, ExitObservation::Current));
+            assert!(!flow.terminal_ready());
+            for ready in [false, true] {
+                let TryDataEntry::Ready(fact) = receiver.try_recv_entry() else {
+                    panic!("published write disappeared");
+                };
+                assert_eq!(flow.consume(fact), Ok(ready));
+            }
+            assert!(flow.terminal_ready());
+        }
+
+        /// Given a closed receiver, when a write is reported, then no sequence or offset is committed.
+        #[tokio::test(flavor = "current_thread")]
+        async fn closed_entry_preserves_the_write_fence() {
+            // Given
+            let (entry, receiver) = data_entry();
+            drop(receiver);
+            let mut producer = ResourceFlowProducer::new(source(1, 1), entry);
+            let before = producer.write_fence(TerminalCause::Cancelled);
+
+            // When / Then
+            assert_eq!(
+                producer
+                    .report_write(4)
+                    .await,
+                Err(DataAdmissionError::DataEntryClosed)
+            );
+            assert_eq!(producer.write_fence(TerminalCause::Cancelled), before);
+        }
+    }
+
+    mod pending_write {
+        use super::*;
+
+        /// Given partially written non-UTF-8 bytes, when output is coalesced, then only the unwritten tail remains.
+        #[test]
+        fn coalescing_preserves_only_unwritten_bytes() {
+            // Given
+            let mut pending = PendingWrite::hold(b"sent\0\xff".to_vec());
+            pending.advance(4);
+            let mut queued = b"next".to_vec();
+
+            // When
+            pending.absorb(&mut queued);
+
+            // Then
+            assert_eq!(pending.remaining(), b"\0\xffnext");
+            assert!(queued.is_empty());
+            pending.advance(6);
+            assert!(pending.is_drained());
+        }
+    }
 
     #[test]
     fn tty_transport_progress_accounts_partial_write_and_repeated_discard_once() {
@@ -1552,6 +789,38 @@ mod tests {
         assert_eq!(transport_totals(&progress), (11, 2, 2));
     }
 
+    mod submission {
+        use super::*;
+
+        /// Given many submitted chunks, when written in order, then growth preserves every cursor and total.
+        #[test]
+        fn growing_chunk_queue_preserves_submission_order() {
+            // Given
+            let progress = TransportProgress::default();
+            let chunks: Vec<_> = (1..=128)
+                .map(|length| {
+                    (
+                        progress
+                            .submit(length)
+                            .unwrap(),
+                        length,
+                    )
+                })
+                .collect();
+
+            // When
+            for (sequence, length) in chunks {
+                assert_eq!(progress.write_cursor(sequence), Some(0));
+                assert!(progress.record_physical(sequence, length));
+                assert_eq!(progress.write_cursor(sequence), None);
+            }
+
+            // Then
+            assert_eq!(progress.outstanding(), 0);
+            assert_eq!(transport_totals(&progress), (8256, 8256, 0));
+        }
+    }
+
     fn resource(slot: u32) -> ResourceId {
         ResourceId::new(slot, 1).expect("test resource identity is valid")
     }
@@ -1560,639 +829,85 @@ mod tests {
         ResourceEpoch::new(resource(slot), IoEpoch::new(epoch).expect("test epoch is nonzero"))
     }
 
-    fn write_bytes(buffer: &mut [u8], bytes: &[u8]) -> DestructiveReadResult {
-        buffer[..bytes.len()].copy_from_slice(bytes);
-        DestructiveReadResult::Read(bytes.len())
-    }
-
-    fn enqueue_read(producer: &mut ResourceFlowProducer, bytes: &[u8]) {
-        assert!(matches!(
-            producer.try_read_ready(bytes.len(), |buffer| write_bytes(buffer, bytes)),
-            Ok(ReadAttemptOutcome::Enqueued)
-        ));
-    }
-
-    #[test]
-    fn protocol_bounds_are_concrete_internal_values() {
-        assert_eq!(IO_QUANTUM_BYTES, 16 * 1024);
-        assert_eq!(DATA_ENTRY_MESSAGE_CAPACITY, 64);
-        assert_eq!(DATA_ENTRY_BYTE_CAPACITY, 1024 * 1024);
-        assert_eq!(OUTPUT_MESSAGE_CAPACITY, 32);
-        assert_eq!(OUTPUT_CHUNK_BYTE_LIMIT, IO_QUANTUM_BYTES);
-        assert_eq!(LIFECYCLE_FACT_CAPACITY, 8);
-        assert_eq!(MAX_IN_FLIGHT_RESOURCE_STATES, 256);
-    }
-
-    #[test]
-    fn destructive_read_runs_only_after_all_reservations_and_commits_without_growth() {
-        let (entry, mut receiver) = data_entry();
-        let mut producer = ResourceFlowProducer::new(source(1, 1), entry.clone());
-        let source_calls = Cell::new(0);
-
-        let outcome = producer
-            .try_read_ready(4, |buffer| {
-                source_calls.set(source_calls.get() + 1);
-                assert_eq!(buffer.len(), 4);
-                write_bytes(buffer, b"a\0\xffz")
-            })
-            .expect("admission failed");
-        assert!(matches!(outcome, ReadAttemptOutcome::Enqueued));
-        assert_eq!(source_calls.get(), 1);
-        assert_eq!(entry.available_byte_credits(), DATA_ENTRY_BYTE_CAPACITY - 4);
-        assert_eq!(entry.active_storage_bytes(), 4);
-
-        let DataFact::Read(chunk) = receiver
-            .try_recv()
-            .expect("read chunk was not enqueued")
-        else {
-            panic!("write progress replaced read chunk");
-        };
-        assert_eq!(chunk.source(), source(1, 1));
-        assert_eq!(chunk.sequence(), ReadSequence::ZERO);
-        assert_eq!(chunk.len(), 4);
-        assert_eq!(chunk.bytes(), b"a\0\xffz");
-        drop(chunk);
-
-        assert_eq!(entry.available_byte_credits(), DATA_ENTRY_BYTE_CAPACITY);
-        assert_eq!(entry.active_storage_bytes(), 0);
-    }
-
-    #[test]
-    fn message_slot_failure_does_not_read_or_take_byte_credit() {
-        let (entry, _receiver) = DataEntrySender::with_limits(1, 8);
-        let mut producer = ResourceFlowProducer::new(source(1, 1), entry.clone());
-        producer
-            .try_report_write(1)
-            .expect("failed to occupy the only message slot");
-        let source_calls = Cell::new(0);
-
-        let error = producer
-            .try_read_ready(4, |_| {
-                source_calls.set(source_calls.get() + 1);
-                DestructiveReadResult::NoData
-            })
-            .err()
-            .expect("full message queue admitted a read");
-        assert_eq!(error, DataAdmissionError::MessageSlotsFull);
-        assert_eq!(error.action(), AdmissionAction::RetryAfterCapacity);
-        assert_eq!(source_calls.get(), 0);
-        assert_eq!(entry.available_byte_credits(), 8);
-        assert_eq!(entry.active_storage_bytes(), 0);
-    }
-
-    #[test]
-    fn byte_credit_failure_returns_the_reserved_message_slot_without_reading() {
-        let (entry, mut receiver) = DataEntrySender::with_limits(2, 1);
-        let mut producer = ResourceFlowProducer::new(source(1, 1), entry.clone());
-        enqueue_read(&mut producer, b"a");
-        assert_eq!(
-            entry
-                .sender
-                .capacity(),
-            1
-        );
-        let source_calls = Cell::new(0);
-
-        let error = producer
-            .try_read_ready(1, |_| {
-                source_calls.set(source_calls.get() + 1);
-                DestructiveReadResult::NoData
-            })
-            .err()
-            .expect("exhausted byte credit admitted a read");
-        assert_eq!(error, DataAdmissionError::ByteCreditsExhausted);
-        assert_eq!(source_calls.get(), 0);
-        assert_eq!(
-            entry
-                .sender
-                .capacity(),
-            1,
-            "message permit was retained"
-        );
-
-        drop(
-            receiver
-                .try_recv()
-                .expect("credited chunk disappeared"),
-        );
-        assert_eq!(entry.available_byte_credits(), 1);
-    }
-
-    #[test]
-    fn fallible_storage_failure_returns_message_and_byte_reservations() {
-        let (entry, _receiver) = DataEntrySender::with_limits(1, 8);
-        let mut producer = ResourceFlowProducer::new(source(1, 1), entry.clone());
-        entry.fail_next_storage_allocation();
-        let source_calls = Cell::new(0);
-
-        let error = producer
-            .try_read_ready(4, |_| {
-                source_calls.set(source_calls.get() + 1);
-                DestructiveReadResult::NoData
-            })
-            .err()
-            .expect("injected allocation failure admitted a read");
-        assert_eq!(error, DataAdmissionError::StorageUnavailable);
-        assert_eq!(error.action(), AdmissionAction::PropagateAllocationFailure);
-        assert_eq!(source_calls.get(), 0);
-        assert_eq!(
-            entry
-                .sender
-                .capacity(),
-            1
-        );
-        assert_eq!(entry.available_byte_credits(), 8);
-        assert_eq!(entry.active_storage_bytes(), 0);
-    }
-
-    #[test]
-    fn nonproductive_read_results_release_every_reservation() {
-        let cases = [
-            DestructiveReadResult::WouldBlock,
-            DestructiveReadResult::NoData,
-            DestructiveReadResult::Read(0),
-            DestructiveReadResult::Cancelled,
-            DestructiveReadResult::Failed(io::Error::new(io::ErrorKind::BrokenPipe, "fixture")),
-            DestructiveReadResult::Read(5),
-        ];
-
-        for result in cases {
-            let (entry, mut receiver) = DataEntrySender::with_limits(1, 8);
-            let mut producer = ResourceFlowProducer::new(source(1, 1), entry.clone());
-            let outcome = producer
-                .try_read_ready(4, |_| result)
-                .expect("nonproductive read was rejected during admission");
-            assert!(matches!(
-                outcome,
-                ReadAttemptOutcome::WouldBlock
-                    | ReadAttemptOutcome::NoData
-                    | ReadAttemptOutcome::Cancelled
-                    | ReadAttemptOutcome::Failed(_)
-                    | ReadAttemptOutcome::InvalidByteCount { .. }
-            ));
-            assert_eq!(
-                entry
-                    .sender
-                    .capacity(),
-                1
-            );
-            assert_eq!(entry.available_byte_credits(), 8);
-            assert_eq!(entry.active_storage_bytes(), 0);
-            assert!(matches!(receiver.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
-        }
-    }
-
-    #[test]
-    fn closed_data_entry_and_bounds_fail_before_destructive_read() {
-        let (entry, mut receiver) = DataEntrySender::with_limits(1, IO_QUANTUM_BYTES);
-        receiver.close();
-        let mut producer = ResourceFlowProducer::new(source(1, 1), entry.clone());
-        let source_calls = Cell::new(0);
-
-        let closed = producer
-            .try_read_ready(1, |_| {
-                source_calls.set(source_calls.get() + 1);
-                DestructiveReadResult::NoData
-            })
-            .err()
-            .expect("closed entry admitted a read");
-        assert_eq!(closed, DataAdmissionError::DataEntryClosed);
-        assert_eq!(closed.action(), AdmissionAction::FailClosedResource);
-
-        for requested in [0, IO_QUANTUM_BYTES + 1] {
-            let error = producer
-                .try_read_ready(requested, |_| {
-                    source_calls.set(source_calls.get() + 1);
-                    DestructiveReadResult::NoData
-                })
-                .err()
-                .expect("invalid read length was accepted");
-            assert_eq!(
-                error,
-                DataAdmissionError::InvalidReadLength {
-                    requested
-                }
-            );
-            assert_eq!(error.action(), AdmissionAction::RejectRequest);
-        }
-        assert_eq!(source_calls.get(), 0);
-    }
-
-    #[test]
-    fn sequence_and_physical_offset_overflow_never_consume_or_enqueue() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn sequence_and_physical_offset_overflow_never_enqueue() {
         let (entry, mut receiver) = data_entry();
         let mut producer = ResourceFlowProducer::new(source(1, 1), entry);
-        producer.set_sequences_for_test(ReadSequence::new(u64::MAX), WriteSequence::new(u64::MAX));
-        let source_calls = Cell::new(0);
-
-        assert!(matches!(
-            producer.try_read_ready(1, |_| {
-                source_calls.set(source_calls.get() + 1);
-                DestructiveReadResult::NoData
-            }),
+        producer.next_write = WriteSequence(u64::MAX);
+        assert_eq!(
+            producer
+                .report_write(1)
+                .await,
             Err(DataAdmissionError::SequenceExhausted)
-        ));
-        assert_eq!(producer.try_report_write(1), Err(DataAdmissionError::SequenceExhausted));
-        producer.set_sequences_for_test(ReadSequence::ZERO, WriteSequence::ZERO);
-        producer.set_physical_offset_for_test(PhysicalOffset::new(u64::MAX));
-        assert_eq!(producer.try_report_write(1), Err(DataAdmissionError::PhysicalOffsetOverflow));
-        assert_eq!(source_calls.get(), 0);
-        assert!(matches!(receiver.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
-    }
-
-    #[test]
-    fn output_enqueue_failures_return_owned_bytes_without_consuming_sequence() {
-        let destination = source(1, 1);
-        let (mut sender, mut receiver) = output_channel(destination);
-        for marker in 0..OUTPUT_MESSAGE_CAPACITY {
-            sender
-                .try_enqueue(vec![marker as u8])
-                .expect("bounded output channel filled too early");
-        }
+        );
+        producer.next_write = WriteSequence::ZERO;
+        producer.physical_offset = PhysicalOffset::ZERO
+            .checked_advance(usize::MAX)
+            .expect("maximum offset");
         assert_eq!(
-            sender
-                .accepted_fence()
-                .get(),
-            OUTPUT_MESSAGE_CAPACITY as u64
+            producer
+                .report_write(1)
+                .await,
+            Err(DataAdmissionError::PhysicalOffsetOverflow)
         );
-
-        let full = sender
-            .try_enqueue(vec![0xaa, 0xbb])
-            .err()
-            .expect("full output channel accepted bytes");
-        assert_eq!(full.kind(), OutputEnqueueErrorKind::Full);
-        assert_eq!(full.into_bytes(), [0xaa, 0xbb]);
         assert_eq!(
-            sender
-                .accepted_fence()
-                .get(),
-            OUTPUT_MESSAGE_CAPACITY as u64
+            producer
+                .write_fence(TerminalCause::Cancelled)
+                .next_sequence,
+            WriteSequence::ZERO
         );
-
-        let first = receiver
-            .try_recv()
-            .expect("first output chunk disappeared");
-        assert_eq!(first.destination(), destination);
-        assert_eq!(first.sequence(), OutputSequence::ZERO);
-        sender
-            .try_enqueue(vec![0xcc])
-            .expect("released output slot was not reusable");
-        let last_sequence = sender.accepted_fence();
-        assert_eq!(last_sequence.get(), OUTPUT_MESSAGE_CAPACITY as u64 + 1);
-
-        let oversized_bytes = vec![0xdd; OUTPUT_CHUNK_BYTE_LIMIT + 1];
-        let oversized = sender
-            .try_enqueue(oversized_bytes)
-            .err()
-            .expect("oversized output was accepted");
-        assert_eq!(oversized.kind(), OutputEnqueueErrorKind::ChunkTooLarge);
-        assert_eq!(
-            oversized
-                .into_bytes()
-                .len(),
-            OUTPUT_CHUNK_BYTE_LIMIT + 1
-        );
-        assert_eq!(sender.accepted_fence(), last_sequence);
-
-        receiver.close();
-        while receiver
-            .try_recv()
-            .is_ok()
-        {}
-        let closed = sender
-            .try_enqueue(vec![0xee])
-            .err()
-            .expect("closed output channel accepted bytes");
-        assert_eq!(closed.kind(), OutputEnqueueErrorKind::Closed);
-        assert_eq!(closed.into_bytes(), [0xee]);
-        assert_eq!(sender.accepted_fence(), last_sequence);
+        assert!(matches!(receiver.try_recv_entry(), TryDataEntry::Empty));
     }
 
     #[test]
-    fn output_sequence_exhaustion_returns_owned_bytes() {
-        let (mut sender, _receiver) = output_channel(source(1, 1));
-        sender.set_sequence_for_test(OutputSequence::new(u64::MAX));
-        let error = sender
-            .try_enqueue(vec![1, 2, 3])
-            .err()
-            .expect("exhausted output sequence was accepted");
-        assert_eq!(error.kind(), OutputEnqueueErrorKind::SequenceExhausted);
-        assert_eq!(error.into_bytes(), [1, 2, 3]);
-    }
-
-    #[test]
-    fn read_and_output_capacity_progress_independently_in_both_directions() {
-        let endpoint = source(1, 1);
-        let (entry, mut data_receiver) = DataEntrySender::with_limits(1, 4);
-        let mut producer = ResourceFlowProducer::new(endpoint, entry.clone());
-        let (mut output, mut output_receiver) = output_channel(endpoint);
-
-        for _ in 0..OUTPUT_MESSAGE_CAPACITY {
-            output
-                .try_enqueue(vec![b'o'])
-                .expect("output filled too early");
-        }
-        enqueue_read(&mut producer, b"r");
-        assert!(matches!(data_receiver.try_recv(), Ok(DataFact::Read(_))));
-
-        enqueue_read(&mut producer, b"d");
-        assert_eq!(
-            entry
-                .sender
-                .capacity(),
-            0
-        );
-        drop(
-            output_receiver
-                .try_recv()
-                .expect("output queue lost data"),
-        );
-        output
-            .try_enqueue(vec![b'w'])
-            .expect("full data entry blocked independent output capacity");
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn lifecycle_route_persists_each_fact_while_notifications_coalesce() {
-        let endpoint = source(1, 1);
-        let mut route = LifecycleRoute::try_new(endpoint).expect("lifecycle admission failed");
-        route
-            .publish(LifecycleKind::CancelRequested)
-            .expect("first lifecycle fact failed");
-        route
-            .publish(LifecycleKind::CancelRequested)
-            .expect("second lifecycle fact failed");
-
-        route
-            .notified()
-            .await;
-        let first = route
-            .pop()
-            .expect("first persistent fact was lost");
-        let second = route
-            .pop()
-            .expect("second persistent fact was merged away");
-        assert_eq!(first.source(), endpoint);
-        assert_eq!(first.sequence(), LifecycleSequence::ZERO);
-        assert_eq!(second.sequence(), LifecycleSequence::new(1));
-        assert_eq!(first.kind(), LifecycleKind::CancelRequested);
-        assert_eq!(second.kind(), LifecycleKind::CancelRequested);
-        assert!(
-            route
-                .pop()
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn lifecycle_route_is_independent_and_returns_unrecorded_facts_at_its_bounds() {
-        let endpoint = source(1, 1);
-        let (entry, _receiver) = DataEntrySender::with_limits(1, 1);
-        let mut producer = ResourceFlowProducer::new(endpoint, entry);
-        producer
-            .try_report_write(1)
-            .expect("failed to saturate data entry");
-
-        let mut route = LifecycleRoute::try_new(endpoint).expect("lifecycle admission failed");
-        route
-            .publish(LifecycleKind::CloseRequested)
-            .expect("saturated data entry blocked lifecycle route");
-        for _ in 1..LIFECYCLE_FACT_CAPACITY {
-            route
-                .publish(LifecycleKind::CancelRequested)
-                .expect("lifecycle route filled too early");
-        }
-        let returned = route
-            .publish(LifecycleKind::CloseRequested)
-            .err()
-            .expect("full lifecycle route accepted a fact");
-        assert_eq!(returned.into_kind(), LifecycleKind::CloseRequested);
-
-        while route
-            .pop()
-            .is_some()
-        {}
-        route.set_sequence_for_test(LifecycleSequence::new(u64::MAX));
-        let exhausted = route
-            .publish(LifecycleKind::CancelRequested)
-            .err()
-            .expect("exhausted lifecycle sequence was accepted");
-        assert_eq!(exhausted.into_kind(), LifecycleKind::CancelRequested);
-    }
-
-    #[test]
-    fn mismatched_terminal_fact_is_returned_instead_of_overwriting_lifecycle_state() {
-        let endpoint = source(1, 1);
-        let other = source(2, 1);
-        let mut route = LifecycleRoute::try_new(endpoint).expect("lifecycle admission failed");
-        let fence = TerminalFence::Read(ReadTerminalFence {
-            source: other,
-            next_sequence: ReadSequence::ZERO,
-            cause: TerminalCause::Eof,
-        });
-        let error = route
-            .publish(LifecycleKind::Terminal(fence))
-            .err()
-            .expect("mismatched terminal fact was accepted");
-        assert_eq!(error.into_kind(), LifecycleKind::Terminal(fence));
-        assert!(
-            route
-                .pop()
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn join_first_does_not_cross_read_or_write_terminal_fences() {
-        let endpoint = source(1, 1);
-        let (entry, mut receiver) = data_entry();
-        let mut producer = ResourceFlowProducer::new(endpoint, entry.clone());
-        enqueue_read(&mut producer, b"first");
-        enqueue_read(&mut producer, b"second");
-        producer
-            .try_report_write(7)
-            .expect("write progress admission failed");
-
-        let exit = IoTaskExit::new(
-            endpoint,
-            producer.read_fence(TerminalCause::Eof),
-            producer.write_fence(TerminalCause::Drained),
-            TaskResiduals::default(),
-        );
-        let mut core = CoreFlowState::new(endpoint);
-        let ExitObservation::Current {
-            residuals,
-            terminal_ready,
-        } = core
-            .observe_exit(exit)
-            .expect("current exit was rejected")
-        else {
-            panic!("current exit was treated as stale");
-        };
-        assert!(
-            residuals
-                .read
-                .is_none()
-        );
-        assert!(
-            residuals
-                .output
-                .is_none()
-        );
-        assert!(!terminal_ready, "join crossed queued data facts");
-
-        assert!(
-            !core
-                .consume(
-                    receiver
-                        .try_recv()
-                        .expect("first read chunk disappeared")
-                )
-                .expect("first read chunk was rejected")
-        );
-        assert!(
-            !core
-                .consume(
-                    receiver
-                        .try_recv()
-                        .expect("second read chunk disappeared")
-                )
-                .expect("second read chunk was rejected")
-        );
-        assert!(
-            core.consume(
-                receiver
-                    .try_recv()
-                    .expect("write progress disappeared")
-            )
-            .expect("write progress was rejected")
-        );
-        assert!(core.terminal_ready());
-        assert_eq!(entry.available_byte_credits(), DATA_ENTRY_BYTE_CAPACITY);
-    }
-
-    #[test]
-    fn stale_join_drops_owned_read_payload_and_returns_its_credits() {
+    fn stale_join_does_not_set_the_current_terminal_fence() {
         let stale_source = source(1, 1);
         let current_source = source(1, 2);
-        let (entry, mut receiver) = DataEntrySender::with_limits(1, 4);
-        let mut producer = ResourceFlowProducer::new(stale_source, entry.clone());
-        enqueue_read(&mut producer, b"old");
-        let DataFact::Read(chunk) = receiver
-            .try_recv()
-            .expect("stale chunk disappeared")
-        else {
-            panic!("unexpected write progress");
-        };
-        assert_eq!(entry.available_byte_credits(), 1);
-        assert_eq!(entry.active_storage_bytes(), 3);
+        let (entry, _receiver) = data_entry();
+        let producer = ResourceFlowProducer::new(stale_source, entry);
 
-        let exit = IoTaskExit::new(
-            stale_source,
-            producer.read_fence(TerminalCause::Cancelled),
-            producer.write_fence(TerminalCause::Cancelled),
-            TaskResiduals {
-                read: Some(chunk),
-                output: None,
-            },
-        );
+        let exit = IoTaskExit::new(stale_source, producer.write_fence(TerminalCause::Cancelled));
         let mut core = CoreFlowState::new(current_source);
         assert!(matches!(
             core.observe_exit(exit)
                 .expect("stale exit caused protocol error"),
             ExitObservation::Stale
         ));
-        assert_eq!(entry.available_byte_credits(), 4);
-        assert_eq!(entry.active_storage_bytes(), 0);
         assert!(!core.terminal_ready());
     }
 
-    #[test]
-    fn current_join_returns_owned_residual_output_to_the_driver() {
-        let endpoint = source(1, 1);
-        let (mut output, mut receiver) = output_channel(endpoint);
-        output
-            .try_enqueue(b"pending".to_vec())
-            .expect("output admission failed");
-        let pending = receiver
-            .try_recv()
-            .expect("pending output disappeared");
-        let producer_entry = data_entry().0;
-        let producer = ResourceFlowProducer::new(endpoint, producer_entry);
-        let exit = IoTaskExit::new(
-            endpoint,
-            producer.read_fence(TerminalCause::Cancelled),
-            producer.write_fence(TerminalCause::Cancelled),
-            TaskResiduals {
-                read: None,
-                output: Some(pending),
-            },
-        );
-
-        let mut core = CoreFlowState::new(endpoint);
-        let ExitObservation::Current {
-            residuals,
-            ..
-        } = core
-            .observe_exit(exit)
-            .expect("current exit was rejected")
-        else {
-            panic!("current exit was stale");
-        };
-        assert_eq!(
-            residuals
-                .output
-                .expect("owned output was not returned")
-                .into_bytes(),
-            b"pending"
-        );
-    }
-
-    #[test]
-    fn out_of_order_and_regressing_facts_are_explicit_protocol_errors() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn out_of_order_and_regressing_facts_are_explicit_protocol_errors() {
         let endpoint = source(1, 1);
         let (entry, mut receiver) = data_entry();
-        let mut producer = ResourceFlowProducer::new(endpoint, entry.clone());
-        producer.set_sequences_for_test(ReadSequence::new(1), WriteSequence::ZERO);
-        enqueue_read(&mut producer, b"late");
+        let mut producer = ResourceFlowProducer::new(endpoint, entry);
+        producer.next_write = WriteSequence(1);
+        producer
+            .report_write(4)
+            .await
+            .expect("publish out-of-order write");
         let mut core = CoreFlowState::new(endpoint);
+        let TryDataEntry::Ready(fact) = receiver.try_recv_entry() else {
+            panic!("out-of-order write disappeared");
+        };
         assert_eq!(
-            core.consume(
-                receiver
-                    .try_recv()
-                    .expect("out-of-order chunk disappeared")
-            ),
-            Err(FlowProtocolError::UnexpectedReadSequence {
-                expected: ReadSequence::ZERO,
-                actual: ReadSequence::new(1),
+            core.consume(fact),
+            Err(FlowProtocolError::UnexpectedWriteSequence {
+                expected: WriteSequence::ZERO,
+                actual: WriteSequence(1),
             })
         );
-        assert_eq!(entry.available_byte_credits(), DATA_ENTRY_BYTE_CAPACITY);
-
-        let regressing = DataFact::Write(WriteProgress {
+        let regressing = DataFact {
             source: endpoint,
             sequence: WriteSequence::ZERO,
             physical_offset: PhysicalOffset::ZERO,
-        });
-        assert_eq!(core.consume(regressing), Err(FlowProtocolError::PhysicalOffsetRegressed));
-    }
-
-    #[test]
-    fn in_flight_state_bound_returns_the_unadmitted_owned_state() {
-        let mut table = CoreFlowTable::with_capacity_for_test(1);
-        table
-            .try_track(CoreFlowState::new(source(1, 1)))
-            .unwrap_or_else(|_| panic!("first flow state was rejected"));
-
-        let returned = match table.try_track(CoreFlowState::new(source(2, 1))) {
-            Err(TrackFlowError::AtCapacity(state)) => state,
-            _ => panic!("in-flight state bound was not enforced"),
         };
-        assert_eq!(returned.source, source(2, 1));
+        assert_eq!(core.consume(regressing), Err(FlowProtocolError::PhysicalOffsetRegressed));
     }
 
     /// A buffer with a capacity the test knows exactly, so the storage side of the
     /// census can be compared against a real `Vec` rather than against itself.
+    #[cfg(soma_internal_resource_probe)]
     fn sized_chunk(length: usize) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(length);
         bytes.resize(length, b'w');
@@ -2201,6 +916,7 @@ mod tests {
     }
 
     /// What the witnesses on this thread hold beyond `baseline`.
+    #[cfg(soma_internal_resource_probe)]
     fn payload_delta(baseline: LiveCounts) -> (usize, usize) {
         let now = live_counts();
         (now.payload_bytes - baseline.payload_bytes, now.payload_storage - baseline.payload_storage)
@@ -2249,17 +965,11 @@ mod tests {
         pending.absorb(&mut queued);
         assert_eq!(
             pending
-                .parts()
-                .0
+                .bytes
                 .len(),
             10
         );
-        assert_eq!(
-            pending
-                .parts()
-                .1,
-            0
-        );
+        assert_eq!(pending.cursor, 0);
 
         // Draining the written prefix and appending four bytes into the room it
         // freed reuses the original allocation, so only the payload moved.

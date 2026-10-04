@@ -1,26 +1,23 @@
 use bstr::BString;
-use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 
 /// The program's short name, matching glibc's initial argv-derived value.
-#[inline]
 pub(crate) fn getprogname() -> BString {
     let Some(argument) = std::env::args_os().next() else {
         return BString::default();
     };
-    short_program_name(&argument)
+    BString::from(program_basename(argument.as_bytes()))
 }
 
-fn short_program_name(argument: &OsStr) -> BString {
-    let bytes = argument.as_bytes();
-    let name = match bytes
+/// Unlike Path::file_name, glibc keeps an empty basename after a trailing slash.
+fn program_basename(argument: &[u8]) -> &[u8] {
+    match argument
         .iter()
         .rposition(|&byte| byte == b'/')
     {
-        Some(slash) => &bytes[slash + 1..],
-        None => bytes,
-    };
-    BString::from(name)
+        Some(slash) => &argument[slash + 1..],
+        None => argument,
+    }
 }
 
 #[cfg(test)]
@@ -29,9 +26,19 @@ mod tests {
 
     #[test]
     fn short_name_uses_bytes_after_the_last_slash() {
-        let argument = OsStr::from_bytes(b"/tmp/raw-\xff");
-        assert_eq!(short_program_name(argument), b"raw-\xff");
-        assert_eq!(short_program_name(OsStr::from_bytes(b"tmux")), b"tmux");
-        assert_eq!(short_program_name(OsStr::from_bytes(b"/")), b"");
+        assert_eq!(program_basename(b"/tmp/raw-\xff"), b"raw-\xff");
+        assert_eq!(program_basename(b"tmux"), b"tmux");
+        assert_eq!(program_basename(b"/"), b"");
+    }
+
+    /// Given empty and repeatedly separated argv0 bytes, when shortened, then the last separator wins.
+    #[test]
+    fn empty_and_repeated_separators_keep_glibc_basename_rules() {
+        // Given / When / Then
+        for (argument, expected) in
+            [(b"".as_slice(), b"".as_slice()), (b"//raw-\xfe", b"raw-\xfe"), (b"x//", b"")]
+        {
+            assert_eq!(program_basename(argument), expected, "argument={argument:?}");
+        }
     }
 }

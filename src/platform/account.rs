@@ -2,10 +2,10 @@
 
 //! Byte-preserving NSS lookups. Errors and missing entries both retain the old `None` policy.
 
-use crate::platform::bytes::build_c_string_or_fatal;
+use crate::platform::bytes::build_c_string;
 use bstr::BString;
 use nix::libc;
-use nix::unistd::{Gid, Uid};
+use rustix::process::{Gid, Uid};
 use std::ffi::CStr;
 use std::mem::MaybeUninit;
 use std::ptr;
@@ -33,7 +33,7 @@ pub(crate) fn user_shell(uid: Uid) -> Option<BString> {
 
 /// Resolves a byte name to the UID and canonical account name, ending at the first NUL.
 pub(crate) fn user_by_name(name: &[u8]) -> Option<(Uid, BString)> {
-    let name = build_c_string_or_fatal(|output| output.bytes(name));
+    let name = build_c_string(|output| output.bytes(name));
     AccountBuffer::default()
         .lookup(Query::UserName(&name, UserField::Name))
         .map(|(id, name)| (Uid::from_raw(id), name))
@@ -41,7 +41,7 @@ pub(crate) fn user_by_name(name: &[u8]) -> Option<(Uid, BString)> {
 
 /// Resolves a byte name to its home directory, ending at the first NUL.
 pub(crate) fn user_home_by_name(name: &[u8]) -> Option<BString> {
-    let name = build_c_string_or_fatal(|output| output.bytes(name));
+    let name = build_c_string(|output| output.bytes(name));
     AccountBuffer::default()
         .lookup(Query::UserName(&name, UserField::Home))
         .map(|(_, value)| value)
@@ -56,7 +56,7 @@ pub(crate) fn group_name(gid: Gid) -> Option<BString> {
 
 /// Resolves a byte name to the GID and canonical group name, ending at the first NUL.
 pub(crate) fn group_by_name(name: &[u8]) -> Option<(Gid, BString)> {
-    let name = build_c_string_or_fatal(|output| output.bytes(name));
+    let name = build_c_string(|output| output.bytes(name));
     AccountBuffer::default()
         .lookup(Query::GroupName(&name))
         .map(|(id, name)| (Gid::from_raw(id), name))
@@ -96,8 +96,7 @@ impl AccountBuffer {
             == 0
         {
             self.bytes
-                .try_reserve(1024)
-                .ok()?;
+                .reserve(1024);
         }
         loop {
             match query.read(
@@ -112,8 +111,7 @@ impl AccountBuffer {
                         .bytes
                         .capacity();
                     self.bytes
-                        .try_reserve(capacity + 1)
-                        .ok()?;
+                        .reserve(capacity + 1);
                 }
             }
         }
@@ -187,6 +185,37 @@ mod tests {
     mod reentrant_queries {
         use super::*;
 
+        /// Given the current NSS record, when its fields are queried, then home and shell retain database bytes.
+        #[test]
+        fn home_and_shell_match_the_password_database() {
+            // Given
+            let uid = rustix::process::getuid();
+            let output = std::process::Command::new("/usr/bin/timeout")
+                .args(["2", "/usr/bin/getent", "passwd"])
+                .arg(
+                    uid.as_raw()
+                        .to_string(),
+                )
+                .output()
+                .expect("password database oracle starts");
+            assert!(
+                output
+                    .status
+                    .success(),
+                "{output:?}"
+            );
+            let record = output
+                .stdout
+                .strip_suffix(b"\n")
+                .unwrap();
+            let fields: Vec<_> = record
+                .split(|byte| *byte == b':')
+                .collect();
+            // When / Then
+            assert_eq!(user_home(uid), Some(BString::from(fields[5])));
+            assert_eq!(user_shell(uid), Some(BString::from(fields[6])));
+        }
+
         /// Given an undersized real NSS buffer, when retried, then both user and group records remain complete.
         #[test]
         fn erange_grows_the_buffer_and_preserves_names() {
@@ -216,7 +245,7 @@ mod tests {
         #[test]
         fn byte_names_round_trip_and_unknown_names_are_absent() {
             // Given
-            let uid = nix::unistd::getuid();
+            let uid = rustix::process::getuid();
             let user = user_name(uid).expect("current user exists");
             let group = group_name(Gid::from_raw(0)).expect("root group exists");
             // When / Then
@@ -232,10 +261,10 @@ mod tests {
                 assert_eq!(user_home_by_name(name), None, "{name:?}");
                 assert_eq!(group_by_name(name), None, "{name:?}");
             }
-            assert_eq!(user_name(Uid::from_raw(u32::MAX)), None);
-            assert_eq!(group_name(Gid::from_raw(u32::MAX)), None);
-            assert_eq!(user_home(Uid::from_raw(u32::MAX)), None);
-            assert_eq!(user_shell(Uid::from_raw(u32::MAX)), None);
+            assert_eq!(user_name(Uid::from_raw_unchecked(u32::MAX)), None);
+            assert_eq!(group_name(Gid::from_raw_unchecked(u32::MAX)), None);
+            assert_eq!(user_home(Uid::from_raw_unchecked(u32::MAX)), None);
+            assert_eq!(user_shell(Uid::from_raw_unchecked(u32::MAX)), None);
         }
     }
 }

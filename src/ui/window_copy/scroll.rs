@@ -31,8 +31,8 @@ impl ScrollbarDrag {
 impl CopyModeState {
     fn scroll_requires_line_end(&self, grid: &Grid) -> bool {
         if self
-            .screen
-            .sel
+            .screen()
+            .selection()
             .is_some()
             && self
                 .selection()
@@ -68,9 +68,9 @@ impl CopyModeState {
         self.restore_scroll_column();
         let (history_size, height) = {
             let grid = self
-                .backing
+                .backing()
                 .grid();
-            (grid.history_size, grid.height)
+            (grid.history_size(), grid.height())
         };
         let count = delta.unsigned_abs();
         if delta >= 0 {
@@ -108,7 +108,7 @@ impl CopyModeState {
             .mode_mut()
             .dragging = CopyCursorDrag::None;
         self.scroll_requires_line_end(
-            self.backing
+            self.backing()
                 .grid(),
         )
     }
@@ -133,7 +133,7 @@ impl CopyModeState {
                 - self
                     .position()
                     .y;
-            (grid.history_size - self.history_offset() >= count).then_some((false, count))
+            (grid.history_size() - self.history_offset() >= count).then_some((false, count))
         } else {
             None
         }
@@ -141,9 +141,9 @@ impl CopyModeState {
 
     fn refresh_top(&mut self) -> u32 {
         let history_size = self
-            .backing
+            .backing()
             .grid()
-            .history_size;
+            .history_size();
         self.scroll_to_offset(
             self.history_offset()
                 .min(history_size),
@@ -153,21 +153,21 @@ impl CopyModeState {
 
     fn restore_after_refresh(&mut self, top: u32, follow: bool, vi_mode: bool) {
         let history_size = self
-            .backing
+            .backing()
             .grid()
-            .history_size;
+            .history_size();
         if follow {
             self.cursor_mut()
                 .position_mut()
                 .y = self
-                .screen
+                .screen()
                 .grid()
-                .height
+                .height()
                 - 1;
             self.cursor_mut()
                 .position_mut()
                 .x = self.cursor_limit(
-                self.backing
+                self.backing()
                     .grid(),
                 history_size
                     + self
@@ -193,17 +193,17 @@ impl CopyModeState {
                 .position()
                 .y
                 == self
-                    .screen
+                    .screen()
                     .grid()
-                    .height
+                    .height()
                     - 1
     }
 
     fn auto_refresh(&self, unseen_changes: bool) -> Option<bool> {
         if unseen_changes
             && self
-                .screen
-                .sel
+                .screen()
+                .selection()
                 .is_none()
             && self
                 .selection()
@@ -221,14 +221,14 @@ impl CopyModeState {
         self.restore_scroll_column();
         let (history_size, backing_height) = {
             let grid = self
-                .backing
+                .backing()
                 .grid();
-            (grid.history_size, grid.height)
+            (grid.history_size(), grid.height())
         };
         let height = self
-            .screen
+            .screen()
             .grid()
-            .height;
+            .height();
         let count = if height <= 2 {
             1
         } else if half_page {
@@ -269,22 +269,22 @@ impl CopyModeState {
             self.scroll_to_offset(self.history_offset() - count);
         }
         self.scroll_requires_line_end(
-            self.backing
+            self.backing()
                 .grid(),
         )
     }
 
     fn scroll_lines(&mut self, delete_lines: bool, count: u32) -> u32 {
         let grid = self
-            .backing
+            .backing()
             .grid();
         let count = if delete_lines {
             count.min(self.history_offset())
         } else {
-            if count > grid.history_size {
+            if count > grid.history_size() {
                 return 0;
             }
-            count.min(grid.history_size - self.history_offset())
+            count.min(grid.history_size() - self.history_offset())
         };
         if delete_lines {
             self.scroll_to_offset(self.history_offset() - count);
@@ -314,7 +314,8 @@ pub fn window_copy_scroll(
         ))
     });
     let Some((mode_id, window)) = target else { return };
-    window_set_active_pane(core, window, pane, false);
+    core.windows()
+        .set_active_pane(window, pane, false);
     window_copy_dispatch(core, mode_id, |context| {
         CopyCtx::new(context).copy_scrollbar(slider_mouse_position, mouse_y, tty_y_offset, scroll_exit)
     });
@@ -332,7 +333,8 @@ pub fn window_copy_pagedown(core: &CoreState, pane: PaneKey, half_page: i32, scr
     })
     .expect("copy mode pane has no current mode");
     if exit_mode {
-        window_pane_reset_mode(core, pane);
+        core.modes()
+            .reset_pane(pane);
     }
 }
 pub(super) fn window_copy_cmd_scroll_to(
@@ -345,7 +347,7 @@ pub(super) fn window_copy_cmd_scroll_to(
             .state
             .borrow();
         // SAFETY: the mode owns the backing screen throughout this state borrow.
-        let backing = &*state.backing;
+        let backing = state.backing();
         state.scroll_to_row(backing.grid(), target_row)
     };
     if let Some((delete_lines, count)) = scroll {
@@ -378,9 +380,9 @@ pub(super) fn window_copy_cmd_scroll_bottom(
             .state
             .borrow();
         state
-            .screen
+            .screen()
             .grid()
-            .height
+            .height()
             - 1
     };
     window_copy_cmd_scroll_to(context, command_state, bottom)
@@ -394,9 +396,9 @@ pub(super) fn window_copy_cmd_scroll_middle(
             .state
             .borrow();
         (state
-            .screen
+            .screen()
             .grid()
-            .height
+            .height()
             - 1)
             / 2
     };
@@ -420,12 +422,12 @@ pub(super) fn window_copy_cmd_scroll_to_mouse(
             )
             .expect("scrollbar client is registered");
         let (_, view) = client
-            .tty
+            .tty()
             .window_view();
         (
             client
-                .tty
-                .mouse_slider_mpos,
+                .tty()
+                .slider_grab(),
             view.origin
                 .y,
         )
@@ -452,7 +454,7 @@ pub(super) fn window_copy_cmd_halfpage_down(
         let scroll_exit = command_state
             .state
             .borrow()
-            .scroll_exit;
+            .scroll_exit();
         if CopyCtx::new(context).copy_page(false, true, scroll_exit) {
             return CopyCommandAction::Cancel;
         }
@@ -487,7 +489,7 @@ pub(super) fn window_copy_cmd_page_down(
         let scroll_exit = command_state
             .state
             .borrow()
-            .scroll_exit;
+            .scroll_exit();
         if CopyCtx::new(context).copy_page(false, false, scroll_exit) {
             return CopyCommandAction::Cancel;
         }
@@ -521,7 +523,7 @@ pub(super) fn window_copy_cmd_scroll_exit_on(
     command_state
         .state
         .borrow_mut()
-        .scroll_exit = true;
+        .set_scroll_exit(true);
     CopyCommandAction::Move
 }
 pub(super) fn window_copy_cmd_scroll_exit_off(
@@ -531,7 +533,7 @@ pub(super) fn window_copy_cmd_scroll_exit_off(
     command_state
         .state
         .borrow_mut()
-        .scroll_exit = false;
+        .set_scroll_exit(false);
     CopyCommandAction::Move
 }
 pub(super) fn window_copy_cmd_scroll_exit_toggle(
@@ -541,7 +543,8 @@ pub(super) fn window_copy_cmd_scroll_exit_toggle(
     let mut state = command_state
         .state
         .borrow_mut();
-    state.scroll_exit = !state.scroll_exit;
+    let exit = !state.scroll_exit();
+    state.set_scroll_exit(exit);
     CopyCommandAction::Move
 }
 pub(super) fn window_copy_cmd_scroll_down(
@@ -554,10 +557,10 @@ pub(super) fn window_copy_cmd_scroll_down(
             .state
             .borrow();
         if state.history_offset() == 0
-            && state.scroll_exit
+            && state.scroll_exit()
             && state
-                .screen
-                .sel
+                .screen()
+                .selection()
                 .is_none()
         {
             return CopyCommandAction::Cancel;
@@ -570,8 +573,8 @@ pub(super) fn window_copy_cmd_scroll_down(
     if command_state
         .state
         .borrow()
-        .screen
-        .sel
+        .screen()
+        .selection()
         .is_some()
         && !is_dragging
     {
@@ -597,11 +600,11 @@ pub(super) fn window_copy_cmd_scroll_down(
     let state = command_state
         .state
         .borrow();
-    if state.scroll_exit
+    if state.scroll_exit()
         && state.history_offset() == 0
         && state
-            .screen
-            .sel
+            .screen()
+            .selection()
             .is_none()
     {
         return CopyCommandAction::Cancel;
@@ -617,8 +620,8 @@ pub(super) fn window_copy_cmd_scroll_down_and_cancel(
     if command_state
         .state
         .borrow()
-        .screen
-        .sel
+        .screen()
+        .selection()
         .is_some()
         && !is_dragging
     {
@@ -660,11 +663,11 @@ pub(super) fn window_copy_cmd_scroll_up(
         let state = command_state
             .state
             .borrow();
-        let backing = &*state.backing;
+        let backing = state.backing();
         state.history_offset()
             == backing
                 .grid()
-                .history_size
+                .history_size()
     };
     if at_history_top {
         return CopyCommandAction::Nothing;
@@ -673,8 +676,8 @@ pub(super) fn window_copy_cmd_scroll_up(
     if command_state
         .state
         .borrow()
-        .screen
-        .sel
+        .screen()
+        .selection()
         .is_some()
         && !is_dragging
     {
@@ -705,7 +708,7 @@ pub(super) fn window_copy_do_refresh(context: &mut ModeCtx<'_>, follow: bool) {
         .source_pane_key()
         .expect("copy mode has a source pane");
     let trim = source != context.pane_key();
-    let vi_mode = option_number(core, context.window_owner(), b"mode-keys") == i64::from(MODEKEY_VI);
+    let vi_mode = ModeKeys::from(option_number(core, context.window_owner(), b"mode-keys")) == ModeKeys::Vi;
     let state = context.state::<CopyModeState>();
     let scroll_from_top = state
         .borrow_mut()
@@ -717,7 +720,7 @@ pub(super) fn window_copy_do_refresh(context: &mut ModeCtx<'_>, follow: bool) {
                 .expect("copy source pane is registered");
             let mut data = state.borrow_mut();
             let (backing, _) = data.clone_backing(core, source.base(), trim, false);
-            data.backing = backing;
+            data.replace_backing(backing);
         });
     }
     core.with_registry(|registry| {
@@ -739,8 +742,7 @@ pub(super) fn window_copy_refresh_arm(context: &mut ModeCtx<'_>) {
     let state = context.state::<CopyModeState>();
     if state
         .borrow()
-        .refresh_active
-        != 0
+        .refresh_pending()
     {
         window_copy_arm_deadline_ctx(context, DeadlineKind::CopyRefresh);
     }
@@ -748,10 +750,9 @@ pub(super) fn window_copy_refresh_arm(context: &mut ModeCtx<'_>) {
 
 pub(super) fn window_copy_refresh_allowed(context: &ModeCtx<'_>) -> bool {
     let state = context.state::<CopyModeState>();
-    let is_copy_mode = state
+    let is_copy_mode = !state
         .borrow()
-        .viewmode
-        == 0;
+        .is_view_mode();
     is_copy_mode && context.source_pane_key() == Some(context.pane_key())
 }
 
@@ -767,12 +768,12 @@ pub(super) fn window_copy_handle_refresh_deadline(context: &mut ModeCtx<'_>) {
             let pane = registry
                 .pane(context.pane_key())
                 .expect("mode pane disappeared during refresh");
-            pane.flags
+            pane.flags()
                 .contains(crate::mux::window::PaneFlags::UNSEENCHANGES)
         });
     let follow = {
         let data = state.borrow();
-        if data.refresh_active == 0 {
+        if !data.refresh_pending() {
             return;
         }
         data.auto_refresh(unseen_changes)
@@ -786,10 +787,8 @@ pub(super) fn window_copy_handle_refresh_deadline(context: &mut ModeCtx<'_>) {
                 let pane = registry
                     .pane_mut(context.pane_key())
                     .expect("mode pane disappeared during refresh");
-                pane.flags
-                    .insert(crate::mux::window::PaneFlags::REDRAW);
-                pane.flags
-                    .remove(crate::mux::window::PaneFlags::UNSEENCHANGES);
+                pane.insert_flags(crate::mux::window::PaneFlags::REDRAW);
+                pane.remove_flags(crate::mux::window::PaneFlags::UNSEENCHANGES);
             });
     }
     window_copy_refresh_arm(context);
@@ -801,21 +800,20 @@ pub(super) fn window_copy_refresh_start(context: &mut ModeCtx<'_>) {
     let state = context.state::<CopyModeState>();
     if state
         .borrow()
-        .refresh_active
-        != 0
+        .refresh_pending()
     {
         return;
     }
     state
         .borrow_mut()
-        .refresh_active = 1;
+        .start_refresh();
     window_copy_refresh_arm(context);
 }
 pub(super) fn window_copy_refresh_stop(context: &mut ModeCtx<'_>) {
     context
         .state::<CopyModeState>()
         .borrow_mut()
-        .refresh_active = 0;
+        .finish_refresh();
     let core = context.core();
     let owner = context
         .id()
@@ -840,8 +838,7 @@ pub(super) fn window_copy_cmd_refresh_now(
             let pane = registry
                 .pane_mut(context.pane_key())
                 .expect("mode pane disappeared during refresh");
-            pane.flags
-                .remove(crate::mux::window::PaneFlags::UNSEENCHANGES);
+            pane.remove_flags(crate::mux::window::PaneFlags::UNSEENCHANGES);
         });
     CopyCommandAction::Redraw
 }
@@ -866,8 +863,7 @@ pub(super) fn window_copy_cmd_refresh_toggle(
     let refresh_active = command_state
         .state
         .borrow()
-        .refresh_active
-        != 0;
+        .refresh_pending();
     if refresh_active {
         window_copy_refresh_stop(context);
     } else {
@@ -886,22 +882,21 @@ pub(super) fn window_copy_scroll_lines(context: &mut ModeCtx<'_>, delete_lines: 
         if count == 0 {
             return;
         }
-        let search_regex = (data
-            .searchmark
-            .is_some()
-            && data.timeout == 0)
-            .then_some(data.searchregex);
+        let search_regex = data
+            .search()
+            .rescan_regex();
         (
             count,
-            data.screen
+            data.screen()
                 .grid()
-                .height,
+                .height(),
             search_regex,
         )
     };
-    window_pane_scrollbar_show(core, context.pane_key(), true);
+    core.panes()
+        .show_scrollbar(context.pane_key(), true);
     if let Some(search_regex) = search_regex {
-        window_copy_search_marks_ctx(context, None, search_regex, 1);
+        window_copy_search_marks_ctx(context, None, search_regex, true);
         if !window_copy_mode_is_current(context) {
             return;
         }
@@ -910,7 +905,7 @@ pub(super) fn window_copy_scroll_lines(context: &mut ModeCtx<'_>, delete_lines: 
 
     let (cursor_x, cursor_y, selection_active, line_numbers_active, line_number_mode) = {
         let data = state.borrow();
-        let backing = &*data.backing;
+        let backing = data.backing();
         (
             data.cursor_offset(
                 backing.grid(),
@@ -918,14 +913,14 @@ pub(super) fn window_copy_scroll_lines(context: &mut ModeCtx<'_>, delete_lines: 
                 owner,
                 data.position()
                     .x,
-                data.screen
+                data.screen()
                     .grid()
-                    .width,
+                    .width(),
             ),
             data.position()
                 .y,
-            data.screen
-                .sel
+            data.screen()
+                .selection()
                 .is_some(),
             data.line_numbers_active(core, owner),
             data.line_number_mode(core, owner),
@@ -941,7 +936,7 @@ pub(super) fn window_copy_scroll_lines(context: &mut ModeCtx<'_>, delete_lines: 
     if draw_mode_screen {
         let mut writer_state = {
             let mut data = state.borrow_mut();
-            let mut writer = ScreenWriter::start(core, &mut data.screen);
+            let mut writer = ScreenWriter::start(core, data.screen_mut());
             writer.cursor_move(Some(0), Some(0), false);
             if delete_lines {
                 writer.delete_line(count, Colour::Default);
@@ -978,7 +973,7 @@ pub(super) fn window_copy_scroll_lines(context: &mut ModeCtx<'_>, delete_lines: 
             }
         }
         let mut data = state.borrow_mut();
-        let mut writer = ScreenWriter::resume(core, &mut data.screen, writer_state);
+        let mut writer = ScreenWriter::resume(core, data.screen_mut(), writer_state);
         writer.cursor_move(Some(cursor_x), Some(cursor_y), false);
         writer.finish();
         drop(writer);
@@ -987,8 +982,9 @@ pub(super) fn window_copy_scroll_lines(context: &mut ModeCtx<'_>, delete_lines: 
             let pane = registry
                 .pane_mut(context.pane_key())
                 .expect("copy pane is registered");
-            pane.flags
-                .insert(crate::mux::window::PaneFlags::REDRAW | crate::mux::window::PaneFlags::REDRAWSCROLLBAR);
+            pane.insert_flags(
+                crate::mux::window::PaneFlags::REDRAW | crate::mux::window::PaneFlags::REDRAWSCROLLBAR,
+            );
         });
         return;
     }
@@ -1025,12 +1021,14 @@ pub(super) fn window_copy_scroll_lines(context: &mut ModeCtx<'_>, delete_lines: 
         }
         writer.cursor_move(Some(cursor_x), Some(cursor_y), false);
     });
-    window_pane_scrollbar_redraw(core, context.pane_key());
+    core.panes()
+        .redraw_scrollbar(context.pane_key());
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::grid::test_support::standalone_grid;
 
     #[test]
     fn scrollbar_drag_preserves_inverse_geometry_and_tty_offset() {
@@ -1050,9 +1048,9 @@ mod tests {
     #[test]
     fn scrollbar_scroll_clamps_history_and_stops_dragging_the_selection() {
         let (_core, mut state) = state::test_support::copy_state(8, 6);
-        let mut grid = Grid::standalone(8, 12, 0);
-        grid.history_size = 6;
-        grid.height = 6;
+        let mut grid = standalone_grid(8, 12, 0);
+        grid.set_history_size(6);
+        grid.set_height(6);
         state::test_support::install_backing(&mut state, &grid);
         state
             .cursor_mut()
@@ -1109,18 +1107,18 @@ mod tests {
             .mode_mut()
             .rectangle = true;
         state
-            .screen
-            .sel = Some(Selection {
-            hidden: false,
-            rectangle: true,
-            mode_keys: ModeKeys::Vi,
-            start_x: 1,
-            start_y: 0,
-            end_x: 3,
-            end_y: 5,
-            clip_x: 0,
-            cell: Cell::default(),
-        });
+            .screen_mut()
+            .set_selection(Some(Selection {
+                hidden: false,
+                rectangle: true,
+                mode_keys: ModeKeys::Vi,
+                start_x: 1,
+                start_y: 0,
+                end_x: 3,
+                end_y: 5,
+                clip_x: 0,
+                cell: Cell::default(),
+            }));
         assert!(!state.scrollbar_scroll(2));
         assert_eq!(
             state
@@ -1133,9 +1131,9 @@ mod tests {
 
     #[test]
     fn scroll_to_row_requires_enough_history_without_moving_the_state() {
-        let mut grid = Grid::standalone(8, 12, 0);
-        grid.history_size = 6;
-        grid.height = 6;
+        let mut grid = standalone_grid(8, 12, 0);
+        grid.set_history_size(6);
+        grid.set_height(6);
         let mut state = CopyModeState::default();
         state
             .cursor_mut()
@@ -1162,9 +1160,9 @@ mod tests {
     #[test]
     fn refresh_preserves_the_top_row_or_follows_output_and_clamps_trimmed_history() {
         let (_core, mut state) = state::test_support::copy_state(8, 4);
-        let mut grid = Grid::standalone(8, 10, 0);
-        grid.history_size = 6;
-        grid.height = 4;
+        let mut grid = standalone_grid(8, 10, 0);
+        grid.set_history_size(6);
+        grid.set_height(4);
         state::test_support::install_backing(&mut state, &grid);
         state
             .cursor_mut()
@@ -1237,18 +1235,18 @@ mod tests {
             .mode_mut()
             .dragging = CopyCursorDrag::None;
         state
-            .screen
-            .sel = Some(Selection {
-            hidden: true,
-            rectangle: false,
-            mode_keys: ModeKeys::Vi,
-            start_x: 0,
-            start_y: 0,
-            end_x: 0,
-            end_y: 0,
-            clip_x: 0,
-            cell: Cell::default(),
-        });
+            .screen_mut()
+            .set_selection(Some(Selection {
+                hidden: true,
+                rectangle: false,
+                mode_keys: ModeKeys::Vi,
+                start_x: 0,
+                start_y: 0,
+                end_x: 0,
+                end_y: 0,
+                clip_x: 0,
+                cell: Cell::default(),
+            }));
         assert_eq!(state.auto_refresh(true), None);
         state.scroll_to_offset(7);
         assert_eq!(state.refresh_top(), 0);
@@ -1263,9 +1261,9 @@ mod tests {
     #[test]
     fn page_scroll_clamps_history_and_corrects_short_lines() {
         let (_core, mut state) = state::test_support::copy_state(8, 6);
-        let mut grid = Grid::standalone(8, 12, 0);
-        grid.history_size = 6;
-        grid.height = 6;
+        let mut grid = standalone_grid(8, 12, 0);
+        grid.set_history_size(6);
+        grid.set_height(6);
         state::test_support::install_backing(&mut state, &grid);
         state
             .cursor_mut()
@@ -1328,9 +1326,9 @@ mod tests {
 
     #[test]
     fn scroll_lines_keeps_oversized_upward_repeat_unchanged() {
-        let mut grid = Grid::standalone(8, 12, 0);
-        grid.history_size = 6;
-        grid.height = 6;
+        let mut grid = standalone_grid(8, 12, 0);
+        grid.set_history_size(6);
+        grid.set_height(6);
         let (_core, mut state) = state::test_support::backed_state(&grid);
         state.scroll_to_offset(2);
         assert_eq!(state.scroll_lines(false, 7), 0);

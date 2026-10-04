@@ -1,12 +1,10 @@
 use crate::app::server_client::ClientFlags;
 use crate::command::arguments::Args;
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
-use crate::format::FormatContext;
+use crate::command::cmd::{CmdError, CmdFlow, CmdListPrint, CmdResult, Command};
 pub use crate::format::FormatTree;
-use crate::ui::sort::{
-    SortCriteria, SortOrder, sort_get_key_bindings, sort_get_key_bindings_table, sort_order_from_string,
-};
-use crate::ui::status::status_message_set;
+use crate::format::{FormatContext, FormatFlags, FormatTag};
+use crate::ui::sort::{SortCriteria, SortOrder, sort_get_key_bindings, sort_order_from_string};
+use crate::ui::status::status_message_plain;
 use bstr::{BStr, BString};
 use std::ffi::CStr;
 
@@ -20,11 +18,8 @@ pub use crate::config::key_string::Key;
 use crate::config::options::{OptionOwner, number as option_number};
 use crate::terminal::utf8::Utf8State;
 
-pub const FORMAT_NONE: i32 = 0;
-pub const CMD_LIST_PRINT_ESCAPED: i32 = 0x1;
-pub const CMD_LIST_PRINT_NO_GROUPS: i32 = 0x2;
 pub const LIST_KEYS_TEMPLATE: &CStr = c"#{?notes_only,#{key_prefix} #{p|#{key_string_width}:key_string} #{?key_note,#{key_note},#{key_command}},bind-key #{?key_has_repeat,#{?key_repeat,-r,  },} -T #{p|#{key_table_width}:key_table} #{p|#{key_string_width}:#{q|a:key_string}} #{key_command}}";
-pub static cmd_list_keys_entry: CommandEntry = CommandEntry {
+pub static CMD_LIST_KEYS_ENTRY: CommandEntry = CommandEntry {
     name: c"list-keys",
     alias: Some(c"lsk"),
     args: ArgumentParseSpec {
@@ -67,7 +62,7 @@ fn cmd_list_keys_get_root_and_prefix(
     let mut bindings = Vec::new();
     for table_name in [b"prefix".as_slice(), b"root".as_slice()] {
         if let Some(table) = KeyTableRef::lookup(core, table_name, false) {
-            bindings.extend(sort_get_key_bindings_table(table.table(), criteria));
+            bindings.extend(criteria.key_bindings(table.table()));
         }
     }
     bindings
@@ -109,7 +104,7 @@ fn cmd_list_keys_format_add_key_binding(tree: &mut FormatTree, binding: &KeyBind
     );
     let command = binding
         .command_list()
-        .print(CMD_LIST_PRINT_ESCAPED | CMD_LIST_PRINT_NO_GROUPS);
+        .print(CmdListPrint::ESCAPED | CmdListPrint::NO_GROUPS);
     tree.add(b"key_command", |value| value.bytes(&command));
 }
 fn cmd_list_keys_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
@@ -147,12 +142,7 @@ fn cmd_list_keys_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
         Some(order) => sort_order_from_string(order),
         None => sort_order_from_string(b""),
     };
-    if sort_crit
-        .order
-        .0
-        == SortOrder::SORT_END.0
-        && arguments.flag_count(b'O') != 0
-    {
+    if sort_crit.order == SortOrder::SORT_END && arguments.flag_count(b'O') != 0 {
         ctx.error_fmt(|message| message.bytes(b"invalid sort order"));
         return Err(CmdError);
     }
@@ -176,7 +166,7 @@ fn cmd_list_keys_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
         .get(b'F')
         .unwrap_or_else(|| BStr::new(LIST_KEYS_TEMPLATE.to_bytes()));
     let mut sorted_bindings = if let Some(table) = &table {
-        sort_get_key_bindings_table(table.table(), &sort_crit)
+        sort_crit.key_bindings(table.table())
     } else if notes_only {
         cmd_list_keys_get_root_and_prefix(ctx.core(), &mut sort_crit)
     } else {
@@ -200,8 +190,8 @@ fn cmd_list_keys_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
         FormatContext::Jobs,
         ctx.client_key(),
         ctx.item_id(),
-        FORMAT_NONE,
-        0,
+        FormatTag::None,
+        FormatFlags::empty(),
     );
     ft.defaults(target_client, None, None, None);
     let tree = &mut *ft;
@@ -227,12 +217,12 @@ fn cmd_list_keys_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
                         .and_then(|key| registry.client(key))
                         .is_some_and(|client| {
                             !client
-                                .flags
+                                .flags()
                                 .contains(ClientFlags::CONTROL)
                         })
                 });
         if show_status {
-            status_message_set(ctx.core(), target_client, -1, 1, 0, 0, |message| message.bytes(&line));
+            status_message_plain(ctx.core(), target_client, |message| message.bytes(&line));
         } else if !line.is_empty() {
             ctx.print_data(&line);
         }

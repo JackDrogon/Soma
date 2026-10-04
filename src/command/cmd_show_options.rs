@@ -1,6 +1,6 @@
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 pub use crate::events::monitor::MonitorTargetKind;
-use crate::format::{FormatContext, FormatTree, format_single_from_target};
+use crate::format::{FormatContext, FormatFlags, FormatTag, FormatTree, format_single_from_target};
 use crate::mux::model::ClientKey;
 use bstr::BString;
 
@@ -14,14 +14,13 @@ use crate::command::option_target::{SelectedOptionStore, scope_from_flags, scope
 use crate::config::options::{
     OPTIONS_TABLE, OptionEntry, OptionFlags, OptionMatchError, OptionName, OptionScope,
 };
-use crate::events::hooks::{hooks_monitor_get, hooks_monitor_get_fire_count, hooks_monitor_get_fire_time};
 
-use crate::platform::bytes::build_c_string_or_fatal;
+use crate::platform::bytes::build_c_string;
 use std::ffi::CStr;
 use std::ptr;
 pub const SHOW_OPTIONS_TEMPLATE: &CStr = c"#{?option_value_only,#{option_value},#{option_name}#{?option_has_array_key,[#{option_array_key}],}#{?option_is_parent,*,}#{?option_has_value, #{?option_is_string,#{q/a:option_value},#{option_value}},}}";
 pub const SHOW_HOOKS_MONITOR_TEMPLATE: &CStr = c"#{option_name}:#{hook_monitor_target}:#{hook_monitor_format}";
-pub static cmd_show_options_entry: CommandEntry = CommandEntry {
+pub static CMD_SHOW_OPTIONS_ENTRY: CommandEntry = CommandEntry {
     name: c"show-options",
     alias: Some(c"show"),
     args: ArgumentParseSpec {
@@ -40,7 +39,7 @@ pub static cmd_show_options_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_show_options_exec,
 };
-pub static cmd_show_window_options_entry: CommandEntry = CommandEntry {
+pub static CMD_SHOW_WINDOW_OPTIONS_ENTRY: CommandEntry = CommandEntry {
     name: c"show-window-options",
     alias: Some(c"showw"),
     args: ArgumentParseSpec {
@@ -59,7 +58,7 @@ pub static cmd_show_window_options_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_show_options_exec,
 };
-pub static cmd_show_hooks_entry: CommandEntry = CommandEntry {
+pub static CMD_SHOW_HOOKS_ENTRY: CommandEntry = CommandEntry {
     name: c"show-hooks",
     alias: None,
     args: ArgumentParseSpec {
@@ -133,7 +132,7 @@ fn cmd_show_options_snapshot(
     });
     let is_user = definition.is_none();
     if let Some(array_key) = array_key {
-        let key = build_c_string_or_fatal(|value| value.bytes(array_key));
+        let key = build_c_string(|value| value.bytes(array_key));
         let value = entry.to_bytes(utf8, Some(key.to_bytes()), false);
         return vec![shown_option(entry, value, Some(array_key.into()), parent, is_hook, is_user, true)];
     }
@@ -144,7 +143,7 @@ fn cmd_show_options_snapshot(
     let mut snapshot = Vec::new();
     for item in entry.array_items() {
         let key = item.key();
-        let key_string = build_c_string_or_fatal(|value| value.bytes(&key));
+        let key_string = build_c_string(|value| value.bytes(&key));
         let value = entry.to_bytes(utf8, Some(key_string.to_bytes()), false);
         snapshot.push(shown_option(entry, value, Some(key), parent, is_hook, is_user, true));
     }
@@ -158,7 +157,12 @@ fn cmd_show_monitor_snapshot(core: &crate::app::core::CoreState, entry: &OptionE
     let value = entry
         .monitor()?
         .to_bytes(entry.name())?;
-    let (r#type, id, format) = hooks_monitor_get(entry)?;
+    let (r#type, id, format) = entry
+        .monitor()?
+        .target();
+    let monitor = entry
+        .monitor()?
+        .subscription(core);
     let target = match r#type {
         MonitorTargetKind::MONITOR_SESSION => BString::default(),
         MonitorTargetKind::MONITOR_PANE => BString::from(format!("%{id}").into_bytes()),
@@ -177,8 +181,8 @@ fn cmd_show_monitor_snapshot(core: &crate::app::core::CoreState, entry: &OptionE
         is_hook: true,
         is_user: true,
         has_value: true,
-        fire_count: hooks_monitor_get_fire_count(core, entry),
-        fire_time: hooks_monitor_get_fire_time(core, entry),
+        fire_count: monitor.map_or(0, |monitor| monitor.fire_count(entry.name())),
+        fire_time: monitor.map_or(0, |monitor| monitor.fire_time(entry.name())),
         monitor: Some((target, BString::from(format))),
     };
     Some(snapshot)
@@ -192,7 +196,7 @@ fn cmd_show_options_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
         .command_queues()
         .item(ctx.item_id())
         .target_keys();
-    let window = ptr::eq(command.entry(), &cmd_show_window_options_entry);
+    let window = ptr::eq(command.entry(), &CMD_SHOW_WINDOW_OPTIONS_ENTRY);
     if arguments.count() == 0 {
         let (scope, mut options) = match scope_from_flags(core, arguments, window, target) {
             Ok(found) => found,
@@ -210,7 +214,7 @@ fn cmd_show_options_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
                 return Err(CmdError);
             }
         };
-        if ptr::eq(command.entry(), &cmd_show_hooks_entry) && arguments.flag_count(b'B') != 0 {
+        if ptr::eq(command.entry(), &CMD_SHOW_HOOKS_ENTRY) && arguments.flag_count(b'B') != 0 {
             let names: Vec<_> = options.with(|options| {
                 options
                     .entries()
@@ -259,12 +263,8 @@ fn cmd_show_options_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
             return if quiet { Ok(CmdFlow::Normal) } else { Err(CmdError) };
         }
     };
-    let option_name = matched.name;
-    let array_key = matched.key;
-    let name_bytes = option_name.as_slice();
-    let array_key = array_key
-        .as_ref()
-        .map(|key| key.as_slice());
+    let name_bytes = matched.name();
+    let array_key = matched.key();
     let (scope, options) = match scope_from_name(core, arguments, window, name_bytes, target) {
         Ok(found) => found,
         Err(error) => {
@@ -288,7 +288,7 @@ fn cmd_show_options_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
             .is_some()
     });
     let parent = arguments.flag_count(b'A') != 0 && !local;
-    let show_monitor = ptr::eq(command.entry(), &cmd_show_hooks_entry) && arguments.flag_count(b'B') != 0;
+    let show_monitor = ptr::eq(command.entry(), &CMD_SHOW_HOOKS_ENTRY) && arguments.flag_count(b'B') != 0;
     let user_option = name_bytes.first() == Some(&b'@');
     let snapshot_entry = |option: Option<&OptionEntry>, mut parent: bool| {
         let monitor = if show_monitor && option.is_some() {
@@ -364,8 +364,14 @@ fn cmd_show_options_print(
     {
         return;
     }
-    let mut tree =
-        FormatTree::new_for_keys(ctx.core(), FormatContext::Jobs, ctx.client_key(), ctx.item_id(), 0, 0);
+    let mut tree = FormatTree::new_for_keys(
+        ctx.core(),
+        FormatContext::Jobs,
+        ctx.client_key(),
+        ctx.item_id(),
+        FormatTag::None,
+        FormatFlags::empty(),
+    );
     let target = ctx.target();
     tree.defaults_by_key(target_client, target.session_key(), target.winlink_key(), target.pane_key());
     // Drop the tree before printing, which can dispatch client output.
@@ -382,7 +388,7 @@ fn cmd_show_options_print(
     ] {
         tree.add(field, |message| write!(message, "{field_value}"));
     }
-    if ptr::eq(command.entry(), &cmd_show_hooks_entry) {
+    if ptr::eq(command.entry(), &CMD_SHOW_HOOKS_ENTRY) {
         tree.add(b"hook_fire_count", |message| write!(message, "{}", option.fire_count));
         if option.fire_time != 0 {
             tree.add_time(b"hook_fire_time", option.fire_time);
@@ -434,7 +440,7 @@ fn cmd_show_options_all(
                     || option
                         .monitor()
                         .is_some());
-            if !ptr::eq(command.entry(), &cmd_show_hooks_entry) {
+            if !ptr::eq(command.entry(), &CMD_SHOW_HOOKS_ENTRY) {
                 if !is_user_hook || arguments.flag_count(b'H') != 0 {
                     return cmd_show_options_snapshot(
                         ctx.core()
@@ -464,7 +470,7 @@ fn cmd_show_options_all(
         {
             continue;
         }
-        let showing_hooks = ptr::eq(command.entry(), &cmd_show_hooks_entry);
+        let showing_hooks = ptr::eq(command.entry(), &CMD_SHOW_HOOKS_ENTRY);
         let is_hook = definition
             .flags
             .contains(OptionFlags::HOOK);

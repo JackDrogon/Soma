@@ -96,36 +96,36 @@ impl CopyCursor {
     }
 
     pub(super) fn visible_row(&self, grid: &Grid, row: u32) -> u32 {
-        grid.history_size - self.history_offset + row
+        grid.history_size() - self.history_offset + row
     }
 
     pub(super) fn scroll_to(&mut self, grid: &Grid, x: u32, y: u32) -> bool {
         let old_scroll = self.history_offset;
         self.position
             .x = x;
-        let view_top = grid.history_size - self.history_offset;
-        if y >= view_top && y < view_top + grid.height {
+        let view_top = grid.history_size() - self.history_offset;
+        if y >= view_top && y < view_top + grid.height() {
             self.position
                 .y = y - view_top;
             return false;
         }
 
-        let gap = grid.height / 4;
-        let offset = if y < grid.height {
+        let gap = grid.height() / 4;
+        let offset = if y < grid.height() {
             self.position
                 .y = y;
             0
-        } else if y > grid.history_size + grid.height - gap {
+        } else if y > grid.history_size() + grid.height() - gap {
             self.position
-                .y = y - grid.history_size;
-            grid.history_size
+                .y = y - grid.history_size();
+            grid.history_size()
         } else {
-            let offset = y + gap - grid.height;
+            let offset = y + gap - grid.height();
             self.position
                 .y = y - offset;
             offset
         };
-        self.history_offset = grid.history_size - offset;
+        self.history_offset = grid.history_size() - offset;
         self.history_offset != old_scroll
     }
 
@@ -250,7 +250,7 @@ impl CopyCursor {
     }
 
     pub(super) fn acquire_cursor(&self, grid: &Grid, column: u32, row: u32, upward: bool) -> CopyCursorMove {
-        let view_top = grid.history_size - self.history_offset;
+        let view_top = grid.history_size() - self.history_offset;
         let (row, scroll_count, redraw_start, redraw_count) = if upward {
             if row < view_top {
                 (0, view_top - row, 0, 1)
@@ -270,7 +270,7 @@ impl CopyCursor {
             let row = row - view_top;
             // The copied backing grid can have zero rows after trimming trailing blanks.
             let last_row = grid
-                .height
+                .height()
                 .wrapping_sub(1);
             if row > last_row {
                 (last_row, row - last_row, last_row, 1)
@@ -477,12 +477,12 @@ impl CopyCursor {
             height,
         );
         if top {
-            self.history_offset = grid.history_size;
+            self.history_offset = grid.history_size();
         } else {
             self.position
                 .x = Self::limit(
                 grid,
-                grid.history_size
+                grid.history_size()
                     + self
                         .position
                         .y,
@@ -518,7 +518,7 @@ impl CopyCursor {
             }
             return (0, row);
         }
-        let last_row = grid.history_size + height - 1;
+        let last_row = grid.history_size() + height - 1;
         while row < last_row && grid.line_length(row) == 0 {
             row += 1;
         }
@@ -529,7 +529,7 @@ impl CopyCursor {
     }
 
     pub(super) fn goto_line(&mut self, grid: &Grid, line: i32, absolute: bool) {
-        let history_size = grid.history_size;
+        let history_size = grid.history_size();
         self.history_offset = if absolute {
             let line = if line <= 0 {
                 1
@@ -557,13 +557,13 @@ impl CopyCursor {
         );
         let matched = if forward {
             // Copy-mode -s can trim every visible blank line, leaving no final row.
-            let last_row = (grid.history_size + grid.height).wrapping_sub(1);
+            let last_row = (grid.history_size() + grid.height()).wrapping_sub(1);
             if row >= last_row {
                 return false;
             }
             (row + 1..=last_row).find(|&row| {
                 grid.line(row)
-                    .flags
+                    .flags()
                     .contains(flag)
             })
         } else {
@@ -571,21 +571,21 @@ impl CopyCursor {
                 .rev()
                 .find(|&row| {
                     grid.line(row)
-                        .flags
+                        .flags()
                         .contains(flag)
                 })
         };
         let Some(row) = matched else { return false };
         self.position
             .x = 0;
-        if row > grid.history_size {
+        if row > grid.history_size() {
             self.position
-                .y = row - grid.history_size;
+                .y = row - grid.history_size();
             self.history_offset = 0;
         } else {
             self.position
                 .y = 0;
-            self.history_offset = grid.history_size - row;
+            self.history_offset = grid.history_size() - row;
         }
         true
     }
@@ -665,8 +665,8 @@ pub(super) fn window_copy_cmd_cursor_right(
                 .state
                 .borrow();
             state
-                .screen
-                .sel
+                .screen()
+                .selection()
                 .is_some()
                 && state
                     .selection()
@@ -701,7 +701,8 @@ pub(super) fn window_copy_cmd_centre_vertical(
             registry
                 .pane(context.pane_key())
                 .expect("mode pane is registered")
-                .sy
+                .size()
+                .height
                 / 2
         });
     let cursor_x = command
@@ -723,7 +724,8 @@ pub(super) fn window_copy_cmd_centre_horizontal(
             registry
                 .pane(context.pane_key())
                 .expect("mode pane is registered")
-                .sx
+                .size()
+                .width
                 / 2
         });
     let cursor_y = command
@@ -779,7 +781,7 @@ pub(super) fn window_copy_cmd_previous_matching_bracket(
             let data = cs
                 .state
                 .borrow();
-            let backing = &*data.backing;
+            let backing = data.backing();
             data.previous_matching_bracket(backing.grid())
         };
         match movement {
@@ -806,7 +808,7 @@ pub(super) fn window_copy_cmd_next_matching_bracket(
             let data = cs
                 .state
                 .borrow();
-            let backing = &*data.backing;
+            let backing = data.backing();
             data.next_matching_bracket(backing.grid())
         };
         match movement {
@@ -819,7 +821,7 @@ pub(super) fn window_copy_cmd_next_matching_bracket(
                     let data = cs
                         .state
                         .borrow();
-                    let backing = &*data.backing;
+                    let backing = data.backing();
                     (
                         data.position()
                             .x,
@@ -836,7 +838,7 @@ pub(super) fn window_copy_cmd_next_matching_bracket(
                     let data = cs
                         .state
                         .borrow();
-                    let backing = &*data.backing;
+                    let backing = data.backing();
                     let grid = backing.grid();
                     let column = data
                         .position()
@@ -1050,23 +1052,26 @@ pub(super) fn window_copy_scroll_to_ctx(context: &mut ModeCtx<'_>, column: u32, 
     let (scroll_changed, search_regex) = {
         let mut data = state.borrow_mut();
         let scroll_changed = data.scroll_to(column, row);
-        let search_regex = (no_redraw == 0
-            && data
-                .searchmark
-                .is_some()
-            && data.timeout == 0)
-            .then_some(data.searchregex);
+        let search_regex = if no_redraw == 0 {
+            data.search()
+                .rescan_regex()
+        } else {
+            None
+        };
         (scroll_changed, search_regex)
     };
     if let Some(search_regex) = search_regex {
-        window_copy_search_marks_ctx(context, None, search_regex, 1);
+        window_copy_search_marks_ctx(context, None, search_regex, true);
         if !window_copy_mode_is_current(context) {
             return;
         }
     }
     window_copy_update_selection_ctx(context, true, false);
     if scroll_changed {
-        window_pane_scrollbar_show(context.core(), context.pane_key(), true);
+        context
+            .core()
+            .panes()
+            .show_scrollbar(context.pane_key(), true);
     }
     if no_redraw == 0 {
         window_copy_redraw_screen_ctx(context);
@@ -1076,7 +1081,7 @@ pub(super) fn window_copy_scroll_to_ctx(context: &mut ModeCtx<'_>, column: u32, 
 pub(super) fn window_copy_update_cursor_ctx(context: &mut ModeCtx<'_>, cursor_x: u32, cursor_y: u32) {
     let owner = context.window_owner();
     let core = context.core();
-    let vi_mode = option_number(core, owner, b"mode-keys") == i64::from(MODEKEY_VI);
+    let vi_mode = ModeKeys::from(option_number(core, owner, b"mode-keys")) == ModeKeys::Vi;
     let state = context.state::<CopyModeState>();
     let (
         old_cursor_x,
@@ -1092,12 +1097,12 @@ pub(super) fn window_copy_update_cursor_ctx(context: &mut ModeCtx<'_>, cursor_x:
     ) = {
         let mut data = state.borrow_mut();
         let screen_width = data
-            .screen
+            .screen()
             .grid()
-            .width;
+            .width();
         let (old_cursor_x, old_cursor_y) = data.update_cursor(cursor_x, cursor_y, vi_mode);
         let backing_grid = data
-            .backing
+            .backing()
             .grid();
         let line_numbers_active = data.line_numbers_active(core, owner);
         let line_number_width = data.line_number_width(backing_grid, core, owner);
@@ -1120,8 +1125,8 @@ pub(super) fn window_copy_update_cursor_ctx(context: &mut ModeCtx<'_>, cursor_x:
             visible_cursor_x,
             line_numbers_active,
             line_number_width,
-            data.screen
-                .sel
+            data.screen()
+                .selection()
                 .is_some(),
             data.selection()
                 .mode()
@@ -1179,7 +1184,7 @@ pub(super) fn window_copy_cursor_vertical(context: &mut ModeCtx<'_>, upward: boo
     let vi_mode = {
         // SAFETY: the active mode keeps its pane and window live for these option reads.
 
-        option_number(context.core(), context.window_owner(), b"mode-keys") == i64::from(MODEKEY_VI)
+        ModeKeys::from(option_number(context.core(), context.window_owner(), b"mode-keys")) == ModeKeys::Vi
     };
     let state = context.state::<CopyModeState>();
     let (has_rectangle_selection, swap_end) = {
@@ -1225,7 +1230,7 @@ pub(super) fn window_copy_cursor_vertical(context: &mut ModeCtx<'_>, upward: boo
         let correction = {
             let data = state.borrow();
             // SAFETY: the mode owns the backing screen throughout this state borrow.
-            let backing = &*data.backing;
+            let backing = data.backing();
             data.vertical_correction(backing.grid())
         };
         if let Some((cursor_x, cursor_y)) = correction {
@@ -1242,7 +1247,7 @@ pub(super) fn window_copy_cursor_vertical(context: &mut ModeCtx<'_>, upward: boo
     let line_selection_cursor = {
         let data = state.borrow();
         // SAFETY: the mode owns the backing screen throughout this state borrow.
-        let backing = &*data.backing;
+        let backing = data.backing();
         data.line_selection_cursor(backing.grid())
     };
     if let Some((cursor_x, cursor_y)) = line_selection_cursor {
@@ -1273,6 +1278,7 @@ pub(super) fn window_copy_cursor_previous_word(context: &mut ModeCtx<'_>, separa
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::grid::test_support::standalone_grid;
 
     mod character_boundaries {
         use super::*;
@@ -1351,14 +1357,13 @@ mod tests {
     #[test]
     fn character_and_line_motions_keep_wrapped_history_coordinates() {
         let (_core, mut state) = state::test_support::copy_state(6, 3);
-        let mut grid = Grid::standalone(6, 5, 0);
-        grid.history_size = 2;
-        grid.height = 3;
+        let mut grid = standalone_grid(6, 5, 0);
+        grid.set_history_size(2);
+        grid.set_height(3);
         put_text(&mut grid, 1, b"  abcd");
         put_text(&mut grid, 2, b"ef");
         grid.line_mut(1)
-            .flags
-            .insert(LineFlags::WRAPPED);
+            .insert_flags(LineFlags::WRAPPED);
         state
             .cursor_mut()
             .position_mut()
@@ -1408,7 +1413,7 @@ mod tests {
     #[test]
     fn word_motions_preserve_separators_and_key_mode_endpoints() {
         let (_core, mut state) = state::test_support::copy_state(12, 3);
-        let mut grid = Grid::standalone(12, 3, 0);
+        let mut grid = standalone_grid(12, 3, 0);
         put_text(&mut grid, 0, b"foo,,bar baz");
         // A trailing tab survives `line_length` (only spaces are trimmed), so emacs keys stop at the line end.
         put_text(&mut grid, 1, b"end\t");
@@ -1439,9 +1444,9 @@ mod tests {
     #[test]
     fn cursor_acquisition_limits_scrolling_and_redraw_ranges() {
         let (_core, mut state) = state::test_support::copy_state(8, 3);
-        let mut grid = Grid::standalone(8, 7, 0);
-        grid.history_size = 4;
-        grid.height = 3;
+        let mut grid = standalone_grid(8, 7, 0);
+        grid.set_history_size(4);
+        grid.set_height(3);
         state.scroll_to_offset(2);
         state
             .cursor_mut()
@@ -1476,7 +1481,7 @@ mod tests {
     #[test]
     fn cursor_update_clamps_except_for_rectangles_and_offscreen_rows() {
         let (_core, mut state) = state::test_support::copy_state(8, 3);
-        let mut grid = Grid::standalone(8, 3, 0);
+        let mut grid = standalone_grid(8, 3, 0);
         put_text(&mut grid, 1, b"abc");
         state::test_support::install_backing(&mut state, &grid);
         assert_eq!(state.update_cursor(8, 1, true), (0, 0));
@@ -1528,7 +1533,7 @@ mod tests {
     #[test]
     fn vertical_motions_retain_desired_column_and_line_selection_rules() {
         let (_core, mut state) = state::test_support::copy_state(8, 3);
-        let mut grid = Grid::standalone(8, 3, 0);
+        let mut grid = standalone_grid(8, 3, 0);
         put_text(&mut grid, 0, b"abcd");
         put_text(&mut grid, 1, b"x");
         state::test_support::install_backing(&mut state, &grid);
@@ -1626,9 +1631,9 @@ mod tests {
     #[test]
     fn history_and_visible_line_motions_keep_vi_end_clamping() {
         let (_core, mut state) = state::test_support::copy_state(8, 3);
-        let mut grid = Grid::standalone(8, 5, 0);
-        grid.history_size = 2;
-        grid.height = 3;
+        let mut grid = standalone_grid(8, 5, 0);
+        grid.set_history_size(2);
+        grid.set_height(3);
         put_text(&mut grid, 4, b"abc");
         state::test_support::install_backing(&mut state, &grid);
         state.scroll_to_offset(1);
@@ -1700,9 +1705,9 @@ mod tests {
     #[test]
     fn recentre_cycles_and_preserves_absolute_cursor_when_scroll_is_clamped() {
         let (_core, mut state) = state::test_support::copy_state(8, 5);
-        let mut grid = Grid::standalone(8, 15, 0);
-        grid.history_size = 10;
-        grid.height = 5;
+        let mut grid = standalone_grid(8, 15, 0);
+        grid.set_history_size(10);
+        grid.set_height(5);
         state::test_support::install_backing(&mut state, &grid);
         state.scroll_to_offset(4);
         state
@@ -1745,15 +1750,15 @@ mod tests {
             .position_mut()
             .y = 3;
         assert_eq!(state.recentre_scroll(), (true, 1));
-        assert_eq!(state.recentre_state, CopyRecentreState::Top);
+        assert_eq!(state.recentre_scroll(), (true, 3));
     }
 
     #[test]
     fn paragraph_and_prompt_positions_preserve_history_coordinates() {
         let (_core, mut state) = state::test_support::copy_state(8, 4);
-        let mut grid = Grid::standalone(8, 6, 0);
-        grid.history_size = 2;
-        grid.height = 4;
+        let mut grid = standalone_grid(8, 6, 0);
+        grid.set_history_size(2);
+        grid.set_height(4);
         grid.set_cell(
             0,
             2,
@@ -1771,11 +1776,9 @@ mod tests {
             },
         );
         grid.line_mut(1)
-            .flags
-            .insert(LineFlags::START_PROMPT);
+            .insert_flags(LineFlags::START_PROMPT);
         grid.line_mut(5)
-            .flags
-            .insert(LineFlags::START_OUTPUT);
+            .insert_flags(LineFlags::START_OUTPUT);
         assert_eq!(state.paragraph_position(&grid, false), (0, 1));
         assert_eq!(state.paragraph_position(&grid, true), (0, 4));
         state::test_support::install_backing(&mut state, &grid);
@@ -1818,9 +1821,9 @@ mod tests {
 
     #[test]
     fn goto_line_clamps_absolute_and_relative_lines() {
-        let mut grid = Grid::standalone(8, 6, 0);
-        grid.history_size = 2;
-        grid.height = 4;
+        let mut grid = standalone_grid(8, 6, 0);
+        grid.set_history_size(2);
+        grid.set_height(4);
         let (_core, mut state) = state::test_support::backed_state(&grid);
         for (line, absolute, expected) in
             [(-1, true, 2), (2, true, 1), (99, true, 0), (-1, false, 2), (1, false, 1)]

@@ -1,27 +1,9 @@
-#![allow(unsafe_code)]
-
 use super::*;
 
 /// Callback context for one mode instance, including reentrant dispatch.
 pub struct ModeCtx<'a> {
     core: &'a CoreState,
     id: ModeId,
-}
-
-pub(crate) fn resolve_mode_pane(model: ModelHandle, key: Option<PaneKey>) -> *mut Pane {
-    let Some(key) = key else {
-        return ptr::null_mut();
-    };
-    // SAFETY: mode state only resolves panes on the server role thread while the core is live.
-    unsafe {
-        model
-            .state()
-            .with_registry(|registry| {
-                registry
-                    .pane(key)
-                    .map_or(ptr::null_mut(), |pane| ptr::from_ref(pane).cast_mut())
-            })
-    }
 }
 
 impl<'a> ModeCtx<'a> {
@@ -36,18 +18,6 @@ impl<'a> ModeCtx<'a> {
         self.core
     }
 
-    pub(crate) fn client_pointer(&self, key: Option<ClientKey>) -> *mut Client {
-        let Some(key) = key else {
-            return ptr::null_mut();
-        };
-        self.core
-            .with_registry(|registry| {
-                registry
-                    .client(key)
-                    .map_or(ptr::null_mut(), |client| ptr::from_ref(client).cast_mut())
-            })
-    }
-
     pub(crate) fn id(&self) -> ModeId {
         self.id
     }
@@ -58,7 +28,7 @@ impl<'a> ModeCtx<'a> {
     }
 
     pub(crate) fn source_pane_key(&self) -> Option<PaneKey> {
-        self.with_entry(|entry| entry.source_pane)
+        self.with_entry(WindowModeEntry::source_pane)
     }
 
     /// Key of the window that holds this mode's pane.
@@ -78,15 +48,7 @@ impl<'a> ModeCtx<'a> {
         OptionOwner::Window(self.window_key())
     }
 
-    pub(crate) fn pane(&self) -> *mut Pane {
-        resolve_mode_pane(
-            self.core
-                .handle(),
-            Some(self.pane_key()),
-        )
-    }
-
-    pub(crate) fn deadline_owner(&self) -> (ModelHandle, DeadlineOwner) {
+    pub(crate) fn deadline_owner(&self) -> (CoreHandle, DeadlineOwner) {
         (
             self.core
                 .handle(),
@@ -96,30 +58,17 @@ impl<'a> ModeCtx<'a> {
     }
 
     pub(crate) fn prefix(&self) -> u32 {
-        self.with_entry(|entry| entry.prefix)
+        self.with_entry(WindowModeEntry::prefix)
     }
 
     pub(crate) fn set_prefix(&self, prefix: u32) {
-        let pane_key = self.pane_key();
-        self.core
-            .with_registry_mut(|registry| {
-                let pane = registry
-                    .pane_mut(pane_key)
-                    .expect("mode pane disappeared during dispatch");
-                let entry = pane
-                    .mode_entries
-                    .get_mut(&self.id)
-                    .expect("mode entry disappeared during dispatch");
-                entry.prefix = prefix;
-            });
+        self.with_entry_mut(|entry| entry.set_prefix(prefix));
     }
 
     pub(crate) fn supports_command(&self) -> bool {
         self.with_entry(|entry| {
             entry
-                .state
-                .as_ref()
-                .expect("mode state")
+                .state()
                 .supports_command()
         })
     }
@@ -131,34 +80,29 @@ impl<'a> ModeCtx<'a> {
                 let pane = registry
                     .pane(pane_key)
                     .expect("mode pane disappeared during dispatch");
-                read(&pane.mode_entries[&self.id])
+                read(pane.mode_entry(self.id))
+            })
+    }
+
+    fn with_entry_mut<R>(&self, write: impl FnOnce(&mut WindowModeEntry) -> R) -> R {
+        self.core
+            .with_registry_mut(|registry| {
+                let pane = registry
+                    .pane_mut(self.pane_key())
+                    .expect("mode pane disappeared during dispatch");
+                let entry = pane
+                    .mode_entry_mut(self.id)
+                    .expect("mode entry disappeared during dispatch");
+                write(entry)
             })
     }
 
     pub(crate) fn state<T: 'static>(&self) -> Rc<RefCell<T>> {
-        let value = self
-            .core
-            .with_registry(|registry| {
-                let pane = registry
-                    .pane(
-                        self.id
-                            .pane,
-                    )
-                    .expect("mode pane disappeared during dispatch");
-                let entry = pane
-                    .mode_entries
-                    .get(&self.id)
-                    .expect("mode entry disappeared during dispatch");
-                let state = entry
-                    .state
-                    .as_ref()
-                    .expect("mode state is absent");
-                Rc::clone(&state.value)
-            });
-        match Rc::downcast::<RefCell<T>>(value) {
-            Ok(state) => state,
-            Err(_) => panic!("wrong mode state"),
-        }
+        self.with_entry(|entry| {
+            entry
+                .state()
+                .state::<T>()
+        })
     }
 
     pub(crate) fn install_state<T: ModeStateScreen + 'static>(
@@ -167,34 +111,12 @@ impl<'a> ModeCtx<'a> {
         supports_command: bool,
     ) -> Rc<RefCell<T>> {
         let (mode_state, state) = ModeState::new(value, supports_command);
-        self.core
-            .with_registry_mut(|registry| {
-                let pane = registry
-                    .pane_mut(
-                        self.id
-                            .pane,
-                    )
-                    .expect("mode pane disappeared during initialization");
-                let entry = pane
-                    .mode_entries
-                    .get_mut(&self.id)
-                    .expect("mode entry disappeared during initialization");
-                entry.state = Some(mode_state);
-            });
+        self.with_entry_mut(|entry| entry.install_state(mode_state));
         state
     }
 
     pub(crate) fn descriptor(&self) -> &'static WindowModeDescriptor {
-        self.core
-            .with_registry(|registry| {
-                let pane = registry
-                    .pane(
-                        self.id
-                            .pane,
-                    )
-                    .expect("mode pane disappeared during dispatch");
-                pane.mode_entries[&self.id].mode
-            })
+        self.with_entry(WindowModeEntry::descriptor)
     }
 
     fn callback<Args, Output>(
@@ -274,7 +196,7 @@ mod tests {
         #[test]
         fn missing_modes_do_not_invoke_callbacks() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let id = ModeId {
                 pane: PaneKey::from_parts(1, 1).unwrap(),
                 instance: ModeInstance::new(1).unwrap(),

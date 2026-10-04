@@ -3,57 +3,67 @@ use crate::app::log::LogBytes;
 use crate::command::arguments::Args;
 use crate::command::cmd_find::{FindFlags, FindState};
 use crate::command::cmd_queue::QueueItemId;
-use crate::config::options::number as option_number;
 use crate::events::{Notification, NotificationData};
-use crate::geometry::Size;
+use crate::geometry::{Point, Size};
 use crate::mux::layout_nodes::LayoutNodes;
-use crate::mux::model::{LayoutNodeKey, ModelHandle, ModelRegistry, PaneKey, WindowKey};
+use crate::mux::model::{LayoutNodeKey, ModelRegistry, PaneKey, WindowKey};
+use crate::mux::spawn::SpawnFlags;
 pub use crate::mux::window::LayoutCellKind;
 pub use crate::mux::window::LayoutGeometry;
 pub use crate::mux::window::PaneBorderLines;
 pub use crate::mux::window::Window;
 use crate::mux::window::{
-    PANE_STATUS_OFF, window_active_pane_is_over_zoom, window_pane_resize, window_push_zoom,
+    MAX_PANE_SIZE, MIN_PANE_SIZE, PaneStatus, ScrollbarMode, ScrollbarPosition, window_pane_resize,
 };
-pub use crate::platform::libc_bindings::{INT_MAX, UINT_MAX};
 use crate::runtime::slots::GenerationalKey;
-use crate::ui::screen_redraw::redraw_invalidate_scene;
 use std::{collections::BTreeMap, ptr};
-pub const PANE_MINIMUM: i32 = 1;
-pub const PANE_MAXIMUM: i32 = 10000;
-pub const PANE_STATUS_TOP: i32 = 1;
-pub const PANE_STATUS_BOTTOM: i32 = 2;
-pub const PANE_SCROLLBARS_ALWAYS: i32 = 2;
-pub const PANE_SCROLLBARS_LEFT: i32 = 1;
-pub const SPAWN_BEFORE: i32 = 0x8;
-pub const SPAWN_FULLSIZE: i32 = 0x20;
-pub const SPAWN_ZOOM: i32 = 0x80;
-pub const SPAWN_HORIZONTAL: i32 = 0x200;
-pub const SPAWN_SPLIT: i32 = 0x400;
-pub const SPAWN_FLOATOVERZOOM: i32 = 0x1000;
-
 /// Current and saved layouts share one window-owned arena.
 #[derive(Default)]
 pub struct LayoutTree {
     cells: LayoutNodes,
-    pub(crate) model: Option<ModelHandle>,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct LayoutResizeRules {
     pub(crate) root: Option<LayoutNodeKey>,
-    pub(crate) pane_status: i32,
+    pub(crate) pane_status: PaneStatus,
     pub(crate) horizontal_minimum: u32,
 }
 
 #[derive(Clone, Copy)]
 struct PaneLayoutStyle {
-    status: i32,
+    status: PaneStatus,
     scrollbar: Option<(i32, i32)>,
     scrollbar_left: bool,
 }
 
+struct LayoutSplit {
+    kind: LayoutCellKind,
+    size: i32,
+    full_size: bool,
+    before: bool,
+}
+
 impl LayoutTree {
+    /// Finds the last leaf in child order, used when pruning a parsed candidate.
+    pub(super) fn bottom_right_leaf(&self, mut cell: LayoutNodeKey) -> LayoutNodeKey {
+        while self.kind(cell) != LayoutCellKind::LAYOUT_WINDOWPANE {
+            cell = self
+                .last_child(cell)
+                .expect("layout node must have a child");
+        }
+        cell
+    }
+
+    /// Removes a current root and returns its pane bindings for the caller to clear.
+    pub(super) fn remove_root(&mut self, root: Option<LayoutNodeKey>) -> Vec<PaneKey> {
+        let mut detached_panes = Vec::new();
+        if let Some(root) = root {
+            self.remove_subtree(root, false, &mut detached_panes);
+        }
+        detached_panes
+    }
+
     /// Clears detached panes after tree mutation, outside the registry borrow used by teardown.
     pub(crate) fn clear_pane_cells(core: &CoreState, detached_panes: &[PaneKey]) {
         core.with_registry_mut(|registry| {
@@ -227,7 +237,12 @@ impl LayoutTree {
         self.cells
             .is_last_tiled(cell)
     }
-    pub(crate) fn add_horizontal_border(&self, root: LayoutNodeKey, cell: LayoutNodeKey, status: i32) -> bool {
+    pub(crate) fn add_horizontal_border(
+        &self,
+        root: LayoutNodeKey,
+        cell: LayoutNodeKey,
+        status: PaneStatus,
+    ) -> bool {
         self.cells
             .add_horizontal_border(root, cell, status)
     }
@@ -235,7 +250,7 @@ impl LayoutTree {
         &self,
         root: Option<LayoutNodeKey>,
         cell: LayoutNodeKey,
-        status: i32,
+        status: PaneStatus,
     ) -> bool {
         self.cells
             .add_horizontal_border_for_root(root, cell, status)
@@ -265,7 +280,7 @@ impl LayoutTree {
         cell: LayoutNodeKey,
         kind: LayoutCellKind,
         root: Option<LayoutNodeKey>,
-        pane_status: i32,
+        pane_status: PaneStatus,
         horizontal_minimum: u32,
     ) -> u32 {
         self.cells
@@ -277,7 +292,7 @@ impl LayoutTree {
         kind: LayoutCellKind,
         change: i32,
         root: Option<LayoutNodeKey>,
-        pane_status: i32,
+        pane_status: PaneStatus,
         horizontal_minimum: u32,
     ) {
         self.cells
@@ -289,7 +304,7 @@ impl LayoutTree {
         kind: LayoutCellKind,
         size: u32,
         root: Option<LayoutNodeKey>,
-        pane_status: i32,
+        pane_status: PaneStatus,
         horizontal_minimum: u32,
     ) {
         self.cells
@@ -301,7 +316,7 @@ impl LayoutTree {
         kind: LayoutCellKind,
         size: i32,
         root: Option<LayoutNodeKey>,
-        pane_status: i32,
+        pane_status: PaneStatus,
         horizontal_minimum: u32,
     ) -> bool {
         self.cells
@@ -311,7 +326,7 @@ impl LayoutTree {
         &mut self,
         cell: LayoutNodeKey,
         root: Option<LayoutNodeKey>,
-        pane_status: i32,
+        pane_status: PaneStatus,
         horizontal_minimum: u32,
     ) {
         self.cells
@@ -344,11 +359,6 @@ impl LayoutTree {
         self.cells
             .remove_subtree(cell, only_nodes, detached_panes);
     }
-    #[cfg(test)]
-    pub(super) fn node_count(&self) -> usize {
-        self.cells
-            .len()
-    }
 }
 
 /// A user resize delta may cross zero before the existing bounds check rejects it.
@@ -357,7 +367,7 @@ fn apply_size_change(size: u32, change: i32) -> u32 {
 }
 
 /// Custom `%u` layouts may contain arbitrary dimensions before validation.
-fn size_delta(left: u32, right: u32) -> i32 {
+pub(super) fn size_delta(left: u32, right: u32) -> i32 {
     left.wrapping_sub(right) as i32
 }
 
@@ -423,18 +433,6 @@ pub(super) fn layout_changed(core: &CoreState, window_key: WindowKey) -> Notific
     Notification::WindowLayoutChanged(payload)
 }
 
-pub fn layout_search_by_border(tree: &LayoutTree, root: LayoutNodeKey, x: u32, y: u32) -> Option<LayoutNodeKey> {
-    tree.search_by_border(root, x, y)
-}
-
-pub fn layout_fix_offsets(window: &mut Window) {
-    let root = window
-        .layout_root()
-        .expect("layout window must have a root");
-    window
-        .layout
-        .fix_offsets(root);
-}
 pub fn layout_fix_panes(core: &CoreState, window_key: WindowKey, skip: Option<PaneKey>) {
     let (root, panes, scrollbar_left) = core.with_registry(|registry| {
         let window = registry
@@ -443,9 +441,12 @@ pub fn layout_fix_panes(core: &CoreState, window_key: WindowKey, skip: Option<Pa
         (
             window.layout_root(),
             window
-                .panes
-                .clone(),
-            window.sb_pos == PANE_SCROLLBARS_LEFT,
+                .panes()
+                .to_vec(),
+            window
+                .scrollbar()
+                .1
+                == ScrollbarPosition::Left,
         )
     });
     let mut changed = false;
@@ -461,17 +462,17 @@ pub fn layout_fix_panes(core: &CoreState, window_key: WindowKey, skip: Option<Pa
                 .expect("layout window must be live");
             let scrollbar = if pane.reserves_scrollbar(window, registry) {
                 Some((
-                    pane.scrollbar_style
+                    pane.scrollbar_style()
                         .scrollbar_width()
                         .max(1),
-                    pane.scrollbar_style
+                    pane.scrollbar_style()
                         .scrollbar_pad()
                         .max(0),
                 ))
             } else {
                 None
             };
-            Some((cell, (pane.xoff, pane.yoff, pane.sx, pane.sy), scrollbar))
+            Some((cell, (pane.position(), pane.size()), scrollbar))
         });
         let Some((cell, old_geometry, scrollbar)) = snapshot else {
             continue;
@@ -480,8 +481,7 @@ pub fn layout_fix_panes(core: &CoreState, window_key: WindowKey, skip: Option<Pa
         let style = PaneLayoutStyle {
             status: core
                 .panes()
-                .pane_status(pane_key)
-                .into(),
+                .pane_status(pane_key),
             scrollbar,
             scrollbar_left,
         };
@@ -490,21 +490,22 @@ pub fn layout_fix_panes(core: &CoreState, window_key: WindowKey, skip: Option<Pa
                 .window_storage(window_key)
                 .expect("layout window must be live");
             window
-                .layout
+                .layout()
                 .pane_geometry(cell, root, style)
         });
         core.with_registry_mut(|registry| {
             let pane = registry
                 .pane_mut(pane_key)
                 .expect("layout pane must be live");
-            pane.xoff = geometry.xoff;
-            pane.yoff = geometry.yoff;
+            pane.set_position(Point {
+                x: geometry.xoff,
+                y: geometry.yoff,
+            });
             if style
                 .scrollbar
                 .is_some()
             {
-                pane.flags
-                    .insert(crate::mux::window::PaneFlags::REDRAWSCROLLBAR);
+                pane.insert_flags(crate::mux::window::PaneFlags::REDRAWSCROLLBAR);
             }
         });
         window_pane_resize(
@@ -519,17 +520,16 @@ pub fn layout_fix_panes(core: &CoreState, window_key: WindowKey, skip: Option<Pa
             let pane = registry
                 .pane(pane_key)
                 .expect("resized layout pane must be live");
-            (pane.xoff, pane.yoff, pane.sx, pane.sy)
+            (pane.position(), pane.size())
         });
         changed |= new_geometry != old_geometry;
     }
     if changed {
         core.with_registry_mut(|registry| {
-            redraw_invalidate_scene(
-                registry
-                    .window_mut(window_key)
-                    .expect("layout window must be live"),
-            );
+            registry
+                .window_mut(window_key)
+                .expect("layout window must be live")
+                .bump_redraw_scene_generation();
         });
     }
 }
@@ -543,7 +543,7 @@ impl LayoutTree {
     ) -> LayoutGeometry {
         let mut geometry = self.geometry(cell);
         if !self.is_floating(cell) && self.add_horizontal_border_for_root(root, cell, style.status) {
-            if style.status == PANE_STATUS_TOP {
+            if style.status == PaneStatus::Top {
                 geometry.yoff += 1;
             }
             if geometry.sy > 1 {
@@ -553,11 +553,11 @@ impl LayoutTree {
         let Some((width, pad)) = style.scrollbar else {
             return geometry;
         };
-        if geometry.sx as i32 - width - pad < PANE_MINIMUM {
+        if geometry.sx as i32 - width - pad < MIN_PANE_SIZE as i32 {
             if style.scrollbar_left {
-                geometry.xoff += geometry.sx as i32 - PANE_MINIMUM;
+                geometry.xoff += geometry.sx as i32 - MIN_PANE_SIZE as i32;
             }
-            geometry.sx = PANE_MINIMUM as u32;
+            geometry.sx = MIN_PANE_SIZE;
         } else {
             geometry.sx -= width as u32 + pad as u32;
             if style.scrollbar_left {
@@ -573,35 +573,33 @@ impl LayoutResizeRules {
             let window = registry
                 .window_storage(window_key)
                 .expect("layout window must be live");
-            (window.layout_root(), window.sb, window.active_key())
+            (
+                window.layout_root(),
+                window
+                    .scrollbar()
+                    .0,
+                window.active_key(),
+            )
         });
         if root.is_none() {
             return Self {
                 root,
-                pane_status: PANE_STATUS_OFF,
-                horizontal_minimum: PANE_MINIMUM as u32,
+                pane_status: PaneStatus::Off,
+                horizontal_minimum: MIN_PANE_SIZE,
             };
         }
-        let status =
-            option_number(core, crate::config::options::OptionOwner::Window(window_key), b"pane-border-status")
-                as i32;
-        let pane_status = match status {
-            crate::mux::window::PANE_STATUS_TOP_FLOATING | crate::mux::window::PANE_STATUS_BOTTOM_FLOATING => {
-                PANE_STATUS_OFF
-            }
-            _ => status,
-        };
-        let horizontal_minimum = if scrollbars == PANE_SCROLLBARS_ALWAYS {
+        let pane_status = core.window_pane_status(window_key);
+        let horizontal_minimum = if scrollbars == ScrollbarMode::On {
             let active = active.expect("layout window must have an active pane");
             core.with_registry(|registry| {
                 let pane = registry
                     .pane(active)
                     .expect("active pane must be live");
-                let style = &pane.scrollbar_style;
-                (PANE_MINIMUM + style.scrollbar_width() + style.scrollbar_pad()) as u32
+                let style = pane.scrollbar_style();
+                MIN_PANE_SIZE + (style.scrollbar_width() + style.scrollbar_pad()) as u32
             })
         } else {
-            PANE_MINIMUM as u32
+            MIN_PANE_SIZE
         };
         LayoutResizeRules {
             root,
@@ -652,25 +650,24 @@ impl LayoutTree {
             let mut detached_panes = Vec::new();
             self.remove_subtree(cell, false, &mut detached_panes);
         }
-        if let Some(only_child) = self.first_child(parent) {
-            if self
+        if let Some(only_child) = self.first_child(parent)
+            && self
                 .next(only_child)
                 .is_none()
-            {
-                let grandparent = self.parent(parent);
-                self.detach(only_child);
-                self.set_parent(only_child, grandparent);
-                if grandparent.is_none() {
-                    if self.is_tiled(only_child) {
-                        self.set_xoff(only_child, 0);
-                        self.set_yoff(only_child, 0);
-                    }
-                    *root = Some(only_child);
-                } else {
-                    self.replace(parent, only_child);
+        {
+            let grandparent = self.parent(parent);
+            self.detach(only_child);
+            self.set_parent(only_child, grandparent);
+            if grandparent.is_none() {
+                if self.is_tiled(only_child) {
+                    self.set_xoff(only_child, 0);
+                    self.set_yoff(only_child, 0);
                 }
-                self.remove(parent);
+                *root = Some(only_child);
+            } else {
+                self.replace(parent, only_child);
             }
+            self.remove(parent);
         }
     }
 
@@ -711,15 +708,16 @@ pub fn layout_init(core: &CoreState, window_key: WindowKey, pane_key: PaneKey) {
         let window = registry
             .window_mut(window_key)
             .expect("layout window must be registered");
+        let size = window.size();
         let root = window
-            .layout
+            .layout_mut()
             .create(None);
         window.set_layout_root(Some(root));
         window
-            .layout
-            .set_size(root, window.sx, window.sy, 0, 0);
+            .layout_mut()
+            .set_size(root, size.width, size.height, 0, 0);
         window
-            .layout
+            .layout_mut()
             .make_leaf(root, pane_key);
         registry
             .pane_mut(pane_key)
@@ -729,13 +727,13 @@ pub fn layout_init(core: &CoreState, window_key: WindowKey, pane_key: PaneKey) {
     layout_fix_panes(core, window_key, None);
 }
 
-fn layout_clamp_floating_panes(core: &CoreState, window_key: WindowKey, width: u32, height: u32) {
+pub(super) fn layout_clamp_floating_panes(core: &CoreState, window_key: WindowKey, width: u32, height: u32) {
     let panes = core.with_registry(|registry| {
         registry
             .window_storage(window_key)
             .expect("layout window must be live")
-            .z_order
-            .clone()
+            .z_order()
+            .to_vec()
     });
     for pane_key in panes {
         let snapshot = core.with_registry(|registry| {
@@ -745,7 +743,7 @@ fn layout_clamp_floating_panes(core: &CoreState, window_key: WindowKey, width: u
                 .window_storage(window_key)
                 .expect("layout window must be live");
             if !window
-                .layout
+                .layout()
                 .is_floating(cell)
             {
                 return None;
@@ -753,7 +751,7 @@ fn layout_clamp_floating_panes(core: &CoreState, window_key: WindowKey, width: u
             Some((
                 cell,
                 window
-                    .layout
+                    .layout()
                     .geometry(cell),
             ))
         });
@@ -766,11 +764,11 @@ fn layout_clamp_floating_panes(core: &CoreState, window_key: WindowKey, width: u
         let available_width = width.saturating_sub(2 * pad);
         geometry.sx = geometry
             .sx
-            .min(available_width.max(PANE_MINIMUM as u32));
+            .min(available_width.max(MIN_PANE_SIZE));
         let available_height = height.saturating_sub(2 * pad);
         geometry.sy = geometry
             .sy
-            .min(available_height.max(PANE_MINIMUM as u32));
+            .min(available_height.max(MIN_PANE_SIZE));
         // C promotes the signed offset to `u32` before adding the cell.
         let pane_right = (geometry.xoff as i64 + geometry.sx as i64 + pad as i64) as u32;
         if pane_right > width {
@@ -792,45 +790,14 @@ fn layout_clamp_floating_panes(core: &CoreState, window_key: WindowKey, width: u
             registry
                 .window_mut(window_key)
                 .expect("layout window must be live")
-                .layout
+                .layout_mut()
                 .set_geometry(cell, geometry);
         });
     }
 }
-pub fn layout_resize(core: &CoreState, window_key: WindowKey, width: u32, height: u32) {
-    let floating_root = core.with_registry(|registry| {
-        let window = registry
-            .window(window_key)
-            .expect("layout window must be live");
-        let root = window
-            .layout_root()
-            .expect("layout window must have a root");
-        window
-            .layout
-            .kind(root)
-            == LayoutCellKind::LAYOUT_WINDOWPANE
-            && window
-                .layout
-                .is_floating(root)
-    });
-    if !floating_root {
-        let rules = LayoutResizeRules::for_window_key(core, window_key);
-        core.with_registry_mut(|registry| {
-            let window = registry
-                .window_mut(window_key)
-                .expect("layout window must be live");
-            window
-                .layout
-                .resize_window(width, height, rules);
-            layout_fix_offsets(window);
-        });
-    }
-    layout_clamp_floating_panes(core, window_key, width, height);
-    layout_fix_panes(core, window_key, None);
-}
-
 impl LayoutTree {
-    fn resize_window(&mut self, width: u32, height: u32, rules: LayoutResizeRules) {
+    /// Applies split-axis deltas using the window's already captured resize rules.
+    pub(super) fn resize_window(&mut self, width: u32, height: u32, rules: LayoutResizeRules) {
         let LayoutResizeRules {
             root,
             pane_status,
@@ -848,59 +815,6 @@ impl LayoutTree {
                 self.resize_adjust(root, kind, change, Some(root), pane_status, horizontal_minimum);
             }
         }
-    }
-}
-pub fn layout_resize_pane_to(core: &CoreState, pane_key: PaneKey, kind: LayoutCellKind, new_size: u32) {
-    let change = core.with_registry(|registry| {
-        let pane = registry
-            .pane(pane_key)
-            .expect("layout pane must be live");
-        let window = registry
-            .window_storage(
-                pane.window_key()
-                    .expect("layout pane window key"),
-            )
-            .expect("layout window must be live");
-        let mut cell = pane
-            .layout_cell()
-            .expect("pane must have a layout cell");
-        let mut parent = window
-            .layout
-            .parent(cell);
-        while let Some(parent_cell) = parent {
-            if window
-                .layout
-                .kind(parent_cell)
-                == kind
-            {
-                break;
-            }
-            cell = parent_cell;
-            parent = window
-                .layout
-                .parent(cell);
-        }
-        parent?;
-        let geometry = window
-            .layout
-            .geometry(cell);
-        let size = if kind == LayoutCellKind::LAYOUT_LEFTRIGHT {
-            geometry.sx
-        } else {
-            geometry.sy
-        };
-        let change = if window
-            .layout
-            .is_last_tiled(cell)
-        {
-            size_delta(size, new_size)
-        } else {
-            size_delta(new_size, size)
-        };
-        Some(change)
-    });
-    if let Some(change) = change {
-        layout_resize_pane(core, pane_key, kind, change, true);
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -940,7 +854,7 @@ pub fn layout_resize_floating_pane_to(
             .layout_cell()
             .expect("pane must have a layout cell");
         if !window
-            .layout
+            .layout()
             .is_floating(cell)
         {
             return Err(FloatingResizeError::NotFloating);
@@ -951,11 +865,11 @@ pub fn layout_resize_floating_pane_to(
         .panes()
         .pane_border_lines(pane_key)
         != PaneBorderLines::PANE_LINES_NONE
-        && size >= (PANE_MINIMUM + 2) as u32
+        && size >= MIN_PANE_SIZE + 2
     {
         size -= 2;
     }
-    if !(PANE_MINIMUM as u32..=PANE_MAXIMUM as u32).contains(&size) {
+    if !(MIN_PANE_SIZE..=MAX_PANE_SIZE).contains(&size) {
         return Err(FloatingResizeError::SizeOutOfRange);
     }
     core.with_registry_mut(|registry| {
@@ -963,24 +877,24 @@ pub fn layout_resize_floating_pane_to(
             .window_mut(window_key)
             .expect("layout window must be live");
         let geometry = window
-            .layout
+            .layout()
             .geometry(cell);
         if kind == LayoutCellKind::LAYOUT_TOPBOTTOM {
             if geometry.sy == size {
                 return;
             }
             window
-                .layout
+                .layout_mut()
                 .set_height(cell, size);
         } else {
             if geometry.sx == size {
                 return;
             }
             window
-                .layout
+                .layout_mut()
                 .set_width(cell, size);
         }
-        redraw_invalidate_scene(window);
+        window.bump_redraw_scene_generation();
     });
     Ok(())
 }
@@ -1005,7 +919,7 @@ pub fn layout_resize_floating_pane(
             .window_mut(window_key)
             .expect("layout window must be live");
         if !window
-            .layout
+            .layout()
             .is_floating(cell)
         {
             return Err(FloatingResizeError::NotFloating);
@@ -1014,36 +928,36 @@ pub fn layout_resize_floating_pane(
             return Ok(());
         }
         let geometry = window
-            .layout
+            .layout()
             .geometry(cell);
         if kind == LayoutCellKind::LAYOUT_TOPBOTTOM {
             let size = apply_size_change(geometry.sy, change);
-            if !(PANE_MINIMUM as u32..=PANE_MAXIMUM as u32).contains(&size) {
+            if !(MIN_PANE_SIZE..=MAX_PANE_SIZE).contains(&size) {
                 return Err(FloatingResizeError::ChangeOutOfRange);
             }
             window
-                .layout
+                .layout_mut()
                 .set_height(cell, size);
             if opposite {
                 window
-                    .layout
+                    .layout_mut()
                     .set_yoff(cell, geometry.yoff - change);
             }
         } else {
             let size = apply_size_change(geometry.sx, change);
-            if !(PANE_MINIMUM as u32..=PANE_MAXIMUM as u32).contains(&size) {
+            if !(MIN_PANE_SIZE..=MAX_PANE_SIZE).contains(&size) {
                 return Err(FloatingResizeError::ChangeOutOfRange);
             }
             window
-                .layout
+                .layout_mut()
                 .set_width(cell, size);
             if opposite {
                 window
-                    .layout
+                    .layout_mut()
                     .set_xoff(cell, geometry.xoff - change);
             }
         }
-        redraw_invalidate_scene(window);
+        window.bump_redraw_scene_generation();
         Ok(())
     })
 }
@@ -1061,9 +975,9 @@ pub fn layout_resize_layout(
             .window_mut(window_key)
             .expect("layout window must be live");
         window
-            .layout
+            .layout_mut()
             .resize_pane(cell, kind, change, opposite, context);
-        layout_fix_offsets(window);
+        window.fix_layout_offsets();
     });
     layout_fix_panes(core, window_key, None);
     let mut target = FindState::default();
@@ -1122,11 +1036,11 @@ pub fn layout_resize_pane(
             .layout_cell()
             .expect("pane must have a layout cell");
         let mut parent = window
-            .layout
+            .layout()
             .parent(cell);
         while let Some(parent_cell) = parent {
             if window
-                .layout
+                .layout()
                 .kind(parent_cell)
                 == kind
             {
@@ -1134,16 +1048,16 @@ pub fn layout_resize_pane(
             }
             cell = parent_cell;
             parent = window
-                .layout
+                .layout()
                 .parent(cell);
         }
         parent?;
         if window
-            .layout
+            .layout()
             .is_last_tiled(cell)
         {
             let neighbour = window
-                .layout
+                .layout()
                 .neighbour_in_direction(cell, false)?;
             cell = neighbour;
         }
@@ -1245,7 +1159,7 @@ pub fn layout_assign_pane(
         registry
             .window_mut(window_key)
             .expect("layout window must be registered")
-            .layout
+            .layout_mut()
             .make_leaf(cell, pane_key);
         registry
             .pane_mut(pane_key)
@@ -1290,12 +1204,12 @@ impl LayoutTree {
         let geometry = self.geometry(cell);
         let minimum = match kind {
             LayoutCellKind::LAYOUT_LEFTRIGHT => match scrollbar_width {
-                Some(width) => (PANE_MINIMUM * 2) as u32 + width,
-                None => (PANE_MINIMUM * 2 + 1) as u32,
+                Some(width) => MIN_PANE_SIZE * 2 + width,
+                None => MIN_PANE_SIZE * 2 + 1,
             },
             LayoutCellKind::LAYOUT_TOPBOTTOM => {
                 let border = self.add_horizontal_border_for_root(context.root, cell, context.pane_status);
-                (PANE_MINIMUM * 2 + 1) as u32 + u32::from(border)
+                MIN_PANE_SIZE * 2 + 1 + u32::from(border)
             }
             _ => crate::fatalx!("bad layout type"),
         };
@@ -1310,12 +1224,15 @@ impl LayoutTree {
         &mut self,
         root: &mut Option<LayoutNodeKey>,
         cell: LayoutNodeKey,
-        kind: LayoutCellKind,
-        mut size: i32,
-        full_size: bool,
-        before: bool,
+        split: LayoutSplit,
         context: LayoutResizeRules,
     ) -> Option<LayoutNodeKey> {
+        let LayoutSplit {
+            kind,
+            mut size,
+            full_size,
+            before,
+        } = split;
         let LayoutResizeRules {
             root: layout_root,
             pane_status,
@@ -1432,43 +1349,41 @@ pub fn layout_floating_pane(
             .expect("layout window must have a root")
     };
     let parent = match window
-        .layout
+        .layout()
         .parent(cell)
     {
         Some(parent) => parent,
         None => {
             let parent = window
-                .layout
+                .layout_mut()
                 .create(None);
             window
-                .layout
+                .layout_mut()
                 .make_node(parent, LayoutCellKind::LAYOUT_TOPBOTTOM);
+            let old_geometry = window
+                .layout()
+                .geometry(cell);
             window
-                .layout
-                .set_geometry(
-                    parent,
-                    window
-                        .layout
-                        .geometry(cell),
-                );
+                .layout_mut()
+                .set_geometry(parent, old_geometry);
             window
-                .layout
+                .layout_mut()
                 .prepend(parent, cell);
             window.set_layout_root(Some(parent));
             parent
         }
     };
     let new_cell = window
-        .layout
+        .layout_mut()
         .create(Some(parent));
     window
-        .layout
+        .layout_mut()
         .insert_after(cell, new_cell);
     window
-        .layout
+        .layout_mut()
         .set_floating(new_cell, true);
     window
-        .layout
+        .layout_mut()
         .set_geometry(new_cell, geometry);
     new_cell
 }
@@ -1492,11 +1407,11 @@ pub fn layout_close_pane(core: &CoreState, pane_key: PaneKey) {
             .expect("layout window must be live");
         let mut root = window.layout_root();
         window
-            .layout
+            .layout_mut()
             .destroy_cell(cell, &mut root, context);
         window.set_layout_root(root);
         if root.is_some() {
-            layout_fix_offsets(window);
+            window.fix_layout_offsets();
         }
         root
     });
@@ -1624,7 +1539,7 @@ pub fn layout_spread_out(core: &CoreState, pane_key: PaneKey) {
         Some((
             window_key,
             window
-                .layout
+                .layout()
                 .parent(cell)?,
         ))
     });
@@ -1636,14 +1551,14 @@ pub fn layout_spread_out(core: &CoreState, pane_key: PaneKey) {
             .expect("layout window must be live");
         loop {
             if window
-                .layout
+                .layout_mut()
                 .spread_cell(parent, rules)
             {
-                layout_fix_offsets(window);
+                window.fix_layout_offsets();
                 return true;
             }
             let Some(next_parent) = window
-                .layout
+                .layout()
                 .parent(parent)
             else {
                 return false;
@@ -1655,15 +1570,15 @@ pub fn layout_spread_out(core: &CoreState, pane_key: PaneKey) {
         layout_fix_panes(core, window_key, None);
     }
 }
-pub fn layout_get_tiled_cell(
+pub(crate) fn layout_get_tiled_cell(
     core: &CoreState,
     item: QueueItemId,
     arguments: &Args,
     window_key: WindowKey,
     pane_key: PaneKey,
-    flags: i32,
+    flags: SpawnFlags,
 ) -> Result<LayoutNodeKey, bstr::BString> {
-    let kind = if flags & SPAWN_HORIZONTAL != 0 {
+    let kind = if flags.contains(SpawnFlags::HORIZONTAL) {
         LayoutCellKind::LAYOUT_LEFTRIGHT
     } else {
         LayoutCellKind::LAYOUT_TOPBOTTOM
@@ -1675,28 +1590,36 @@ pub fn layout_get_tiled_cell(
         let window = registry
             .window(window_key)
             .expect("split window must be registered");
-        if pane.is_floating(&window.layout) {
+        if pane.is_floating(window.layout()) {
             return Err(bstr::BString::from("can't split a floating pane"));
         }
         let mut current_value = 0;
         if arguments.flag_count(b'l') != 0 || arguments.flag_count(b'p') != 0 {
-            if flags & SPAWN_FULLSIZE != 0 {
+            if flags.contains(SpawnFlags::FULLSIZE) {
                 if kind == LayoutCellKind::LAYOUT_TOPBOTTOM {
-                    current_value = window.sy;
+                    current_value = window
+                        .size()
+                        .height;
                 } else {
-                    current_value = window.sx;
+                    current_value = window
+                        .size()
+                        .width;
                 }
             } else if kind == LayoutCellKind::LAYOUT_TOPBOTTOM {
-                current_value = pane.sy;
+                current_value = pane
+                    .size()
+                    .height;
             } else {
-                current_value = pane.sx;
+                current_value = pane
+                    .size()
+                    .width;
             }
         }
         Ok(current_value)
     })?;
     let size = if arguments.flag_count(b'l') != 0 {
         arguments
-            .percentage_and_expand(core, item, b'l', 0, INT_MAX as i64, current_value as i64)
+            .percentage_and_expand(core, item, b'l', 0, i64::from(i32::MAX), current_value as i64)
             .map(|size| size as i32)
     } else if arguments.flag_count(b'p') != 0 {
         arguments
@@ -1708,13 +1631,18 @@ pub fn layout_get_tiled_cell(
     let size = size.map_err(|error| {
         bstr::BString::from([b"invalid tiled geometry ".as_slice(), error.as_ref()].concat())
     })?;
-    if window_active_pane_is_over_zoom(core, window_key) {
-        window_push_zoom(core, window_key, false, true);
+    if core
+        .windows()
+        .active_pane_is_over_zoom(window_key)
+    {
+        core.windows()
+            .push_zoom(window_key, false, true);
     } else {
-        window_push_zoom(core, window_key, true, flags & SPAWN_ZOOM != 0);
+        core.windows()
+            .push_zoom(window_key, true, flags.contains(SpawnFlags::ZOOM));
     }
-    let full_size = flags & SPAWN_FULLSIZE != 0;
-    let before = flags & SPAWN_BEFORE != 0;
+    let full_size = flags.contains(SpawnFlags::FULLSIZE);
+    let before = flags.contains(SpawnFlags::BEFORE);
     let context = LayoutResizeRules::for_window_key(core, window_key);
     let cell = core.with_registry_mut(|registry| {
         let pane = registry
@@ -1731,14 +1659,18 @@ pub fn layout_get_tiled_cell(
             pane.layout_cell()
                 .expect("pane must have a layout cell")
         };
-        let scrollbar_width = if window.sb == PANE_SCROLLBARS_ALWAYS {
-            let style = &pane.scrollbar_style;
+        let scrollbar_width = if window
+            .scrollbar()
+            .0
+            == ScrollbarMode::On
+        {
+            let style = pane.scrollbar_style();
             Some((style.scrollbar_width() + style.scrollbar_pad()) as u32)
         } else {
             None
         };
         if !window
-            .layout
+            .layout()
             .split_has_space(target, kind, context, scrollbar_width)
         {
             return None;
@@ -1748,12 +1680,22 @@ pub fn layout_get_tiled_cell(
             .expect("split window must be registered");
         let mut root = window.layout_root();
         let cell = window
-            .layout
-            .split_pane(&mut root, target, kind, size, full_size, before, context);
+            .layout_mut()
+            .split_pane(
+                &mut root,
+                target,
+                LayoutSplit {
+                    kind,
+                    size,
+                    full_size,
+                    before,
+                },
+                context,
+            );
         window.set_layout_root(root);
         if cell.is_some() && !full_size {
             window
-                .layout
+                .layout_mut()
                 .make_leaf(target, pane_key);
             registry
                 .pane_mut(pane_key)
@@ -1764,22 +1706,22 @@ pub fn layout_get_tiled_cell(
     });
     cell.ok_or_else(|| bstr::BString::from("no space for a new pane"))
 }
-pub fn layout_get_floating_cell(
+pub(crate) fn layout_get_floating_cell(
     core: &CoreState,
     item: QueueItemId,
     arguments: &Args,
     lines: PaneBorderLines,
     window_key: WindowKey,
     pane_key: PaneKey,
-    flags: i32,
+    flags: SpawnFlags,
 ) -> Result<LayoutNodeKey, bstr::BString> {
     let mut floating_geometry = LayoutGeometry {
-        sx: UINT_MAX,
-        sy: UINT_MAX,
-        xoff: INT_MAX,
-        yoff: INT_MAX,
+        sx: u32::MAX,
+        sy: u32::MAX,
+        xoff: i32::MAX,
+        yoff: i32::MAX,
     };
-    if flags & SPAWN_SPLIT != 0 {
+    if flags.contains(SpawnFlags::SPLIT) {
         // Only splitting reads the target's cell; a pane hidden by zoom has none and is not split here.
         floating_geometry = core.with_registry_mut(|registry| {
             let cell = registry
@@ -1803,10 +1745,16 @@ pub fn layout_get_floating_cell(
             .window_key()
             .expect("floating pane must have a window")
     });
-    if flags & SPAWN_FLOATOVERZOOM != 0 || window_active_pane_is_over_zoom(core, window_key) {
-        window_push_zoom(core, pane_window, false, true);
+    if flags.contains(SpawnFlags::FLOATOVERZOOM)
+        || core
+            .windows()
+            .active_pane_is_over_zoom(window_key)
+    {
+        core.windows()
+            .push_zoom(pane_window, false, true);
     } else {
-        window_push_zoom(core, pane_window, true, flags & SPAWN_ZOOM != 0);
+        core.windows()
+            .push_zoom(pane_window, true, flags.contains(SpawnFlags::ZOOM));
     }
     let cell = core.with_registry_mut(|registry| {
         let cell = registry
@@ -1829,18 +1777,21 @@ pub fn layout_floating_args_parse(
     window_key: WindowKey,
     mut geometry: LayoutGeometry,
 ) -> Result<LayoutGeometry, bstr::BString> {
-    let (window_width, window_height) = core.with_registry(|registry| {
+    let Size {
+        width: window_width,
+        height: window_height,
+    } = core.with_registry(|registry| {
         let window = registry
             .window(window_key)
             .expect("floating window must be registered");
-        (window.sx, window.sy)
+        window.size()
     });
-    let mut width = if geometry.sx == UINT_MAX {
+    let mut width = if geometry.sx == u32::MAX {
         window_width / 2
     } else {
         geometry.sx
     } as i32;
-    let mut height = if geometry.sy == UINT_MAX {
+    let mut height = if geometry.sy == u32::MAX {
         window_height / 4
     } else {
         geometry.sy
@@ -1851,7 +1802,7 @@ pub fn layout_floating_args_parse(
         |error: &bstr::BStr| bstr::BString::from([b"position ".as_slice(), error.as_ref()].concat());
     if arguments.flag_count(b'x') != 0 {
         width = arguments
-            .percentage_and_expand(core, item, b'x', 0, PANE_MAXIMUM as i64, window_width as i64)
+            .percentage_and_expand(core, item, b'x', 0, MAX_PANE_SIZE.into(), window_width as i64)
             .map_err(position_error)? as i32;
         if lines != PaneBorderLines::PANE_LINES_NONE {
             width -= 2;
@@ -1859,7 +1810,7 @@ pub fn layout_floating_args_parse(
     }
     if arguments.flag_count(b'y') != 0 {
         height = arguments
-            .percentage_and_expand(core, item, b'y', 0, PANE_MAXIMUM as i64, window_height as i64)
+            .percentage_and_expand(core, item, b'y', 0, MAX_PANE_SIZE.into(), window_height as i64)
             .map_err(position_error)? as i32;
         if lines != PaneBorderLines::PANE_LINES_NONE {
             height -= 2;
@@ -1879,37 +1830,39 @@ pub fn layout_floating_args_parse(
         let window = registry
             .window_mut(window_key)
             .expect("floating window must be registered");
-        if x_offset == INT_MAX {
-            if window.last_new_pane_x == 0 {
+        let last_new_pane = window.last_new_pane();
+        let size = window.size();
+        if x_offset == i32::MAX {
+            if last_new_pane.x == 0 {
                 x_offset = 4;
             } else {
-                x_offset = (window.last_new_pane_x + 4) as i32;
-                if window.last_new_pane_x > window.sx {
+                x_offset = (last_new_pane.x + 4) as i32;
+                if last_new_pane.x > size.width {
                     x_offset = 4;
                 }
             }
-            window.last_new_pane_x = x_offset as u32;
+            window.note_split_offset(LayoutCellKind::LAYOUT_LEFTRIGHT, x_offset as u32);
         } else if arguments.flag_count(b'X') != 0 && lines != PaneBorderLines::PANE_LINES_NONE {
             x_offset += 1;
         }
-        if y_offset == INT_MAX {
-            if window.last_new_pane_y == 0 {
+        if y_offset == i32::MAX {
+            if last_new_pane.y == 0 {
                 y_offset = 2;
             } else {
-                y_offset = (window.last_new_pane_y + 2) as i32;
-                if window.last_new_pane_y > window.sy {
+                y_offset = (last_new_pane.y + 2) as i32;
+                if last_new_pane.y > size.height {
                     y_offset = 2;
                 }
             }
-            window.last_new_pane_y = y_offset as u32;
+            window.note_split_offset(LayoutCellKind::LAYOUT_TOPBOTTOM, y_offset as u32);
         } else if arguments.flag_count(b'Y') != 0 && lines != PaneBorderLines::PANE_LINES_NONE {
             y_offset += 1;
         }
     });
-    if !(PANE_MINIMUM..=PANE_MAXIMUM).contains(&width) {
+    if !(MIN_PANE_SIZE as i32..=MAX_PANE_SIZE as i32).contains(&width) {
         return Err(bstr::BString::from("invalid width"));
     }
-    if !(PANE_MINIMUM..=PANE_MAXIMUM).contains(&height) {
+    if !(MIN_PANE_SIZE as i32..=MAX_PANE_SIZE as i32).contains(&height) {
         return Err(bstr::BString::from("invalid height"));
     }
     geometry.sx = width as u32;
@@ -1922,16 +1875,17 @@ fn layout_split_floating_cell(
     window: &mut Window,
     cell: LayoutNodeKey,
     lines: PaneBorderLines,
-    flags: i32,
+    flags: SpawnFlags,
 ) -> Result<LayoutGeometry, &'static [u8]> {
     let mut old = window
-        .layout
+        .layout()
         .geometry(cell);
     let mut new = old;
     let top_border = 1;
-    let bottom_border = window.sy as i32 - 1;
+    let size = window.size();
+    let bottom_border = size.height as i32 - 1;
     let left_border = 3;
-    let right_border = window.sx as i32 - 3;
+    let right_border = size.width as i32 - 3;
     let pane_border = i32::from(lines != PaneBorderLines::PANE_LINES_NONE);
     if left_border > old.xoff - pane_border {
         old.xoff = left_border + pane_border;
@@ -1945,13 +1899,13 @@ fn layout_split_floating_cell(
     if bottom_border < old.yoff + old.sy as i32 + pane_border {
         old.yoff = bottom_border - old.sy as i32 - pane_border;
     }
-    if flags & SPAWN_HORIZONTAL != 0 {
-        if flags & SPAWN_BEFORE != 0 {
+    if flags.contains(SpawnFlags::HORIZONTAL) {
+        if flags.contains(SpawnFlags::BEFORE) {
             new.xoff -= old.sx as i32 + 2 * pane_border;
         } else {
             new.xoff += old.sx as i32 + 2 * pane_border;
         }
-    } else if flags & SPAWN_BEFORE != 0 {
+    } else if flags.contains(SpawnFlags::BEFORE) {
         new.yoff -= old.sy as i32 + 2 * pane_border;
     } else {
         new.yoff += old.sy as i32 + 2 * pane_border;
@@ -2004,11 +1958,11 @@ fn layout_split_floating_cell(
                 .wrapping_sub(1);
         }
     }
-    if flags & SPAWN_FULLSIZE != 0 {
-        if flags & SPAWN_HORIZONTAL != 0 {
+    if flags.contains(SpawnFlags::FULLSIZE) {
+        if flags.contains(SpawnFlags::HORIZONTAL) {
             new.yoff = top_border + pane_border;
             new.sy = (bottom_border - top_border - 2 * pane_border) as u32;
-            if flags & SPAWN_BEFORE != 0 {
+            if flags.contains(SpawnFlags::BEFORE) {
                 new.xoff = left_border + pane_border;
                 new.sx = (old.xoff - new.xoff - 2 * pane_border) as u32;
             } else {
@@ -2017,7 +1971,7 @@ fn layout_split_floating_cell(
         } else {
             new.xoff = left_border + pane_border;
             new.sx = (right_border - left_border - 2 * pane_border) as u32;
-            if flags & SPAWN_BEFORE != 0 {
+            if flags.contains(SpawnFlags::BEFORE) {
                 new.yoff = top_border + pane_border;
                 new.sy = (old.yoff - new.yoff - 2 * pane_border) as u32;
             } else {
@@ -2025,15 +1979,11 @@ fn layout_split_floating_cell(
             }
         }
     }
-    if new.sx < PANE_MINIMUM as u32
-        || new.sy < PANE_MINIMUM as u32
-        || old.sx < PANE_MINIMUM as u32
-        || old.sy < PANE_MINIMUM as u32
-    {
+    if new.sx < MIN_PANE_SIZE || new.sy < MIN_PANE_SIZE || old.sx < MIN_PANE_SIZE || old.sy < MIN_PANE_SIZE {
         return Err(b"no space for a new pane");
     }
     window
-        .layout
+        .layout_mut()
         .set_geometry(cell, old);
     Ok(new)
 }
@@ -2045,7 +1995,7 @@ pub(crate) fn layout_remove_tile(core: &CoreState, window: WindowKey, cell: Layo
             .window_storage_mut(window)
             .expect("layout window must be live");
         window
-            .layout
+            .layout_mut()
             .remove_tile(cell, context);
     });
 }
@@ -2057,17 +2007,18 @@ pub(crate) fn layout_insert_tile(core: &CoreState, window: WindowKey, cell: Layo
         let window = registry
             .window_storage(window)
             .expect("layout window must be live");
-        let size = Size {
-            width: window.sx,
-            height: window.sy,
-        };
-        let widths = if window.sb == PANE_SCROLLBARS_ALWAYS {
+        let size = window.size();
+        let widths = if window
+            .scrollbar()
+            .0
+            == ScrollbarMode::On
+        {
             let mut widths = BTreeMap::new();
-            for &key in &window.panes {
+            for &key in window.panes() {
                 let pane = registry
                     .pane(key)
                     .expect("layout pane must be live");
-                let style = &pane.scrollbar_style;
+                let style = pane.scrollbar_style();
                 widths.insert(key, (style.scrollbar_width() + style.scrollbar_pad()) as u32);
             }
             Some(widths)
@@ -2081,7 +2032,7 @@ pub(crate) fn layout_insert_tile(core: &CoreState, window: WindowKey, cell: Layo
             .window_storage_mut(window)
             .expect("layout window must be live");
         window
-            .layout
+            .layout_mut()
             .insert_tile(cell, size, context, scrollbar_widths.as_ref())
     })
 }
@@ -2147,106 +2098,237 @@ impl LayoutTree {
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
-    use crate::config::options::OptionDef;
-    use crate::mux::PaneId;
-    use crate::mux::window::{Pane, WindowRegistryMut, window_empty};
+    use crate::config::options::{OPTIONS_TABLE, OptionDef, OptionScope};
+    use crate::mux::window::test_support::window as test_window;
 
-    /// A registered horizontal split with pane IDs 3/7 and the left pane active.
-    pub(crate) fn split_window(core: &CoreState, sx: u32, sy: u32) -> (WindowKey, PaneKey, PaneKey) {
-        for name in [b"pane-base-index".as_slice(), b"pane-border-status"] {
+    /// A registered window with the inherited defaults required by production pane creation.
+    pub(super) fn pane_window(core: &CoreState, size: Size) -> WindowKey {
+        for definition in OPTIONS_TABLE {
+            if !definition
+                .scope
+                .contains(OptionScope::WINDOW)
+                || definition
+                    .kind
+                    .is_command()
+            {
+                continue;
+            }
             core.global_window_options()
                 .borrow_mut()
-                .set_default(core, OptionDef::find(name).unwrap());
+                .set_default(core, definition);
         }
         core.global_options()
             .borrow_mut()
             .set_default(core, OptionDef::find(b"extended-keys").unwrap());
-        let left_width = (sx - 1) / 2;
-        let panes = [(3, left_width, 0), (7, sx - left_width - 1, left_width + 1)].map(|(id, width, xoff)| {
-            let mut pane = Box::new(Pane::empty());
-            pane.model = Some(core.handle());
-            pane.id = PaneId::new(id);
-            pane.sx = width;
-            pane.sy = sy;
-            pane.xoff = xoff as i32;
-            pane.base_mut()
-                .init(core, width, sy, 0);
-            pane
-        });
         core.with_registry_mut(|registry| {
-            let mut window = Box::new(window_empty());
-            window.model = Some(core.handle());
-            window
-                .layout
-                .model = Some(core.handle());
-            window.sx = sx;
-            window.sy = sy;
+            let key = registry
+                .window_registry_mut()
+                .create_window(Box::new(test_window(core, size)));
+            // The fixture has no session link; keep its window alive across resize notifications.
+            registry
+                .pin_window(key)
+                .unwrap();
+            key
+        })
+    }
+
+    /// A registered horizontal split with sparse pane IDs 3/7 and the left pane active.
+    pub(crate) fn split_window(core: &CoreState, sx: u32, sy: u32) -> (WindowKey, PaneKey, PaneKey) {
+        let window_key = pane_window(
+            core,
+            Size {
+                width: sx,
+                height: sy,
+            },
+        );
+        let [left, right] = [(); 2].map(|_| {
+            // Consumed IDs model panes that have already gone away; IDs are not pane indices.
+            core.with_registry_mut(|registry| {
+                for _ in 0..3 {
+                    registry.allocate_pane_id();
+                }
+            });
+            core.panes()
+                .add(window_key, None, 0, SpawnFlags::FULLSIZE)
+        });
+        let left_width = (sx - 1) / 2;
+        core.with_registry_mut(|registry| {
+            let window = registry
+                .window_mut(window_key)
+                .unwrap();
             let root = window
-                .layout
+                .layout_mut()
                 .create(None);
             window
-                .layout
+                .layout_mut()
                 .make_node(root, LayoutCellKind::LAYOUT_LEFTRIGHT);
             window
-                .layout
+                .layout_mut()
                 .set_size(root, sx, sy, 0, 0);
             window.set_layout_root(Some(root));
-            for mut pane in panes {
-                let cell = window
-                    .layout
-                    .create(Some(root));
-                window
-                    .layout
-                    .set_size(cell, pane.sx, pane.sy, pane.xoff, pane.yoff);
-                window
-                    .layout
-                    .append(root, cell);
-                pane.set_layout_cell(Some(cell));
-                let key = registry
-                    .try_insert_pane(pane)
-                    .unwrap_or_else(|_| panic!("pane registry full"));
+            let cells = [(left, left_width, 0), (right, sx - left_width - 1, left_width + 1)].map(
+                |(key, width, xoff)| {
+                    let cell = window
+                        .layout_mut()
+                        .create(Some(root));
+                    window
+                        .layout_mut()
+                        .set_size(cell, width, sy, xoff as i32, 0);
+                    window
+                        .layout_mut()
+                        .append(root, cell);
+                    window
+                        .layout_mut()
+                        .make_leaf(cell, key);
+                    (key, cell)
+                },
+            );
+            window.set_active(Some(left));
+            for (key, cell) in cells {
                 registry
                     .pane_mut(key)
                     .unwrap()
-                    .key = Some(key);
-                window
-                    .layout
-                    .make_leaf(cell, key);
-                window
-                    .panes
-                    .push(key);
-                window
-                    .z_order
-                    .push(key);
+                    .set_layout_cell(Some(cell));
             }
-            let left = window.panes[0];
-            let right = window.panes[1];
-            window.set_active(Some(left));
-            let key = WindowRegistryMut::new(registry).create_window(window);
-            for pane in [left, right] {
-                registry
-                    .pane_mut(pane)
-                    .unwrap()
-                    .window = Some(key);
-            }
-            (key, left, right)
-        })
+        });
+        layout_fix_panes(core, window_key, None);
+        (window_key, left, right)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mux::window::{Pane, window_empty};
+    use crate::mux::window::test_support::window_empty;
+
+    mod floating_split {
+        use super::*;
+
+        /// Given an interior floating cell, when split in either direction, then before and full-size keep geometry.
+        #[test]
+        fn placement_flags_preserve_floating_split_geometry() {
+            // Given
+            for (flags, expected) in [
+                (SpawnFlags::HORIZONTAL, (10, 4, 42, 10)),
+                (SpawnFlags::HORIZONTAL | SpawnFlags::BEFORE, (10, 4, 18, 10)),
+                (SpawnFlags::empty(), (10, 4, 30, 16)),
+                (SpawnFlags::BEFORE, (10, 4, 30, 4)),
+                (SpawnFlags::HORIZONTAL | SpawnFlags::FULLSIZE, (34, 20, 42, 2)),
+                (SpawnFlags::HORIZONTAL | SpawnFlags::FULLSIZE | SpawnFlags::BEFORE, (24, 20, 4, 2)),
+                (SpawnFlags::FULLSIZE, (72, 6, 4, 16)),
+                (SpawnFlags::FULLSIZE | SpawnFlags::BEFORE, (72, 6, 4, 2)),
+            ] {
+                let mut window = window_empty();
+                window.set_size(Size {
+                    width: 80,
+                    height: 24,
+                });
+                let cell = window
+                    .layout_mut()
+                    .create(None);
+                window
+                    .layout_mut()
+                    .set_size(cell, 10, 4, 30, 10);
+
+                // When
+                let geometry =
+                    layout_split_floating_cell(&mut window, cell, PaneBorderLines::PANE_LINES_SINGLE, flags)
+                        .unwrap();
+
+                // Then
+                assert_eq!(
+                    (geometry.sx, geometry.sy, geometry.xoff, geometry.yoff),
+                    expected,
+                    "flags {flags:?}"
+                );
+                let old = window
+                    .layout()
+                    .geometry(cell);
+                assert_eq!((old.sx, old.sy, old.xoff, old.yoff), (10, 4, 30, 10));
+            }
+        }
+    }
 
     mod tiles {
         use super::*;
+
+        /// Given a window-created layout, when its leaves are queried, then each leaf retains its pane identity.
+        #[test]
+        fn window_layout_retains_its_leaf_bindings() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let (window_key, left, right) = test_support::split_window(&core, 81, 24);
+
+            // When / Then
+            core.with_registry(|registry| {
+                let window = registry
+                    .window(window_key)
+                    .unwrap();
+                let tree = window.layout();
+                assert_eq!(window.option_owner(), crate::config::options::OptionOwner::Window(window_key));
+                for pane in [left, right] {
+                    let cell = registry
+                        .pane(pane)
+                        .unwrap()
+                        .layout_cell()
+                        .unwrap();
+                    assert_eq!(tree.pane_key(cell), Some(pane));
+                }
+            });
+        }
+
+        /// Given a horizontal split, when its panes are inspected, then identity, geometry and both orders agree.
+        #[test]
+        fn split_fixture_keeps_pane_identity_geometry_and_membership() {
+            // Given / When
+            let core = crate::app::core::test_support::test_core();
+            let (window_key, left, right) = test_support::split_window(&core, 81, 24);
+
+            // Then
+            core.with_registry(|registry| {
+                let window = registry
+                    .window(window_key)
+                    .unwrap();
+                assert_eq!(window.panes(), [left, right], "pane index order");
+                assert_eq!(window.z_order(), [left, right], "pane stacking order");
+                assert_eq!(window.active_key(), Some(left), "active pane");
+                for (key, id, x) in [(left, 3, 0), (right, 7, 41)] {
+                    let pane = registry
+                        .pane(key)
+                        .unwrap();
+                    assert_eq!(
+                        pane.id()
+                            .get(),
+                        id,
+                        "pane ID"
+                    );
+                    assert_eq!(pane.window_key(), Some(window_key), "parent window");
+                    assert_eq!(
+                        pane.size(),
+                        Size {
+                            width: 40,
+                            height: 24
+                        },
+                        "pane size"
+                    );
+                    assert_eq!(
+                        pane.position(),
+                        Point {
+                            x,
+                            y: 0
+                        },
+                        "pane position"
+                    );
+                    assert_eq!(pane.model_key(), key, "pane registry identity");
+                }
+            });
+        }
 
         /// Given two tiled panes, when one is floated and retiled, then the split fills its original extent.
         #[test]
         fn remove_then_insert_keeps_the_split() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let (window, left, right) = test_support::split_window(&core, 81, 24);
             let (left, right) = core.with_registry(|registry| {
                 (
@@ -2268,10 +2350,10 @@ mod tests {
 
             // Then
             core.with_registry_mut(|registry| {
-                let tree = &mut registry
+                let tree = registry
                     .window_mut(window)
                     .unwrap()
-                    .layout;
+                    .layout_mut();
                 let left = tree.geometry(left);
                 let removed = tree.geometry(right);
                 assert_eq!((left.sx, left.sy), (81, 24));
@@ -2282,10 +2364,10 @@ mod tests {
             // When / Then
             assert!(layout_insert_tile(&core, window, right));
             core.with_registry(|registry| {
-                let tree = &registry
+                let tree = registry
                     .window(window)
                     .unwrap()
-                    .layout;
+                    .layout();
                 let left = tree.geometry(left);
                 let right = tree.geometry(right);
                 assert_eq!(left.sx + right.sx + 1, 81);
@@ -2297,7 +2379,7 @@ mod tests {
     fn resize_rules(root: LayoutNodeKey) -> LayoutResizeRules {
         LayoutResizeRules {
             root: Some(root),
-            pane_status: PANE_STATUS_OFF,
+            pane_status: PaneStatus::Off,
             horizontal_minimum: 1,
         }
     }
@@ -2308,14 +2390,14 @@ mod tests {
         let cell = tree.create(None);
         tree.set_size(cell, 10, 3, 2, 4);
         let style = PaneLayoutStyle {
-            status: PANE_STATUS_TOP,
+            status: PaneStatus::Top,
             scrollbar: Some((12, 1)),
             scrollbar_left: true,
         };
         let geometry = tree.pane_geometry(cell, Some(cell), style);
         assert_eq!((geometry.sx, geometry.sy, geometry.xoff, geometry.yoff), (1, 2, 11, 5));
         let style = PaneLayoutStyle {
-            status: PANE_STATUS_BOTTOM,
+            status: PaneStatus::Bottom,
             scrollbar: Some((2, 1)),
             scrollbar_left: true,
         };
@@ -2359,14 +2441,24 @@ mod tests {
         tree.set_size(leaf, 80, 24, 0, 0);
         let mut root = Some(leaf);
         let new_leaf = tree
-            .split_pane(&mut root, leaf, LayoutCellKind::LAYOUT_LEFTRIGHT, -1, false, false, resize_rules(leaf))
+            .split_pane(
+                &mut root,
+                leaf,
+                LayoutSplit {
+                    kind: LayoutCellKind::LAYOUT_LEFTRIGHT,
+                    size: -1,
+                    full_size: false,
+                    before: false,
+                },
+                resize_rules(leaf),
+            )
             .unwrap();
         let parent = root.unwrap();
         let first = tree.geometry(leaf);
         let second = tree.geometry(new_leaf);
         assert_eq!((first.sx, first.xoff, second.sx, second.xoff), (40, 0, 39, 41));
-        assert!(tree.size_can_fit(parent, LayoutCellKind::LAYOUT_LEFTRIGHT, 3, root, PANE_STATUS_OFF, 1));
-        assert!(!tree.size_can_fit(parent, LayoutCellKind::LAYOUT_LEFTRIGHT, 2, root, PANE_STATUS_OFF, 1));
+        assert!(tree.size_can_fit(parent, LayoutCellKind::LAYOUT_LEFTRIGHT, 3, root, PaneStatus::Off, 1));
+        assert!(!tree.size_can_fit(parent, LayoutCellKind::LAYOUT_LEFTRIGHT, 2, root, PaneStatus::Off, 1));
 
         tree.destroy_cell(new_leaf, &mut root, resize_rules(parent));
         assert_eq!(root, Some(leaf));
@@ -2375,22 +2467,65 @@ mod tests {
         assert_eq!((geometry.sx, geometry.sy, geometry.xoff, geometry.yoff), (80, 24, 0, 0));
     }
 
+    mod splitting {
+        use super::*;
+
+        /// Given one leaf, when a sized pane is split before it, then the new pane leads on either axis.
+        #[test]
+        fn explicit_before_size_preserves_axis_and_order() {
+            for kind in [LayoutCellKind::LAYOUT_LEFTRIGHT, LayoutCellKind::LAYOUT_TOPBOTTOM] {
+                // Given
+                let mut tree = LayoutTree::default();
+                let leaf = tree.create(None);
+                tree.set_size(leaf, 80, 24, 0, 0);
+                let mut root = Some(leaf);
+
+                // When
+                let new_leaf = tree
+                    .split_pane(
+                        &mut root,
+                        leaf,
+                        LayoutSplit {
+                            kind,
+                            size: 5,
+                            full_size: false,
+                            before: true,
+                        },
+                        resize_rules(leaf),
+                    )
+                    .expect("split fits the original leaf");
+
+                // Then
+                assert_eq!(tree.first_child(root.unwrap()), Some(new_leaf));
+                let new_geometry = tree.geometry(new_leaf);
+                let old_geometry = tree.geometry(leaf);
+                if kind == LayoutCellKind::LAYOUT_LEFTRIGHT {
+                    assert_eq!(
+                        (new_geometry.sx, new_geometry.xoff, old_geometry.sx, old_geometry.xoff),
+                        (5, 0, 74, 6)
+                    );
+                } else {
+                    assert_eq!(
+                        (new_geometry.sy, new_geometry.yoff, old_geometry.sy, old_geometry.yoff),
+                        (5, 0, 18, 6)
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn missing_layout_root_does_not_add_a_horizontal_border() {
         let mut tree = LayoutTree::default();
         let cell = tree.create(None);
 
-        assert!(!tree.add_horizontal_border_for_root(None, cell, PANE_STATUS_TOP));
+        assert!(!tree.add_horizontal_border_for_root(None, cell, PaneStatus::Top));
     }
 
     #[test]
     fn fixing_panes_in_an_empty_window_is_a_noop() {
-        let core = crate::app::core::test_core();
-        let key = core.with_registry_mut(|registry| {
-            registry
-                .try_insert_window(Box::new(window_empty()))
-                .unwrap_or_else(|_| panic!("window fixture registration failed"))
-        });
+        let core = crate::app::core::test_support::test_core();
+        let key = core.with_registry_mut(|registry| registry.insert_window(Box::new(window_empty())));
         layout_fix_panes(&core, key, None);
     }
 
@@ -2399,51 +2534,34 @@ mod tests {
 
         /// A registered pane with one layout leaf and no process or terminal endpoint.
         fn pane_leaf(core: &crate::app::core::CoreState, floating: bool) -> PaneKey {
-            let mut window = Box::new(window_empty());
-            window.model = Some(core.handle());
-            window
-                .layout
-                .model = Some(core.handle());
-            let cell = window
-                .layout
-                .create(None);
-            window
-                .layout
-                .set_size(cell, 10, 5, 4, 3);
-            window
-                .layout
-                .set_floating(cell, floating);
-            window.set_layout_root(Some(cell));
-            core.with_registry_mut(|registry| {
-                let window_key = registry
-                    .try_insert_window(window)
-                    .unwrap_or_else(|_| panic!("window fixture registration failed"));
-                registry
-                    .window_mut(window_key)
-                    .unwrap()
-                    .key = Some(window_key);
-                let mut pane = Box::new(Pane::empty());
-                pane.model = Some(core.handle());
-                pane.window = Some(window_key);
-                pane.set_layout_cell(Some(cell));
-                let pane_key = registry
-                    .try_insert_pane(pane)
-                    .unwrap_or_else(|_| panic!("pane fixture registration failed"));
-                registry
-                    .pane_mut(pane_key)
-                    .unwrap()
-                    .key = Some(pane_key);
+            let window_key = test_support::pane_window(
+                core,
+                Size {
+                    width: 10,
+                    height: 5,
+                },
+            );
+            let pane_key = core
+                .panes()
+                .add(window_key, None, 0, SpawnFlags::empty());
+            let cell = core.with_registry_mut(|registry| {
                 let window = registry
                     .window_mut(window_key)
                     .unwrap();
+                let cell = window
+                    .layout_mut()
+                    .create(None);
                 window
-                    .panes
-                    .push(pane_key);
+                    .layout_mut()
+                    .set_size(cell, 10, 5, 4, 3);
                 window
-                    .layout
-                    .make_leaf(cell, pane_key);
-                pane_key
-            })
+                    .layout_mut()
+                    .set_floating(cell, floating);
+                window.set_layout_root(Some(cell));
+                cell
+            });
+            layout_assign_pane(core, window_key, cell, pane_key, false);
+            pane_key
         }
 
         /// Given a floating pane, when resized from the opposite edge, then only that edge moves and errors
@@ -2451,7 +2569,7 @@ mod tests {
         #[test]
         fn opposite_edge_and_rejected_delta_keep_geometry() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let key = pane_leaf(&core, true);
             // When
             assert_eq!(
@@ -2473,7 +2591,7 @@ mod tests {
                     )
                     .unwrap();
                 let geometry = window
-                    .layout
+                    .layout()
                     .geometry(
                         pane.layout_cell()
                             .unwrap(),
@@ -2486,7 +2604,7 @@ mod tests {
         #[test]
         fn tiled_panes_keep_both_rejection_messages() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let key = pane_leaf(&core, false);
             // When / Then
             let error =
@@ -2502,26 +2620,19 @@ mod tests {
     fn resizing_a_rootless_candidate_cell_matches_pointer_layout_adjustment() {
         let mut window = window_empty();
         let cell = window
-            .layout
+            .layout_mut()
             .create(None);
         window
-            .layout
+            .layout_mut()
             .set_size(cell, 10, 5, 0, 0);
 
         window
-            .layout
-            .resize_adjust(
-                cell,
-                LayoutCellKind::LAYOUT_LEFTRIGHT,
-                2,
-                None,
-                PANE_STATUS_OFF,
-                PANE_MINIMUM as u32,
-            );
+            .layout_mut()
+            .resize_adjust(cell, LayoutCellKind::LAYOUT_LEFTRIGHT, 2, None, PaneStatus::Off, MIN_PANE_SIZE);
 
         assert_eq!(
             window
-                .layout
+                .layout()
                 .geometry(cell)
                 .sx,
             12

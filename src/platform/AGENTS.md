@@ -1,24 +1,24 @@
 # platform 领域
 
-此目录包含仍在迁移的 C ABI/compat 边界，也包含字节与所有权适配；不能把现有模块划分当成最终架构。
+此目录包含 OS 适配与 BSD compat 实现，也包含字节与所有权适配；不能把现有模块划分当成最终架构。
 
 ## 模块地图
 
-| 关注点 | 位置 |
-| --- | --- |
-| C2Rust 保留的 libc 声明、常量与结构布局 | `libc_bindings.rs` |
-| Linux 专用探测：前台进程名、cwd 等 | `osdep_linux.rs` |
-| BSD/OpenBSD 兼容函数（`fdforkpty`、`getopt_long`、`vis`/`unvis`、`strtonum` 等） | `compat/` |
-| 剩余 C 堆拥有者使用的 Rust 分配入口 `xrealloc`/`xreallocarray`，失败即 fatal | `xmalloc.rs` |
-| 显式报告分配失败的整条消息构建 | `bytes.rs` |
-| `#[repr(C)]` 结构里的原生字段句柄 | `opaque.rs` |
-| base64、`is_c_space`，以及测试用分配失败 harness | 其余文件 |
+| 关注点                                                                           | 位置                                                     |
+| -------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| Linux 专用探测：前台进程名、cwd 等                                               | `osdep_linux.rs`                                         |
+| BSD/OpenBSD 兼容函数（`getopt_long`、`vis`/`unvis` 与 `VisFlags`、`strtonum` 等） | `compat/`                                                |
+| 整条消息构建（`build_bytes`、`build_c_string`）                                  | `bytes.rs`                                               |
+| 原始字节标准流输出、`is_c_space`、C 浮点常量解析（`parse_c_float`）、平台路径（`_PATH_*`） | `mod.rs`                                                 |
+| base64                                                                           | `base64.rs`                                              |
+| PTY 对（glibc `openpty` 语义）与子进程 `login_tty`                               | `pty.rs`                                                 |
+| 用户/组查询（字符编解码与宽度在 `terminal/utf8.rs`）                             | `account.rs`                                             |
+| 字节 regex（`regex::bytes`）、fnmatch/glob、日历与 strftime（`jiff`）             | `posix_regex.rs`、`fnmatch.rs`、`time.rs`                |
 
 ## 约束与风险
 
-- `libc_bindings.rs` 的布局和签名只对固定的 Linux x86_64 基线验证过。不要据此声称其他平台可用，也不要整体换成 `libc` crate；新代码直接走 std、Tokio、`nix` 等 typed API，让旧声明随调用方迁走而消失。
-- 新增 OS 能力先评估 std、Tokio 或契约吻合的 typed crate；不要仅为方便继续扩张过渡 ABI 声明。
-- `xmalloc.rs` 不再导出 `no_mangle` C 符号；剩余 Rust 调用方仍用 `free` 释放。最后一个 C 堆拥有者迁走后一起删除。
-- `bytes.rs` 先完整组装再交给 sink，分配失败保留真实 `TryReserveError`，永远不输出半条消息。它不是 `printf` 引擎，原始字节（可含非 UTF-8 和 NUL）走字节方法。
-- `OpaqueBox<T>` 的所有权等同 `Box<T>`，只改声明布局以躲过 `improper_ctypes`。它只能嵌在由 Rust 创建和 Drop 的对象里，calloc/free 管理的对象不能持有它。宿主结构去掉 `#[repr(C)]` 后应直接改成原生字段。
-- `compat/fdforkpty.rs` 位于 fork 边界，子进程侧同样受 `src/process/` 的无分配约束。
+- 不再手写 `extern "C"` 声明或复制 C 类型布局，也不引入直接的 `libc` crate 依赖；系统能力走 std、Tokio、
+  `nix`/`rustix` 等 typed API，必须直接调用的 C 函数经 `nix::libc` 重导出并写 `// SAFETY:`。
+- 新增 OS 能力先评估 std、Tokio 或契约吻合的 typed crate；不要仅为方便新增直接 libc 调用。
+- `bytes.rs` 先完整组装再交给 sink，永远不输出半条消息；分配失败走 Rust 默认 OOM（abort）。它不是
+  `printf` 引擎，原始字节（可含非 UTF-8 和 NUL）走字节方法。

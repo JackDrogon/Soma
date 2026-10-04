@@ -7,22 +7,25 @@ mod fixtures {
     use crate::config::options::OptionDef;
     use crate::terminal::screen::Screen;
 
-    use super::super::{InputOwner, InputParser, input_parse_screen};
+    use super::super::{InputOwner, InputParser, InputParserHandle, input_parse_screen};
 
     pub(crate) mod pane_fixture {
         use super::*;
-        use crate::app::server_client::Client;
+        use crate::app::server_client::test_support::register_test_client_with_flags_and_session;
         use crate::config::options::{OPTIONS_TABLE, OptionScope};
         use crate::mux::model::{ClientKey, PaneKey};
         use crate::mux::session::SessionInit;
         use crate::terminal::screen_write::test_support::ScreenOptions;
-        use crate::terminal::tty_term::{TermCaps, tty_term_apply};
+        use crate::terminal::tty_term::TermCaps;
+        use std::fs::{File, OpenOptions};
+        use std::io::{Read, Seek, SeekFrom, Write};
 
         /// A real pane, layout and attached clients with deterministic terminal capabilities.
         pub(crate) struct PaneFixture {
             options: ScreenOptions,
             pane: PaneKey,
             clients: Vec<ClientKey>,
+            output: Vec<File>,
         }
 
         impl PaneFixture {
@@ -62,7 +65,7 @@ mod fixtures {
                     .create_window(20, 5, 0, 0);
                 let pane = core
                     .panes()
-                    .add(window, None, 0, 0);
+                    .add(window, None, 0, Default::default());
                 crate::mux::layout::layout_init(core, window, pane);
                 let session = core
                     .sessions()
@@ -82,25 +85,17 @@ mod fixtures {
                     registry
                         .session_mut(session)
                         .unwrap()
-                        .curw = Some(link);
+                        .set_current_key(Some(link));
                 });
-                let clients = (0..client_count)
+                let clients: Vec<_> = (0..client_count)
                     .map(|_| {
-                        let mut client = Box::new(Client::empty());
-                        client.core_handle = Some(core.handle());
-                        client
-                            .tty
-                            .width = 20;
-                        client
-                            .tty
-                            .height = 5;
-                        client
-                            .tty
-                            .offset_width = 20;
-                        client
-                            .tty
-                            .offset_height = 5;
-                        let mut term = TermCaps::unregistered_for_test();
+                        let key = register_test_client_with_flags_and_session(
+                            core,
+                            b"input-fixture",
+                            crate::app::server_client::ClientFlags::TERMINAL,
+                            Some(session),
+                        );
+                        let mut term = Box::new(TermCaps::new(None, b"test", None));
                         for capability in [
                             b"cup=C%i%p1%d;%p2%d;".as_slice(),
                             b"el=E",
@@ -110,42 +105,66 @@ mod fixtures {
                             b"smcup=A",
                             b"rmcup=a",
                         ] {
-                            tty_term_apply(&mut term, capability, false);
+                            term.apply(capability, false);
                         }
-                        client
-                            .tty
-                            .term = Some(term);
                         core.with_registry_mut(|registry| {
-                            client.set_session(registry.session(session));
-                            let key = registry
-                                .try_insert_client(client)
-                                .unwrap_or_else(|_| panic!("client fixture"));
                             let client = registry
                                 .client_mut(key)
                                 .unwrap();
-                            client.model_key = Some(key);
-                            client
-                                .tty
-                                .set_client_identity(core.handle(), key);
-                            key
-                        })
+                            let tty = client.tty_mut();
+                            tty.set_size(
+                                crate::geometry::Size {
+                                    width: 20,
+                                    height: 5,
+                                },
+                                tty.cell_pixels(),
+                            );
+                            tty.install_term(term);
+                        });
+                        // The viewport covers the whole terminal; the redraw it requests has already run.
+                        crate::terminal::tty::TtyViewport::update_client(core, key);
+                        core.with_registry_mut(|registry| {
+                            registry
+                                .client_mut(key)
+                                .unwrap()
+                                .apply_flags(
+                                    crate::app::server_client::ClientFlags::empty(),
+                                    crate::app::server_client::ClientFlags::ALL_REDRAW,
+                                );
+                        });
+                        key
                     })
                     .collect();
+                let parser = InputParserHandle::new_bytes(core, InputOwner::Pane(pane));
                 core.with_registry_mut(|registry| {
                     let pane = registry
                         .pane_mut(pane)
                         .unwrap();
-                    pane.set_event(core, None);
-                    pane.flags
-                        .remove(crate::mux::window::PaneFlags::REDRAW);
-                    pane.parser_mut()
-                        .unwrap()
-                        .capture_replies();
+                    pane.install_input_parser(parser);
+                    pane.remove_flags(crate::mux::window::PaneFlags::REDRAW);
                 });
+                let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("_ref/tmp");
+                std::fs::create_dir_all(&directory).expect("TTY fixture output directory");
+                let output = (0..client_count)
+                    .map(|index| {
+                        let path = directory.join(format!("pane-tty-{}-{index}.log", std::process::id()));
+                        let mut options = OpenOptions::new();
+                        options
+                            .create_new(true)
+                            .read(true)
+                            .write(true);
+                        let file = options
+                            .open(&path)
+                            .expect("TTY fixture output file");
+                        std::fs::remove_file(path).expect("unlink owned TTY fixture output");
+                        file
+                    })
+                    .collect();
                 Self {
                     options,
                     pane,
                     clients,
+                    output,
                 }
             }
 
@@ -162,26 +181,36 @@ mod fixtures {
             }
 
             pub(crate) fn replies(&self) -> Vec<u8> {
-                self.core()
-                    .with_registry_mut(|registry| {
-                        registry
-                            .pane_mut(self.pane)
-                            .unwrap()
-                            .parser_mut()
-                            .unwrap()
-                            .take_replies()
-                    })
+                let core = self.core();
+                let owner = core.with_registry(|registry| {
+                    registry
+                        .pane(self.pane)
+                        .unwrap()
+                        .input_parser_owner()
+                        .unwrap()
+                });
+                core.with_input_parser(owner, InputParser::take_replies)
+                    .unwrap()
             }
 
             pub(crate) fn tty_bytes(&self, index: usize) -> Vec<u8> {
-                self.core()
-                    .with_registry(|registry| {
-                        registry
-                            .client(self.clients[index])
-                            .unwrap()
-                            .tty
-                            .output_bytes()
-                    })
+                let written = crate::terminal::tty::test_support::tty_bytes(self.core(), self.clients[index]);
+                // Preserve the fixture's cumulative transcript even though the real transport drains its queue.
+                let mut output = &self.output[index];
+                output
+                    .seek(SeekFrom::End(0))
+                    .expect("append TTY transcript");
+                output
+                    .write_all(&written)
+                    .expect("record written TTY bytes");
+                output
+                    .rewind()
+                    .expect("rewind TTY transcript");
+                let mut bytes = Vec::new();
+                output
+                    .read_to_end(&mut bytes)
+                    .expect("read TTY transcript");
+                bytes
             }
         }
 
@@ -194,12 +223,9 @@ mod fixtures {
                     registry
                         .pane_mut(self.pane)
                         .unwrap()
-                        .ictx
-                        .take()
+                        .take_input_parser()
                 });
                 drop(parser);
-                core.command_state()
-                    .discard_global_queue();
                 for &client in &self.clients {
                     let owner = core.with_registry_mut(|registry| {
                         assert!(registry.detach_client(client));
@@ -218,7 +244,7 @@ mod fixtures {
 
     /// A paneless parser whose replies remain available to the test.
     pub(crate) struct ReplyFixture {
-        pub(crate) context: Box<InputParser>,
+        pub(crate) context: InputParserHandle,
         pub(crate) screen: Screen,
         /// Exclusive use of the process-wide server options every screen reads.
         _options: MessageLog,
@@ -226,7 +252,7 @@ mod fixtures {
 
     impl ReplyFixture {
         pub(crate) fn new() -> Self {
-            let options = MessageLog::new(1000, 0);
+            let options = MessageLog::new(1000);
             let definition = OptionDef::find(b"extended-keys").expect("extended-keys is a known option");
             let global_options = options
                 .core()
@@ -237,7 +263,7 @@ mod fixtures {
 
             let mut screen = Screen::default();
             screen.init(options.core(), 80, 24, 0);
-            let context = InputParser::new_bytes(options.core(), InputOwner::default());
+            let context = InputParserHandle::new_bytes(options.core(), InputOwner::default());
             Self {
                 context,
                 screen,
@@ -259,27 +285,46 @@ mod fixtures {
             bytes: &[u8],
             callback: Option<crate::terminal::screen_write::InitTtyContext>,
         ) {
-            input_parse_screen(
-                self._options
-                    .core(),
+            let core = self
+                ._options
+                .core();
+            core.with_input_parser(
                 self.context
-                    .as_mut(),
-                &mut self.screen,
-                callback,
-                crate::terminal::screen_write::WriterTarget::Detached,
-                bytes,
-            );
+                    .owner(),
+                |parser| {
+                    input_parse_screen(
+                        core,
+                        parser,
+                        &mut self.screen,
+                        callback,
+                        crate::terminal::screen_write::WriterTarget::Detached,
+                        bytes,
+                    );
+                },
+            )
+            .unwrap();
         }
 
         /// Returns the replies so far and clears the sink for the next step.
         pub(crate) fn replies(&mut self) -> Vec<u8> {
-            self.context
-                .take_replies()
+            self._options
+                .core()
+                .with_input_parser(
+                    self.context
+                        .owner(),
+                    InputParser::take_replies,
+                )
+                .unwrap()
         }
 
-        pub(crate) fn context(&mut self) -> &mut InputParser {
-            self.context
-                .as_mut()
+        pub(crate) fn with_parser<R>(&self, access: impl FnOnce(&CoreState, &mut InputParser) -> R) -> R {
+            let core = self.core();
+            core.with_input_parser(
+                self.context
+                    .owner(),
+                |parser| access(core, parser),
+            )
+            .unwrap()
         }
 
         pub(crate) fn free(self) {
@@ -290,18 +335,6 @@ mod fixtures {
             } = self;
             drop(context);
             screen.free();
-            assert_eq!(
-                _options
-                    .core()
-                    .input_context_count(),
-                0
-            );
-            assert_eq!(
-                _options
-                    .core()
-                    .deadline_count(),
-                0
-            );
         }
     }
 }

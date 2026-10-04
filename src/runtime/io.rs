@@ -1,5 +1,3 @@
-use std::alloc::AllocError;
-use std::io;
 use std::ops::Deref;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::rc::Rc;
@@ -13,8 +11,7 @@ use crate::mux::model::ClientKey;
 
 use super::fd::{FdClass, classify};
 use super::flow::{
-    CoreFlowState, DataFact, ExitObservation, FlowProtocolError, IoTaskExit, ResourceEpoch, TaskResiduals,
-    TransportProgress,
+    CoreFlowState, DataFact, ExitObservation, FlowProtocolError, IoTaskExit, ResourceEpoch, TransportProgress,
 };
 use super::identity::{IoEpoch, JobId, ResourceId};
 use super::slots::ResourceSlots;
@@ -35,7 +32,6 @@ pub(crate) enum ModelLink {
 pub(crate) enum QuiesceIntent {
     Suspend,
     Close,
-    Handoff,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -50,7 +46,6 @@ pub(crate) enum TaskFailure {
     Cancelled,
     Panicked,
     JoinError,
-    Shutdown,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -60,21 +55,6 @@ pub(crate) enum ResourceLifecycle {
     Suspended,
     Closed,
     Faulted(ResourceFault),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ResourceBarrierState {
-    Pending,
-    Ready,
-    Faulted(ResourceFault),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ResourceKind {
-    Stream,
-    Listener,
-    PollableFd,
-    ImmediateFd,
 }
 
 /// A descriptor the role owns but has not registered yet.
@@ -112,22 +92,17 @@ impl UnregisteredResource {
 #[derive(Debug)]
 pub(crate) enum ResourceRegistrationError {
     Classification {
-        error: io::Error,
         resource: Descriptor<OwnedFd>,
     },
-    RootStorageUnavailable,
-    StorageUnavailable(UnregisteredResource),
 }
 
 impl ResourceRegistrationError {
-    pub(crate) fn into_resource(self) -> Option<UnregisteredResource> {
+    pub(crate) fn into_resource(self) -> UnregisteredResource {
         match self {
             Self::Classification {
                 resource,
                 ..
-            } => Some(UnregisteredResource::Fd(resource)),
-            Self::RootStorageUnavailable => None,
-            Self::StorageUnavailable(resource) => Some(resource),
+            } => UnregisteredResource::Fd(resource),
         }
     }
 }
@@ -136,29 +111,17 @@ impl ResourceRegistrationError {
 pub(crate) enum ResourceOperationError {
     MissingResource,
     WrongResourceKind,
-    InvalidLifecycle(ResourceLifecycle),
+    InvalidLifecycle,
     ResourceBusy,
     TaskBarrierPending,
     EpochExhausted,
-    Registration(io::Error),
+    Registration,
     InvariantOutstandingLease,
-}
-
-/// A descriptor the resource table has released to a new owner.
-///
-/// Handing a descriptor off is not closing it, so each variant keeps carrying
-/// the census witness; the count falls only when the new owner drops it.
-pub(crate) enum HandoffEndpoint {
-    Stream(Descriptor<UnixStream>),
-    Listener(Descriptor<UnixListener>),
-    PollableFd(Descriptor<OwnedFd>),
-    ImmediateFd(Descriptor<OwnedFd>),
 }
 
 pub(crate) enum QuiesceOutcome {
     Suspended,
     Closed,
-    HandedOff(HandoffEndpoint),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -194,51 +157,25 @@ impl TaskMetadata {
 }
 
 pub(crate) enum TrackTaskError {
-    DuplicateTask(TaskMetadata),
-    StorageUnavailable(TaskMetadata),
-    Resource(ResourceOperationError, TaskMetadata),
+    Resource,
 }
 
 #[derive(Debug)]
 pub(crate) enum ObserveTaskError {
     UnknownTask,
-    MismatchedExit {
-        expected: ResourceEpoch,
-        actual: ResourceEpoch,
-    },
-    ProtocolViolation {
-        source: ResourceEpoch,
-        error: FlowProtocolError,
-    },
+    MismatchedExit,
+    ProtocolViolation,
 }
 
 pub(crate) enum ObservedTaskExit {
-    Current {
-        metadata: TaskMetadata,
-        terminal_ready: bool,
-    },
-    Stale(TaskMetadata),
+    Current,
+    Stale,
 }
 
-pub(crate) struct DataObservation {
-    pub(crate) source: ResourceEpoch,
-    pub(crate) terminal_ready: bool,
-}
-
-/// The admission steps that production code only fails on allocator pressure.
-/// Tests arm one at a time to reach the rollback paths deterministically.
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum AdmissionStage {
-    Registration,
-    TaskReservation,
-}
-
+#[derive(Default)]
 pub(crate) struct IoResources {
     entries: ResourceSlots<ResourceEntry>,
     tasks: Vec<TrackedTask>,
-    #[cfg(test)]
-    injected_failure: Option<AdmissionStage>,
 }
 
 /// A task the role spawned and has not joined yet.
@@ -269,17 +206,6 @@ impl TrackedTask {
     }
 }
 
-impl Default for IoResources {
-    fn default() -> Self {
-        Self {
-            entries: ResourceSlots::default(),
-            tasks: Vec::new(),
-            #[cfg(test)]
-            injected_failure: None,
-        }
-    }
-}
-
 impl IoResources {
     pub(crate) fn try_register(
         &mut self,
@@ -287,14 +213,9 @@ impl IoResources {
         model: ModelLink,
     ) -> Result<ResourceId, ResourceRegistrationError> {
         let entry = ResourceEntry::try_new(resource, model)?;
-        #[cfg(test)]
-        if self.take_injected_failure(AdmissionStage::Registration) {
-            return Err(ResourceRegistrationError::StorageUnavailable(entry.into_resource()));
-        }
         let resource = self
             .entries
-            .try_reserve(entry)
-            .map_err(|entry| ResourceRegistrationError::StorageUnavailable(entry.into_resource()))?;
+            .reserve(entry);
         let entry = self
             .entries
             .get_mut(resource)
@@ -310,13 +231,6 @@ impl IoResources {
             .ok_or(ResourceOperationError::MissingResource)
     }
 
-    pub(crate) fn model(&self, resource: ResourceId) -> Result<ModelLink, ResourceOperationError> {
-        self.entries
-            .get(resource)
-            .map(|entry| entry.model)
-            .ok_or(ResourceOperationError::MissingResource)
-    }
-
     pub(crate) fn credentials(
         &self,
         resource: ResourceId,
@@ -324,13 +238,6 @@ impl IoResources {
         self.entries
             .get(resource)
             .map(|entry| entry.credentials)
-            .ok_or(ResourceOperationError::MissingResource)
-    }
-
-    pub(crate) fn kind(&self, resource: ResourceId) -> Result<ResourceKind, ResourceOperationError> {
-        self.entries
-            .get(resource)
-            .map(ResourceEntry::kind)
             .ok_or(ResourceOperationError::MissingResource)
     }
 
@@ -451,7 +358,7 @@ impl IoResources {
         if Rc::strong_count(descriptor) != 1 {
             return Err(ResourceOperationError::ResourceBusy);
         }
-        let registration = AsyncFd::new(borrow(descriptor)).map_err(ResourceOperationError::Registration)?;
+        let registration = AsyncFd::new(borrow(descriptor)).map_err(|_| ResourceOperationError::Registration)?;
         Ok(PollableTaskResource {
             registration,
             registered: Lifetime::begin(Tracked::Registration),
@@ -467,7 +374,7 @@ impl IoResources {
             .get(resource)
             .ok_or(ResourceOperationError::MissingResource)?;
         if !matches!(entry.lifecycle, ResourceLifecycle::Quiescing(_)) {
-            return Err(ResourceOperationError::InvalidLifecycle(entry.lifecycle));
+            return Err(ResourceOperationError::InvalidLifecycle);
         }
         let Some(ResourceRoot::Pollable(descriptor)) = entry
             .root
@@ -504,44 +411,6 @@ impl IoResources {
             })
     }
 
-    pub(crate) fn barrier_state(
-        &self,
-        source: ResourceEpoch,
-    ) -> Result<ResourceBarrierState, ResourceOperationError> {
-        let entry = self
-            .entries
-            .get(source.resource())
-            .ok_or(ResourceOperationError::MissingResource)?;
-        if entry.source(source.resource()) != source {
-            return Err(ResourceOperationError::MissingResource);
-        }
-        if let ResourceLifecycle::Faulted(fault) = entry.lifecycle {
-            return Ok(ResourceBarrierState::Faulted(fault));
-        }
-        if entry
-            .flow
-            .as_ref()
-            .is_some_and(CoreFlowState::terminal_ready)
-        {
-            return Ok(ResourceBarrierState::Ready);
-        }
-        Ok(ResourceBarrierState::Pending)
-    }
-
-    pub(crate) fn try_track_task(&mut self, task: TaskId, metadata: TaskMetadata) -> Result<(), TrackTaskError> {
-        self.try_reserve_task(metadata)?;
-        if self
-            .tasks
-            .iter()
-            .any(|tracked| tracked.task == task)
-        {
-            return Err(TrackTaskError::DuplicateTask(metadata));
-        }
-        self.tasks
-            .push(TrackedTask::incur(task, metadata));
-        Ok(())
-    }
-
     pub(crate) fn try_reserve_task(&mut self, metadata: TaskMetadata) -> Result<(), TrackTaskError> {
         let entry = self
             .entries
@@ -550,20 +419,17 @@ impl IoResources {
                     .source
                     .resource(),
             )
-            .ok_or_else(|| TrackTaskError::Resource(ResourceOperationError::MissingResource, metadata))?;
+            .ok_or(TrackTaskError::Resource)?;
         if entry.source(
             metadata
                 .source
                 .resource(),
         ) != metadata.source
         {
-            return Err(TrackTaskError::Resource(ResourceOperationError::MissingResource, metadata));
+            return Err(TrackTaskError::Resource);
         }
         if !entry.accepts_task(metadata.kind) {
-            return Err(TrackTaskError::Resource(
-                ResourceOperationError::InvalidLifecycle(entry.lifecycle),
-                metadata,
-            ));
+            return Err(TrackTaskError::Resource);
         }
         if self
             .tasks
@@ -575,15 +441,10 @@ impl IoResources {
                     == metadata.source
             })
         {
-            return Err(TrackTaskError::Resource(ResourceOperationError::ResourceBusy, metadata));
-        }
-        #[cfg(test)]
-        if self.take_injected_failure(AdmissionStage::TaskReservation) {
-            return Err(TrackTaskError::StorageUnavailable(metadata));
+            return Err(TrackTaskError::Resource);
         }
         self.tasks
-            .try_reserve(1)
-            .map_err(|_| TrackTaskError::StorageUnavailable(metadata))?;
+            .reserve(1);
         Ok(())
     }
 
@@ -627,10 +488,7 @@ impl IoResources {
         let actual_source = exit.source();
         if metadata.source != actual_source {
             self.fault_source(metadata.source, ResourceFault::ProtocolViolation);
-            return Err(ObserveTaskError::MismatchedExit {
-                expected: metadata.source,
-                actual: actual_source,
-            });
+            return Err(ObserveTaskError::MismatchedExit);
         }
         let Some(entry) = self
             .entries
@@ -640,7 +498,7 @@ impl IoResources {
                     .resource(),
             )
         else {
-            return Ok(ObservedTaskExit::Stale(metadata));
+            return Ok(ObservedTaskExit::Stale);
         };
         if entry.source(
             metadata
@@ -648,37 +506,21 @@ impl IoResources {
                 .resource(),
         ) != metadata.source
         {
-            return Ok(ObservedTaskExit::Stale(metadata));
+            return Ok(ObservedTaskExit::Stale);
         }
         if metadata.kind == IoTaskKind::TtyRestore {
-            entry.residuals = exit.into_residuals();
-            return Ok(ObservedTaskExit::Current {
-                metadata,
-                terminal_ready: true,
-            });
+            return Ok(ObservedTaskExit::Current);
         }
         let flow = entry
             .flow
             .as_mut()
             .expect("registered resource has no flow state");
         match flow.observe_exit(exit) {
-            Ok(ExitObservation::Current {
-                residuals,
-                terminal_ready,
-            }) => {
-                entry.residuals = residuals;
-                Ok(ObservedTaskExit::Current {
-                    metadata,
-                    terminal_ready,
-                })
-            }
-            Ok(ExitObservation::Stale) => Ok(ObservedTaskExit::Stale(metadata)),
-            Err(error) => {
+            Ok(ExitObservation::Current) => Ok(ObservedTaskExit::Current),
+            Ok(ExitObservation::Stale) => Ok(ObservedTaskExit::Stale),
+            Err(_) => {
                 entry.lifecycle = ResourceLifecycle::Faulted(ResourceFault::ProtocolViolation);
-                Err(ObserveTaskError::ProtocolViolation {
-                    source: metadata.source,
-                    error,
-                })
+                Err(ObserveTaskError::ProtocolViolation)
             }
         }
     }
@@ -723,7 +565,7 @@ impl IoResources {
     pub(crate) fn observe_data(
         &mut self,
         fact: DataFact,
-    ) -> Result<Option<DataObservation>, (ResourceEpoch, FlowProtocolError)> {
+    ) -> Result<Option<bool>, (ResourceEpoch, FlowProtocolError)> {
         let source = fact.source();
         let Some(entry) = self
             .entries
@@ -739,10 +581,7 @@ impl IoResources {
             .as_mut()
             .expect("registered resource has no flow state");
         match flow.consume(fact) {
-            Ok(terminal_ready) => Ok(Some(DataObservation {
-                source,
-                terminal_ready,
-            })),
+            Ok(terminal_ready) => Ok(Some(terminal_ready)),
             Err(error) => {
                 entry.lifecycle = ResourceLifecycle::Faulted(ResourceFault::ProtocolViolation);
                 Err((source, error))
@@ -760,24 +599,6 @@ impl IoResources {
         }
     }
 
-    pub(crate) fn take_task_residuals(
-        &mut self,
-        resource: ResourceId,
-    ) -> Result<TaskResiduals, ResourceOperationError> {
-        let entry = self
-            .entries
-            .get_mut(resource)
-            .ok_or(ResourceOperationError::MissingResource)?;
-        if entry
-            .flow
-            .as_ref()
-            .is_some_and(CoreFlowState::terminal_pending)
-        {
-            return Err(ResourceOperationError::TaskBarrierPending);
-        }
-        Ok(std::mem::take(&mut entry.residuals))
-    }
-
     pub(crate) fn begin_quiesce(
         &mut self,
         resource: ResourceId,
@@ -792,7 +613,7 @@ impl IoResources {
             return Ok(());
         }
         if entry.lifecycle != ResourceLifecycle::Active {
-            return Err(ResourceOperationError::InvalidLifecycle(entry.lifecycle));
+            return Err(ResourceOperationError::InvalidLifecycle);
         }
         entry.lifecycle = ResourceLifecycle::Quiescing(intent);
         Ok(())
@@ -808,7 +629,7 @@ impl IoResources {
             .ok_or(ResourceOperationError::MissingResource)?;
         let source = entry.source(resource);
         let ResourceLifecycle::Quiescing(intent) = entry.lifecycle else {
-            return Err(ResourceOperationError::InvalidLifecycle(entry.lifecycle));
+            return Err(ResourceOperationError::InvalidLifecycle);
         };
         if self
             .tasks
@@ -826,9 +647,6 @@ impl IoResources {
             .flow
             .as_ref()
             .is_some_and(CoreFlowState::terminal_pending)
-            || !entry
-                .residuals
-                .is_empty()
         {
             return Err(ResourceOperationError::TaskBarrierPending);
         }
@@ -858,28 +676,6 @@ impl IoResources {
                 );
                 Ok(QuiesceOutcome::Closed)
             }
-            QuiesceIntent::Handoff => {
-                let root = entry
-                    .root
-                    .take()
-                    .expect("active resource has no owned root");
-                match root.try_into_handoff() {
-                    // The endpoint now belongs to its new owner; the entry
-                    // holds nothing, so its slot is released like a close's.
-                    Ok(endpoint) => {
-                        drop(
-                            self.entries
-                                .take(resource),
-                        );
-                        Ok(QuiesceOutcome::HandedOff(endpoint))
-                    }
-                    Err(root) => {
-                        entry.root = Some(root);
-                        entry.lifecycle = ResourceLifecycle::Faulted(ResourceFault::OutstandingLease);
-                        Err(ResourceOperationError::InvariantOutstandingLease)
-                    }
-                }
-            }
         }
     }
 
@@ -890,16 +686,13 @@ impl IoResources {
             .ok_or(ResourceOperationError::MissingResource)?;
         let source = entry.source(resource);
         if !matches!(entry.lifecycle, ResourceLifecycle::Faulted(_)) {
-            return Err(ResourceOperationError::InvalidLifecycle(entry.lifecycle));
+            return Err(ResourceOperationError::InvalidLifecycle);
         }
         if self.has_task(source)
             || entry
                 .flow
                 .as_ref()
                 .is_some_and(CoreFlowState::terminal_pending)
-            || !entry
-                .residuals
-                .is_empty()
         {
             return Err(ResourceOperationError::TaskBarrierPending);
         }
@@ -924,7 +717,7 @@ impl IoResources {
             .get_mut(resource)
             .ok_or(ResourceOperationError::MissingResource)?;
         if entry.lifecycle != ResourceLifecycle::Suspended {
-            return Err(ResourceOperationError::InvalidLifecycle(entry.lifecycle));
+            return Err(ResourceOperationError::InvalidLifecycle);
         }
         entry.epoch = entry
             .epoch
@@ -941,7 +734,7 @@ impl IoResources {
             .get(resource)
             .ok_or(ResourceOperationError::MissingResource)?;
         if entry.lifecycle != ResourceLifecycle::Active {
-            return Err(ResourceOperationError::InvalidLifecycle(entry.lifecycle));
+            return Err(ResourceOperationError::InvalidLifecycle);
         }
         Ok(entry)
     }
@@ -960,6 +753,7 @@ impl IoResources {
     /// The tracked count is what the census cross-checks the witnessed leases
     /// against: a lease belongs to a running task, so more leases than tasks
     /// means a borrower outlived the task it was leased for.
+    #[cfg(soma_internal_resource_probe)]
     pub(crate) fn census(&self, census: &mut super::census::ResourceCensus) {
         census.add_tracked_tasks(
             self.tasks
@@ -967,75 +761,31 @@ impl IoResources {
         );
         census.cover(super::census::OwnerFamily::Resources);
     }
-
-    #[cfg(test)]
-    pub(crate) fn fail_next_admission_for_test(&mut self, stage: AdmissionStage) {
-        self.injected_failure = Some(stage);
-    }
-
-    #[cfg(test)]
-    fn take_injected_failure(&mut self, stage: AdmissionStage) -> bool {
-        if self.injected_failure != Some(stage) {
-            return false;
-        }
-        self.injected_failure = None;
-        true
-    }
-
-    #[cfg(test)]
-    pub(crate) fn advance_epoch_for_test(
-        &mut self,
-        resource: ResourceId,
-    ) -> Result<ResourceEpoch, ResourceOperationError> {
-        let entry = self
-            .entries
-            .get_mut(resource)
-            .ok_or(ResourceOperationError::MissingResource)?;
-        entry.epoch = entry
-            .epoch
-            .checked_next()
-            .ok_or(ResourceOperationError::EpochExhausted)?;
-        let source = entry.source(resource);
-        entry.flow = Some(CoreFlowState::new(source));
-        Ok(source)
-    }
 }
 
 struct ResourceEntry {
     root: Option<ResourceRoot>,
-    kind: ResourceKind,
     credentials: Option<PeerCredentials>,
-    model: ModelLink,
     lifecycle: ResourceLifecycle,
     epoch: IoEpoch,
     flow: Option<CoreFlowState>,
-    residuals: TaskResiduals,
     transport_progress: Rc<TransportProgress>,
 }
 
 impl ResourceEntry {
-    fn try_new(resource: UnregisteredResource, model: ModelLink) -> Result<Self, ResourceRegistrationError> {
-        let (root, kind, credentials) = match resource {
+    fn try_new(resource: UnregisteredResource, _model: ModelLink) -> Result<Self, ResourceRegistrationError> {
+        let (root, credentials) = match resource {
             UnregisteredResource::Accepted(connection) => {
                 let (stream, credentials) = connection.into_parts();
-                (ResourceRoot::Stream(Rooted::share(stream)?), ResourceKind::Stream, Some(credentials))
+                (ResourceRoot::Stream(Rooted::share(stream)), Some(credentials))
             }
-            UnregisteredResource::Stream(stream) => {
-                (ResourceRoot::Stream(Rooted::share(stream)?), ResourceKind::Stream, None)
-            }
-            UnregisteredResource::Listener(listener) => {
-                (ResourceRoot::Listener(Rooted::share(listener)?), ResourceKind::Listener, None)
-            }
+            UnregisteredResource::Stream(stream) => (ResourceRoot::Stream(Rooted::share(stream)), None),
+            UnregisteredResource::Listener(listener) => (ResourceRoot::Listener(Rooted::share(listener)), None),
             UnregisteredResource::Fd(descriptor) => match classify(descriptor.as_fd()) {
-                Ok(FdClass::Pollable) => {
-                    (ResourceRoot::Pollable(Rooted::share(descriptor)?), ResourceKind::PollableFd, None)
-                }
-                Ok(FdClass::Immediate(_)) => {
-                    (ResourceRoot::Immediate(Rooted::new(descriptor)), ResourceKind::ImmediateFd, None)
-                }
-                Err(error) => {
+                Ok(FdClass::Pollable) => (ResourceRoot::Pollable(Rooted::share(descriptor)), None),
+                Ok(FdClass::Immediate(_)) => (ResourceRoot::Immediate(Rooted::new(descriptor)), None),
+                Err(_) => {
                     return Err(ResourceRegistrationError::Classification {
-                        error,
                         resource: descriptor,
                     });
                 }
@@ -1043,13 +793,10 @@ impl ResourceEntry {
         };
         Ok(Self {
             root: Some(root),
-            kind,
             credentials,
-            model,
             lifecycle: ResourceLifecycle::Active,
             epoch: IoEpoch::INITIAL,
             flow: None,
-            residuals: TaskResiduals::default(),
             transport_progress: Rc::new(TransportProgress::default()),
         })
     }
@@ -1058,54 +805,20 @@ impl ResourceEntry {
         ResourceEpoch::new(resource, self.epoch)
     }
 
-    fn kind(&self) -> ResourceKind {
-        self.kind
-    }
-
     fn accepts_task(&self, kind: IoTaskKind) -> bool {
-        match (
-            kind,
-            self.lifecycle,
-            self.root
-                .as_ref(),
-        ) {
+        matches!(
+            (
+                kind,
+                self.lifecycle,
+                self.root
+                    .as_ref()
+            ),
             (IoTaskKind::Transport, ResourceLifecycle::Active, Some(ResourceRoot::Stream(_)))
-            | (IoTaskKind::ListenerAccept, ResourceLifecycle::Active, Some(ResourceRoot::Listener(_)))
-            | (IoTaskKind::Pollable, ResourceLifecycle::Active, Some(ResourceRoot::Pollable(_)))
-            | (IoTaskKind::TtyActive, ResourceLifecycle::Active, Some(ResourceRoot::Pollable(_)))
-            | (IoTaskKind::TtyRestore, ResourceLifecycle::Quiescing(_), Some(ResourceRoot::Pollable(_))) => true,
-            _ => false,
-        }
-    }
-
-    fn into_resource(self) -> UnregisteredResource {
-        match self
-            .root
-            .expect("unregistered entry has no root")
-        {
-            ResourceRoot::Stream(stream) => {
-                let stream = Rc::into_inner(stream)
-                    .expect("unregistered stream was leased")
-                    .into_descriptor();
-                match self.credentials {
-                    Some(credentials) => {
-                        UnregisteredResource::Accepted(AcceptedConnection::from_parts(stream, credentials))
-                    }
-                    None => UnregisteredResource::Stream(stream),
-                }
-            }
-            ResourceRoot::Listener(listener) => UnregisteredResource::Listener(
-                Rc::into_inner(listener)
-                    .expect("unregistered listener was leased")
-                    .into_descriptor(),
-            ),
-            ResourceRoot::Pollable(descriptor) => UnregisteredResource::Fd(
-                Rc::into_inner(descriptor)
-                    .expect("unregistered descriptor was leased")
-                    .into_descriptor(),
-            ),
-            ResourceRoot::Immediate(root) => UnregisteredResource::Fd(root.into_descriptor()),
-        }
+                | (IoTaskKind::ListenerAccept, ResourceLifecycle::Active, Some(ResourceRoot::Listener(_)))
+                | (IoTaskKind::Pollable, ResourceLifecycle::Active, Some(ResourceRoot::Pollable(_)))
+                | (IoTaskKind::TtyActive, ResourceLifecycle::Active, Some(ResourceRoot::Pollable(_)))
+                | (IoTaskKind::TtyRestore, ResourceLifecycle::Quiescing(_), Some(ResourceRoot::Pollable(_)))
+        )
     }
 }
 
@@ -1132,15 +845,8 @@ impl<T> Rooted<T> {
     }
 
     /// A root in the shared allocation its leases will point at.
-    fn share(descriptor: Descriptor<T>) -> Result<Rc<Self>, ResourceRegistrationError> {
-        Rc::try_new(Self::new(descriptor))
-            .map_err(|AllocError| ResourceRegistrationError::RootStorageUnavailable)
-    }
-
-    /// Stop being a root while the descriptor itself lives on, which is what a
-    /// handoff and a rolled-back admission both do.
-    fn into_descriptor(self) -> Descriptor<T> {
-        self.descriptor
+    fn share(descriptor: Descriptor<T>) -> Rc<Self> {
+        Rc::new(Self::new(descriptor))
     }
 }
 
@@ -1166,21 +872,6 @@ impl ResourceRoot {
             Self::Listener(root) => Rc::strong_count(root) == 1,
             Self::Pollable(root) => Rc::strong_count(root) == 1,
             Self::Immediate(_) => true,
-        }
-    }
-
-    fn try_into_handoff(self) -> Result<HandoffEndpoint, Self> {
-        match self {
-            Self::Stream(root) => Rc::try_unwrap(root)
-                .map(|root| HandoffEndpoint::Stream(root.into_descriptor()))
-                .map_err(Self::Stream),
-            Self::Listener(root) => Rc::try_unwrap(root)
-                .map(|root| HandoffEndpoint::Listener(root.into_descriptor()))
-                .map_err(Self::Listener),
-            Self::Pollable(root) => Rc::try_unwrap(root)
-                .map(|root| HandoffEndpoint::PollableFd(root.into_descriptor()))
-                .map_err(Self::Pollable),
-            Self::Immediate(root) => Ok(HandoffEndpoint::ImmediateFd(root.into_descriptor())),
         }
     }
 }
@@ -1267,7 +958,7 @@ impl AsFd for FdLease {
 }
 
 pub(crate) struct PollableTaskResource {
-    pub(crate) registration: AsyncFd<FdLease>,
+    registration: AsyncFd<FdLease>,
     /// The `AsyncFd` above *is* the reactor registration, so this witnesses it
     /// for exactly as long as it exists -- never inferred from the task that
     /// happens to hold it.
@@ -1287,6 +978,11 @@ impl TtyRestoreResource {
 }
 
 impl PollableTaskResource {
+    /// Borrow the one reactor registration owned by this resource.
+    pub(crate) fn registration(&self) -> &AsyncFd<FdLease> {
+        &self.registration
+    }
+
     pub(crate) fn as_fd(&self) -> BorrowedFd<'_> {
         self.registration
             .get_ref()
@@ -1303,12 +999,12 @@ mod tests {
 
     use tokio::task::{JoinSet, LocalSet};
 
-    use nix::pty::openpty;
-    use nix::sys::termios::tcgetattr;
+    use crate::platform::pty::open_pty;
+    use rustix::termios::tcgetattr;
 
     use super::*;
     use crate::runtime::build_current_thread;
-    use crate::runtime::flow::{ResourceFlowProducer, TaskResiduals, TerminalCause, data_entry};
+    use crate::runtime::flow::{ResourceFlowProducer, TerminalCause, data_entry};
     use crate::terminal::tty_driver::{RestorePlan, TtyRestore, set_nonblocking};
 
     fn tokio_stream(stream: StdUnixStream) -> UnixStream {
@@ -1321,16 +1017,105 @@ mod tests {
     fn task_exit(source: ResourceEpoch) -> IoTaskExit {
         let (sender, _receiver) = data_entry();
         let producer = ResourceFlowProducer::new(source, sender);
-        IoTaskExit::new(
-            source,
-            producer.read_fence(TerminalCause::Drained),
-            producer.write_fence(TerminalCause::Drained),
-            TaskResiduals::default(),
-        )
+        IoTaskExit::new(source, producer.write_fence(TerminalCause::Drained))
+    }
+
+    mod pollable_io {
+        use super::*;
+        use std::io::Write;
+
+        /// Given a leased nonblocking socket, when readable bytes arrive, then readiness I/O preserves raw bytes.
+        #[test]
+        fn readiness_reads_the_leased_descriptor_without_changing_bytes() {
+            // Given
+            let runtime = build_current_thread().expect("test runtime");
+            runtime.block_on(async {
+                let (descriptor, mut peer) = StdUnixStream::pair().expect("socket pair");
+                descriptor
+                    .set_nonblocking(true)
+                    .expect("nonblocking socket");
+                let mut resources = IoResources::default();
+                let resource = resources
+                    .try_register(UnregisteredResource::fd(OwnedFd::from(descriptor)), ModelLink::Role)
+                    .expect("register socket");
+                let lease = resources
+                    .try_lease_pollable(resource)
+                    .expect("pollable lease");
+                peer.write_all(b"\xff\0ready")
+                    .expect("write peer bytes");
+                // When
+                let mut ready = lease
+                    .registration()
+                    .readable()
+                    .await
+                    .expect("readiness");
+                let mut bytes = [0; 7];
+                let read = ready
+                    .try_io(|registration| {
+                        rustix::io::read(registration.get_ref(), &mut bytes).map_err(std::io::Error::from)
+                    })
+                    .expect("socket still ready")
+                    .expect("read socket");
+                // Then
+                assert_eq!(read, bytes.len(), "short socket read");
+                assert_eq!(&bytes, b"\xff\0ready", "descriptor bytes changed");
+                assert_eq!(
+                    lease
+                        .as_fd()
+                        .as_raw_fd(),
+                    lease
+                        .registration()
+                        .get_ref()
+                        .as_raw_fd(),
+                    "different descriptor"
+                );
+            });
+        }
+    }
+
+    mod lifecycle {
+        use super::*;
+
+        /// Given a suspended immediate descriptor, when a lease is requested, then its lifecycle rejects it.
+        #[test]
+        fn suspended_descriptor_rejects_a_lease_and_can_still_close() {
+            // Given
+            let descriptor = OwnedFd::from(File::open("/dev/null").expect("null descriptor"));
+            let mut resources = IoResources::default();
+            let resource = resources
+                .try_register(UnregisteredResource::fd(descriptor), ModelLink::Role)
+                .expect("register immediate descriptor");
+            resources
+                .begin_quiesce(resource, QuiesceIntent::Suspend)
+                .expect("begin suspend");
+            assert!(matches!(resources.finish_quiesce(resource), Ok(QuiesceOutcome::Suspended)));
+
+            // When / Then
+            assert!(matches!(
+                resources.try_lease_pollable(resource),
+                Err(ResourceOperationError::InvalidLifecycle)
+            ));
+            assert_eq!(
+                resources
+                    .lifecycle(resource)
+                    .expect("suspended resource"),
+                ResourceLifecycle::Suspended
+            );
+            resources
+                .begin_quiesce(resource, QuiesceIntent::Close)
+                .expect("begin close");
+            assert!(matches!(resources.finish_quiesce(resource), Ok(QuiesceOutcome::Closed)));
+            assert_eq!(
+                resources
+                    .lifecycle(resource)
+                    .expect("closed resource"),
+                ResourceLifecycle::Closed
+            );
+        }
     }
 
     #[test]
-    fn resource_ownership_join_is_the_handoff_barrier() {
+    fn resource_ownership_join_is_the_close_barrier() {
         let runtime = build_current_thread().expect("failed to build test runtime");
         let local = LocalSet::new();
         runtime.block_on(local.run_until(async {
@@ -1362,8 +1147,8 @@ mod tests {
             let task = handle.id();
             resources.track_reserved_task(task, metadata);
             resources
-                .begin_quiesce(resource, QuiesceIntent::Handoff)
-                .expect("failed to begin handoff");
+                .begin_quiesce(resource, QuiesceIntent::Close)
+                .expect("failed to begin close");
 
             assert!(matches!(
                 resources.finish_quiesce(resource),
@@ -1376,25 +1161,19 @@ mod tests {
                 .expect("tracked task vanished")
                 .expect("tracked task failed");
             assert_eq!(joined_task, task);
-            let ObservedTaskExit::Current {
-                metadata,
-                ..
-            } = resources
+            let ObservedTaskExit::Current = resources
                 .observe_task_exit(joined_task, exit)
                 .expect("joined task did not release its barrier")
             else {
                 panic!("current task exit was treated as stale");
             };
-            assert_eq!(metadata.source(), source);
-            assert_eq!(metadata.kind(), IoTaskKind::Transport);
-
-            let QuiesceOutcome::HandedOff(HandoffEndpoint::Stream(stream)) = resources
+            assert_eq!(resources.task_metadata(joined_task), None);
+            let QuiesceOutcome::Closed = resources
                 .finish_quiesce(resource)
-                .expect("unique stream handoff failed")
+                .expect("unique stream close failed")
             else {
-                panic!("stream handoff returned the wrong endpoint kind");
+                panic!("stream did not close");
             };
-            assert!(stream.as_raw_fd() >= 0);
             assert_eq!(
                 resources
                     .lifecycle(resource)
@@ -1417,8 +1196,8 @@ mod tests {
             .try_lease_transport(resource)
             .expect("failed to create outstanding lease");
         resources
-            .begin_quiesce(resource, QuiesceIntent::Handoff)
-            .expect("failed to begin handoff");
+            .begin_quiesce(resource, QuiesceIntent::Close)
+            .expect("failed to begin close");
 
         assert!(matches!(
             resources.finish_quiesce(resource),
@@ -1444,12 +1223,14 @@ mod tests {
         let resource = resources
             .try_register(UnregisteredResource::fd(OwnedFd::from(descriptor)), ModelLink::Role)
             .expect("failed to register pollable descriptor");
-        assert_eq!(
+        assert!(matches!(
             resources
-                .kind(resource)
-                .unwrap(),
-            ResourceKind::PollableFd
-        );
+                .entries
+                .get(resource)
+                .unwrap()
+                .root,
+            Some(ResourceRoot::Pollable(_))
+        ));
         let first_source = resources
             .source(resource)
             .unwrap();
@@ -1475,6 +1256,18 @@ mod tests {
         assert_eq!(resumed.resource(), first_source.resource());
         assert_ne!(resumed.epoch(), first_source.epoch());
         assert_eq!(
+            resources
+                .lifecycle(resource)
+                .unwrap(),
+            ResourceLifecycle::Active
+        );
+        assert_eq!(
+            resources
+                .source(resource)
+                .unwrap(),
+            resumed
+        );
+        assert_eq!(
             resumed
                 .epoch()
                 .get(),
@@ -1495,26 +1288,22 @@ mod tests {
             .try_register(UnregisteredResource::fd(descriptor), ModelLink::Role)
             .expect("failed to register immediate descriptor");
 
-        assert_eq!(
+        assert!(matches!(
             resources
-                .kind(resource)
-                .unwrap(),
-            ResourceKind::ImmediateFd
-        );
+                .entries
+                .get(resource)
+                .unwrap()
+                .root,
+            Some(ResourceRoot::Immediate(_))
+        ));
         assert!(matches!(
             resources.try_lease_pollable(resource),
             Err(ResourceOperationError::WrongResourceKind)
         ));
         resources
-            .begin_quiesce(resource, QuiesceIntent::Handoff)
-            .expect("failed to begin immediate handoff");
-        let QuiesceOutcome::HandedOff(HandoffEndpoint::ImmediateFd(descriptor)) = resources
-            .finish_quiesce(resource)
-            .expect("immediate handoff failed")
-        else {
-            panic!("immediate handoff returned the wrong endpoint kind");
-        };
-        assert!(descriptor.as_raw_fd() >= 0);
+            .begin_quiesce(resource, QuiesceIntent::Close)
+            .expect("failed to begin immediate close");
+        assert!(matches!(resources.finish_quiesce(resource), Ok(QuiesceOutcome::Closed)));
     }
 
     #[test]
@@ -1577,7 +1366,7 @@ mod tests {
         let runtime = build_current_thread().expect("failed to build test runtime");
         let local = LocalSet::new();
         runtime.block_on(local.run_until(async {
-            let pty = openpty(None, None).expect("failed to create TTY panic PTY");
+            let pty = open_pty(None, None).expect("failed to create TTY panic PTY");
             set_nonblocking(
                 pty.slave
                     .as_fd(),
@@ -1636,14 +1425,12 @@ mod tests {
                     >= 0
             );
             let (data, _receiver) = data_entry();
+            let core = crate::app::core::test_support::test_core();
             let restore = TtyRestore::new(
+                &core,
                 source,
                 restore_lease,
-                RestorePlan {
-                    saved_termios,
-                    csr_format: None,
-                    controls: Vec::new(),
-                },
+                RestorePlan::new(saved_termios, None, Vec::new()),
                 ResourceFlowProducer::new(source, data),
             );
             let metadata = TaskMetadata::new(source, IoTaskKind::TtyRestore);
@@ -1658,10 +1445,7 @@ mod tests {
                 .await
                 .expect("restore task vanished")
                 .expect("restore task failed after active panic");
-            assert!(matches!(
-                resources.observe_task_exit(restore_task, exit),
-                Ok(ObservedTaskExit::Current { .. })
-            ));
+            assert!(matches!(resources.observe_task_exit(restore_task, exit), Ok(ObservedTaskExit::Current)));
             assert!(matches!(resources.finish_quiesce(resource), Ok(QuiesceOutcome::Closed)));
             drop(pty.master);
         }));
@@ -1712,8 +1496,8 @@ mod tests {
                 .try_lease_transport(failed)
                 .expect("failed to create outstanding lease");
             resources
-                .begin_quiesce(failed, QuiesceIntent::Handoff)
-                .expect("failed to begin handoff");
+                .begin_quiesce(failed, QuiesceIntent::Close)
+                .expect("failed to begin close");
             assert!(
                 resources
                     .finish_quiesce(failed)
@@ -1742,29 +1526,37 @@ mod tests {
             );
         }
 
+        /// Given a closed stream key, when its slot is reused, then task reservation still rejects the stale key.
         #[test]
-        fn a_handed_off_resource_releases_its_slot() {
+        fn stale_task_reservation_does_not_affect_the_replacement_root() {
+            // Given
             let runtime = build_current_thread().expect("failed to build test runtime");
             let _entered = runtime.enter();
             let mut resources = IoResources::default();
-
-            let handed_off = register_stream(&mut resources);
+            let original = register_stream(&mut resources);
+            let source = resources
+                .source(original)
+                .unwrap();
             resources
-                .begin_quiesce(handed_off, QuiesceIntent::Handoff)
-                .expect("failed to begin handoff");
-            let Ok(QuiesceOutcome::HandedOff(endpoint)) = resources.finish_quiesce(handed_off) else {
-                panic!("unique stream handoff failed");
-            };
-            assert_eq!(
-                resources
-                    .lifecycle(handed_off)
-                    .unwrap(),
-                ResourceLifecycle::Closed
-            );
+                .begin_quiesce(original, QuiesceIntent::Close)
+                .unwrap();
+            assert!(matches!(resources.finish_quiesce(original), Ok(QuiesceOutcome::Closed)));
+            let replacement = register_stream(&mut resources);
 
-            let reused = register_stream(&mut resources);
-            assert_eq!(reused.slot(), handed_off.slot());
-            drop(endpoint);
+            // When / Then
+            assert!(matches!(
+                resources.try_reserve_task(TaskMetadata::new(source, IoTaskKind::Transport)),
+                Err(TrackTaskError::Resource)
+            ));
+            let replacement_source = resources
+                .source(replacement)
+                .unwrap();
+            assert!(
+                resources
+                    .try_reserve_task(TaskMetadata::new(replacement_source, IoTaskKind::Transport))
+                    .is_ok()
+            );
+            assert_eq!(resources.tracked_task_count(), 0);
         }
     }
 
@@ -1777,9 +1569,7 @@ mod tests {
 
         use super::super::*;
         use crate::runtime::build_current_thread;
-        use crate::runtime::flow::{
-            DestructiveReadResult, ResourceFlowProducer, TaskResiduals, TerminalCause, TryDataEntry, data_entry,
-        };
+        use crate::runtime::flow::{ResourceFlowProducer, TerminalCause, TryDataEntry, data_entry};
 
         fn tokio_stream(stream: StdUnixStream) -> UnixStream {
             stream
@@ -1866,17 +1656,10 @@ mod tests {
                 let (data, mut receiver) = data_entry();
                 let mut producer = ResourceFlowProducer::new(source, data);
                 producer
-                    .try_read_ready(1, |storage| {
-                        storage[0] = b'x';
-                        DestructiveReadResult::Read(1)
-                    })
+                    .report_write(1)
+                    .await
                     .expect("failed to publish terminal-fence data");
-                let exit = IoTaskExit::new(
-                    source,
-                    producer.read_fence(TerminalCause::Drained),
-                    producer.write_fence(TerminalCause::Drained),
-                    TaskResiduals::default(),
-                );
+                let exit = IoTaskExit::new(source, producer.write_fence(TerminalCause::Drained));
 
                 let metadata = TaskMetadata::new(source, IoTaskKind::Transport);
                 resources
@@ -1891,16 +1674,22 @@ mod tests {
                     .await
                     .expect("terminal-fence task vanished")
                     .unwrap_or_else(|_| panic!("terminal-fence task failed"));
-                let ObservedTaskExit::Current {
-                    terminal_ready,
-                    ..
-                } = resources
+                let ObservedTaskExit::Current = resources
                     .observe_task_exit(joined, exit)
                     .expect("terminal-fence exit was not observed")
                 else {
                     panic!("terminal-fence exit became stale");
                 };
-                assert!(!terminal_ready);
+                assert!(
+                    resources
+                        .entries
+                        .get(resource)
+                        .unwrap()
+                        .flow
+                        .as_ref()
+                        .unwrap()
+                        .terminal_pending()
+                );
                 resources.fault_source(source, ResourceFault::ProtocolViolation);
                 assert!(matches!(
                     resources.try_close_failed(resource),
@@ -1914,7 +1703,7 @@ mod tests {
                     resources
                         .observe_data(fact)
                         .expect("terminal-fence data was rejected")
-                        .is_some_and(|observation| observation.terminal_ready)
+                        .is_some_and(|terminal_ready| terminal_ready)
                 );
                 resources
                     .try_close_failed(resource)

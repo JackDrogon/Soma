@@ -1,18 +1,14 @@
 use crate::app::server_actions::ServerActions;
 use crate::app::server_client::ClientFlags;
-use crate::app::server_client::{ClientView, server_client_set_key_table};
+use crate::app::server_client::ClientView;
 use crate::config::options::OptionOwner;
-use nix::unistd::Uid;
+use rustix::process::getuid;
 
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::command::cmd_find::find_target_bytes;
 use crate::command::cmd_queue::QueueStateFlags;
 use crate::config::key_bindings::KeyTableRef;
 use crate::mux::session::session_adjacent;
-use crate::mux::window::{
-    window_pop_zoom, window_push_zoom, window_redraw_active_switch, window_set_active_pane,
-};
-use crate::process::proc::proc_get_peer_uid;
 use crate::ui::sort::{SortCriteria, SortOrder, sort_order_from_string};
 
 pub use crate::command::arguments::ArgumentParseSpec;
@@ -21,7 +17,7 @@ pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 use crate::command::cmd::CmdEntryFlags;
 
-pub static cmd_switch_client_entry: CommandEntry = CommandEntry {
+pub static CMD_SWITCH_CLIENT_ENTRY: CommandEntry = CommandEntry {
     name: c"switch-client",
     alias: Some(c"switchc"),
     args: ArgumentParseSpec {
@@ -72,23 +68,17 @@ fn cmd_switch_client_exec(command: &Command, ctx: &mut crate::command::cmd_queue
             registry
                 .client(target_client)
                 .expect("switch client is live")
-                .flags
+                .flags()
                 .contains(ClientFlags::READ_ONLY)
         });
         if read_only {
-            let peer_id = core.with_registry(|registry| {
+            let uid = core.with_registry(|registry| {
                 let client = registry
                     .client(client.expect("read-only switch has an invoking client"))
                     .expect("invoking client is live");
-                client
-                    .peer_id()
-                    .expect("live client is missing its peer")
+                client.peer_uid()
             });
-            let uid = ctx
-                .core()
-                .server_state()
-                .with_process(|process| proc_get_peer_uid(process, peer_id));
-            if uid != Uid::current().as_raw() {
+            if uid != getuid().as_raw() {
                 ctx.error_fmt(|message| message.bytes(b"client is read-only"));
                 return Err(CmdError);
             }
@@ -99,13 +89,9 @@ fn cmd_switch_client_exec(command: &Command, ctx: &mut crate::command::cmd_queue
                 .expect("switch client is live");
             let flags = ClientFlags::READ_ONLY | ClientFlags::IGNORE_SIZE;
             if read_only {
-                client
-                    .flags
-                    .remove(flags);
+                client.apply_flags(ClientFlags::empty(), flags);
             } else {
-                client
-                    .flags
-                    .insert(flags);
+                client.apply_flags(flags, ClientFlags::empty());
             }
         });
     }
@@ -207,12 +193,22 @@ fn cmd_switch_client_exec(command: &Command, ctx: &mut crate::command::cmd_queue
                 (window_key, window.active_key(), visible)
             });
             if Some(pane) != active {
-                if !visible && window_push_zoom(core, window, false, zoom) {
+                if !visible
+                    && core
+                        .windows()
+                        .push_zoom(window, false, zoom)
+                {
                     ServerActions::new(core).redraw_window(window);
                 }
-                window_redraw_active_switch(core, window, pane);
-                window_set_active_pane(core, window, pane, true);
-                if !visible && window_pop_zoom(core, window) {
+                core.windows()
+                    .redraw_active_switch(window, pane);
+                core.windows()
+                    .set_active_pane(window, pane, true);
+                if !visible
+                    && core
+                        .windows()
+                        .pop_zoom(window)
+                {
                     ServerActions::new(core).redraw_window(window);
                 }
             }
@@ -231,15 +227,17 @@ fn cmd_switch_client_exec(command: &Command, ctx: &mut crate::command::cmd_queue
         // Option lookup re-enters the registry, so update an owned environment before committing it.
         let (mut environment, client_environment) = core.with_registry(|registry| {
             (
-                registry
-                    .session(session)
-                    .expect("switch session is live")
-                    .environ
-                    .clone(),
+                Box::new(
+                    registry
+                        .session(session)
+                        .expect("switch session is live")
+                        .environ()
+                        .clone(),
+                ),
                 registry
                     .client(target_client)
                     .expect("switch client is live")
-                    .environ
+                    .environ()
                     .clone(),
             )
         });
@@ -248,7 +246,7 @@ fn cmd_switch_client_exec(command: &Command, ctx: &mut crate::command::cmd_queue
             registry
                 .session_mut(session)
                 .expect("switch session is live")
-                .environ = environment;
+                .replace_environ(environment);
         });
     }
     ClientView::new(core, target_client).set_session(Some(session));
@@ -256,7 +254,7 @@ fn cmd_switch_client_exec(command: &Command, ctx: &mut crate::command::cmd_queue
         .flags()
         .contains(QueueStateFlags::REPEAT)
     {
-        server_client_set_key_table(core, target_client, None);
+        ClientView::new(core, target_client).set_key_table(None);
     }
     Ok(CmdFlow::Normal)
 }

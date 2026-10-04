@@ -4,6 +4,7 @@ use crate::mux::PaneId;
 use crate::mux::model::{ClientKey, PaneKey};
 use crate::platform::bytes::ByteWriter;
 
+use super::notification::ControlNotification;
 use super::output::ControlOutputQueue;
 use super::pane_output::ControlPaneOutput;
 use super::reply::{ControlGuard, ControlReplies};
@@ -40,15 +41,21 @@ impl<'a> ControlCtx<'a> {
     }
 
     /// Writes a guard and releases deferred notifications after its outermost close.
-    pub(crate) fn write_guard(&self, guard: ControlGuard, time: i64, number: u32, flags: i32) {
+    pub(crate) fn write_guard(&self, guard: ControlGuard, time: i64, number: u32, from_control: bool) {
         self.replies
-            .write_guard(guard, time, number, flags);
+            .write_guard(guard, time, number, from_control);
     }
 
     /// Writes a notification now or after the current command guard closes.
     pub(crate) fn notify_fmt(&self, build: impl FnOnce(&mut ByteWriter)) {
         self.replies
             .notify_fmt(build);
+    }
+
+    /// Encodes a typed notification through this client's guard-aware reply stream.
+    pub(super) fn notify(&self, notification: ControlNotification<'_>) {
+        self.replies
+            .notify_fmt(|line| notification.write_to(line));
     }
 
     /// Queues newly produced pane bytes in protocol production order.

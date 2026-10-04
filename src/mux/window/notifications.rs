@@ -34,6 +34,8 @@ pub(super) fn window_fire_pane_changed(
         .fire(Notification::WindowPaneChanged(payload));
 }
 
+/// Both indices are those of live winlinks (break-pane, join-pane and swap-pane read them from the links), so
+/// the payload always carries them; C's `-1` checks never fire.
 pub fn window_fire_pane_moved(
     core: &CoreState,
     pane: PaneKey,
@@ -50,13 +52,9 @@ pub fn window_fire_pane_moved(
     payload.set_window_key(core, b"window", new_window);
     payload.set_window_key(core, b"old_window", old_window);
     payload.set_window_key(core, b"new_window", new_window);
-    if old_index != -1 {
-        payload.set_int(b"old_window_index", old_index);
-    }
-    if new_index != -1 {
-        payload.set_int(b"window_index", new_index);
-        payload.set_int(b"new_window_index", new_index);
-    }
+    payload.set_int(b"old_window_index", old_index);
+    payload.set_int(b"window_index", new_index);
+    payload.set_int(b"new_window_index", new_index);
     core.events()
         .fire(Notification::PaneMoved(payload));
 }

@@ -3,9 +3,9 @@ use crate::app::server_sessions::ServerSessions;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::CmdCtx;
 pub use crate::format::FormatTree;
-use crate::format::{FormatContext, format_true};
+use crate::format::{FormatContext, FormatFlags, FormatTag, format_true};
 use crate::mux::model::{SessionKey, WinLinkKey};
-use crate::mux::resize::recalculate_sizes;
+use crate::mux::resize::WindowResizes;
 pub use crate::mux::window::WinLink;
 use std::ptr;
 
@@ -13,10 +13,9 @@ pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
-use bstr::BStr;
-pub const FORMAT_NONE: i32 = 0 as i32;
 use crate::command::cmd::CmdEntryFlags;
-pub static cmd_kill_window_entry: CommandEntry = CommandEntry {
+use bstr::BStr;
+pub static CMD_KILL_WINDOW_ENTRY: CommandEntry = CommandEntry {
     name: c"kill-window",
     alias: Some(c"killw"),
     args: ArgumentParseSpec {
@@ -35,7 +34,7 @@ pub static cmd_kill_window_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_kill_window_exec,
 };
-pub static cmd_unlink_window_entry: CommandEntry = CommandEntry {
+pub static CMD_UNLINK_WINDOW_ENTRY: CommandEntry = CommandEntry {
     name: c"unlink-window",
     alias: Some(c"unlinkw"),
     args: ArgumentParseSpec {
@@ -68,7 +67,7 @@ fn cmd_kill_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
         ctx.error_fmt(|message| message.bytes(b"-f only valid with -a"));
         return Err(CmdError);
     }
-    if ptr::eq(command.entry(), &cmd_unlink_window_entry) {
+    if ptr::eq(command.entry(), &CMD_UNLINK_WINDOW_ENTRY) {
         let linked = ctx
             .core()
             .with_registry(|registry| {
@@ -88,7 +87,7 @@ fn cmd_kill_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
                 .winlink_key()
                 .expect("unlink link key"),
         );
-        recalculate_sizes(ctx.core());
+        WindowResizes::new(ctx.core()).recalculate_all(false);
         return Ok(CmdFlow::Normal);
     }
     if arguments.flag_count(b'a') != 0 {
@@ -210,8 +209,8 @@ fn cmd_kill_window_filter(
         FormatContext::Jobs,
         ctx.client_key(),
         ctx.item_id(),
-        FORMAT_NONE,
-        0,
+        FormatTag::None,
+        FormatFlags::empty(),
     );
     tree.defaults_by_key(None, Some(session), Some(winlink), None);
     let expanded = tree.expand(filter);

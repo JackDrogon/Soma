@@ -69,18 +69,6 @@ fn server_client_command_done(item: QueueItemId, io: &mut crate::app::driver::Io
     Ok(CmdFlow::Normal)
 }
 
-fn queue_command_error(core: &CoreState, client: ClientKey, message: &[u8]) {
-    core.command_queues()
-        .append(Some(client), cmdq_get_error(message));
-    core.with_registry_mut(|registry| {
-        registry
-            .client_mut(client)
-            .expect("command client disappeared")
-            .flags
-            .insert(ClientFlags::EXIT);
-    });
-}
-
 pub(super) fn server_client_dispatch_command(
     core: &CoreState,
     client: ClientKey,
@@ -100,7 +88,7 @@ pub(super) fn server_client_dispatch_command(
         Ok(command) => command,
         Err(CommandMessageDecodeError::InvalidPayload) => return Err(InvalidClientMessage),
         Err(CommandMessageDecodeError::InvalidArguments(_)) => {
-            queue_command_error(core, client, b"command too long");
+            ClientView::new(core, client).queue_command_error(b"command too long");
             return Ok(());
         }
     };
@@ -122,9 +110,7 @@ pub(super) fn server_client_dispatch_command(
         let list = match cmd_parse_from_arguments(core, &values, None) {
             Ok(list) => list,
             Err(error) => {
-                queue_command_error(
-                    core,
-                    client,
+                ClientView::new(core, client).queue_command_error(
                     error
                         .message()
                         .to_bytes(),
@@ -144,4 +130,45 @@ pub(super) fn server_client_dispatch_command(
     core.command_queues()
         .append(Some(client), done);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod command_errors {
+        use super::*;
+
+        /// Given two clients, when a byte error is queued for one, then only that client exits.
+        #[test]
+        fn an_error_exits_only_its_command_client() {
+            // Given
+            let owner = crate::app::core::test_support::test_core();
+            let core = owner.shared_state();
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+            core.global_options()
+                .borrow_mut()
+                .set_default(&core, crate::config::options::OptionDef::find(b"message-limit").unwrap());
+            let failed = test_support::register_test_client(&core, b"failed");
+            let other = test_support::register_test_client(&core, b"other");
+
+            // When
+            ClientView::new(&core, failed).queue_command_error(b"invalid-\xff");
+
+            // Then
+            assert!(ClientView::new(&core, failed).read(|client| {
+                client
+                    .flags()
+                    .contains(ClientFlags::EXIT)
+            }));
+            assert!(!ClientView::new(&core, other).read(|client| {
+                client
+                    .flags()
+                    .contains(ClientFlags::EXIT)
+            }));
+            assert_eq!(crate::command::cmd_queue::cmdq_next(Some(failed), &mut driver.io_context()), 1);
+        }
+    }
 }

@@ -1,10 +1,8 @@
 use crate::app::core::CoreState;
-use crate::events::monitor::{MonitorChange, MonitorSubscription, monitor_add, monitor_remove};
+use crate::events::monitor::{MonitorChange, MonitorNotifyFlags, MonitorRef, MonitorSubscription};
 use crate::mux::model::ClientKey;
 
 use super::reply::ControlReplies;
-
-pub const MONITOR_NOTIFY_INITIAL: i32 = 0x1;
 
 pub(super) fn control_sub_change(core: &CoreState, change: &MonitorChange) {
     let Some((client, session_id, target)) = core.with_registry(|registry| {
@@ -20,12 +18,12 @@ pub(super) fn control_sub_change(core: &CoreState, change: &MonitorChange) {
                 let pane = change
                     .pane_key()
                     .and_then(|key| registry.pane(key))
-                    .map(|pane| pane.id);
-                Some((window.id, winlink.idx, pane))
+                    .map(|pane| pane.id());
+                Some((window.id(), winlink.index(), pane))
             }
             None => None,
         };
-        Some((client, session.id, target))
+        Some((client, session.id(), target))
     }) else {
         return;
     };
@@ -71,17 +69,15 @@ impl<'a> ControlSubscriptions<'a> {
                 registry
                     .client(self.client)?
                     .control_state()?
-                    .subs
+                    .monitor()
             });
         if let Some(monitor) = monitor {
-            monitor_add(
-                self.core,
-                monitor,
+            MonitorRef::new(self.core, monitor).subscribe(
                 &subscription.name,
                 subscription.r#type,
                 subscription.id,
                 &subscription.format,
-                MONITOR_NOTIFY_INITIAL,
+                MonitorNotifyFlags::INITIAL,
             );
         }
     }
@@ -94,18 +90,16 @@ impl<'a> ControlSubscriptions<'a> {
                 registry
                     .client(self.client)?
                     .control_state()?
-                    .subs
+                    .monitor()
             });
         if let Some(monitor) = monitor {
-            monitor_remove(self.core, monitor, name);
+            MonitorRef::new(self.core, monitor).remove_subscription(name);
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use bstr::BString;
-
     use super::*;
     use crate::app::core::CoreState;
     use crate::app::server_client::Client;
@@ -114,22 +108,15 @@ mod tests {
     use crate::events::monitor::{MonitorTargetKind, monitor_create_client};
     use crate::mux::model::ClientKey;
     use crate::runtime::deadline::{DeadlineKind, DeadlineOwner};
+    use bstr::BString;
 
     fn subscribing_client(core: &CoreState) -> ClientKey {
-        let model = core.handle();
-        let mut owner = Box::new(Client::empty());
-        owner.name = Some(BString::from(b"control-subs"));
-        owner.core_handle = Some(model);
-        owner.control_state = Some(ControlState::new());
-        let key = core.with_registry_mut(|registry| {
-            let key = registry
-                .try_insert_client(owner)
-                .unwrap_or_else(|_| panic!("control subscription client registry is full"));
+        let key = crate::app::server_client::test_support::register_test_client(core, b"control-subs");
+        core.with_registry_mut(|registry| {
             registry
                 .client_mut(key)
-                .expect("new subscription client")
-                .model_key = Some(key);
-            key
+                .unwrap()
+                .install_control_state(ControlState::new());
         });
         let monitor = monitor_create_client(core, key, control_sub_change);
         core.with_registry_mut(|registry| {
@@ -139,7 +126,7 @@ mod tests {
             let state = client
                 .control_state_mut()
                 .expect("subscription test client lost its control state");
-            state.subs = Some(monitor);
+            state.install_monitor(monitor);
         });
         key
     }
@@ -164,7 +151,7 @@ mod tests {
                     .unwrap()
                     .control_state()
                     .unwrap()
-                    .subs
+                    .monitor()
                     .unwrap()
             });
             core.control_clients()
@@ -203,7 +190,7 @@ mod tests {
                 registry
                     .client(client)?
                     .control_state()?
-                    .subs
+                    .monitor()
             })
             .expect("the client was given a subscription set");
         let armed = || core.is_armed(DeadlineOwner::Monitor(key), DeadlineKind::MonitorSubscriptions);
@@ -231,10 +218,15 @@ mod tests {
                 .expect("stopping control removed the control state");
             assert!(
                 state
-                    .subs
+                    .monitor()
                     .is_none()
             );
-            assert_eq!(state.lifecycle, ControlLifecycle::CloseUnopened);
+            assert_eq!(
+                state
+                    .transport()
+                    .lifecycle(),
+                ControlLifecycle::CloseUnopened
+            );
         });
         assert!(!armed());
 
@@ -242,8 +234,7 @@ mod tests {
             registry
                 .client_mut(client)
                 .expect("subscription test client is registered")
-                .control_state
-                .take()
+                .take_control_state()
                 .expect("subscription test client lost its control state")
         });
         drop(state);

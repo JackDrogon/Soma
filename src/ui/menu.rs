@@ -1,52 +1,52 @@
 use crate::app::core::CoreState;
 use crate::app::server_actions::ServerActions;
 pub use crate::app::server_client::KeyEvent;
+use crate::command::cmd_find::FindFlags;
 pub use crate::command::cmd_find::FindState;
-use crate::command::cmd_find::{FindFlags, cmd_find_clear_state, cmd_find_copy_state};
 use crate::command::cmd_parse::cmd_parse_and_append;
 use crate::command::cmd_queue::cmdq_get_error;
 use crate::command::cmd_queue::{QueueItemId, QueueState, QueueStateFlags};
 use crate::config::options::number as option_number;
-use crate::format::FormatContext;
 pub use crate::format::FormatTree;
 use crate::format::draw::{format_trim_right, format_width};
+use crate::format::{FormatContext, FormatFlags, FormatTag};
 use crate::geometry::{Point, Rect, Size};
 use crate::mux::model::{ClientKey, WindowKey};
-use crate::mux::window::window_update_focus;
 use crate::terminal::colour::Colour;
-use crate::terminal::grid::{Cell, grid_default_cell};
+use crate::terminal::grid::{Cell, GRID_DEFAULT_CELL};
 pub use crate::terminal::screen::Screen;
 use crate::terminal::screen::ScreenMode;
 pub use crate::terminal::screen_write::ScreenWriter;
-use crate::terminal::screen_write::{draw_menu, screen_write_box};
+use crate::terminal::screen_write::draw_menu;
 use crate::terminal::style::Style;
-use crate::terminal::tty_keys::MouseEvent;
+use crate::terminal::tty_keys::{MouseEvent, mouse_button};
 use crate::terminal::utf8::Utf8State;
-use crate::ui::screen_redraw::redraw_invalidate_scene;
 use bitflags::bitflags;
 use bstr::BString;
 use std::rc::Rc;
 
 pub use crate::config::key_string::Key;
 
+pub(crate) type MenuCallback = Box<dyn FnOnce(Option<&CoreState>, u32, Key)>;
+
 pub struct MenuState {
     flags: MenuFlags,
     style: Option<BString>,
     border_style: Option<BString>,
     selected_style: Option<BString>,
-    pub style_gc: Cell,
-    pub border_style_gc: Cell,
-    pub selected_style_gc: Cell,
-    pub border_lines: BoxLines,
-    pub fs: FindState,
-    pub key: Key,
-    pub m: MouseEvent,
-    pub s: Screen,
-    pub px: u32,
-    pub py: u32,
-    pub menu: Box<Menu>,
+    style_gc: Cell,
+    border_style_gc: Cell,
+    selected_style_gc: Cell,
+    border_lines: BoxLines,
+    fs: FindState,
+    key: Key,
+    m: MouseEvent,
+    s: Screen,
+    px: u32,
+    py: u32,
+    menu: Box<Menu>,
     choice: Option<usize>,
-    cb: Option<Box<dyn FnOnce(Option<&CoreState>, u32, Key)>>,
+    cb: Option<MenuCallback>,
 }
 
 impl MenuState {
@@ -90,7 +90,7 @@ impl Drop for MenuState {
             .cb
             .take();
         if let Some(callback) = callback {
-            callback(None, UINT_MAX, Key::NONE);
+            callback(None, u32::MAX, Key::NONE);
         }
         self.s
             .free();
@@ -98,8 +98,8 @@ impl Drop for MenuState {
 }
 
 pub struct Menu {
-    pub count: u32,
-    pub width: u32,
+    count: u32,
+    width: u32,
     title_bytes: BString,
     item_storage: Vec<MenuEntry>,
 }
@@ -119,6 +119,14 @@ impl MenuEntry {
 }
 
 impl Menu {
+    pub(crate) fn count(&self) -> u32 {
+        self.count
+    }
+
+    pub(crate) fn width(&self) -> u32 {
+        self.width
+    }
+
     /// Borrows the owned title and labels while the screen writer draws the menu.
     pub(crate) fn drawing(&self) -> (&[u8], impl ExactSizeIterator<Item = Option<&[u8]>>) {
         let names = self
@@ -279,12 +287,12 @@ impl Menu {
             .is_mouse()
         {
             let mouse = &event.m;
-            let button = mouse.button & MOUSE_MASK_BUTTONS as u32;
-            let dragging = mouse.button & MOUSE_MASK_DRAG as u32 != 0;
+            let button = mouse.button & mouse_button::BUTTON_MASK;
+            let dragging = mouse.button & mouse_button::DRAG != 0;
             let motion = dragging && button == 3;
-            let wheel = button == MOUSE_WHEEL_UP as u32 || button == MOUSE_WHEEL_DOWN as u32;
+            let wheel = button == mouse_button::WHEEL_UP || button == mouse_button::WHEEL_DOWN;
             if flags.contains(MenuFlags::NO_MOUSE) {
-                return if button != MOUSE_BUTTON_1 as u32 {
+                return if button != mouse_button::LEFT {
                     MenuDecision::Close
                 } else {
                     MenuDecision::Keep
@@ -391,11 +399,12 @@ impl Menu {
 }
 
 bitflags! {
+    /// Input and dismissal policies shared by menu creation and key handling.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    struct MenuFlags: i32 {
-        const NO_MOUSE = MENU_NOMOUSE;
-        const TAB = MENU_TAB;
-        const STAY_OPEN = MENU_STAYOPEN;
+    pub(crate) struct MenuFlags: u8 {
+        const NO_MOUSE = 0x1;
+        const TAB = 0x2;
+        const STAY_OPEN = 0x4;
     }
 }
 
@@ -407,42 +416,41 @@ enum MenuDecision {
     Close,
 }
 
-pub fn menu_key(core: &CoreState, client: ClientKey, window: WindowKey, event: &KeyEvent) -> i32 {
+/// Returns whether the menu should close after processing the key and its completion callback.
+pub(crate) fn menu_key(core: &CoreState, client: ClientKey, window: WindowKey, event: &KeyEvent) -> bool {
     let decision = core.with_registry_mut(|registry| {
         let data = registry
             .window_mut(window)?
-            .menu
+            .menu_mut()
             .as_deref_mut()?;
         Some(
             data.menu
                 .key(&mut data.choice, data.flags, data.px, data.py, event),
         )
     });
-    let Some(decision) = decision else { return 1 };
+    let Some(decision) = decision else { return true };
     match decision {
-        MenuDecision::Keep => return 0,
-        MenuDecision::Close => return 1,
+        MenuDecision::Keep => return false,
+        MenuDecision::Close => return true,
         MenuDecision::Redraw => {
             ServerActions::new(core).redraw_window_menu(window);
-            return 0;
+            return false;
         }
         MenuDecision::Choose => {}
     }
     let selection = core.with_registry_mut(|registry| {
         let data = registry
             .window_mut(window)?
-            .menu
+            .menu_mut()
             .as_deref_mut()?;
         let index = data.choice?;
         let item = &data
             .menu
             .item_storage[index];
         if !item.selectable() {
-            return Some(Err(i32::from(
-                !data
-                    .flags
-                    .contains(MenuFlags::STAY_OPEN),
-            )));
+            return Some(Err(!data
+                .flags
+                .contains(MenuFlags::STAY_OPEN)));
         }
         let key = item.key;
         let command = item
@@ -462,7 +470,7 @@ pub fn menu_key(core: &CoreState, client: ClientKey, window: WindowKey, event: &
         };
         Some(Ok((callback, index, key, command, data.fs, event)))
     });
-    let Some(selection) = selection else { return 1 };
+    let Some(selection) = selection else { return true };
     let (callback, index, key, command, target, saved_event) = match selection {
         Ok(selection) => selection,
         Err(close) => return close,
@@ -470,7 +478,7 @@ pub fn menu_key(core: &CoreState, client: ClientKey, window: WindowKey, event: &
     if let Some(callback) = callback {
         // No menu borrow survives: the callback can destroy or replace its owner.
         callback(Some(core), index as u32, key);
-        return 1;
+        return true;
     }
     let state = Rc::new(QueueState::new(core, Some(&target), saved_event.as_ref(), QueueStateFlags::empty()));
     let command = command.expect("selected menu item has a command");
@@ -483,12 +491,11 @@ pub fn menu_key(core: &CoreState, client: ClientKey, window: WindowKey, event: &
         core.command_queues()
             .append(Some(client), item);
     }
-    1
+    true
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct BoxLines(pub i32);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoxLines(i32);
 impl BoxLines {
     pub const BOX_LINES_DEFAULT: Self = Self(-1);
     pub const BOX_LINES_SINGLE: Self = Self(0);
@@ -498,17 +505,29 @@ impl BoxLines {
     pub const BOX_LINES_ROUNDED: Self = Self(4);
     pub const BOX_LINES_PADDED: Self = Self(5);
     pub const BOX_LINES_NONE: Self = Self(6);
+
+    /// The number stored by the menu and popup border-line options.
+    pub(crate) const fn choice(self) -> i64 {
+        self.0 as i64
+    }
+
+    /// Unknown option values leave drawn cells unchanged, including after the original narrowing.
+    pub(crate) fn from_option(choice: i64) -> Self {
+        Self::try_from(choice).unwrap_or_else(|choice| Self(choice as i32))
+    }
 }
 
-pub use crate::platform::libc_bindings::UINT_MAX;
-pub const MOUSE_MASK_BUTTONS: i32 = 195;
-pub const MOUSE_MASK_DRAG: i32 = 32;
-pub const MOUSE_WHEEL_UP: i32 = 64;
-pub const MOUSE_WHEEL_DOWN: i32 = 65;
-pub const MOUSE_BUTTON_1: i32 = 0;
-pub const MENU_NOMOUSE: i32 = 1;
-pub const MENU_TAB: i32 = 2;
-pub const MENU_STAYOPEN: i32 = 4;
+impl TryFrom<i64> for BoxLines {
+    type Error = i64;
+
+    fn try_from(choice: i64) -> Result<Self, Self::Error> {
+        match choice {
+            -1..=6 => Ok(Self(choice as i32)),
+            _ => Err(choice),
+        }
+    }
+}
+
 fn menu_clip_position(position: u32, size: u32, container: u32) -> u32 {
     if size >= container {
         return 0;
@@ -563,7 +582,14 @@ impl Menu {
             return;
         }
         let expand = |text| {
-            let mut tree = FormatTree::new_for_keys(core, FormatContext::Jobs, Some(client), qitem, 0, 0);
+            let mut tree = FormatTree::new_for_keys(
+                core,
+                FormatContext::Jobs,
+                Some(client),
+                qitem,
+                FormatTag::None,
+                FormatFlags::empty(),
+            );
             match target {
                 Some(target) => tree.defaults_by_key(
                     Some(client),
@@ -586,7 +612,8 @@ impl Menu {
                 registry
                     .client(client)
                     .expect("menu client")
-                    .tty
+                    .tty()
+                    .size()
                     .width
             })
             .wrapping_sub(4);
@@ -620,10 +647,9 @@ impl Menu {
             owned_name.extend_from_slice(&key_name);
             owned_name.push(b')');
         }
-        let owned_command = match item.command {
-            Some(command) => Some(expand(command)),
-            None => None,
-        };
+        let owned_command = item
+            .command
+            .map(expand);
         let mut width = format_width(core.utf8(), &owned_name);
         if owned_name.first() == Some(&b'-') {
             width -= 1;
@@ -648,9 +674,10 @@ pub(crate) fn menu_styles(
             .window_key()
             .expect("menu missing window"),
     );
-    let mut tree = FormatTree::new_for_keys(core, FormatContext::Jobs, None, None, 0, 0);
+    let mut tree =
+        FormatTree::new_for_keys(core, FormatContext::Jobs, None, None, FormatTag::None, FormatFlags::empty());
     tree.defaults_by_key(None, target.session_key(), target.winlink_key(), target.pane_key());
-    let mut cells = [grid_default_cell; 3];
+    let mut cells = [GRID_DEFAULT_CELL; 3];
     for ((cell, name), override_text) in cells
         .iter_mut()
         .zip([b"menu-style".as_slice(), b"menu-selected-style", b"menu-border-style"])
@@ -663,7 +690,7 @@ pub(crate) fn menu_styles(
             .unwrap_or_default()
             .cell;
         if let Some(text) = override_text {
-            let mut style = Style::from(grid_default_cell);
+            let mut style = Style::from(GRID_DEFAULT_CELL);
             if core
                 .with_style_hyperlinks(|links| style.parse(links, *cell, text))
                 .is_ok()
@@ -680,41 +707,43 @@ pub(crate) fn menu_styles(
     cells
 }
 
-pub fn menu_update(core: &CoreState, data: &mut MenuState, [style, selected, border]: [Cell; 3]) {
-    data.style_gc = style;
-    data.selected_style_gc = selected;
-    data.border_style_gc = border;
-    let menu_state = data
-        .menu
-        .as_mut();
-    let mut ctx = ScreenWriter::start(core, &mut data.s);
-    ctx.clear_screen(Colour::Default);
-    if data.border_lines != BoxLines::BOX_LINES_NONE {
-        screen_write_box(
+impl MenuState {
+    /// Commits already expanded styles and redraws the menu's owned screen without callbacks.
+    pub(crate) fn update(&mut self, core: &CoreState, [style, selected, border]: [Cell; 3]) {
+        self.style_gc = style;
+        self.selected_style_gc = selected;
+        self.border_style_gc = border;
+        let menu_state = self
+            .menu
+            .as_mut();
+        let mut ctx = ScreenWriter::start(core, &mut self.s);
+        ctx.clear_screen(Colour::Default);
+        if self.border_lines != BoxLines::BOX_LINES_NONE {
+            ctx.draw_box(
+                menu_state.width + 4,
+                menu_state.count + 2,
+                self.border_lines,
+                Some(&self.border_style_gc),
+                Some(&menu_state.title_bytes),
+            );
+        }
+        draw_menu(
             &mut ctx,
-            menu_state.width + 4,
-            menu_state.count + 2,
-            data.border_lines,
-            Some(&data.border_style_gc),
-            Some(&menu_state.title_bytes),
+            menu_state,
+            self.choice,
+            self.border_lines,
+            &self.style_gc,
+            Some(&self.border_style_gc),
+            &self.selected_style_gc,
         );
+        ctx.finish();
     }
-    draw_menu(
-        &mut ctx,
-        menu_state,
-        data.choice,
-        data.border_lines,
-        &data.style_gc,
-        Some(&data.border_style_gc),
-        &data.selected_style_gc,
-    );
-    ctx.finish();
 }
 pub fn menu_close(core: &CoreState, window_key: WindowKey) {
     let menu = core.with_registry_mut(|registry| {
         registry
             .window_mut(window_key)?
-            .menu
+            .menu_mut()
             .take()
     });
     let Some(menu) = menu else { return };
@@ -722,26 +751,13 @@ pub fn menu_close(core: &CoreState, window_key: WindowKey) {
     drop(menu);
     core.with_registry_mut(|registry| {
         if let Some(window) = registry.window_mut(window_key) {
-            redraw_invalidate_scene(window);
+            window.bump_redraw_scene_generation();
         }
     });
-    window_update_focus(core, Some(window_key));
+    core.windows()
+        .update_focus(Some(window_key));
     ServerActions::new(core).redraw_window(window_key);
 }
-pub fn menu_destroy(core: &crate::app::core::CoreState, window: crate::mux::model::WindowKey) {
-    let menu = core.with_registry_mut(|registry| {
-        registry
-            .window_mut(window)
-            .and_then(|window| {
-                window
-                    .menu
-                    .take()
-            })
-    });
-    // The completion callback may re-enter the registry.
-    drop(menu);
-}
-
 impl MenuState {
     pub(crate) fn cursor(&self) -> Point {
         Point {
@@ -774,54 +790,58 @@ impl MenuState {
         );
     }
 }
-pub fn menu_display(
+/// Input data for installing a menu in its target window.
+pub(crate) struct MenuDisplayOptions<'a> {
+    pub(crate) flags: MenuFlags,
+    pub(crate) starting_choice: i32,
+    pub(crate) event: Option<&'a KeyEvent>,
+    pub(crate) position: Point,
+    pub(crate) lines: BoxLines,
+    pub(crate) styles: [Option<&'a [u8]>; 3],
+    pub(crate) target: Option<&'a FindState>,
+    pub(crate) callback: Option<MenuCallback>,
+}
+
+/// Installs a menu, or returns `None` if its window is absent or disappears during replacement.
+pub(crate) fn menu_display(
     core: &CoreState,
     menu: Menu,
-    flags: i32,
-    starting_choice: i32,
-    event: Option<&KeyEvent>,
-    mut px: u32,
-    mut py: u32,
     client: ClientKey,
-    mut lines: BoxLines,
-    style: Option<&[u8]>,
-    selected_style: Option<&[u8]>,
-    border_style: Option<&[u8]>,
-    target: Option<&FindState>,
-    cb: Option<Box<dyn FnOnce(Option<&CoreState>, u32, Key)>>,
-) -> i32 {
-    let window_key = match target {
+    options: MenuDisplayOptions<'_>,
+) -> Option<()> {
+    let window_key = match options.target {
         Some(target) => target.window_key(),
         None => core.with_registry(|registry| {
             registry
                 .client_current_window(client)
-                .and_then(|window| window.key)
+                .and_then(|window| window.key())
         }),
-    };
-    let Some(window_key) = window_key else { return -1 };
+    }?;
     let sx = menu.width + 4;
     let sy = menu.count + 2;
+    let mut position = options.position;
+    let mut lines = options.lines;
     core.with_registry_mut(|registry| {
         let window = registry
             .window_mut(window_key)
             .expect("menu window");
-        px = menu_clip_position(px, sx, window.sx);
-        py = menu_clip_position(py, sy, window.sy);
-        window.menu_last_px = px;
-        window.menu_last_py = py;
+        let size = window.size();
+        position.x = menu_clip_position(position.x, sx, size.width);
+        position.y = menu_clip_position(position.y, sy, size.height);
+        window.set_menu_last(position);
     });
-    if lines.0 == BoxLines::BOX_LINES_DEFAULT.0 {
-        lines = BoxLines(option_number(
+    if lines == BoxLines::BOX_LINES_DEFAULT {
+        lines = BoxLines::from_option(option_number(
             core,
             crate::config::options::OptionOwner::Window(window_key),
             b"menu-border-lines",
-        ) as i32);
+        ));
     }
     let mut owned_menu = Box::new(MenuState {
-        flags: MenuFlags::from_bits_retain(flags),
-        style: None,
-        border_style: None,
-        selected_style: None,
+        flags: options.flags,
+        style: options.styles[0].map(BString::from),
+        border_style: options.styles[2].map(BString::from),
+        selected_style: options.styles[1].map(BString::from),
         style_gc: Cell::default(),
         border_style_gc: Cell::default(),
         selected_style_gc: Cell::default(),
@@ -830,49 +850,46 @@ pub fn menu_display(
         key: Key::NONE,
         m: MouseEvent::default(),
         s: Screen::default(),
-        px,
-        py,
+        px: position.x,
+        py: position.y,
         menu: Box::new(menu),
         choice: None,
-        cb,
+        cb: options.callback,
     });
-    if let Some(event) = event {
+    if let Some(event) = options.event {
         owned_menu.key = event.key;
         owned_menu.m = event.m;
     }
-    owned_menu.style = style.map(BString::from);
-    owned_menu.selected_style = selected_style.map(BString::from);
-    owned_menu.border_style = border_style.map(BString::from);
-    if let Some(target) = target {
-        cmd_find_copy_state(&mut owned_menu.fs, target);
+    if let Some(target) = options.target {
+        owned_menu
+            .fs
+            .copy_from(target);
     } else if !owned_menu
         .fs
         .fill_from_window(core, window_key, FindFlags::empty())
     {
-        cmd_find_clear_state(&mut owned_menu.fs, FindFlags::empty());
+        owned_menu
+            .fs
+            .clear(FindFlags::empty());
     }
     owned_menu
         .s
         .init(core, sx, sy, 0);
-    if !owned_menu
+    let mouse_enabled = !owned_menu
         .flags
-        .contains(MenuFlags::NO_MOUSE)
-    {
+        .contains(MenuFlags::NO_MOUSE);
+    if mouse_enabled {
         owned_menu
             .s
-            .mode |= ScreenMode::MOUSE_ALL | ScreenMode::MOUSE_BUTTON;
+            .insert_mode(ScreenMode::MOUSE_ALL | ScreenMode::MOUSE_BUTTON);
     }
     owned_menu
         .s
-        .mode
-        .remove(ScreenMode::CURSOR);
-    if owned_menu
-        .flags
-        .contains(MenuFlags::NO_MOUSE)
-    {
+        .remove_mode(ScreenMode::CURSOR);
+    if !mouse_enabled {
         owned_menu.choice = owned_menu
             .menu
-            .initial_choice(starting_choice);
+            .initial_choice(options.starting_choice);
     }
     menu_close(core, window_key);
     let mut owned_menu = Some(owned_menu);
@@ -880,16 +897,21 @@ pub fn menu_display(
         let Some(window) = registry.window_mut(window_key) else {
             return false;
         };
-        window.menu = owned_menu.take();
-        redraw_invalidate_scene(window);
+        window.install_menu(
+            owned_menu
+                .take()
+                .unwrap(),
+        );
+        window.bump_redraw_scene_generation();
         true
     });
     if !installed {
-        return -1;
+        return None;
     }
-    window_update_focus(core, Some(window_key));
+    core.windows()
+        .update_focus(Some(window_key));
     ServerActions::new(core).redraw_window(window_key);
-    0
+    Some(())
 }
 
 #[cfg(test)]
@@ -897,8 +919,418 @@ mod tests {
     use super::*;
     use bstr::BString;
 
+    mod border_choices {
+        use super::*;
+        use crate::terminal::grid::CellAttributes;
+        use crate::terminal::screen_write::BorderCellType;
+        use crate::terminal::utf8::Utf8Char;
+
+        #[test]
+        fn each_style_keeps_its_option_choice() {
+            let styles = [
+                BoxLines::BOX_LINES_DEFAULT,
+                BoxLines::BOX_LINES_SINGLE,
+                BoxLines::BOX_LINES_DOUBLE,
+                BoxLines::BOX_LINES_HEAVY,
+                BoxLines::BOX_LINES_SIMPLE,
+                BoxLines::BOX_LINES_ROUNDED,
+                BoxLines::BOX_LINES_PADDED,
+                BoxLines::BOX_LINES_NONE,
+            ];
+            for (index, style) in styles
+                .into_iter()
+                .enumerate()
+            {
+                let choice = index as i64 - 1;
+                assert_eq!(style.choice(), choice);
+                assert_eq!(BoxLines::try_from(choice), Ok(style));
+                assert_eq!(BoxLines::from_option(choice), style);
+            }
+        }
+
+        #[test]
+        fn unknown_styles_leave_the_border_cell_unchanged() {
+            let template = Cell {
+                character: Utf8Char::from_byte(b'!'),
+                attributes: CellAttributes::BRIGHT | CellAttributes::CHARSET,
+                ..GRID_DEFAULT_CELL
+            };
+            let mut cell = template;
+            BorderCellType::DownRight.set_box_cell(BoxLines::from_option(99), &mut cell);
+            assert_eq!(cell, template);
+        }
+
+        #[test]
+        fn unknown_option_choices_are_rejected() {
+            for choice in [-2, 7, 99, i64::MAX] {
+                assert_eq!(BoxLines::try_from(choice), Err(choice));
+            }
+        }
+
+        /// Given each border style, when a menu redraws, then its bottom edge keeps the drawn bytes.
+        #[test]
+        fn menu_redraw_keeps_every_border_style() {
+            let options = crate::terminal::screen_write::test_support::ScreenOptions::install();
+            let core = options.core();
+            let mut screen = Screen::default();
+            screen.init(core, 5, 2, 0);
+            let mut state = MenuState {
+                flags: MenuFlags::empty(),
+                style: None,
+                border_style: None,
+                selected_style: None,
+                style_gc: Cell::default(),
+                border_style_gc: Cell::default(),
+                selected_style_gc: Cell::default(),
+                border_lines: BoxLines::BOX_LINES_SINGLE,
+                fs: FindState::default(),
+                key: Key::NONE,
+                m: MouseEvent::default(),
+                s: screen,
+                px: 0,
+                py: 0,
+                menu: Box::new(Menu::new(core.utf8(), b" ")),
+                choice: None,
+                cb: None,
+            };
+            for (lines, bytes, charset) in [
+                (BoxLines::BOX_LINES_DEFAULT, "mqqqj", true),
+                (BoxLines::BOX_LINES_SINGLE, "mqqqj", true),
+                (BoxLines::BOX_LINES_DOUBLE, "╚═══╝", false),
+                (BoxLines::BOX_LINES_HEAVY, "┗━━━┛", false),
+                (BoxLines::BOX_LINES_SIMPLE, "+---+", false),
+                (BoxLines::BOX_LINES_ROUNDED, "╰───╯", false),
+                (BoxLines::BOX_LINES_PADDED, "     ", false),
+                (BoxLines::BOX_LINES_NONE, "     ", false),
+            ] {
+                state.border_lines = lines;
+                state.update(core, [Cell::default(); 3]);
+                let mut drawn = Vec::new();
+                for column in 0..5 {
+                    let cell = state
+                        .s
+                        .grid()
+                        .view_cell(column, 1);
+                    drawn.extend_from_slice(
+                        cell.character
+                            .as_bytes(),
+                    );
+                    assert_eq!(
+                        cell.attributes
+                            .contains(CellAttributes::CHARSET),
+                        charset
+                    );
+                }
+                assert_eq!(drawn, bytes.as_bytes());
+            }
+        }
+    }
+
+    mod key_dispatch {
+        use super::*;
+
+        /// Given an installed menu, when keys keep, redraw or select it, then only dismissal reports close.
+        #[test]
+        fn navigation_keeps_the_menu_and_selection_runs_the_callback_once() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = crate::terminal::input::test_support::PaneFixture::new(1);
+            let core = fixture.core();
+            let (client, window) = core.with_registry(|registry| {
+                let client = registry.client_keys()[0];
+                let window = registry
+                    .client_current_window(client)
+                    .unwrap();
+                (
+                    client,
+                    window
+                        .key()
+                        .unwrap(),
+                )
+            });
+            let selected = Rc::new(std::cell::Cell::new(false));
+            let observed = Rc::clone(&selected);
+            let installed = menu_display(
+                core,
+                menu_fixture(),
+                client,
+                MenuDisplayOptions {
+                    flags: MenuFlags::NO_MOUSE,
+                    starting_choice: 0,
+                    event: None,
+                    position: Point::default(),
+                    lines: BoxLines::BOX_LINES_SINGLE,
+                    styles: [None; 3],
+                    target: None,
+                    callback: Some(Box::new(move |core, index, key| {
+                        assert!(core.is_some());
+                        assert_eq!((index, key), (3, Key::NONE));
+                        assert!(!observed.replace(true), "selection callback repeated");
+                    })),
+                },
+            );
+            assert_eq!(installed, Some(()));
+            // When / Then
+            for (key, close) in [(Key::from_char('x'), false), (Key::DOWN, false), (Key::from_char('\r'), true)]
+            {
+                let event = KeyEvent {
+                    key,
+                    ..KeyEvent::default()
+                };
+                assert_eq!(menu_key(core, client, window, &event), close);
+            }
+            assert!(selected.get(), "selection callback was not delivered");
+            menu_close(core, window);
+            assert!(menu_key(core, client, window, &KeyEvent::default()));
+        }
+    }
+
+    mod display {
+        use super::*;
+
+        /// Given no current window, when a menu is displayed, then installation fails without creating state.
+        #[test]
+        fn missing_window_does_not_install_a_menu() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let client = crate::app::server_client::test_support::register_test_client(&core, b"menu-missing");
+            // When
+            let result = menu_display(
+                &core,
+                menu_fixture(),
+                client,
+                MenuDisplayOptions {
+                    flags: MenuFlags::empty(),
+                    starting_choice: 0,
+                    event: None,
+                    position: Point::default(),
+                    lines: BoxLines::BOX_LINES_SINGLE,
+                    styles: [None; 3],
+                    target: None,
+                    callback: None,
+                },
+            );
+            // Then
+            assert_eq!(result, None);
+        }
+
+        /// Given an attached client, when mouse input is disabled, then installation selects the next usable row.
+        #[test]
+        fn mouse_flags_control_initial_selection_and_screen_mode() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = crate::terminal::input::test_support::PaneFixture::new(1);
+            let core = fixture.core();
+            let (client, window) = core.with_registry(|registry| {
+                let client = registry.client_keys()[0];
+                (
+                    client,
+                    registry
+                        .client_current_window(client)
+                        .unwrap()
+                        .key()
+                        .unwrap(),
+                )
+            });
+            for (flags, expected) in [(MenuFlags::empty(), None), (MenuFlags::NO_MOUSE, Some(3))] {
+                // When
+                let result = menu_display(
+                    core,
+                    menu_fixture(),
+                    client,
+                    MenuDisplayOptions {
+                        flags,
+                        starting_choice: 2,
+                        event: None,
+                        position: Point {
+                            x: 99,
+                            y: 99,
+                        },
+                        lines: BoxLines::BOX_LINES_SINGLE,
+                        styles: [None; 3],
+                        target: None,
+                        callback: None,
+                    },
+                );
+                // Then
+                assert_eq!(result, Some(()));
+                core.with_registry(|registry| {
+                    let menu = registry
+                        .window(window)
+                        .unwrap()
+                        .menu()
+                        .unwrap();
+                    assert_eq!(menu.choice, expected);
+                    assert_eq!(
+                        menu.s
+                            .mode()
+                            .contains(ScreenMode::MOUSE_ALL),
+                        flags.is_empty()
+                    );
+                    assert_eq!((menu.px, menu.py), (10, 0));
+                });
+            }
+            menu_close(core, window);
+        }
+
+        /// Given a release outside a menu, when stay-open is enabled, then the release does not dismiss it.
+        #[test]
+        fn stay_open_keeps_outside_mouse_releases() {
+            // Given
+            let menu = menu_fixture();
+            let event = KeyEvent {
+                key: Key::MOUSE,
+                m: MouseEvent {
+                    x: 99,
+                    y: 99,
+                    button: 3,
+                    ..MouseEvent::default()
+                },
+                ..KeyEvent::default()
+            };
+            // When / Then
+            assert_eq!(menu.key(&mut None, MenuFlags::empty(), 0, 0, &event), MenuDecision::Close);
+            assert_eq!(menu.key(&mut None, MenuFlags::STAY_OPEN, 0, 0, &event), MenuDecision::Keep);
+            assert_eq!(menu.key(&mut None, MenuFlags::NO_MOUSE, 0, 0, &event), MenuDecision::Close);
+        }
+    }
+
+    mod redraw {
+        use super::*;
+
+        /// Given a menu with one item, when redrawn, then the configured styles and label reach its owned screen.
+        #[test]
+        fn update_commits_styles_and_draws_the_item_label() {
+            // Given
+            let options = crate::terminal::screen_write::test_support::ScreenOptions::install();
+            let core = options.core();
+            let mut menu = Menu::new(core.utf8(), b"");
+            let client = crate::app::server_client::test_support::register_test_client(core, b"menu-redraw");
+            menu.add_item(
+                core,
+                MenuItemSpec {
+                    name: b"item",
+                    key: Key::NONE,
+                    command: None,
+                },
+                None,
+                client,
+                None,
+            );
+            let mut screen = Screen::default();
+            screen.init(core, 8, 3, 0);
+            let mut state = MenuState {
+                flags: MenuFlags::empty(),
+                style: None,
+                border_style: None,
+                selected_style: None,
+                style_gc: Cell::default(),
+                border_style_gc: Cell::default(),
+                selected_style_gc: Cell::default(),
+                border_lines: BoxLines::BOX_LINES_NONE,
+                fs: FindState::default(),
+                key: Key::NONE,
+                m: MouseEvent::default(),
+                s: screen,
+                px: 0,
+                py: 0,
+                menu: Box::new(menu),
+                choice: None,
+                cb: None,
+            };
+            let style = Cell {
+                foreground: Colour::Palette(3),
+                ..Cell::default()
+            };
+            let styles = [style, Cell::default(), Cell::default()];
+            // When
+            state.update(core, styles);
+            // Then
+            assert_eq!([state.style_gc, state.selected_style_gc, state.border_style_gc], styles);
+            let mut text = Vec::new();
+            for column in 0..8 {
+                text.extend_from_slice(
+                    state
+                        .s
+                        .grid()
+                        .view_cell(column, 1)
+                        .character
+                        .as_bytes(),
+                );
+            }
+            assert!(
+                text.windows(4)
+                    .any(|bytes| bytes == b"item"),
+                "menu row {text:?}"
+            );
+        }
+    }
+
+    mod commands {
+        use super::*;
+
+        /// Given absent, empty and byte commands, when added, then expansion preserves their distinct values.
+        #[test]
+        fn expansion_keeps_absent_empty_and_non_utf8_commands_distinct() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let client = crate::app::server_client::test_support::register_test_client(&core, b"menu-client");
+            let mut menu = Menu::new(core.utf8(), b"menu");
+            let commands = [None, Some(b"".as_slice()), Some(b"#{client_name}-\xff".as_slice())];
+
+            // When
+            for command in commands {
+                menu.add_item(
+                    &core,
+                    MenuItemSpec {
+                        name: b"item",
+                        key: Key::NONE,
+                        command,
+                    },
+                    None,
+                    client,
+                    None,
+                );
+            }
+
+            // Then
+            let commands: Vec<_> = menu
+                .item_storage
+                .iter()
+                .map(|item| {
+                    item.command
+                        .as_ref()
+                        .map(|command| command.as_slice())
+                })
+                .collect();
+            assert_eq!(commands, [None, Some(b"".as_slice()), Some(b"menu-client-\xff".as_slice())]);
+        }
+    }
+
     mod ownership {
         use super::*;
+
+        /// Given a styled title, when an empty menu is created, then style markers do not contribute to width.
+        #[test]
+        fn an_empty_menu_takes_its_width_from_the_title() {
+            // Given
+            let utf8 = Utf8State::default();
+
+            // When
+            let menu = Menu::new(&utf8, b"#[bold]title");
+
+            // Then
+            assert_eq!(menu.count, 0);
+            assert_eq!(menu.width, 5);
+            assert_eq!(
+                menu.drawing()
+                    .1
+                    .len(),
+                0
+            );
+        }
 
         /// Given owned menu entries, when drawing is projected, then separators and disabled labels stay ordered.
         #[test]
@@ -967,7 +1399,7 @@ mod tests {
             // When
             drop(state);
             // Then
-            assert_eq!(*calls.borrow(), [(UINT_MAX, Key::NONE)]);
+            assert_eq!(*calls.borrow(), [(u32::MAX, Key::NONE)]);
         }
     }
 
@@ -1027,7 +1459,7 @@ mod tests {
             .y = 6;
         event
             .m
-            .button = (MOUSE_MASK_DRAG | 3) as u32;
+            .button = mouse_button::DRAG | 3;
         assert_eq!(menu.key(&mut choice, MenuFlags::empty(), 4, 5, &event), MenuDecision::Redraw);
         assert_eq!(choice, Some(0));
         event
@@ -1044,7 +1476,7 @@ mod tests {
         assert_eq!(menu.key(&mut choice, MenuFlags::empty(), 4, 5, &event), MenuDecision::Close);
         event
             .m
-            .button = (MOUSE_MASK_DRAG | 3) as u32;
+            .button = mouse_button::DRAG | 3;
         assert_eq!(menu.key(&mut choice, MenuFlags::empty(), 4, 5, &event), MenuDecision::Redraw);
         assert_eq!(choice, None);
     }

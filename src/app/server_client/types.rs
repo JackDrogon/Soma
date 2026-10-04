@@ -88,7 +88,7 @@ impl Default for KeyEvent {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ClientTheme(pub u32);
+pub struct ClientTheme(u32);
 impl ClientTheme {
     pub const THEME_UNKNOWN: Self = Self(0);
     pub const THEME_LIGHT: Self = Self(1);
@@ -98,37 +98,6 @@ impl ClientTheme {
 pub const KEYC_CLICK_TIMEOUT: u64 = 300;
 pub const KEYC_MOUSE_LOCATION_SHIFT: i32 = 0;
 pub const KEYC_MOUSE_BUTTON_SHIFT: i32 = 8;
-pub const WINDOW_RESIZE: i32 = 0x20;
-pub const WINLINK_BELL: i32 = 0x1;
-pub const WINLINK_ACTIVITY: i32 = 0x2;
-pub const WINLINK_SILENCE: i32 = 0x4;
-pub const WINLINK_ALERTFLAGS: i32 = WINLINK_BELL | WINLINK_ACTIVITY | WINLINK_SILENCE;
-pub const WINDOW_SIZE_LATEST: i32 = 3;
-pub const PANE_STATUS_OFF: i32 = 0;
-pub const PANE_STATUS_TOP: i32 = 1;
-pub const PANE_STATUS_BOTTOM: i32 = 2;
-pub const PANE_SCROLLBARS_MODAL: i32 = 1;
-pub const PANE_SCROLLBARS_AUTOHIDE: i32 = 3;
-pub const PANE_SCROLLBARS_RIGHT: i32 = 0;
-pub const PANE_SCROLLBARS_LEFT: i32 = 1;
-pub const MOUSE_MASK_BUTTONS: u32 = 195;
-pub const MOUSE_MASK_SHIFT: u32 = 4;
-pub const MOUSE_MASK_META: u32 = 8;
-pub const MOUSE_MASK_CTRL: u32 = 16;
-pub const MOUSE_MASK_DRAG: u32 = 32;
-pub const MOUSE_WHEEL_UP: u32 = 64;
-pub const MOUSE_WHEEL_DOWN: u32 = 65;
-pub const MOUSE_BUTTON_1: u32 = 0;
-pub const MOUSE_BUTTON_2: u32 = 1;
-pub const MOUSE_BUTTON_3: u32 = 2;
-pub const MOUSE_BUTTON_6: u32 = 66;
-pub const MOUSE_BUTTON_7: u32 = 67;
-pub const MOUSE_BUTTON_8: u32 = 128;
-pub const MOUSE_BUTTON_9: u32 = 129;
-pub const MOUSE_BUTTON_10: u32 = 130;
-pub const MOUSE_BUTTON_11: u32 = 131;
-pub const FORMAT_NOJOBS: i32 = 0x4;
-pub const FORMAT_NONE: i32 = 0;
 
 #[cfg(test)]
 mod tests {

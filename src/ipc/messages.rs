@@ -170,7 +170,7 @@ mod tests {
     fn peer_message(payload: Vec<u8>) -> PeerMessage {
         PeerMessage::from_parts(
             PeerMessageHeader {
-                message_type: MessageType::MSG_COMMAND.0,
+                message_type: u32::from(MessageType::MSG_COMMAND),
                 encoded_len: (WIRE_HEADER_LEN + payload.len()) as u32,
                 peer_id: 0,
                 process_id: 0,

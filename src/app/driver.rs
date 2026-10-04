@@ -17,6 +17,7 @@ use crate::ipc::transport::{AcceptedInput, AcceptedInputReceiver, AcceptedInputS
 use crate::mux::model::ClientFileKey;
 use crate::process::job::{JobRegistry, JobRequest, job_dispatch, job_kill_all, job_request_dispatch};
 use crate::process::job_driver::{JobDriverEvent, JobEventReceiver, JobEventSender, job_event_channel};
+use crate::process::proc::Process;
 use crate::runtime::RoleSignalReceivers;
 use crate::runtime::deadline::DueDeadline;
 use crate::runtime::flow::{
@@ -148,12 +149,6 @@ impl RoleDriver {
         Ok(signals.dispatch_bounded(SIGNAL_DISPATCH_QUANTUM, |signum| dispatch(&mut io.context(), signum)))
     }
 
-    #[cfg(test)]
-    pub(crate) fn has_pending_signals(&self) -> bool {
-        self.signals
-            .has_pending()
-    }
-
     pub(crate) fn dispatch_io_turn(&mut self) -> io::Result<(usize, usize)> {
         let data = self
             .io
@@ -270,6 +265,38 @@ impl RoleDriver {
         dispatched
     }
 
+    /// Services ready owner endpoints before routing events that may re-enter the registry.
+    pub(crate) fn dispatch_endpoints(&mut self) {
+        self.dispatch_endpoint_turn(|io, source| {
+            let mut found = None;
+            io.visit_owned_endpoints(|owner, endpoint| {
+                let matched = endpoint.is_source(source);
+                if matched {
+                    found = Some((owner, endpoint.service()));
+                }
+                matched
+            });
+            // A closed endpoint queued earlier may no longer have an owner.
+            let Some((owner, events)) = found else { return };
+            for event in events
+                .into_iter()
+                .flatten()
+            {
+                match owner {
+                    EndpointOwner::Pane(pane) => {
+                        crate::mux::window::window_pane_endpoint_event(io, pane, source, &event);
+                    }
+                    EndpointOwner::Pipe(pane) => {
+                        crate::command::cmd_pipe_pane::pipe_pane_endpoint_event(io, pane, source, &event);
+                    }
+                    EndpointOwner::Control(client) => {
+                        crate::control::control_endpoint_event(io, client, source, &event);
+                    }
+                }
+            }
+        });
+    }
+
     pub(crate) fn dispatch_file_turn(
         &mut self,
         mut dispatch: impl FnMut(&mut IoContext<'_>, FileDriverEvent),
@@ -313,14 +340,12 @@ impl RoleDriver {
         let revision_cutoff = self
             .io
             .core
-            .deadlines_mut()
-            .revision_cutoff();
+            .deadline_revision_cutoff();
         let mut dispatched = 0;
         while dispatched < DEADLINE_DISPATCH_QUANTUM {
             let Some(due) = self
                 .io
                 .core
-                .deadlines_mut()
                 .pop_due(now, revision_cutoff)
             else {
                 break;
@@ -354,6 +379,48 @@ impl RoleDriver {
             dispatched += 1;
         }
         dispatched
+    }
+
+    /// Reclaims model owners only at the role's bounded turn boundary.
+    pub(crate) fn dispatch_deferred_frees(&mut self) {
+        self.dispatch_deferred_free_turn(|io, deferred| match deferred {
+            DeferredFree::Client(key) => {
+                if io
+                    .core()
+                    .with_registry(|registry| {
+                        registry
+                            .client(key)
+                            .is_some()
+                    })
+                {
+                    crate::app::server_client::ClientView::new(io.core(), key).free_deferred();
+                }
+            }
+            DeferredFree::Pane(key) => {
+                if io
+                    .core()
+                    .with_registry(|registry| {
+                        registry
+                            .pane(key)
+                            .is_some()
+                    })
+                {
+                    io.core()
+                        .panes()
+                        .reclaim_pane(key);
+                }
+            }
+            DeferredFree::Session(key) => io
+                .core()
+                .sessions()
+                .reclaim(key),
+            DeferredFree::WinLink(key) => {
+                let owner = io
+                    .core()
+                    .with_registry_mut(|registry| registry.remove_winlink(key));
+                drop(owner);
+            }
+        });
     }
 
     pub(crate) fn has_deferred_frees(&self) -> bool {
@@ -421,15 +488,15 @@ impl RoleDriver {
             .has_job_request()
     }
 
-    #[cfg(test)]
-    fn signal_count_for_test(&self, signum: i32) -> usize {
-        self.signals
-            .delivery_count_for_test(signum)
-    }
-
     pub(crate) fn io_context(&mut self) -> IoContext<'_> {
         self.io
             .context()
+    }
+
+    pub(crate) fn process_mut(&mut self) -> &mut Process {
+        &mut self
+            .io
+            .process
     }
 
     pub(crate) fn try_spawn_io_task<F>(
@@ -580,6 +647,8 @@ pub(crate) enum CoreStep {
 }
 
 pub(crate) struct IoState {
+    // Peers release their socket holds before the resource table drops.
+    process: Process,
     resources: IoResources,
     data_sender: DataEntrySender,
     data_receiver: DataEntryReceiver,
@@ -609,13 +678,6 @@ pub(crate) struct IoState {
     core: CoreOwner,
 }
 
-#[cfg(test)]
-impl Default for IoState {
-    fn default() -> Self {
-        Self::new(crate::app::core::test_core())
-    }
-}
-
 impl IoState {
     fn new(core: CoreOwner) -> Self {
         let (data_sender, data_receiver) = data_entry();
@@ -624,6 +686,7 @@ impl IoState {
         let (job_event_sender, job_event_receiver) = job_event_channel();
         let (file_event_sender, file_event_receiver) = file_event_channel();
         Self {
+            process: Process::default(),
             resources: IoResources::default(),
             data_sender,
             data_receiver,
@@ -650,9 +713,11 @@ impl IoState {
 
     pub(crate) fn context(&mut self) -> IoContext<'_> {
         IoContext {
+            process: &mut self.process,
             resources: &mut self.resources,
             core: &self.core,
             data_sender: &self.data_sender,
+            #[cfg(soma_internal_resource_probe)]
             data_receiver: &self.data_receiver,
             accepted_input_sender: &self.accepted_input_sender,
             tty_event_sender: &self.tty_event_sender,
@@ -918,11 +983,13 @@ impl IoState {
 }
 
 pub(crate) struct IoContext<'root> {
+    process: &'root mut Process,
     resources: &'root mut IoResources,
     core: &'root CoreState,
     data_sender: &'root DataEntrySender,
     /// Read only for the resource census, which needs the queue depth the
     /// sender cannot distinguish from an outstanding reservation.
+    #[cfg(soma_internal_resource_probe)]
     data_receiver: &'root DataEntryReceiver,
     accepted_input_sender: &'root AcceptedInputSender,
     tty_event_sender: &'root TtyEventSender,
@@ -930,18 +997,35 @@ pub(crate) struct IoContext<'root> {
     file_event_sender: &'root FileEventSender,
     endpoint_ready: &'root Arc<EndpointReadyQueue>,
     peer_ready: &'root Arc<EndpointReadyQueue>,
-    pub(crate) jobs: &'root mut JobRegistry,
+    jobs: &'root mut JobRegistry,
     tasks: &'root mut JoinSet<IoTaskExit>,
     core_turn_requested: &'root mut bool,
 }
 
 impl<'root> IoContext<'root> {
+    pub(crate) fn process(&mut self) -> &mut Process {
+        self.process
+    }
+
+    #[cfg(soma_internal_resource_probe)]
+    pub(crate) fn process_state(&self) -> &Process {
+        self.process
+    }
+
     pub(crate) fn request_core_turn(&mut self) {
         *self.core_turn_requested = true;
     }
 
     pub(crate) fn core(&self) -> &'root CoreState {
         self.core
+    }
+
+    pub(crate) fn jobs(&self) -> &JobRegistry {
+        self.jobs
+    }
+
+    pub(crate) fn jobs_mut(&mut self) -> &mut JobRegistry {
+        self.jobs
     }
 
     /// Visits pane PTY and pipe endpoints before control read/write endpoints; `true` stops the walk.
@@ -1075,6 +1159,18 @@ impl<'root> IoContext<'root> {
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    #![cfg(soma_internal_resource_probe)]
+
+    use super::IoState;
+
+    /// A driver I/O owner constructed around an isolated production role root.
+    pub(crate) fn io_state() -> IoState {
+        IoState::new(crate::app::core::test_support::test_core())
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::cell::Cell;
     use std::future::pending;
@@ -1086,18 +1182,15 @@ mod tests {
     use std::rc::Rc;
     use std::time::Duration;
 
-    use nix::sys::signal::{Signal, kill};
-    use nix::unistd::Pid;
+    use nix::sys::signal::{Signal, raise};
     use tokio::net::UnixStream;
     use tokio::sync::oneshot;
     use tokio::time::timeout;
 
     use super::*;
-    use crate::runtime::flow::{
-        DATA_ENTRY_MESSAGE_CAPACITY, DestructiveReadResult, ResourceFlowProducer, TaskResiduals, TerminalCause,
-    };
+    use crate::runtime::flow::{DATA_ENTRY_MESSAGE_CAPACITY, ResourceFlowProducer, TerminalCause};
     use crate::runtime::io::{
-        HandoffEndpoint, IoTaskKind, ModelLink, QuiesceIntent, QuiesceOutcome, ResourceFault, ResourceLifecycle,
+        IoTaskKind, ModelLink, QuiesceIntent, QuiesceOutcome, ResourceFault, ResourceLifecycle,
         ResourceOperationError, UnregisteredResource,
     };
 
@@ -1115,12 +1208,7 @@ mod tests {
 
     fn task_exit(source: ResourceEpoch) -> IoTaskExit {
         let producer = ResourceFlowProducer::new(source, data_entry().0);
-        IoTaskExit::new(
-            source,
-            producer.read_fence(TerminalCause::Drained),
-            producer.write_fence(TerminalCause::Drained),
-            TaskResiduals::default(),
-        )
+        IoTaskExit::new(source, producer.write_fence(TerminalCause::Drained))
     }
 
     fn run_isolated_child(environment: &str, test: &str) {
@@ -1174,7 +1262,7 @@ mod tests {
 
     #[test]
     fn io_context_borrows_facilities_owned_by_io_state() {
-        let mut io = IoState::default();
+        let mut io = IoState::new(crate::app::core::test_support::test_core());
         {
             let mut context = io.context();
             assert_eq!(
@@ -1200,6 +1288,68 @@ mod tests {
         );
     }
 
+    mod job_registry {
+        use super::*;
+        use crate::runtime::identity::JobId;
+        use tokio::sync::mpsc::error::TrySendError;
+
+        /// Given no jobs, when a context queries or mutates a missing job, then the registry stays empty.
+        #[test]
+        fn missing_jobs_preserve_empty_registry_and_rejected_bytes() {
+            // Given
+            let mut state = IoState::new(crate::app::core::test_support::test_core());
+            let missing = JobId::new(1).expect("nonzero job id");
+            let bytes = b"input-\xff";
+
+            // When
+            let mut context = state.context();
+            context
+                .jobs_mut()
+                .close(missing);
+            context
+                .jobs_mut()
+                .resize(missing, 80, 24);
+            let result = context
+                .jobs_mut()
+                .write(missing, bytes);
+
+            // Then
+            let Err(TrySendError::Closed(rejected)) = result else {
+                panic!("missing job did not reject input as closed: {result:?}");
+            };
+            assert_eq!(rejected, bytes);
+            assert_eq!(
+                context
+                    .jobs()
+                    .status(missing),
+                None
+            );
+            assert_eq!(
+                context
+                    .jobs_mut()
+                    .take_output(missing),
+                None
+            );
+            assert_eq!(
+                context
+                    .jobs_mut()
+                    .take_lines(missing),
+                None
+            );
+            assert!(
+                context
+                    .jobs()
+                    .is_empty()
+            );
+            assert!(
+                state
+                    .context()
+                    .jobs()
+                    .is_empty()
+            );
+        }
+    }
+
     #[test]
     fn role_driver_signals_run_in_a_fresh_sandbox() {
         run_isolated_child(SIGNAL_CHILD_ENV, SIGNAL_CHILD_TEST);
@@ -1211,13 +1361,9 @@ mod tests {
             return Ok(());
         }
 
-        crate::runtime::bootstrap::block_signals()?;
+        let signals = crate::runtime::bootstrap::BootstrapSignals::block()?;
         run_role(|| async {
-            use crate::platform::libc_bindings::{
-                SIGCHLD, SIGCONT, SIGHUP, SIGINT, SIGTERM, SIGUSR1, SIGUSR2, SIGWINCH,
-            };
-
-            let owner = crate::app::core::test_core();
+            let owner = crate::app::core::test_support::test_core();
             let expected_core = owner.handle();
             let mut driver = RoleDriver::start(owner)?;
             assert_eq!(
@@ -1227,30 +1373,19 @@ mod tests {
                     .handle(),
                 expected_core
             );
-            crate::runtime::bootstrap::restore_signals()?;
+            signals.restore()?;
 
             let deliveries = [
-                (SIGWINCH, 1),
-                (SIGCONT, 1),
-                (SIGTERM, 1),
-                (SIGUSR2, SIGNAL_DISPATCH_QUANTUM + 2),
-                (SIGUSR1, 1),
-                (SIGINT, 1),
-                (SIGHUP, 1),
+                (Signal::SIGWINCH as i32, 1),
+                (Signal::SIGCONT as i32, 1),
+                (Signal::SIGTERM as i32, 1),
+                (Signal::SIGUSR2 as i32, SIGNAL_DISPATCH_QUANTUM + 2),
+                (Signal::SIGUSR1 as i32, 1),
+                (Signal::SIGINT as i32, 1),
+                (Signal::SIGHUP as i32, 1),
             ];
             for (signum, count) in deliveries {
-                for expected in 1..=count {
-                    kill(Pid::this(), Signal::try_from(signum).expect("invalid test signal"))
-                        .expect("failed to deliver role signal");
-                    while driver.signal_count_for_test(signum) < expected {
-                        tokio::task::yield_now().await;
-                    }
-                }
-                assert_eq!(
-                    driver.signal_count_for_test(signum),
-                    count,
-                    "signal {signum} delivery count changed"
-                );
+                deliver_counted_signals(signum, count);
             }
 
             driver
@@ -1258,25 +1393,52 @@ mod tests {
                 .await?;
             let mut trace = Vec::new();
             assert_eq!(driver.dispatch_signal_turn(|_io, signum| trace.push(signum))?, SIGNAL_DISPATCH_QUANTUM);
-            assert_eq!(&trace[..3], &[SIGHUP, SIGINT, SIGUSR1]);
+            assert_eq!(&trace[..3], &[Signal::SIGHUP as i32, Signal::SIGINT as i32, Signal::SIGUSR1 as i32]);
             assert!(
                 trace[3..]
                     .iter()
-                    .all(|signum| *signum == SIGUSR2)
+                    .all(|signum| *signum == Signal::SIGUSR2 as i32)
             );
-            assert!(driver.has_pending_signals());
+            assert!(
+                trace.len()
+                    < deliveries
+                        .iter()
+                        .map(|(_, count)| count)
+                        .sum::<usize>(),
+                "the signal backlog drained in a single turn"
+            );
 
-            driver
-                .wait_for_progress()
-                .await?;
+            timeout(Duration::from_millis(250), driver.wait_for_progress())
+                .await
+                .expect("remaining signal backlog did not wake the next turn")?;
             assert_eq!(driver.dispatch_signal_turn(|_io, signum| trace.push(signum))?, 8);
             assert_eq!(
                 &trace[SIGNAL_DISPATCH_QUANTUM..],
-                &[SIGTERM, SIGCONT, SIGWINCH, SIGUSR2, SIGUSR2, SIGUSR2, SIGUSR2, SIGUSR2,]
+                &[
+                    Signal::SIGTERM as i32,
+                    Signal::SIGCONT as i32,
+                    Signal::SIGWINCH as i32,
+                    Signal::SIGUSR2 as i32,
+                    Signal::SIGUSR2 as i32,
+                    Signal::SIGUSR2 as i32,
+                    Signal::SIGUSR2 as i32,
+                    Signal::SIGUSR2 as i32,
+                ]
             );
-            assert!(!driver.has_pending_signals());
+            assert_eq!(driver.dispatch_signal_turn(|_, signum| panic!("extra signal {signum}"))?, 0);
 
-            kill(Pid::this(), Signal::SIGCHLD).expect("failed to deliver child signal");
+            for (signum, count) in deliveries {
+                assert_eq!(
+                    trace
+                        .iter()
+                        .filter(|&&delivered| delivered == signum)
+                        .count(),
+                    count,
+                    "signal {signum} delivery count changed"
+                );
+            }
+
+            raise(Signal::SIGCHLD).expect("failed to deliver child signal");
             driver
                 .wait_for_progress()
                 .await?;
@@ -1284,7 +1446,7 @@ mod tests {
             assert_eq!(
                 trace
                     .iter()
-                    .filter(|signum| **signum == SIGCHLD)
+                    .filter(|signum| **signum == Signal::SIGCHLD as i32)
                     .count(),
                 1
             );
@@ -1304,7 +1466,6 @@ mod tests {
     /// progress, not a test-only activation.
     async fn prove_signal_and_endpoint_fairness(driver: &mut RoleDriver) -> io::Result<()> {
         use crate::app::endpoint::begin_close_set;
-        use crate::platform::libc_bindings::SIGUSR2;
 
         const ROUNDS: usize = 3;
         const TURN_LIMIT: usize = 16;
@@ -1330,7 +1491,7 @@ mod tests {
         });
         assert!(
             endpoint
-                .ingress
+                .ingress()
                 .is_empty()
         );
 
@@ -1347,7 +1508,7 @@ mod tests {
             timeout(Duration::from_millis(250), driver.wait_for_progress())
                 .await
                 .expect("the endpoint's readiness never queued it")?;
-            deliver_counted_signals(driver, SIGUSR2, SIGNAL_DISPATCH_QUANTUM + 1).await;
+            deliver_counted_signals(Signal::SIGUSR2 as i32, SIGNAL_DISPATCH_QUANTUM + 1);
             delivered += SIGNAL_DISPATCH_QUANTUM + 1;
 
             let mut round_settled = false;
@@ -1357,12 +1518,12 @@ mod tests {
                     .expect("fairness round stopped making progress")?;
 
                 let signals = driver.dispatch_signal_turn(|_io, signum| {
-                    assert_eq!(signum, SIGUSR2, "fairness round dispatched a foreign signal");
+                    assert_eq!(signum, Signal::SIGUSR2 as i32, "fairness round dispatched a foreign signal");
                 })?;
                 dispatched += signals;
 
                 let before = endpoint
-                    .ingress
+                    .ingress()
                     .len();
                 driver.dispatch_endpoint_turn(|_, source| {
                     if endpoint.is_source(source) {
@@ -1371,7 +1532,7 @@ mod tests {
                 });
                 driver.dispatch_io_turn()?;
                 let ingress = endpoint
-                    .ingress
+                    .ingress()
                     .len();
 
                 if turn == 1 {
@@ -1379,7 +1540,7 @@ mod tests {
                         signals, SIGNAL_DISPATCH_QUANTUM,
                         "a saturating backlog ignored the signal dispatch quantum"
                     );
-                    assert!(driver.has_pending_signals(), "the round's backlog drained in a single turn");
+                    assert!(dispatched < delivered, "the round's backlog drained in a single turn");
                     assert!(ingress > before, "a queued signal backlog blocked a ready native data fact");
                 }
                 if ingress == written.len() && dispatched == delivered {
@@ -1389,16 +1550,14 @@ mod tests {
             }
             assert!(round_settled, "endpoint ingress and signal backlog did not both settle in bounded turns");
             assert_eq!(
-                endpoint
-                    .ingress
-                    .as_slice(),
+                endpoint.ingress(),
                 written.as_slice(),
                 "the endpoint route reordered or duplicated native data"
             );
         }
 
         assert_eq!(dispatched, delivered, "signal facts were lost while the endpoint route ran");
-        assert!(!driver.has_pending_signals());
+        assert_eq!(driver.dispatch_signal_turn(|_, signum| panic!("extra signal {signum}"))?, 0);
 
         // The native owner really retires: with no task to join the close set
         // completes at once, its root is gone, no task was ever tracked, and
@@ -1428,17 +1587,11 @@ mod tests {
         Ok(())
     }
 
-    /// Deliver `count` signals and wait until the role receivers have counted
-    /// every one, so a later dispatch total is exact rather than racy.
-    async fn deliver_counted_signals(driver: &RoleDriver, signum: i32, count: usize) {
+    /// An unblocked thread-directed raise completes delivery before returning, so batches cannot coalesce.
+    fn deliver_counted_signals(signum: i32, count: usize) {
         let signal = Signal::try_from(signum).expect("invalid counted test signal");
-        let mut expected = driver.signal_count_for_test(signum);
         for _ in 0..count {
-            kill(Pid::this(), signal).expect("failed to deliver counted role signal");
-            expected += 1;
-            while driver.signal_count_for_test(signum) < expected {
-                tokio::task::yield_now().await;
-            }
+            raise(signal).expect("failed to deliver counted role signal");
         }
     }
 
@@ -1453,10 +1606,10 @@ mod tests {
             return Ok(());
         }
 
-        crate::runtime::bootstrap::block_signals()?;
+        let signals = crate::runtime::bootstrap::BootstrapSignals::block()?;
         run_role(|| async {
-            let mut driver = RoleDriver::start(crate::app::core::test_core())?;
-            crate::runtime::bootstrap::restore_signals()?;
+            let mut driver = RoleDriver::start(crate::app::core::test_support::test_core())?;
+            signals.restore()?;
 
             assert!(
                 timeout(Duration::from_millis(20), driver.wait_for_progress())
@@ -1525,20 +1678,13 @@ mod tests {
                             .is_some()
                     );
                     let mut producer = ResourceFlowProducer::new(source, entry);
-                    for byte in 0..DATA_ENTRY_MESSAGE_CAPACITY {
+                    for _ in 0..DATA_ENTRY_MESSAGE_CAPACITY {
                         producer
-                            .try_read_ready(1, |storage| {
-                                storage[0] = byte as u8;
-                                DestructiveReadResult::Read(1)
-                            })
+                            .report_write(1)
+                            .await
                             .expect("failed to saturate native data entry");
                     }
-                    IoTaskExit::new(
-                        source,
-                        producer.read_fence(TerminalCause::Drained),
-                        producer.write_fence(TerminalCause::Drained),
-                        TaskResiduals::default(),
-                    )
+                    IoTaskExit::new(source, producer.write_fence(TerminalCause::Drained))
                 })
                 .unwrap_or_else(|_| panic!("failed to spawn saturated native job"));
             while driver
@@ -1554,15 +1700,18 @@ mod tests {
             let (data, joined) = driver.dispatch_io_turn()?;
             assert_eq!(data, DATA_ENTRY_MESSAGE_CAPACITY - 1);
             assert_eq!(joined, 0);
-            let residuals = driver
-                .io_context()
-                .resources_mut()
-                .take_task_residuals(resource);
-            let residuals = residuals.expect("saturated job root disappeared");
+            let resources = driver.io_context();
             assert!(
-                residuals
-                    .read
-                    .is_none()
+                !resources
+                    .resources()
+                    .has_task(source)
+            );
+            assert_eq!(
+                resources
+                    .resources()
+                    .lifecycle(resource)
+                    .expect("saturated job root disappeared"),
+                ResourceLifecycle::Active
             );
 
             let (stream, _peer) = StdUnixStream::pair()?;
@@ -1691,7 +1840,7 @@ mod tests {
             driver
                 .io_context()
                 .resources_mut()
-                .begin_quiesce(resource, QuiesceIntent::Handoff)
+                .begin_quiesce(resource, QuiesceIntent::Close)
                 .unwrap();
             assert!(matches!(
                 driver
@@ -1718,7 +1867,7 @@ mod tests {
                     .io_context()
                     .resources_mut()
                     .finish_quiesce(resource),
-                Ok(QuiesceOutcome::HandedOff(HandoffEndpoint::Stream(_)))
+                Ok(QuiesceOutcome::Closed)
             ));
 
             let (descriptor, _peer) = StdUnixStream::pair()?;
@@ -1766,57 +1915,6 @@ mod tests {
                     .finish_quiesce(resource),
                 Ok(QuiesceOutcome::Suspended)
             ));
-
-            let (stream, _peer) = StdUnixStream::pair()?;
-            let (resource, source, lease) = {
-                let mut context = driver.io_context();
-                let resource = context
-                    .resources_mut()
-                    .try_register(
-                        UnregisteredResource::stream(tokio_stream(stream)),
-                        ModelLink::Job(crate::runtime::identity::JobId::new(93).unwrap()),
-                    )
-                    .unwrap();
-                let source = context
-                    .resources()
-                    .source(resource)
-                    .unwrap();
-                let lease = context
-                    .resources()
-                    .try_lease_transport(resource)
-                    .unwrap();
-                (resource, source, lease)
-            };
-            driver
-                .try_spawn_io_task(TaskMetadata::new(source, IoTaskKind::Transport), async move {
-                    let _lease = lease;
-                    task_exit(source)
-                })
-                .unwrap_or_else(|_| panic!("failed to spawn stale fixture"));
-            driver
-                .io_context()
-                .resources_mut()
-                .advance_epoch_for_test(resource)
-                .unwrap();
-            while driver
-                .io
-                .resources
-                .tracked_task_count()
-                != 0
-            {
-                driver
-                    .wait_for_progress()
-                    .await?;
-            }
-            assert_eq!(
-                driver
-                    .io
-                    .resources
-                    .lifecycle(resource)
-                    .unwrap(),
-                ResourceLifecycle::Active,
-                "stale exit rewrote the current epoch"
-            );
 
             struct RuntimeDropProbe {
                 drops: Rc<Cell<usize>>,
@@ -1984,8 +2082,8 @@ mod tests {
             }
 
             run_role(|| async {
-                let mut driver =
-                    RoleDriver::start(crate::app::core::test_core()).expect("failed to start role driver");
+                let mut driver = RoleDriver::start(crate::app::core::test_support::test_core())
+                    .expect("failed to start role driver");
                 driver
                     .io_context()
                     .request_core_turn();

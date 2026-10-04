@@ -3,10 +3,8 @@ use std::ops::Bound;
 use crate::command::arguments::parse_number;
 use crate::mux::SessionId;
 use crate::mux::model::{ModelRegistry, SessionGroupKey, SessionKey, WinLinkKey, WindowKey};
-use crate::mux::window::WinLink;
+use crate::mux::window::{WinLink, WinLinkFlags};
 use crate::platform::bytes::c_string_bytes;
-
-use super::WINLINK_ALERTFLAGS;
 
 /// Session and group queries during a single registry borrow, without root effects.
 #[derive(Clone, Copy)]
@@ -45,7 +43,7 @@ impl<'a> SessionRecords<'a> {
             return false;
         };
         self.registry
-            .session_key_by_name(&session.name)
+            .session_key_by_name(session.name())
             == Some(key)
     }
 
@@ -83,12 +81,12 @@ impl<'a> SessionRecords<'a> {
             return false;
         };
         window
-            .winlinks
+            .winlinks()
             .iter()
             .any(|&key| {
                 self.registry
                     .winlink(key)
-                    .is_some_and(|link| link.session == session)
+                    .is_some_and(|link| link.session_key() == Some(session))
             })
     }
 
@@ -103,38 +101,37 @@ impl<'a> SessionRecords<'a> {
             .session(key)?;
         let index = self
             .current(key)?
-            .idx;
+            .index();
         let matches = |&&key: &&WinLinkKey| {
             !alerts_only
                 || self
                     .registry
                     .winlink(key)
                     .expect("session link disappeared")
-                    .flags
-                    & WINLINK_ALERTFLAGS
-                    != 0
+                    .flags()
+                    .intersects(WinLinkFlags::ALERTS)
         };
         if forward {
             let next = session
-                .windows
+                .windows()
                 .range((Bound::Excluded(index), Bound::Unbounded));
             let keys = next.map(|(_, key)| key);
             keys.chain(
                 session
-                    .windows
+                    .windows()
                     .values(),
             )
             .find(matches)
             .copied()
         } else {
             let previous = session
-                .windows
+                .windows()
                 .range(..index)
                 .rev();
             let keys = previous.map(|(_, key)| key);
             keys.chain(
                 session
-                    .windows
+                    .windows()
                     .values()
                     .rev(),
             )
@@ -160,7 +157,7 @@ impl<'a> SessionRecords<'a> {
             }
             key = self
                 .registry
-                .next_group(&group.name);
+                .next_group(group.name());
         }
         None
     }
@@ -176,7 +173,7 @@ impl<'a> SessionRecords<'a> {
                 self.registry
                     .session(key)
                     .expect("group member disappeared")
-                    .attached
+                    .attached()
             })
             .sum()
     }

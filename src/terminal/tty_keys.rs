@@ -5,18 +5,17 @@ use core::ffi::CStr;
 use std::ffi::CString;
 
 use bstr::BString;
-use nix::sys::termios::Termios;
+use mouse_button::{BUTTON_MASK, WHEEL_DOWN, WHEEL_UP};
+use rustix::termios::{SpecialCodeIndex, Termios};
 
 use crate::app::core::CoreState;
 use crate::app::log::LogBytes;
-use crate::app::server_client::{
-    KeyEvent, TtyClientUpdate, server_client_handle_key, server_client_update_from_tty,
-};
+use crate::app::server_client::{ClientView, KeyEvent, TtyClientUpdate, server_client_handle_key};
 use crate::config::key_string::{C0Control, KEYC_NUSER, Key, KeyModifiers};
 use crate::mux::model::ClientKey;
+use crate::mux::{PaneId, SessionId, WindowId};
 use crate::platform::base64::b64_pton;
 use crate::platform::is_c_space;
-use crate::platform::libc_bindings::{_POSIX_VDISABLE, VERASE, cc_t, wchar_t};
 use crate::runtime::deadline::DeadlineKind;
 use crate::terminal::colour::Colour;
 use crate::terminal::input::{InputReply, input_request_reply};
@@ -29,7 +28,7 @@ use crate::terminal::utf8::{Utf8Char, Utf8DecodeStatus, Utf8State, until_nul};
 /// sequence; `server_client_check_mouse` then records the status line layout,
 /// the window view offset and the session, window and pane under the pointer.
 /// The default value is the all-zero event C code built with `memset`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MouseEvent {
     /// Set once the server has resolved this event as mouse input; key events
     /// carry an event that is not valid.
@@ -39,13 +38,12 @@ pub struct MouseEvent {
     pub ignore: bool,
     /// The mouse key the server resolved the event to.
     pub key: Key,
-    /// First status line row, or -1 when the client shows no status line; the
-    /// value `status_at_line` returns.
-    pub status_at: i32,
+    /// First status line row, absent when the client shows no status line.
+    pub status_at: Option<u32>,
     pub status_lines: u32,
     pub x: u32,
     pub y: u32,
-    /// Button and modifier bits in the terminal's encoding (`MOUSE_MASK_*`).
+    /// Button and modifier bits in the terminal's encoding (see `mouse_button`).
     pub button: u32,
     /// Position and button of the previous report from this terminal.
     pub last_x: u32,
@@ -54,17 +52,48 @@ pub struct MouseEvent {
     /// Top-left of the window area this client shows, from `Tty::viewport`.
     pub offset_x: u32,
     pub offset_y: u32,
-    // Object ids with -1 for "none". They stay signed rather than `Option`
-    // because the zero-initialised event is id 0, not "none", and callers
-    // compare `pane_id` with the client's click pane, which shares the
-    // encoding.
-    pub session_id: i32,
-    pub window_id: i32,
-    pub pane_id: i32,
-    /// SGR final byte (`M` press, `m` release), or `' '` for other encodings.
-    pub sgr_type: u32,
+    pub session_id: Option<SessionId>,
+    pub window_id: Option<WindowId>,
+    pub pane_id: Option<PaneId>,
+    /// SGR final byte (`M` press, `m` release), absent for other encodings.
+    pub sgr_type: Option<u8>,
     /// Button bits as the SGR sequence sent them, before release rewriting.
     pub sgr_button: u32,
+}
+
+impl Default for MouseEvent {
+    fn default() -> Self {
+        // C zero-initialized unresolved events; absence is only recorded during resolution.
+        Self {
+            valid: false,
+            ignore: false,
+            key: Key::from(0),
+            status_at: Some(0),
+            status_lines: 0,
+            x: 0,
+            y: 0,
+            button: 0,
+            last_x: 0,
+            last_y: 0,
+            last_button: 0,
+            offset_x: 0,
+            offset_y: 0,
+            session_id: Some(SessionId::new(0)),
+            window_id: Some(WindowId::new(0)),
+            pane_id: Some(PaneId::new(0)),
+            sgr_type: Some(0),
+            sgr_button: 0,
+        }
+    }
+}
+
+impl MouseEvent {
+    /// The bottom boundary used by mouse routing; wrapped rows from undersized terminals remain offscreen.
+    pub(crate) fn bottom_status_row(&self) -> Option<u32> {
+        // C tested this row as a positive signed int, unlike status range hit testing.
+        self.status_at
+            .filter(|&row| (1..=i32::MAX as u32).contains(&row))
+    }
 }
 
 /// The sequences a client terminal sends for keys, matched against the start
@@ -208,10 +237,26 @@ struct TerminfoKey {
 pub const MOUSE_PARAM_BTN_OFF: u32 = 0x20;
 /// What the legacy mouse encoding adds to a zero-based position.
 pub const MOUSE_PARAM_POS_OFF: u32 = 0x21;
-/// The button bits of a mouse report; 3 is a release.
-pub const MOUSE_MASK_BUTTONS: u32 = 195;
-const MOUSE_WHEEL_UP: u32 = 64;
-const MOUSE_WHEEL_DOWN: u32 = 65;
+/// Raw terminal button values and masks, shared by decoding, routing and forwarding.
+pub(crate) mod mouse_button {
+    pub(crate) const BUTTON_MASK: u32 = 195;
+    pub(crate) const SHIFT: u32 = 4;
+    pub(crate) const META: u32 = 8;
+    pub(crate) const CTRL: u32 = 16;
+    pub(crate) const DRAG: u32 = 32;
+    pub(crate) const MODIFIERS: u32 = SHIFT | META | CTRL;
+    pub(crate) const WHEEL_UP: u32 = 64;
+    pub(crate) const WHEEL_DOWN: u32 = 65;
+    pub(crate) const LEFT: u32 = 0;
+    pub(crate) const MIDDLE: u32 = 1;
+    pub(crate) const RIGHT: u32 = 2;
+    pub(crate) const BUTTON_6: u32 = 66;
+    pub(crate) const BUTTON_7: u32 = 67;
+    pub(crate) const BUTTON_8: u32 = 128;
+    pub(crate) const BUTTON_9: u32 = 129;
+    pub(crate) const BUTTON_10: u32 = 130;
+    pub(crate) const BUTTON_11: u32 = 131;
+}
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
 static RAW_KEYS: [RawKey; 102] = [
@@ -1408,8 +1453,8 @@ static TERMINFO_KEYS: [TerminfoKey; 136] = [
 /// Rebuilds the tty's key table: the xterm modifier variants, the raw
 /// sequences, the terminfo keys and then `user-keys`, each later sequence
 /// replacing an earlier key it collides with.
-pub fn tty_keys_build(core: &crate::app::core::CoreState, terminal: &mut Tty) {
-    *terminal.key_trie = KeyTrie::for_terminal(core, terminal.term());
+pub(crate) fn tty_keys_build(core: &crate::app::core::CoreState, terminal: &mut Tty) {
+    terminal.replace_key_trie(KeyTrie::for_terminal(core, terminal.term()));
 }
 
 impl KeyTrie {
@@ -1623,9 +1668,9 @@ fn is_partial_paste_end(input: &[u8]) -> bool {
 /// The terminal's erase character (termios VERASE), which tmux takes as
 /// backspace because terminfo's `kbs` is unreliable; `None` when disabled or
 /// before the tty has its termios.
-fn erase_character(termios: Option<&Termios>) -> Option<cc_t> {
-    let erase = termios.map_or(_POSIX_VDISABLE as cc_t, |termios| termios.control_chars[VERASE as usize]);
-    (i32::from(erase) != _POSIX_VDISABLE).then_some(erase)
+fn erase_character(termios: Option<&Termios>) -> Option<u8> {
+    let erase = termios?.special_codes[SpecialCodeIndex::VERASE];
+    (erase != 0).then_some(erase)
 }
 
 /// A key from the tty's key table, or else a UTF-8 character. Without
@@ -1644,6 +1689,7 @@ fn tty_keys_lookup(
         input.len(),
         LogBytes(until_nul(input)),
         i32::from(expired),
+        name = name,
     );
     if let Some((node, matched)) = key_trie.find(input)
         && let Some(key) = node.key
@@ -1655,7 +1701,7 @@ fn tty_keys_lookup(
             let listed = link
                 .key
                 .unwrap_or(Key::UNKNOWN);
-            crate::log_debug!("{name}: keys in list: {:#x}", u64::from(listed));
+            crate::log_debug!("{name}: keys in list: {:#x}", u64::from(listed), name = name);
         }
         if !node
             .children
@@ -1695,7 +1741,12 @@ fn tty_keys_lookup(
         return Err(Unparsed::NoMatch);
     }
     let key = Key::from(u64::from(packed));
-    crate::log_debug!("{name}: UTF-8 key {} {:#x}", LogBytes(until_nul(character.as_bytes())), u64::from(key),);
+    crate::log_debug!(
+        "{name}: UTF-8 key {} {:#x}",
+        LogBytes(until_nul(character.as_bytes())),
+        u64::from(key),
+        name = name
+    );
     Ok(Parsed {
         size: character.len(),
         value: key,
@@ -1732,9 +1783,9 @@ fn parse_window_size(parameters: &[u8]) -> Option<WindowSizeReport> {
 
 /// Applies a window size report. Like C, a character size is taken as it is,
 /// even 0 or one tmux cannot draw.
-fn tty_keys_winsz(terminal: &mut Tty, input: &[u8], client_name: &[u8]) -> ParseResult<bool> {
+fn apply_window_size_report(terminal: &mut Tty, input: &[u8], client_name: &[u8]) -> ParseResult<bool> {
     if !terminal
-        .flags
+        .flags()
         .contains(TtyFlags::WINSIZE_QUERY)
     {
         return Err(Unparsed::NoMatch);
@@ -1751,16 +1802,12 @@ fn tty_keys_winsz(terminal: &mut Tty, input: &[u8], client_name: &[u8]) -> Parse
             columns,
             rows,
         }) => {
-            let (xpixel, ypixel) = (terminal.xpixel, terminal.ypixel);
             terminal.set_size(
                 crate::geometry::Size {
                     width: columns,
                     height: rows,
                 },
-                crate::geometry::Size {
-                    width: xpixel,
-                    height: ypixel,
-                },
+                terminal.cell_pixels(),
             );
             false
         }
@@ -1768,28 +1815,25 @@ fn tty_keys_winsz(terminal: &mut Tty, input: &[u8], client_name: &[u8]) -> Parse
             width,
             height,
         }) => {
-            let cell_width = if width != 0 && terminal.width != 0 {
-                width / terminal.width
+            let cells = terminal.size();
+            let cell_width = if width != 0 && cells.width != 0 {
+                width / cells.width
             } else {
                 0
             };
-            let cell_height = if height != 0 && terminal.height != 0 {
-                height / terminal.height
+            let cell_height = if height != 0 && cells.height != 0 {
+                height / cells.height
             } else {
                 0
             };
-            let (columns, rows) = (terminal.width, terminal.height);
             terminal.set_size(
-                crate::geometry::Size {
-                    width: columns,
-                    height: rows,
-                },
+                cells,
                 crate::geometry::Size {
                     width: cell_width,
                     height: cell_height,
                 },
             );
-            terminal.flags &= !TtyFlags::WINSIZE_QUERY;
+            terminal.remove_flags(TtyFlags::WINSIZE_QUERY);
             true
         }
         None => {
@@ -1825,11 +1869,7 @@ fn tty_keys_extended_key(
         _ => None,
     };
     let (number, modifiers) = numbers.ok_or(Unparsed::NoMatch)?;
-    let erase = erase_character(
-        terminal
-            .tio
-            .as_ref(),
-    );
+    let erase = erase_character(terminal.saved_termios());
     let key = extended_key(utf8, number, modifiers, erase).ok_or(Unparsed::NoMatch)?;
     crate::log_debug!(
         "{}: extended key {} is {:x} ({})",
@@ -1847,7 +1887,7 @@ fn tty_keys_extended_key(
 /// The key an extended key report means. `number` is a code point, or the
 /// erase character for backspace; `modifiers` is one more than xterm's
 /// modifier bits. `None` for a code point that is no character.
-fn extended_key(utf8: &Utf8State, number: u32, modifiers: u32, erase: Option<cc_t>) -> Option<Key> {
+fn extended_key(utf8: &Utf8State, number: u32, modifiers: u32, erase: Option<u8>) -> Option<Key> {
     let mut key = if erase.is_some_and(|erase| number == u32::from(erase)) {
         Key::BSPACE
     } else {
@@ -1855,7 +1895,7 @@ fn extended_key(utf8: &Utf8State, number: u32, modifiers: u32, erase: Option<cc_
     };
     // A code point past ASCII becomes the packed character Unicode keys hold.
     if key != Key::BSPACE && u64::from(key) & !0x7f != 0 {
-        let character = Utf8Char::from_wide(utf8, number as wchar_t)?;
+        let character = Utf8Char::from_wide(utf8, number)?;
         let (state, packed) = utf8.pack_or_blank(&character);
         (state == Utf8DecodeStatus::UTF8_DONE).then_some(())?;
         key = Key::from(u64::from(packed));
@@ -1897,7 +1937,7 @@ enum MouseReport {
         x: u32,
         y: u32,
         button: u32,
-        sgr_type: u8,
+        sgr_type: Option<u8>,
         sgr_button: u32,
     },
     /// A report tmux drops: off the top-left, or a wheel release PuTTY 0.63
@@ -1923,7 +1963,7 @@ fn parse_mouse(input: &[u8]) -> ParseResult<MouseReport> {
                     x: x - MOUSE_PARAM_POS_OFF,
                     y: y - MOUSE_PARAM_POS_OFF,
                     button: button - MOUSE_PARAM_BTN_OFF,
-                    sgr_type: b' ',
+                    sgr_type: None,
                     sgr_button: 0,
                 }
             };
@@ -1937,7 +1977,7 @@ fn parse_mouse(input: &[u8]) -> ParseResult<MouseReport> {
             let (sgr_button, _) = sgr_mouse_number(input, &mut size, b";")?;
             let (x, _) = sgr_mouse_number(input, &mut size, b";")?;
             let (y, sgr_type) = sgr_mouse_number(input, &mut size, b"Mm")?;
-            let wheel = matches!(sgr_button & MOUSE_MASK_BUTTONS, MOUSE_WHEEL_UP | MOUSE_WHEEL_DOWN);
+            let wheel = matches!(sgr_button & BUTTON_MASK, WHEEL_UP | WHEEL_DOWN);
             let value = if x < 1 || y < 1 || sgr_type == b'm' && wheel {
                 MouseReport::Ignored
             } else {
@@ -1946,7 +1986,7 @@ fn parse_mouse(input: &[u8]) -> ParseResult<MouseReport> {
                     y: y - 1,
                     // A release is button 3, as in the legacy encoding.
                     button: if sgr_type == b'm' { 3 } else { sgr_button },
-                    sgr_type,
+                    sgr_type: Some(sgr_type),
                     sgr_button,
                 }
             };
@@ -2021,7 +2061,7 @@ fn tty_keys_mouse(
         last_x: *last_x,
         last_y: *last_y,
         last_button: *last_button,
-        sgr_type: u32::from(sgr_type),
+        sgr_type,
         sgr_button,
         ..MouseEvent::default()
     };
@@ -2291,7 +2331,7 @@ fn tty_keys_extended_device_attributes(
         LogBytes(&client_name),
         LogBytes(until_nul(&input[..size])),
     );
-    client.update(|client| client.term_type = Some(BString::from(version)));
+    client.update(|client| client.set_term_type(BString::from(version)));
     Ok(Parsed {
         size,
         value: TtyFlags::HAVE_XDA,
@@ -2595,7 +2635,7 @@ fn tty_keys_special(
     if let Some(next) = ReplyAction::parsed(tty_keys_clipboard(input)) {
         return Some(next);
     }
-    let flags = tty.flags;
+    let flags = tty.flags();
     if !flags.contains(TtyFlags::HAVE_SYNC)
         && let Some(next) = ReplyAction::sequence(ReplyKind::Sync, flags, input, parse_sync_mode(input))
     {
@@ -2621,7 +2661,8 @@ fn tty_keys_special(
     {
         return Some(next);
     }
-    let (mut flags, mut foreground, mut background) = (flags, tty.fg, tty.bg);
+    let mut flags = flags;
+    let (mut foreground, mut background) = tty.reported_colours();
     let colours = tty_keys_colours(&mut flags, input, &mut foreground, &mut background, Some(client_name));
     if let Some(next) = NextKey::from_reply(colours) {
         // C updates the session theme for a partial colour reply too.
@@ -2637,7 +2678,7 @@ fn tty_keys_special(
     if let Some(next) = ReplyAction::parsed(tty_keys_palette(input)) {
         return Some(next);
     }
-    let (mut x, mut y, mut button) = (tty.mouse_last_x, tty.mouse_last_y, tty.mouse_last_b);
+    let (mut x, mut y, mut button) = tty.last_mouse();
     let mouse =
         parse_mouse(input).map(|report| tty_keys_mouse(&mut x, &mut y, &mut button, input, client_name, report));
     match mouse {
@@ -2676,7 +2717,7 @@ fn tty_keys_special(
         Err(Unparsed::NoMatch) => {}
     }
     if !tty
-        .flags
+        .flags()
         .contains(TtyFlags::WINSIZE_QUERY)
     {
         return None;
@@ -2706,7 +2747,7 @@ fn tty_keys_plain(
     utf8: &Utf8State,
     key_trie: &KeyTrie,
     flags: &mut TtyFlags,
-    erase: Option<cc_t>,
+    erase: Option<u8>,
     input: &[u8],
     expired: bool,
     client_name: &[u8],
@@ -2752,7 +2793,7 @@ fn tty_keys_plain(
 /// A byte key as tmux names it: NUL is C-Space, the `erase` character is
 /// BSpace, and other C0 codes without a key of their own are Ctrl keys, with
 /// A to Z lowercased (so ^A is C-a). `client_name` is for the log.
-fn byte_key(key: Key, erase: Option<cc_t>, client_name: &[u8]) -> Key {
+fn byte_key(key: Key, erase: Option<u8>, client_name: &[u8]) -> Key {
     let mut key = key;
     let meta = key.modifiers() & KeyModifiers::META;
     if key.base() == C0Control::C0_NUL.key() {
@@ -2762,11 +2803,11 @@ fn byte_key(key: Key, erase: Option<cc_t>, client_name: &[u8]) -> Key {
         let name = LogBytes(client_name);
         let erase = Key::from(u64::from(erase));
         if key == erase {
-            crate::log_debug!("{name}: key {:#x} is BSpace", u64::from(key));
+            crate::log_debug!("{name}: key {:#x} is BSpace", u64::from(key), name = name);
             key = Key::BSPACE;
         }
         if key == erase | KeyModifiers::META {
-            crate::log_debug!("{name}: key {:#x} is M-BSpace", u64::from(key));
+            crate::log_debug!("{name}: key {:#x} is M-BSpace", u64::from(key), name = name);
             key = Key::BSPACE | KeyModifiers::META;
         }
     }
@@ -2796,12 +2837,12 @@ fn tty_keys_timer_expired(
     escape_time: i32,
 ) -> bool {
     if terminal
-        .flags
+        .flags()
         .contains(TtyFlags::KEY_TIMER)
     {
         return terminal
-            .native
-            .key_expired;
+            .native()
+            .key_expired();
     }
     let name = LogBytes(client_name);
     // C keeps escape-time in an int: the low 32 bits of the option number.
@@ -2810,55 +2851,29 @@ fn tty_keys_timer_expired(
         delay = 1;
     }
     if terminal
-        .flags
+        .flags()
         .contains(TtyFlags::BRACKET_PASTE)
         && is_partial_paste_end(input)
     {
-        crate::log_debug!("{name}: increasing delay (partial paste end)");
+        crate::log_debug!("{name}: increasing delay (partial paste end)", name = name);
         delay = delay.max(500);
     }
-    let waiting = terminal
-        .flags
-        .intersects(TtyFlags::WAIT_FOREGROUND | TtyFlags::WAIT_BACKGROUND)
-        || terminal
-            .flags
-            .intersects(TtyFlags::OSC52_QUERY | TtyFlags::WINSIZE_QUERY)
-        || !terminal
-            .flags
-            .contains(TtyFlags::ALL_REQUESTS)
+    let flags = terminal.flags();
+    let waiting = flags.intersects(TtyFlags::WAIT_FOREGROUND | TtyFlags::WAIT_BACKGROUND)
+        || flags.intersects(TtyFlags::OSC52_QUERY | TtyFlags::WINSIZE_QUERY)
+        || !flags.contains(TtyFlags::ALL_REQUESTS)
         || input_requests_pending;
     if waiting {
-        crate::log_debug!("{name}: increasing delay (active query)");
+        crate::log_debug!("{name}: increasing delay (active query)", name = name);
         delay = delay.max(500);
     }
     terminal.arm_deadline(core, DeadlineKind::TtyKey, std::time::Duration::from_millis(delay as u64));
-    terminal.flags |= TtyFlags::KEY_TIMER;
+    terminal.insert_flags(TtyFlags::KEY_TIMER);
     false
 }
 
 /// Handles `key`, read from `sequence`: focus changes update the client, and
 /// any key but a handled reply goes to it.
-fn tty_keys_dispatch(core: &CoreState, client: ClientKey, event: KeyEvent) {
-    let key = event.key;
-    if key == Key::FOCUS_OUT {
-        server_client_update_from_tty(core, client, TtyClientUpdate::FocusOut);
-    } else if key == Key::FOCUS_IN {
-        server_client_update_from_tty(core, client, TtyClientUpdate::FocusIn);
-    }
-    if key == Key::UNKNOWN {
-        return;
-    }
-    let _ = server_client_handle_key(core, client, event, None);
-}
-
-/// Appends terminal bytes without holding an input borrow across key dispatch.
-/// A refused allocation leaves the input as it was; the caller then drains complete keys.
-pub(crate) fn tty_keys_feed(input: &mut Vec<u8>, bytes: &[u8]) -> Result<(), std::collections::TryReserveError> {
-    input.try_reserve(bytes.len())?;
-    input.extend_from_slice(bytes);
-    Ok(())
-}
-
 /// Decodes one registered terminal without retaining its input borrow across dispatch.
 pub(crate) struct TtyKeys<'a> {
     core: &'a CoreState,
@@ -2871,6 +2886,20 @@ impl<'a> TtyKeys<'a> {
             core,
             client,
         }
+    }
+
+    /// Commits focus reports and routes decoded keys before their input bytes are drained.
+    fn dispatch(&self, event: KeyEvent) {
+        let key = event.key;
+        if key == Key::FOCUS_OUT {
+            ClientView::new(self.core, self.client).update_from_tty(TtyClientUpdate::FocusOut);
+        } else if key == Key::FOCUS_IN {
+            ClientView::new(self.core, self.client).update_from_tty(TtyClientUpdate::FocusIn);
+        }
+        if key == Key::UNKNOWN {
+            return;
+        }
+        let _ = server_client_handle_key(self.core, self.client, event, None);
     }
 
     fn reply(&self, action: ReplyAction) {
@@ -2894,18 +2923,17 @@ impl<'a> TtyKeys<'a> {
                     let Some(client) = registry.client(key) else {
                         return false;
                     };
-                    let tty = &client.tty;
-                    tty.flags
+                    let tty = client.tty();
+                    tty.flags()
                         .contains(TtyFlags::OSC52_QUERY)
                 });
                 if queried {
                     crate::app::paste::paste_add_bytes(core, None, bytes);
                     core.with_registry_mut(|registry| {
                         if let Some(client) = registry.client_mut(key) {
-                            let tty = &mut client.tty;
+                            let tty = client.tty_mut();
                             tty.cancel_deadline(core, DeadlineKind::TtyClipboard);
-                            tty.flags
-                                .remove(TtyFlags::OSC52_QUERY);
+                            tty.remove_flags(TtyFlags::OSC52_QUERY);
                         }
                     });
                 }
@@ -2957,7 +2985,7 @@ impl<'a> TtyKeys<'a> {
                         let invalidate = core.with_registry_mut(|registry| {
                             let client = registry.client_mut(key)?;
                             Some(
-                                tty_keys_winsz(&mut client.tty, bytes, &name)
+                                apply_window_size_report(client.tty_mut(), bytes, &name)
                                     .expect("prepared size reply")
                                     .value,
                             )
@@ -2974,9 +3002,8 @@ impl<'a> TtyKeys<'a> {
                 };
                 core.with_registry_mut(|registry| {
                     if let Some(client) = registry.client_mut(key) {
-                        let tty = &mut client.tty;
-                        tty.flags
-                            .insert(received);
+                        let tty = client.tty_mut();
+                        tty.insert_flags(received);
                     }
                 });
             }
@@ -2987,16 +3014,14 @@ impl<'a> TtyKeys<'a> {
             } => {
                 let changed = core.with_registry_mut(|registry| {
                     let client = registry.client_mut(key)?;
-                    let tty = &mut client.tty;
-                    let changed = tty.bg != background;
-                    (tty.flags, tty.fg, tty.bg) = (flags, foreground, background);
-                    Some(changed)
+                    let tty = client.tty_mut();
+                    Some(tty.record_colours(flags, foreground, background))
                 });
                 if changed == Some(true) {
-                    server_client_update_from_tty(core, key, TtyClientUpdate::ThemeColours);
+                    ClientView::new(core, key).update_from_tty(TtyClientUpdate::ThemeColours);
                 }
                 if changed.is_some() {
-                    server_client_update_from_tty(core, key, TtyClientUpdate::SessionTheme);
+                    ClientView::new(core, key).update_from_tty(TtyClientUpdate::SessionTheme);
                 }
             }
             ReplyAction::Mouse {
@@ -3006,8 +3031,8 @@ impl<'a> TtyKeys<'a> {
             } => {
                 core.with_registry_mut(|registry| {
                     if let Some(client) = registry.client_mut(key) {
-                        let tty = &mut client.tty;
-                        (tty.mouse_last_x, tty.mouse_last_y, tty.mouse_last_b) = (x, y, button);
+                        let tty = client.tty_mut();
+                        tty.record_mouse(x, y, button);
                     }
                 });
             }
@@ -3022,31 +3047,21 @@ impl<'a> TtyKeys<'a> {
             let name = client
                 .name()
                 .to_vec();
-            let tty = &mut client.tty;
-            let input = tty
-                .input
-                .as_slice();
+            let tty = client.tty_mut();
+            let input = tty.input();
             if input.is_empty() {
                 return None;
             }
             crate::log_debug!("{}: keys are {} ({})", LogBytes(&name), input.len(), LogBytes(until_nul(input)));
             let (next, action) = match tty_keys_special(core.utf8(), tty, input, &name) {
                 Some(next) => next,
-                None => (
-                    tty_keys_plain(
-                        core.utf8(),
-                        &tty.key_trie,
-                        &mut tty.flags,
-                        erase_character(
-                            tty.tio
-                                .as_ref(),
-                        ),
-                        input,
-                        false,
-                        &name,
-                    ),
-                    ReplyAction::None,
-                ),
+                None => {
+                    let (trie, flags, termios, input) = tty.key_decoder_parts();
+                    (
+                        tty_keys_plain(core.utf8(), trie, flags, erase_character(termios), input, false, &name),
+                        ReplyAction::None,
+                    )
+                }
             };
             Some((next, action, name))
         });
@@ -3063,42 +3078,32 @@ impl<'a> TtyKeys<'a> {
             let plain = core.with_registry_mut(|registry| {
                 let client = registry.client_mut(self.client)?;
                 let pending = !client
-                    .input_requests
+                    .input_requests_mut()
                     .is_empty();
-                let tty = &mut client.tty;
-                let partial_paste = is_partial_paste_end(&tty.input);
-                crate::log_debug!("{}: partial key {}", LogBytes(&name), LogBytes(until_nul(&tty.input)));
+                let tty = client.tty_mut();
+                let partial_paste = is_partial_paste_end(tty.input());
+                crate::log_debug!("{}: partial key {}", LogBytes(&name), LogBytes(until_nul(tty.input())));
                 // Only the paste-end prefix is needed by the timer; keep the input in place for re-entry.
                 let input: &[u8] = if partial_paste { b"\x1b[201" } else { b"" };
                 if !tty_keys_timer_expired(tty, core, input, &name, pending, escape_time) {
                     return None;
                 }
-                Some(tty_keys_plain(
-                    core.utf8(),
-                    &tty.key_trie,
-                    &mut tty.flags,
-                    erase_character(
-                        tty.tio
-                            .as_ref(),
-                    ),
-                    &tty.input,
-                    true,
-                    &name,
-                ))
+                let (trie, flags, termios, input) = tty.key_decoder_parts();
+                Some(tty_keys_plain(core.utf8(), trie, flags, erase_character(termios), input, true, &name))
             });
             let Some(plain) = plain else { return false };
             next = plain;
         }
         let taken = core.with_registry_mut(|registry| {
             let client = registry.client_mut(self.client)?;
-            let tty = &mut client.tty;
+            let tty = client.tty_mut();
             match next {
                 NextKey::Complete {
                     size,
                     key,
                     mouse,
                 } => {
-                    let sequence = &tty.input[..size];
+                    let sequence = &tty.input()[..size];
                     crate::log_debug!(
                         "{}: complete key {} {:#x}",
                         LogBytes(&name),
@@ -3112,8 +3117,7 @@ impl<'a> TtyKeys<'a> {
                         ..KeyEvent::default()
                     });
                     tty.cancel_deadline(core, DeadlineKind::TtyKey);
-                    tty.flags
-                        .remove(TtyFlags::KEY_TIMER);
+                    tty.remove_flags(TtyFlags::KEY_TIMER);
                     Some((size, event))
                 }
                 NextKey::Discard {
@@ -3122,7 +3126,7 @@ impl<'a> TtyKeys<'a> {
                     crate::log_debug!(
                         "{}: discard key {} {:#x}",
                         LogBytes(&name),
-                        LogBytes(until_nul(&tty.input[..size])),
+                        LogBytes(until_nul(&tty.input()[..size])),
                         u64::from(Key::MOUSE)
                     );
                     Some((size, None))
@@ -3132,13 +3136,13 @@ impl<'a> TtyKeys<'a> {
         });
         let Some((size, event)) = taken else { return false };
         if let Some(event) = event {
-            tty_keys_dispatch(core, self.client, event);
+            self.dispatch(event);
         }
         core.with_registry_mut(|registry| {
             if let Some(client) = registry.client_mut(self.client) {
-                let tty = &mut client.tty;
-                tty.input
-                    .drain(..size);
+                let tty = client.tty_mut();
+                let (_, _, _, input) = tty.key_decoder_parts();
+                input.drain(..size);
             }
         });
         true
@@ -3147,22 +3151,106 @@ impl<'a> TtyKeys<'a> {
 
 #[cfg(test)]
 mod tests {
+    mod codepoint_boundaries {
+        use super::super::*;
+
+        /// Given extended key reports, when decoded, then glibc's 1–6 byte range is retained.
+        #[test]
+        fn extended_keys_keep_the_signed_wide_character_limit() {
+            // Given
+            let utf8 = Utf8State::default();
+            let cases: &[(u32, &[u8])] = &[
+                (0x10ffff, b"\xf4\x8f\xbf\xbf"),
+                (0x110000, b"\xf4\x90\x80\x80"),
+                (0x1fffff, b"\xf7\xbf\xbf\xbf"),
+                (0x200000, b"\xf8\x88\x80\x80\x80"),
+                (0x3ffffff, b"\xfb\xbf\xbf\xbf\xbf"),
+                (0x4000000, b"\xfc\x84\x80\x80\x80\x80"),
+                (0x7fffffff, b"\xfd\xbf\xbf\xbf\xbf\xbf"),
+            ];
+            for &(number, bytes) in cases {
+                // When
+                let key = extended_key(&utf8, number, 1, None).expect("valid extended code point");
+                // Then
+                assert_eq!(
+                    utf8.unpack(u64::from(key) as u32)
+                        .as_bytes(),
+                    bytes,
+                    "U+{number:X}"
+                );
+            }
+            // When / Then
+            for number in [0xd800, 0xdfff, 0x80000000, u32::MAX] {
+                assert!(extended_key(&utf8, number, 1, None).is_none(), "U+{number:X}");
+            }
+            assert_eq!(extended_key(&utf8, 0x7f, 1, Some(0x7f)), Some(Key::BSPACE));
+        }
+    }
+
     use super::*;
-    use crate::app::server_client::Client;
 
     mod input_dispatch {
         use super::*;
         use crate::terminal::tty::tests::Fixture;
+
+        /// Given an unknown decoded key, when dispatched, then no client action consumes it.
+        #[test]
+        fn unknown_keys_leave_terminal_input_untouched() {
+            // Given
+            let fixture = Fixture::new();
+            fixture.with_registered_tty(|tty| tty.feed_input(b"pending"));
+            // When
+            TtyKeys::new(fixture.core(), fixture.client_key()).dispatch(KeyEvent {
+                key: Key::UNKNOWN,
+                ..KeyEvent::default()
+            });
+            // Then
+            fixture.with_registered_tty(|tty| assert_eq!(tty.input(), b"pending"));
+        }
+
+        /// Given sequential colour replies, when committed, then flags and colours follow each complete snapshot.
+        #[test]
+        fn colour_replies_commit_foreground_background_and_wait_flags_together() {
+            // Given
+            let fixture = Fixture::new();
+            let core = fixture.core();
+            let theme = crate::config::options::OPTIONS_TABLE
+                .iter()
+                .find(|entry| entry.name == "theme")
+                .unwrap();
+            core.global_options()
+                .borrow_mut()
+                .set_default(core, theme);
+            core.global_options()
+                .borrow_mut()
+                .set_number(b"theme", 1);
+            let decoder = TtyKeys::new(fixture.core(), fixture.client_key());
+            let foreground = Some(Colour::Rgb(0x12, 0x34, 0x56));
+            let background = Some(Colour::Rgb(0x65, 0x43, 0x21));
+            // When / Then
+            for (flags, fg, bg) in [
+                (TtyFlags::WAIT_BACKGROUND | TtyFlags::HAVE_DA, foreground, None),
+                (TtyFlags::HAVE_DA, foreground, background),
+                (TtyFlags::HAVE_DA | TtyFlags::HAVE_SYNC, None, background),
+            ] {
+                decoder.reply(ReplyAction::Colours {
+                    flags,
+                    foreground: fg,
+                    background: bg,
+                });
+                fixture.with_registered_tty(|tty| {
+                    assert_eq!(tty.flags(), flags, "reply flags {flags:?}");
+                    assert_eq!(tty.reported_colours(), (fg, bg), "reply colours {fg:?}, {bg:?}");
+                });
+            }
+        }
 
         /// Given a queued clipboard query, when invalid base64 arrives, then the query remains outstanding.
         #[test]
         fn malformed_clipboard_keeps_the_query_pending() {
             // Given
             let fixture = Fixture::new();
-            fixture.with_registered_tty(|tty| {
-                tty.flags
-                    .insert(TtyFlags::OSC52_QUERY)
-            });
+            fixture.with_registered_tty(|tty| tty.insert_flags(TtyFlags::OSC52_QUERY));
             // When
             let parsed = tty_keys_clipboard(b"\x1b]52;c;!\x07");
             // Then
@@ -3173,7 +3261,7 @@ mod tests {
             );
             assert!(
                 fixture.with_registered_tty(|tty| tty
-                    .flags
+                    .flags()
                     .contains(TtyFlags::OSC52_QUERY)),
                 "invalid base64 cannot finish the query"
             );
@@ -3185,37 +3273,27 @@ mod tests {
             // Given
             let fixture = Fixture::new();
             let capacity = fixture.with_registered_tty(|tty| {
-                tty.flags
-                    .insert(TtyFlags::WINSIZE_QUERY);
-                tty.input
-                    .extend_from_slice(b"\x1b[8;24;80t\x1b[4;480;640t");
-                tty.input
-                    .capacity()
+                tty.insert_flags(TtyFlags::WINSIZE_QUERY);
+                tty.feed_input(b"\x1b[8;24;80t\x1b[4;480;640t");
+                let (_, _, _, input) = tty.key_decoder_parts();
+                input.capacity()
             });
             // When
-            let consumed = TtyKeys::new(
-                fixture.core(),
-                fixture
-                    .tty()
-                    .client_key(),
-            )
-            .next();
+            let consumed = TtyKeys::new(fixture.core(), fixture.client_key()).next();
             // Then
             assert!(consumed, "complete character size reply");
             fixture.with_registered_tty(|tty| {
+                assert_eq!(tty.input(), b"\x1b[4;480;640t", "only the first reply is drained");
+                let (_, _, _, input) = tty.key_decoder_parts();
+                assert_eq!(input.capacity(), capacity, "input capacity is reused");
                 assert_eq!(
-                    tty.input
-                        .as_slice(),
-                    b"\x1b[4;480;640t",
-                    "only the first reply is drained"
+                    tty.size(),
+                    crate::geometry::Size {
+                        width: 80,
+                        height: 24
+                    },
+                    "reported size committed"
                 );
-                assert_eq!(
-                    tty.input
-                        .capacity(),
-                    capacity,
-                    "input capacity is reused"
-                );
-                assert_eq!((tty.width, tty.height), (80, 24), "reported size committed");
             });
         }
     }
@@ -3228,25 +3306,35 @@ mod tests {
         fn pixel_reply_finishes_the_size_query() {
             // Given
             let mut terminal = Tty::new();
-            terminal
-                .flags
-                .insert(TtyFlags::WINSIZE_QUERY);
+            terminal.insert_flags(TtyFlags::WINSIZE_QUERY);
             // When
-            tty_keys_winsz(&mut terminal, b"\x1b[8;24;80t", b"size-test").unwrap();
+            apply_window_size_report(&mut terminal, b"\x1b[8;24;80t", b"size-test").unwrap();
             // Then
-            assert_eq!((terminal.width, terminal.height), (80, 24));
+            assert_eq!(
+                terminal.size(),
+                crate::geometry::Size {
+                    width: 80,
+                    height: 24
+                }
+            );
             assert!(
                 terminal
-                    .flags
+                    .flags()
                     .contains(TtyFlags::WINSIZE_QUERY)
             );
             // When
-            tty_keys_winsz(&mut terminal, b"\x1b[4;600;800t", b"size-test").unwrap();
+            apply_window_size_report(&mut terminal, b"\x1b[4;600;800t", b"size-test").unwrap();
             // Then
-            assert_eq!((terminal.xpixel, terminal.ypixel), (10, 25));
+            assert_eq!(
+                terminal.cell_pixels(),
+                crate::geometry::Size {
+                    width: 10,
+                    height: 25
+                }
+            );
             assert!(
                 !terminal
-                    .flags
+                    .flags()
                     .contains(TtyFlags::WINSIZE_QUERY)
             );
         }
@@ -3255,8 +3343,7 @@ mod tests {
         #[test]
         fn incomplete_colours_do_not_finish_queries() {
             // Given
-            let mut terminal = Tty::new();
-            terminal.flags = TtyFlags::WAIT_FOREGROUND | TtyFlags::WAIT_BACKGROUND;
+            let mut flags = TtyFlags::WAIT_FOREGROUND | TtyFlags::WAIT_BACKGROUND;
             let (mut foreground, mut background) = (None, None);
             // When / Then
             for (input, expected) in [
@@ -3271,12 +3358,12 @@ mod tests {
                 ),
             ] {
                 assert_eq!(
-                    tty_keys_colours(&mut terminal.flags, input, &mut foreground, &mut background, None),
+                    tty_keys_colours(&mut flags, input, &mut foreground, &mut background, None),
                     expected,
                     "report {input:?}"
                 );
                 assert_eq!((foreground, background), (None, None), "report {input:?}");
-                assert_eq!(terminal.flags, TtyFlags::WAIT_FOREGROUND | TtyFlags::WAIT_BACKGROUND);
+                assert_eq!(flags, TtyFlags::WAIT_FOREGROUND | TtyFlags::WAIT_BACKGROUND);
             }
         }
     }
@@ -3311,14 +3398,12 @@ mod tests {
         fn primary_features_commit_without_a_terminal_borrow() {
             // Given
             let fixture = Fixture::new();
-            let client = fixture
-                .tty()
-                .client_access(fixture.core());
+            let client = TtyClientHandle::new(fixture.core(), fixture.client_key());
             // When
             let reply = tty_keys_device_attributes(TtyFlags::empty(), client, b"\x1b[?64;21;28;52c");
             // Then
             assert_eq!(reply.map(|reply| reply.size), Ok(15), "primary report {reply:?}");
-            let features = client.read(|client| tty_get_features(client.term_features));
+            let features = client.read(|client| tty_get_features(client.term_features()));
             for name in [b"margins".as_slice(), b"rectfill", b"clipboard"] {
                 assert!(
                     features
@@ -3331,7 +3416,7 @@ mod tests {
             assert!(
                 !fixture
                     .tty()
-                    .flags
+                    .flags()
                     .contains(TtyFlags::HAVE_DA),
                 "dispatch owns the received flag"
             );
@@ -3342,16 +3427,14 @@ mod tests {
         fn partial_sync_reports_do_not_enable_the_feature() {
             // Given
             let fixture = Fixture::new();
-            let client = fixture
-                .tty()
-                .client_access(fixture.core());
+            let client = TtyClientHandle::new(fixture.core(), fixture.client_key());
             // When
             let partial = tty_keys_sync(TtyFlags::empty(), client, b"\x1b[?2026;2$");
             // Then
             assert_eq!(partial, Err(Unparsed::Partial), "partial report {partial:?}");
             assert!(
                 client.read(|client| client
-                    .term_features
+                    .term_features()
                     .is_empty()),
                 "partial sync must not add features"
             );
@@ -3359,7 +3442,7 @@ mod tests {
             assert!(supported.value, "status 2 requires feature output");
             assert_eq!(
                 client
-                    .read(|client| tty_get_features(client.term_features))
+                    .read(|client| tty_get_features(client.term_features()))
                     .to_bytes(),
                 b"sync"
             );
@@ -3370,9 +3453,7 @@ mod tests {
         fn unsupported_and_duplicate_sync_reports_do_not_reapply_features() {
             // Given
             let fixture = Fixture::new();
-            let client = fixture
-                .tty()
-                .client_access(fixture.core());
+            let client = TtyClientHandle::new(fixture.core(), fixture.client_key());
             // When
             let unsupported = tty_keys_sync(TtyFlags::empty(), client, b"\x1b[?2026;0$y").unwrap();
             let duplicate = tty_keys_sync(TtyFlags::HAVE_SYNC, client, b"\x1b[?2026;2$y");
@@ -3381,7 +3462,7 @@ mod tests {
             assert_eq!(duplicate, Err(Unparsed::NoMatch), "duplicate report {duplicate:?}");
             assert!(
                 client.read(|client| client
-                    .term_features
+                    .term_features()
                     .is_empty()),
                 "neither report enables sync"
             );
@@ -3392,9 +3473,7 @@ mod tests {
         fn extended_versions_keep_non_utf8_bytes() {
             // Given
             let fixture = Fixture::new();
-            let client = fixture
-                .tty()
-                .client_access(fixture.core());
+            let client = TtyClientHandle::new(fixture.core(), fixture.client_key());
             // When
             let reply =
                 tty_keys_extended_device_attributes(TtyFlags::empty(), client, b"\x1bP>|tmux \xff\x1b\\");
@@ -3402,8 +3481,8 @@ mod tests {
             assert!(reply.is_ok(), "extended report {reply:?}");
             assert_eq!(
                 client.read(|client| client
-                    .term_type
-                    .clone()),
+                    .term_type()
+                    .map(BString::from)),
                 Some(BString::from(b"tmux \xff"))
             );
         }
@@ -3445,12 +3524,32 @@ mod tests {
         result
     }
 
-    /// Registers `client` in `core` and makes it the one `terminal` belongs to.
-    fn register_test_client(terminal: &mut Tty, core: &CoreState, client: Box<Client>) {
-        let key = core
-            .with_registry_mut(|registry| registry.try_insert_client(client))
-            .unwrap_or_else(|_| panic!("test client registry is full"));
+    /// Registers a named client and binds the standalone terminal to its identity.
+    fn register_test_client(terminal: &mut Tty, core: &CoreState, name: &[u8]) -> crate::mux::model::ClientKey {
+        let key = crate::app::server_client::test_support::register_test_client(core, name);
         terminal.set_client_identity(core.handle(), key);
+        key
+    }
+
+    mod mouse_encoding {
+        use super::*;
+
+        /// Given raw button bits, when decoded from SGR, then all button and modifier bits survive unchanged.
+        #[test]
+        fn sgr_press_preserves_every_raw_button_byte() {
+            // Given
+            for button in 0..=255 {
+                let bytes = format!("\x1b[<{button};11;6M").into_bytes();
+                // When
+                let event = parse_mouse_event(&bytes)
+                    .unwrap()
+                    .value
+                    .unwrap();
+                // Then
+                assert_eq!((event.button, event.sgr_button), (button, button), "report {bytes:?}");
+                assert_eq!(event.sgr_type, Some(b'M'), "report {bytes:?}");
+            }
+        }
     }
 
     #[test]
@@ -3462,7 +3561,7 @@ mod tests {
                 valid: false,
                 ignore: false,
                 key: Key::from(0),
-                status_at: 0,
+                status_at: Some(0),
                 status_lines: 0,
                 x: 0,
                 y: 0,
@@ -3472,15 +3571,15 @@ mod tests {
                 last_button: 0,
                 offset_x: 0,
                 offset_y: 0,
-                pane_id: 0,
-                session_id: 0,
-                window_id: 0,
-                sgr_type: 0,
+                pane_id: Some(PaneId::new(0)),
+                session_id: Some(SessionId::new(0)),
+                window_id: Some(WindowId::new(0)),
+                sgr_type: Some(0),
                 sgr_button: 0,
             }
         );
         assert!(!zeroed.valid);
-        assert_eq!(zeroed.pane_id, 0);
+        assert_eq!(zeroed.pane_id, Some(PaneId::new(0)));
     }
 
     #[test]
@@ -3493,7 +3592,7 @@ mod tests {
             last_x: 4,
             last_y: 7,
             last_button: 0,
-            sgr_type: ' ' as u32,
+            sgr_type: None,
             ..MouseEvent::default()
         };
         assert_eq!(
@@ -3514,7 +3613,7 @@ mod tests {
             // A release is button 3 in the legacy encoding; the SGR button
             // survives separately.
             button: 3,
-            sgr_type: 'm' as u32,
+            sgr_type: Some(b'm'),
             sgr_button: 2,
             last_x: 4,
             last_y: 7,
@@ -3535,7 +3634,6 @@ mod tests {
         //! recorded, and on hostile input.
 
         use super::super::*;
-        use crate::app::server_client::Client;
 
         /// Every truncation of each prefix, and each prefix followed by every
         /// string of up to `tail` bytes of `alphabet`.
@@ -3617,7 +3715,7 @@ mod tests {
         #[test]
         fn extended_unicode_key_matches_its_name() {
             // Given
-            let ctype = crate::terminal::utf8::tests::utf8_ctype();
+            let ctype = crate::terminal::utf8::tests::utf8_fixture();
 
             // When
             let key = extended_key(ctype.utf8(), 0x1f600, 1, None);
@@ -3629,17 +3727,17 @@ mod tests {
 
         #[test]
         fn extended_keys_keep_the_c_rules() {
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let control_a = Key::from_char('a') | KeyModifiers::CTRL;
             assert_eq!(extended_key(core.utf8(), 97, 5, None), Some(control_a));
             assert_eq!(extended_key(core.utf8(), 9, 2, None), Some(Key::BTAB));
             assert_eq!(extended_key(core.utf8(), 65, 2, None), Some(Key::from_char('A')));
             assert_eq!(extended_key(core.utf8(), 0x7f, 1, Some(0x7f)), Some(Key::BSPACE));
-            assert_eq!(extended_key(core.utf8(), 0x11_0000, 1, None), None);
-            let mut client = Box::new(Client::empty());
-            client.name = Some(BString::from(b"extended"));
+            // UTF-8 as tmux selects it encodes code points past U+10FFFF, so the key is the packed four-byte
+            // character `F4 90 80 80`, as the C build gives under its UTF-8 LC_CTYPE.
+            assert_eq!(extended_key(core.utf8(), 0x11_0000, 1, None), Some(Key::from(1_140_850_688_u64)));
             let mut terminal = Tty::new();
-            super::register_test_client(&mut terminal, &core, client);
+            super::register_test_client(&mut terminal, &core, b"extended");
             // The key number keeps its low 32 bits: 2^32 + 97 is `a`.
             assert_eq!(
                 tty_keys_extended_key(core.utf8(), &terminal, b"\x1b[27;5;4294967393~", b"extended"),
@@ -3753,7 +3851,8 @@ mod tests {
 
         #[test]
         fn every_split_of_a_reply_waits_for_the_rest() {
-            let parsers: [(&[u8], fn(&[u8]) -> Result<usize, Unparsed>); 9] = [
+            type ReplyParser = fn(&[u8]) -> Result<usize, Unparsed>;
+            let parsers: [(&[u8], ReplyParser); 9] = [
                 (b"\x1b[8;24;80t", |input| numeric_csi(input).map(|parsed| parsed.size)),
                 (b"\x1b[27;5;97~", |input| numeric_csi(input).map(|parsed| parsed.size)),
                 (b"\x1b[M !!", |input| parse_mouse(input).map(|parsed| parsed.size)),
@@ -3813,14 +3912,14 @@ mod tests {
         use std::fmt::Write as _;
 
         use crate::app::server::tests::message::global_options_guard;
-        use crate::app::server_client::Client;
         use crate::config::options::OptionDef;
         use crate::terminal::tty_term::tty_term_create;
 
         use super::super::*;
 
-        /// The FNV-1a hash of the transcript the C-shaped `tty_key` tree produced.
-        const EXPECTED_TRANSCRIPT_HASH: u64 = 8_092_608_366_465_148_312;
+        /// The FNV-1a hash of the transcript the C-shaped `tty_key` tree produced under the UTF-8 `LC_CTYPE`
+        /// tmux selects.
+        const EXPECTED_TRANSCRIPT_HASH: u64 = 12_034_886_683_035_502_304;
 
         /// Set to a file path to keep the transcript for inspection.
         const TRANSCRIPT_ENV: &str = "SOMA_TTY_KEYS_SNAPSHOT_TRANSCRIPT";
@@ -3922,20 +4021,16 @@ mod tests {
         impl Terminal {
             /// A client terminal with the description `name` has, and its keys built.
             fn open(core: &crate::app::core::CoreState, name: &CStr, keys: &[&[u8]]) -> Self {
-                let core_handle = core.handle();
-                let mut client = Box::new(Client::empty());
-                client.name = Some(BString::from(b"keys"));
-                client.core_handle = Some(core_handle);
                 let mut tty = Box::new(Tty::new());
                 let capabilities: Vec<BString> = [b"clear=\x1b[H\x1b[2J".as_slice(), b"cup=\x1b[%i%p1%d;%p2%dH"]
                     .iter()
                     .chain(keys)
                     .map(|value| BString::from(*value))
                     .collect();
-                super::register_test_client(&mut tty, core, client);
-                let term = tty_term_create(core, tty.client_key(), name.to_bytes(), &capabilities)
+                let client = super::register_test_client(&mut tty, core, b"keys");
+                let term = tty_term_create(core, client, name.to_bytes(), &capabilities)
                     .expect("the corpus terminal supports clear and cup");
-                tty.term = Some(term);
+                tty.install_term(term);
                 tty_keys_build(core, &mut tty);
                 Self {
                     tty,
@@ -3951,14 +4046,13 @@ mod tests {
             fn drop(&mut self) {
                 drop(
                     self.tty
-                        .term
-                        .take(),
+                        .take_term(),
                 );
             }
         }
 
         /// Every sequence the table stores a key for, in byte order.
-        fn stored_keys(terminal: &Tty) -> Vec<(Vec<u8>, Key)> {
+        fn stored_keys(terminal: &mut Tty) -> Vec<(Vec<u8>, Key)> {
             fn walk(nodes: &[KeyTrieNode], prefix: &mut Vec<u8>, out: &mut Vec<(Vec<u8>, Key)>) {
                 for node in nodes {
                     prefix.push(node.byte);
@@ -3970,13 +4064,8 @@ mod tests {
                 }
             }
             let mut out = Vec::new();
-            walk(
-                &terminal
-                    .key_trie
-                    .roots,
-                &mut Vec::new(),
-                &mut out,
-            );
+            let (trie, _, _, _) = terminal.key_decoder_parts();
+            walk(&trie.roots, &mut Vec::new(), &mut out);
             out.sort_by(|left, right| {
                 left.0
                     .cmp(&right.0)
@@ -3987,11 +4076,9 @@ mod tests {
         /// The table lookup `tty_keys_lookup` starts from: the bytes matched,
         /// whether longer sequences continue, and the keys its "keys in list"
         /// log line walks.
-        fn describe_find(terminal: &Tty, bytes: &[u8]) -> String {
-            let Some((node, size)) = terminal
-                .key_trie
-                .find(bytes)
-            else {
+        fn describe_find(terminal: &mut Tty, bytes: &[u8]) -> String {
+            let (trie, _, _, _) = terminal.key_decoder_parts();
+            let Some((node, size)) = trie.find(bytes) else {
                 return "none".into();
             };
             let chain: Vec<String> = std::iter::successors(Some(node), |link| {
@@ -4020,13 +4107,14 @@ mod tests {
         /// One `tty_keys_lookup` call, starting with bracketed paste `pasting`.
         fn describe_next(utf8: &Utf8State, tty: &mut Tty, bytes: &[u8], expired: bool, pasting: bool) -> String {
             if pasting {
-                tty.flags |= TtyFlags::BRACKET_PASTE;
+                tty.insert_flags(TtyFlags::BRACKET_PASTE);
             } else {
-                tty.flags &= !TtyFlags::BRACKET_PASTE;
+                tty.remove_flags(TtyFlags::BRACKET_PASTE);
             }
-            let result = tty_keys_lookup(utf8, &tty.key_trie, &mut tty.flags, bytes, expired, b"keys");
+            let (trie, flags, _, _) = tty.key_decoder_parts();
+            let result = tty_keys_lookup(utf8, trie, flags, bytes, expired, b"keys");
             let pasting = tty
-                .flags
+                .flags()
                 .contains(TtyFlags::BRACKET_PASTE);
             // The transcript keeps C's result codes: 0, 1 and -1.
             match result {
@@ -4086,7 +4174,7 @@ mod tests {
         #[test]
         fn lookup_transcript_matches_the_c_shaped_tree() {
             let _guard = global_options_guard();
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let mut transcript = String::new();
             {
                 let mut global_options = core

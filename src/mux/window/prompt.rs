@@ -1,5 +1,6 @@
 use super::*;
-use crate::ui::prompt::{PromptInputCallback, PromptOptions};
+use crate::terminal::tty_keys::mouse_button;
+use crate::ui::prompt::{PromptFlags, PromptInputCallback, PromptOptions};
 use bstr::BString;
 use std::cell::Cell as ValueCell;
 
@@ -8,7 +9,7 @@ pub(crate) struct PanePromptSpec<'a> {
     pub(crate) target: Option<FindState>,
     pub(crate) message: &'a [u8],
     pub(crate) input: &'a [u8],
-    pub(crate) flags: i32,
+    pub(crate) flags: PromptFlags,
     pub(crate) kind: PromptKind,
 }
 
@@ -17,10 +18,21 @@ pub struct PanePrompt {
     kind: PromptKind,
 }
 
+impl PanePrompt {
+    pub(crate) fn new(client: Option<ClientKey>, kind: PromptKind) -> Self {
+        Self {
+            client: ValueCell::new(client),
+            kind,
+        }
+    }
+}
+
 /// Prompt operations keep pane ownership visible while callbacks re-enter the registry.
 pub(crate) struct PanePrompts<'a> {
     core: &'a CoreState,
 }
+
+type PromptEdit<'a> = &'a mut (dyn FnMut(&mut Prompt) + 'a);
 
 impl<'a> PanePrompts<'a> {
     pub(crate) fn new(core: &'a CoreState) -> Self {
@@ -29,14 +41,12 @@ impl<'a> PanePrompts<'a> {
         }
     }
 
-    fn input(&self, key: PaneKey) -> PromptInput<'a, impl FnMut(&mut dyn FnMut(&mut Prompt))> {
+    fn input(&self, key: PaneKey) -> PromptInput<'a, impl FnMut(PromptEdit<'_>)> {
         let core = self.core;
-        PromptInput::new(core, move |edit: &mut dyn FnMut(&mut Prompt)| {
+        PromptInput::new(core, move |edit: PromptEdit<'_>| {
             core.with_registry_mut(|registry| {
                 if let Some(pane) = registry.pane_mut(key)
-                    && let Some(prompt) = pane
-                        .prompt
-                        .as_deref_mut()
+                    && let Some(prompt) = pane.prompt_mut()
                 {
                     edit(prompt);
                 }
@@ -71,10 +81,7 @@ impl<'a> PanePrompts<'a> {
             kind: spec.kind,
             ..PromptOptions::from_options(core, owner)
         };
-        let data = Rc::new(PanePrompt {
-            client: ValueCell::new(client),
-            kind: spec.kind,
-        });
+        let data = Rc::new(PanePrompt::new(client, spec.kind));
         let input_data = Rc::clone(&data);
         let cleanup_data = Rc::clone(&data);
         let cleanup = core.cleanup_token();
@@ -95,13 +102,8 @@ impl<'a> PanePrompts<'a> {
             on_free: Some(Box::new(move || {
                 if let Some(core) = cleanup.upgrade() {
                     core.with_registry_mut(|registry| {
-                        if let Some(pane) = registry.pane_mut(pane_key)
-                            && pane
-                                .prompt_data
-                                .as_ref()
-                                .is_some_and(|data| Rc::ptr_eq(data, &cleanup_data))
-                        {
-                            pane.prompt_data = None;
+                        if let Some(pane) = registry.pane_mut(pane_key) {
+                            pane.forget_prompt_data(&cleanup_data);
                         }
                     });
                 }
@@ -111,17 +113,13 @@ impl<'a> PanePrompts<'a> {
             })),
         });
         let kind = options.kind;
-        let prompt = prompt_create(core, options);
+        let prompt = Prompt::new(core, options);
         let replaced = core.with_registry_mut(|registry| {
             let pane = registry
                 .pane_mut(pane_key)
                 .expect("prompt pane disappeared");
-            let replaced = pane
-                .prompt
-                .replace(prompt);
-            pane.prompt_data = Some(data);
-            pane.flags
-                .insert(PaneFlags::REDRAW);
+            let replaced = pane.install_prompt(prompt, data);
+            pane.insert_flags(PaneFlags::REDRAW);
             replaced
         });
         // Cleanup may have installed another prompt; its destructor must not run under the commit borrow.
@@ -137,8 +135,7 @@ impl<'a> PanePrompts<'a> {
             .with_registry_mut(|registry| {
                 let prompt = registry
                     .pane_mut(key)?
-                    .prompt
-                    .as_deref_mut()?;
+                    .prompt_mut()?;
                 let target = prompt.update_target();
                 prompt.set_message(message);
                 Some(target)
@@ -148,17 +145,14 @@ impl<'a> PanePrompts<'a> {
         self.core
             .with_registry_mut(|registry| {
                 if let Some(pane) = registry.pane_mut(key)
-                    && let Some(prompt) = pane
-                        .prompt
-                        .as_deref_mut()
+                    && let Some(prompt) = pane.prompt_mut()
                 {
                     prompt.update_input(
                         self.core
                             .utf8(),
                         &input,
                     );
-                    pane.flags
-                        .insert(PaneFlags::REDRAW);
+                    pane.insert_flags(PaneFlags::REDRAW);
                 }
             });
     }
@@ -172,20 +166,15 @@ impl<'a> PanePrompts<'a> {
     ) -> PromptKeyResult {
         let mouse_valid = key.is_mouse()
             && mouse.is_some_and(|mouse| {
-                mouse.button & MOUSE_MASK_BUTTONS as u32 == MOUSE_BUTTON_1 as u32
-                    && mouse.button & MOUSE_MASK_DRAG as u32 == 0
+                mouse.button & mouse_button::BUTTON_MASK == mouse_button::LEFT
+                    && mouse.button & mouse_button::DRAG == 0
             });
         let snapshot = self
             .core
             .with_registry(|registry| {
                 let pane = registry.pane(pane_key)?;
-                let prompt = pane
-                    .prompt
-                    .as_deref()?;
-                if let Some(data) = pane
-                    .prompt_data
-                    .as_ref()
-                {
+                let prompt = pane.prompt()?;
+                if let Some(data) = pane.prompt_data() {
                     data.client
                         .set(client);
                 }
@@ -199,7 +188,7 @@ impl<'a> PanePrompts<'a> {
                         .and_then(|key| registry.client(key))
                         .is_some_and(|client| {
                             !client
-                                .flags
+                                .flags()
                                 .intersects(
                                     crate::app::server_client::ClientFlags::STATUS_OFF
                                         | crate::app::server_client::ClientFlags::CONTROL,
@@ -207,9 +196,17 @@ impl<'a> PanePrompts<'a> {
                                 && client
                                     .session_key()
                                     .and_then(|key| registry.session(key))
-                                    .is_some_and(|session| session.statusat == 0)
+                                    .is_some_and(|session| session.status_at() == 0)
                         });
-                Some((prompt.identity(), position, pane.sx, pane.sy, top))
+                Some((
+                    prompt.identity(),
+                    position,
+                    pane.size()
+                        .width,
+                    pane.size()
+                        .height,
+                    top,
+                ))
             });
         let Some((identity, position, width, height, top)) = snapshot else {
             return PromptKeyResult::PROMPT_KEY_NOT_HANDLED;
@@ -218,8 +215,8 @@ impl<'a> PanePrompts<'a> {
         let result = if key.is_mouse() {
             match (mouse, position) {
                 (Some(mouse), Some((x, y)))
-                    if mouse.button & MOUSE_MASK_BUTTONS as u32 == MOUSE_BUTTON_1 as u32
-                        && mouse.button & MOUSE_MASK_DRAG as u32 == 0
+                    if mouse.button & mouse_button::BUTTON_MASK == mouse_button::LEFT
+                        && mouse.button & mouse_button::DRAG == 0
                         && y == if top { 0 } else { height - 1 } =>
                 {
                     self.input(pane_key)
@@ -236,27 +233,20 @@ impl<'a> PanePrompts<'a> {
             .with_registry_mut(|registry| {
                 let pane = registry.pane_mut(pane_key)?;
                 let same = pane
-                    .prompt
-                    .as_ref()
+                    .prompt()
                     .is_some_and(|prompt| prompt.has_identity(&identity));
-                if same
-                    && let Some(data) = pane
-                        .prompt_data
-                        .as_ref()
-                {
+                if same && let Some(data) = pane.prompt_data() {
                     data.client
                         .set(None);
                 }
                 if redraw != 0 || !same {
-                    pane.flags
-                        .insert(PaneFlags::REDRAW);
+                    pane.insert_flags(PaneFlags::REDRAW);
                 }
                 Some(
                     same && (result == PromptKeyResult::PROMPT_KEY_CLOSE
                         || pane
-                            .prompt
-                            .as_ref()
-                            .is_some_and(|prompt| prompt_closed(prompt))),
+                            .prompt()
+                            .is_some_and(Prompt::is_closed)),
                 )
             });
         if close == Some(true) {
@@ -268,40 +258,29 @@ impl<'a> PanePrompts<'a> {
 
 pub fn window_pane_clear_prompt(core: &CoreState, key: PaneKey) {
     let prompt = core.with_registry_mut(|registry| {
-        let pane = registry.pane_mut(key)?;
-        let prompt = pane
-            .prompt
-            .take()?;
-        let kind = match pane
-            .prompt_data
-            .as_ref()
-        {
+        let (prompt, data) = registry
+            .pane_mut(key)?
+            .take_prompt()?;
+        let kind = match data {
             Some(data) => data.kind,
             None => PromptKind::PROMPT_TYPE_INVALID,
         };
-        pane.prompt_data = None;
         Some((prompt, kind))
     });
     let Some((prompt, kind)) = prompt else { return };
     drop(prompt);
     let notify = core.with_registry_mut(|registry| {
         let pane = registry.pane_mut(key)?;
-        pane.flags
-            .insert(PaneFlags::REDRAW);
+        pane.insert_flags(PaneFlags::REDRAW);
         Some(
             !pane
-                .flags
+                .flags()
                 .contains(PaneFlags::DESTROYED),
         )
     });
     if notify == Some(true) {
         window_fire_pane_prompt(core, PanePromptNotification::Closed, key, kind);
     }
-}
-
-pub fn window_pane_has_prompt(pane: &Pane) -> bool {
-    pane.prompt
-        .is_some()
 }
 
 #[cfg(test)]
@@ -316,12 +295,8 @@ mod tests {
         #[test]
         fn an_absent_prompt_ignores_keys_and_updates() {
             // Given
-            let core = crate::app::core::test_core();
-            let pane = core.with_registry_mut(|registry| {
-                let mut pane = Box::new(Pane::empty());
-                pane.model = Some(core.handle());
-                PaneRecordsMut::new(registry).create_pane(pane)
-            });
+            let core = crate::app::core::test_support::test_core();
+            let pane = test_support::pane(&core, crate::geometry::Size::default());
 
             // When
             let prompts = PanePrompts::new(&core);
@@ -329,19 +304,19 @@ mod tests {
             let result = prompts.key(pane, None, Key::from_char('x'), None);
 
             // Then
-            assert_eq!(result.0, PromptKeyResult::PROMPT_KEY_NOT_HANDLED.0);
+            assert!(result == PromptKeyResult::PROMPT_KEY_NOT_HANDLED);
             core.with_registry(|registry| {
                 let pane = registry
                     .pane(pane)
                     .unwrap();
                 assert!(
-                    pane.prompt
+                    pane.prompt()
                         .is_none(),
                     "an update must not install a missing prompt"
                 );
                 assert!(
                     !pane
-                        .flags
+                        .flags()
                         .contains(PaneFlags::REDRAW),
                     "ignored input must not request redraw"
                 );
@@ -352,13 +327,9 @@ mod tests {
         #[test]
         fn a_mouse_key_without_an_event_is_not_handled() {
             // Given
-            let core = crate::app::core::test_core();
-            let pane = core.with_registry_mut(|registry| {
-                let mut pane = Box::new(Pane::empty());
-                pane.model = Some(core.handle());
-                PaneRecordsMut::new(registry).create_pane(pane)
-            });
-            let prompt = prompt_create(
+            let core = crate::app::core::test_support::test_core();
+            let pane = test_support::pane(&core, crate::geometry::Size::default());
+            let prompt = Prompt::new(
                 &core,
                 PromptOptions {
                     callbacks: Some(PromptCallbacks {
@@ -369,22 +340,23 @@ mod tests {
                 },
             );
             core.with_registry_mut(|registry| {
+                let data = Rc::new(PanePrompt::new(None, PromptKind::PROMPT_TYPE_INVALID));
                 registry
                     .pane_mut(pane)
                     .unwrap()
-                    .prompt = Some(prompt)
+                    .install_prompt(prompt, data)
             });
 
             // When
             let result = PanePrompts::new(&core).key(pane, None, Key::MOUSE, None);
 
             // Then
-            assert_eq!(result.0, PromptKeyResult::PROMPT_KEY_NOT_HANDLED.0);
+            assert!(result == PromptKeyResult::PROMPT_KEY_NOT_HANDLED);
             assert!(
                 core.with_registry(|registry| registry
                     .pane(pane)
                     .unwrap()
-                    .prompt
+                    .prompt()
                     .is_some()),
                 "invalid mouse input must keep the prompt"
             );
@@ -398,31 +370,24 @@ mod tests {
         #[test]
         fn the_free_callback_precedes_the_reentrant_close_notification() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let pane = core.with_registry_mut(|registry| {
-                let mut window = Box::new(window_empty());
-                window.model = Some(core.handle());
-                window
-                    .layout
-                    .model = Some(core.handle());
+                let window = Box::new(test_support::window(&core, crate::geometry::Size::default()));
                 let window = WindowRegistryMut::new(registry).create_window(window);
                 registry
                     .pin_window(window)
                     .unwrap();
-                let mut pane = Box::new(Pane::empty());
-                pane.model = Some(core.handle());
-                pane.window = Some(window);
+                let pane = Box::new(Pane::new(&core, window, 0, 0));
                 let pane = PaneRecordsMut::new(registry).create_pane(pane);
                 registry
                     .window_mut(window)
                     .unwrap()
-                    .panes
-                    .push(pane);
+                    .insert_pane_at(0, 0, pane);
                 pane
             });
             let freed = Rc::new(Flag::new(false));
             let on_free = Rc::clone(&freed);
-            let prompt = prompt_create(
+            let prompt = Prompt::new(
                 &core,
                 PromptOptions {
                     callbacks: Some(PromptCallbacks {
@@ -433,10 +398,11 @@ mod tests {
                 },
             );
             core.with_registry_mut(|registry| {
+                let data = Rc::new(PanePrompt::new(None, PromptKind::PROMPT_TYPE_INVALID));
                 registry
                     .pane_mut(pane)
                     .unwrap()
-                    .prompt = Some(prompt)
+                    .install_prompt(prompt, data)
             });
             let seen = Rc::new(Flag::new(false));
             let notified = Rc::clone(&seen);
@@ -451,7 +417,7 @@ mod tests {
                                 registry
                                     .pane(pane)
                                     .unwrap()
-                                    .prompt
+                                    .prompt()
                                     .is_none(),
                                 "the prompt owner has been removed"
                             );

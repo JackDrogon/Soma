@@ -2,7 +2,6 @@ const STAR: u32 = b'*' as u32;
 const QUESTION: u32 = b'?' as u32;
 const OPEN_BRACKET: u32 = b'[' as u32;
 const CLOSE_BRACKET: u32 = b']' as u32;
-const BACKSLASH: u32 = b'\\' as u32;
 
 /// Matches raw bytes with the `fnmatch(3)` syntax tmux uses.
 ///
@@ -158,7 +157,7 @@ fn matches_symbols<S: Symbols>(pattern: S, text: S, case_fold: bool) -> bool {
         };
         let token = match pattern_symbol {
             QUESTION => TokenMatch::Matched(next_pattern),
-            BACKSLASH => match pattern.next(next_pattern) {
+            escaped if escaped == u32::from(b'\\') => match pattern.next(next_pattern) {
                 Some((escaped, after_escape)) => TokenMatch::from_bool(
                     pattern.fold(escaped, case_fold) == text.fold(text_symbol, case_fold),
                     after_escape,
@@ -230,11 +229,11 @@ enum BracketMatch {
 
 fn bracket_matches<S: Symbols>(pattern: S, mut at: usize, target: u32, case_fold: bool) -> BracketMatch {
     let mut negated = false;
-    if let Some((symbol, next)) = pattern.next(at) {
-        if symbol == b'!' as u32 || symbol == b'^' as u32 {
-            negated = true;
-            at = next;
-        }
+    if let Some((symbol, next)) = pattern.next(at)
+        && (symbol == b'!' as u32 || symbol == b'^' as u32)
+    {
+        negated = true;
+        at = next;
     }
 
     let folded_target = pattern.fold(target, case_fold);
@@ -252,7 +251,7 @@ fn bracket_matches<S: Symbols>(pattern: S, mut at: usize, target: u32, case_fold
         }
         first = false;
 
-        if start == BACKSLASH {
+        if start == u32::from(b'\\') {
             let Some((escaped, after_escape)) = pattern.next(next) else {
                 return BracketMatch::Invalid;
             };
@@ -285,22 +284,21 @@ fn bracket_matches<S: Symbols>(pattern: S, mut at: usize, target: u32, case_fold
         let Some((separator, after_separator)) = pattern.next(next) else {
             return BracketMatch::Unclosed;
         };
-        if separator == b'-' as u32 {
-            if let Some((mut end, mut after_end)) = pattern.next(after_separator)
-                && end != CLOSE_BRACKET
-            {
-                if end == BACKSLASH {
-                    let Some((escaped, after_escape)) = pattern.next(after_end) else {
-                        return BracketMatch::Invalid;
-                    };
-                    end = escaped;
-                    after_end = after_escape;
-                }
-                let folded_end = pattern.fold(end, case_fold);
-                matched |= folded_start <= folded_target && folded_target <= folded_end;
-                at = after_end;
-                continue;
+        if separator == b'-' as u32
+            && let Some((mut end, mut after_end)) = pattern.next(after_separator)
+            && end != CLOSE_BRACKET
+        {
+            if end == u32::from(b'\\') {
+                let Some((escaped, after_escape)) = pattern.next(after_end) else {
+                    return BracketMatch::Invalid;
+                };
+                end = escaped;
+                after_end = after_escape;
             }
+            let folded_end = pattern.fold(end, case_fold);
+            matched |= folded_start <= folded_target && folded_target <= folded_end;
+            at = after_end;
+            continue;
         }
 
         matched |= folded_start == folded_target;
@@ -406,9 +404,31 @@ impl CharacterClass {
 mod tests {
     use super::matches;
 
+    mod escaping {
+        use super::*;
+
+        /// Given escaped metacharacters, when matched, then backslash quotes literals inside and outside brackets.
+        #[test]
+        fn escaped_bytes_match_literally() {
+            // Given
+            let cases: &[(&[u8], &[u8], bool)] = &[
+                (br"\\", br"\", true),
+                (br"\?", b"?", true),
+                (br"\?", b"x", false),
+                (br"[\]]", b"]", true),
+                (br"[\\]", br"\", true),
+                (br"[\*-\?]", b"/", true),
+                (br"\", br"\", false),
+            ];
+            for &(pattern, text, expected) in cases {
+                // When / Then
+                assert_eq!(matches(pattern, text, false), expected, "{pattern:?} against {text:?}");
+            }
+        }
+    }
+
     #[test]
     fn fixed_cases_cover_tmux_syntax() {
-        let _locale = crate::terminal::utf8::tests::utf8_ctype();
         let cases: &[(&[u8], &[u8], bool, bool)] = &[
             (b"", b"", false, true),
             (b"*", b"anything", false, true),

@@ -40,7 +40,7 @@ impl<'a> WinLinks<'a> {
                         link.window_key()
                             .expect("link has no window"),
                     );
-                window.is_some_and(|window| window.id == id)
+                window.is_some_and(|window| window.id() == id)
             })
     }
 
@@ -58,12 +58,15 @@ impl<'a> WinLinks<'a> {
                 .expect("ordered link disappeared");
             let owner = self
                 .registry
-                .session(link.session)
+                .session(
+                    link.session_key()
+                        .expect("link owner key"),
+                )
                 .expect("link owner disappeared");
             let neighbor = if forward {
-                owner.next_winlink_key(link.idx)
+                owner.next_winlink_key(link.index())
             } else {
-                owner.previous_winlink_key(link.idx)
+                owner.previous_winlink_key(link.index())
             };
             key = match neighbor {
                 Some(key) => key,

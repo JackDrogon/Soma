@@ -1,57 +1,63 @@
+use std::collections::VecDeque;
 use std::mem;
 
 use bstr::BString;
-use nix::errno::Errno;
 
 use crate::app::core::CoreState;
 use crate::app::log::LogBytes;
 use crate::app::server_client::Client;
 use crate::mux::model::ClientKey;
-use crate::platform::bytes::{ByteWriter, c_string_bytes, try_build_bytes};
-use crate::runtime::probe;
+use crate::platform::bytes::{ByteWriter, build_bytes, c_string_bytes};
 
-use super::output::control_request_encode;
-use super::state::control_out_of_memory;
+/// Guard-scoped notifications and the budget charged by queued reply blocks.
+#[derive(Default)]
+pub(super) struct ControlReplyBuffer {
+    guard_depth: usize,
+    deferred: DeferredLines,
+    queued_reply_bytes: usize,
+}
 
-const CONTROL_MAXIMUM_REPLY_BUFFER: usize = 64 * 1024 * 1024;
+pub(super) type DeferredLines = VecDeque<ControlLine>;
 
-fn control_check_reply_buffer(client: &mut Client, added: usize) -> bool {
-    if client
-        .flags
-        .intersects(crate::app::server_client::ClientFlags::CONTROL_DISCARD)
-    {
-        return true;
+impl ControlReplyBuffer {
+    pub(super) fn queued_bytes(&self) -> usize {
+        self.queued_reply_bytes
     }
-    let state = client
-        .control_state()
-        .expect("control client missing state");
-    let mut size = state.write_queue_bytes();
-    size += state.queued_reply_bytes;
-    size += added;
-    if size < CONTROL_MAXIMUM_REPLY_BUFFER {
-        return false;
+    pub(super) fn charge(&mut self, line: &ControlLine) {
+        self.queued_reply_bytes += line.charge();
     }
-    crate::log_debug!(
-        "control_check_reply_buffer: {}: {size} bytes of replies buffered",
-        LogBytes(client.name()),
-    );
-    if !client
-        .flags
-        .intersects(crate::app::server_client::ClientFlags::EXIT)
-    {
-        client.exit_message = Some(BString::from(b"too far behind"));
-        client
-            .flags
-            .insert(crate::app::server_client::ClientFlags::EXIT);
-        client
-            .control_state_mut()
-            .expect("control client missing state")
-            .discard();
+    pub(super) fn refund(&mut self, line: &ControlLine) {
+        self.queued_reply_bytes = self
+            .queued_reply_bytes
+            .saturating_sub(line.charge());
     }
-    client
-        .flags
-        .insert(crate::app::server_client::ClientFlags::CONTROL_DISCARD);
-    true
+    pub(super) fn clear_queued(&mut self) {
+        self.queued_reply_bytes = 0;
+    }
+    pub(super) fn guard_open(&self) -> bool {
+        self.guard_depth != 0
+    }
+    pub(super) fn begin_guard(&mut self) {
+        self.guard_depth += 1;
+    }
+    pub(super) fn end_guard(&mut self) -> bool {
+        if self.guard_depth > 0 {
+            self.guard_depth -= 1;
+        }
+        !self.guard_open()
+    }
+    pub(super) fn defer(&mut self, line: ControlLine) {
+        self.deferred
+            .push_back(line);
+    }
+    pub(super) fn take_deferred(&mut self) -> DeferredLines {
+        mem::take(&mut self.deferred)
+    }
+    #[cfg(soma_internal_resource_probe)]
+    pub(super) fn deferred_lines(&self) -> impl Iterator<Item = &ControlLine> {
+        self.deferred
+            .iter()
+    }
 }
 
 /// Bytes one queued reply line costs against the client's reply budget.
@@ -63,15 +69,11 @@ fn control_check_reply_buffer(client: &mut Client, added: usize) -> bool {
 pub(super) struct ControlLine(Vec<u8>);
 
 impl ControlLine {
-    /// Builds a protocol line and preserves the existing fatal allocation policy.
+    /// Builds a protocol line ending at the first NUL, as in the C-string protocol.
     pub(super) fn new(build: impl FnOnce(&mut ByteWriter)) -> Self {
-        match try_build_bytes(build) {
-            Ok(mut line) => {
-                line.truncate(c_string_bytes(&line).len());
-                Self(line)
-            }
-            Err(_) => crate::fatal!(Errno::ENOMEM, "xvasprintf"),
-        }
+        let mut line = build_bytes(build);
+        line.truncate(c_string_bytes(&line).len());
+        Self(line)
     }
 
     pub(super) fn charge(&self) -> usize {
@@ -108,76 +110,32 @@ pub(super) fn control_log_precision(length: usize) -> i32 {
 ///
 /// The line is owned from here on, so every exit releases it -- including the
 /// one where an over-full reply buffer drops it.
-fn control_write_line(client: &mut Client, line: ControlLine) {
-    let charge = line.charge();
-    let probe_before = probe::measure(|| {
-        client
-            .control_state()
-            .expect("control client missing state")
-            .write_queue_bytes()
-    });
-    let client_pid = client
-        .pid
-        .as_raw();
-    if control_check_reply_buffer(client, charge) {
-        return;
-    }
-    let blocks_are_empty = client
-        .control_state()
-        .is_some_and(|state| {
-            state
-                .blocks
-                .is_empty()
-        });
-    if blocks_are_empty {
-        let line_bytes = line.as_bytes();
-        let logged_line = c_string_bytes(&line_bytes[..control_log_precision(line_bytes.len()) as usize]);
-        crate::log_debug!(
-            "control_write_line: {}: writing line: {}",
-            LogBytes(client.name()),
-            LogBytes(logged_line)
-        );
-        let state = client
-            .control_state_mut()
-            .expect("control client missing state");
-        state.queue_bytes(line_bytes);
-        state.queue_bytes(b"\n");
-        probe::observe_control_queue(client_pid, "control_write_line", probe_before, || {
-            state.write_queue_bytes()
-        });
-        control_request_encode(client);
-        return;
-    }
+fn write_reply_line(client: &mut Client, line: ControlLine) {
+    use crate::app::server_client::ClientFlags;
 
-    let line_bytes = line.as_bytes();
-    let logged_line = c_string_bytes(&line_bytes[..control_log_precision(line_bytes.len()) as usize]);
-    crate::log_debug!(
-        "control_write_line: {}: storing line: {}",
-        LogBytes(client.name()),
-        LogBytes(logged_line),
-    );
-    let state = client
-        .control_state_mut()
+    if client
+        .flags()
+        .contains(ClientFlags::CONTROL_DISCARD)
+    {
+        return;
+    }
+    let (state, name, pid) = client
+        .control_state_with_identity()
         .expect("control client missing state");
-    state.append_block(super::state::ControlBlockKind::Reply(line));
-    state.queued_reply_bytes += charge;
-    probe::observe_control_queue(client_pid, "control_write_line", probe_before, || state.write_queue_bytes());
-    control_request_encode(client);
-}
-
-/// Releases the notifications a guard block held back, in the order they were
-/// produced.
-///
-/// The queue is taken first, so a line written from here cannot extend the
-/// batch it belongs to; that matches the snapshot upstream's list walk took.
-fn control_flush_deferred(client: &mut Client) {
-    let deferred = match client.control_state_mut() {
-        Some(state) => mem::take(&mut state.deferred),
-        None => return,
-    };
-    for line in deferred {
-        control_write_line(client, line);
+    if state.write_line(name, pid.as_raw(), line) {
+        return;
     }
+    if !client
+        .flags()
+        .contains(ClientFlags::EXIT)
+    {
+        client.exit_with_message(BString::from(b"too far behind"));
+        client
+            .control_state_mut()
+            .expect("control client missing state")
+            .discard();
+    }
+    client.discard_control_output();
 }
 
 /// A command-response guard word with no user-defined variants.
@@ -189,55 +147,17 @@ pub(crate) enum ControlGuard {
 }
 
 impl ControlGuard {
-    fn name(self) -> &'static [u8] {
-        match self {
-            Self::Begin => b"begin",
-            Self::End => b"end",
-            Self::Error => b"error",
-        }
-    }
-
-    fn line(self, time: i64, number: u32, flags: i32) -> ControlLine {
+    fn line(self, time: i64, number: u32, from_control: bool) -> ControlLine {
         ControlLine::new(|line| {
             line.bytes(b"%");
-            line.bytes(self.name());
-            write!(line, " {time} {number} {flags}");
+            line.bytes(match self {
+                Self::Begin => b"begin",
+                Self::End => b"end",
+                Self::Error => b"error",
+            });
+            write!(line, " {time} {number} {}", u8::from(from_control));
         })
     }
-}
-
-pub(super) fn control_notify_line(client: &mut Client, line: ControlLine) {
-    if client
-        .control_state()
-        .is_some_and(|state| state.guard_depth == 0)
-    {
-        control_write_line(client, line);
-        return;
-    }
-    let line_bytes = line.as_bytes();
-    let logged_line = c_string_bytes(&line_bytes[..control_log_precision(line_bytes.len()) as usize]);
-    crate::log_debug!(
-        "ControlCtx::notify_fmt: {}: deferring notification: {}",
-        LogBytes(client.name()),
-        LogBytes(logged_line),
-    );
-    // Arm after the line exists so a refused reserve cannot be mistaken for
-    // the line buffer or the log formatter running out of memory.
-    #[cfg(test)]
-    super::tests::arm_deferred_reserve_fault();
-    let state = client
-        .control_state_mut()
-        .expect("control client missing state");
-    if state
-        .deferred
-        .try_reserve(1)
-        .is_err()
-    {
-        control_out_of_memory(size_of::<ControlLine>());
-    }
-    state
-        .deferred
-        .push_back(line);
 }
 
 /// Command framing and notification deferral for one registered control client.
@@ -268,14 +188,14 @@ impl<'a> ControlReplies<'a> {
                     .control_state()
                     .is_some()
                 {
-                    control_write_line(client, line);
+                    write_reply_line(client, line);
                 }
             });
     }
 
     /// Writes a command guard and flushes deferred notifications after the outer guard closes.
-    pub(crate) fn write_guard(&self, guard: ControlGuard, time: i64, number: u32, flags: i32) {
-        let line = guard.line(time, number, flags);
+    pub(crate) fn write_guard(&self, guard: ControlGuard, time: i64, number: u32, from_control: bool) {
+        let line = guard.line(time, number, from_control);
         let opens_block = guard == ControlGuard::Begin;
 
         self.core
@@ -287,22 +207,31 @@ impl<'a> ControlReplies<'a> {
                     return;
                 };
                 if opens_block {
-                    state.guard_depth += 1;
+                    state
+                        .replies_mut()
+                        .begin_guard();
                 }
 
-                control_write_line(client, line);
+                write_reply_line(client, line);
                 let flush_deferred = if opens_block {
                     false
                 } else if let Some(state) = client.control_state_mut() {
-                    if state.guard_depth > 0 {
-                        state.guard_depth -= 1;
-                    }
-                    state.guard_depth == 0
+                    state
+                        .replies_mut()
+                        .end_guard()
                 } else {
                     false
                 };
                 if flush_deferred {
-                    control_flush_deferred(client);
+                    // Snapshot the batch so writing a line cannot extend the walk.
+                    let deferred = client
+                        .control_state_mut()
+                        .expect("control client missing state")
+                        .replies_mut()
+                        .take_deferred();
+                    for line in deferred {
+                        write_reply_line(client, line);
+                    }
                 }
             });
     }
@@ -315,12 +244,29 @@ impl<'a> ControlReplies<'a> {
                 let Some(client) = registry.client_mut(self.client) else {
                     return;
                 };
-                if client
-                    .control_state()
-                    .is_some()
+                let Some(state) = client.control_state() else {
+                    return;
+                };
+                if !state
+                    .replies()
+                    .guard_open()
                 {
-                    control_notify_line(client, line);
+                    write_reply_line(client, line);
+                    return;
                 }
+                let line_bytes = line.as_bytes();
+                let logged_line =
+                    c_string_bytes(&line_bytes[..control_log_precision(line_bytes.len()) as usize]);
+                crate::log_debug!(
+                    "ControlCtx::notify_fmt: {}: deferring notification: {}",
+                    LogBytes(client.name()),
+                    LogBytes(logged_line),
+                );
+                client
+                    .control_state_mut()
+                    .expect("control client missing state")
+                    .replies_mut()
+                    .defer(line);
             });
     }
 }
@@ -331,8 +277,111 @@ mod tests {
 
     mod framing {
         use super::*;
-        use crate::app::core::test_core;
+        use crate::app::core::test_support::test_core;
         use crate::control::test_support::{queued_client, replies};
+
+        /// Given either command origin, when a guard closes, then its wire flag is exactly zero or one.
+        #[test]
+        fn command_origins_keep_zero_and_one_wire_flags() {
+            for (from_control, begin, end, error) in [
+                (false, b"%begin 10 2 0", b"%end 10 2 0", b"%error 10 2 0"),
+                (true, b"%begin 10 2 1", b"%end 10 2 1", b"%error 10 2 1"),
+            ] {
+                for (closing, expected) in [(ControlGuard::End, end.as_slice()), (ControlGuard::Error, error)] {
+                    // Given
+                    let core = test_core();
+                    let client = queued_client(&core);
+                    let control = core
+                        .control_clients()
+                        .context(client);
+
+                    // When
+                    control.write_guard(ControlGuard::Begin, 10, 2, from_control);
+                    control.write_guard(closing, 10, 2, from_control);
+
+                    // Then
+                    assert_eq!(
+                        replies(&core, client),
+                        [begin.to_vec(), expected.to_vec()],
+                        "{closing:?}, {from_control}"
+                    );
+                }
+            }
+        }
+
+        /// Given an open guard and binary notifications, when it closes, then deferred lines keep
+        /// arrival order and stop at their first NUL just like immediately written lines.
+        #[test]
+        fn deferred_binary_lines_keep_order_and_nul_termination() {
+            // Given
+            let core = test_core();
+            let client = queued_client(&core);
+            let control = core
+                .control_clients()
+                .context(client);
+            control.write_guard(ControlGuard::Begin, 1, 2, false);
+            // When
+            control.notify_fmt(|line| line.bytes(b"%first \xff\0ignored"));
+            control.notify_fmt(|line| line.bytes(b"%second \xfe"));
+            control.write_guard(ControlGuard::End, 1, 2, false);
+            // Then
+            assert_eq!(
+                replies(&core, client),
+                [
+                    b"%begin 1 2 0".to_vec(),
+                    b"%end 1 2 0".to_vec(),
+                    b"%first \xff".to_vec(),
+                    b"%second \xfe".to_vec(),
+                ]
+            );
+        }
+
+        /// Given raw chunks containing a NUL, when a line grows, then bytes stop at NUL and its charge includes one.
+        #[test]
+        fn growing_lines_keep_raw_bytes_and_c_string_charge() {
+            // Given
+            let prefix = [0xff; 4096];
+
+            // When
+            let line = ControlLine::new(|line| {
+                line.bytes(&prefix);
+                line.bytes(b"\0ignored");
+                line.bytes(b"tail");
+            });
+
+            // Then
+            assert_eq!(line.as_bytes(), prefix);
+            assert_eq!(line.charge(), prefix.len() + 1);
+        }
+
+        /// Given no open guard, when an unmatched close precedes a notification, then neither is deferred.
+        #[test]
+        fn unmatched_closing_guards_leave_notifications_unblocked() {
+            for closing in [ControlGuard::End, ControlGuard::Error] {
+                // Given
+                let core = test_core();
+                let client = queued_client(&core);
+                let control = core
+                    .control_clients()
+                    .context(client);
+
+                // When
+                control.write_guard(closing, 10, 2, true);
+                control.notify_fmt(|line| line.bytes(b"%window-add @1"));
+
+                // Then
+                assert_eq!(
+                    replies(&core, client),
+                    [
+                        closing
+                            .line(10, 2, true)
+                            .as_bytes()
+                            .to_vec(),
+                        b"%window-add @1".to_vec()
+                    ]
+                );
+            }
+        }
 
         /// Given an open command guard, when notifications arrive, then end/error precedes them in arrival order.
         #[test]
@@ -344,20 +393,20 @@ mod tests {
                 let control = core
                     .control_clients()
                     .context(client);
-                control.write_guard(ControlGuard::Begin, 10, 2, 1);
+                control.write_guard(ControlGuard::Begin, 10, 2, true);
 
                 // When
                 control.notify_fmt(|line| line.bytes(b"%window-add @1"));
                 control.write_fmt(|line| line.bytes(b"command\xff"));
                 control.notify_fmt(|line| line.bytes(b"%window-add @2"));
-                control.write_guard(closing, 10, 2, 1);
+                control.write_guard(closing, 10, 2, true);
 
                 // Then
                 let expected = vec![
                     b"%begin 10 2 1".to_vec(),
                     b"command\xff".to_vec(),
                     closing
-                        .line(10, 2, 1)
+                        .line(10, 2, true)
                         .as_bytes()
                         .to_vec(),
                     b"%window-add @1".to_vec(),
@@ -376,14 +425,14 @@ mod tests {
             let control = core
                 .control_clients()
                 .context(client);
-            control.write_guard(ControlGuard::Begin, 10, 1, 0);
-            control.write_guard(ControlGuard::Begin, 10, 2, 0);
+            control.write_guard(ControlGuard::Begin, 10, 1, false);
+            control.write_guard(ControlGuard::Begin, 10, 2, false);
             control.notify_fmt(|line| line.bytes(b"%window-add @1"));
 
             // When
-            control.write_guard(ControlGuard::End, 10, 2, 0);
+            control.write_guard(ControlGuard::End, 10, 2, false);
             assert_eq!(replies(&core, client).len(), 3, "inner close must not release notifications");
-            control.write_guard(ControlGuard::Error, 10, 1, 0);
+            control.write_guard(ControlGuard::Error, 10, 1, false);
 
             // Then
             assert_eq!(
@@ -408,29 +457,31 @@ mod tests {
         #[test]
         fn reply_limit_includes_the_line_terminator() {
             for (queued, discarded) in [
-                (super::super::CONTROL_MAXIMUM_REPLY_BUFFER - 2, false),
-                (super::super::CONTROL_MAXIMUM_REPLY_BUFFER - 1, true),
+                (crate::control::state::CONTROL_MAXIMUM_REPLY_BUFFER - 2, false),
+                (crate::control::state::CONTROL_MAXIMUM_REPLY_BUFFER - 1, true),
             ] {
                 // Given
                 let mut client = Client::empty();
                 let mut state = ControlState::new();
-                state.queued_reply_bytes = queued;
-                client.control_state = Some(state);
+                state
+                    .replies_mut()
+                    .queued_reply_bytes = queued;
+                client.install_control_state(state);
 
                 // When
-                super::super::control_write_line(&mut client, ControlLine::new(|_| {}));
+                super::super::write_reply_line(&mut client, ControlLine::new(|_| {}));
 
                 // Then
                 assert_eq!(
                     client
-                        .flags
+                        .flags()
                         .contains(ClientFlags::CONTROL_DISCARD),
                     discarded,
                     "queued {queued}"
                 );
                 assert_eq!(
                     client
-                        .flags
+                        .flags()
                         .contains(ClientFlags::EXIT),
                     discarded,
                     "queued {queued}"
@@ -443,21 +494,21 @@ mod tests {
     fn guard_lines_spell_the_command_identity_the_way_the_protocol_does() {
         assert_eq!(
             ControlGuard::Begin
-                .line(1_700_000_000, 3, 1)
+                .line(1_700_000_000, 3, true)
                 .as_bytes(),
             b"%begin 1700000000 3 1"
         );
         assert_eq!(
             ControlGuard::End
-                .line(0, 0, 0)
+                .line(0, 0, false)
                 .as_bytes(),
             b"%end 0 0 0"
         );
         assert_eq!(
             ControlGuard::Error
-                .line(-1, 4_294_967_295, -2)
+                .line(-1, 4_294_967_295, true)
                 .as_bytes(),
-            b"%error -1 4294967295 -2"
+            b"%error -1 4294967295 1"
         );
     }
 

@@ -1,5 +1,5 @@
 use crate::app::log::LogBytes;
-use crate::terminal::tty_term::{TermCaps, TermFlags, tty_term_apply, tty_term_has_name};
+use crate::terminal::tty_term::{TermCaps, TermFlags};
 use std::ffi::{CStr, CString};
 
 bitflags::bitflags! {
@@ -13,11 +13,28 @@ bitflags::bitflags! {
 
 /// A terminal feature: the capabilities and flags a terminal gains when it is
 /// known to support the feature (tmux `struct tty_feature`).
-struct TermFeature {
+pub(super) struct TermFeature {
     name: &'static CStr,
     /// `terminal-overrides` style entries applied with the feature.
     capabilities: &'static [&'static CStr],
     flags: TermFlags,
+}
+
+impl TermFeature {
+    /// The canonical name used in feature lists and application logs.
+    pub(super) fn name(&self) -> &'static CStr {
+        self.name
+    }
+
+    /// The terminal overrides supplied by this feature.
+    pub(super) fn capabilities(&self) -> &'static [&'static CStr] {
+        self.capabilities
+    }
+
+    /// The terminal flags enabled along with the feature's capabilities.
+    pub(super) fn flags(&self) -> TermFlags {
+        self.flags
+    }
 }
 
 // The 256-colour `setaf`/`setab` that both the `256` and `RGB` features add.
@@ -37,7 +54,7 @@ const IGNORE_FUNCTION_KEYS: [&CStr; 64] = [
 
 /// Every feature. A feature set (client `term_features`, `applied_features`)
 /// holds bit `i` for `TERM_FEATURES[i]`, so the order is part of that encoding.
-static TERM_FEATURES: [TermFeature; 22] = [
+pub(super) static TERM_FEATURES: [TermFeature; 22] = [
     TermFeature {
         name: c"256",
         capabilities: &[c"AX", SETAB_256, SETAF_256],
@@ -164,7 +181,7 @@ static TERM_FEATURES: [TermFeature; 22] = [
 
 /// The bit for `TERM_FEATURES[index]` in a feature set.
 #[inline]
-fn feature_bit(index: usize) -> TerminalFeatures {
+pub(super) fn feature_bit(index: usize) -> TerminalFeatures {
     TerminalFeatures::from_bits_retain(1 << index)
 }
 
@@ -259,7 +276,7 @@ pub fn tty_parse_features(
         );
         let bit = feature_bit(index);
         if remove {
-            crate::log_debug!("removing terminal feature: {feature_name}");
+            crate::log_debug!("removing terminal feature: {feature_name}", feature_name = feature_name);
             enabled.remove(bit);
             if let Some(disabled) = disabled.as_deref_mut() {
                 disabled.insert(bit);
@@ -269,7 +286,7 @@ pub fn tty_parse_features(
             .is_none_or(|disabled| !disabled.contains(bit))
             && !enabled.contains(bit)
         {
-            crate::log_debug!("adding terminal feature: {feature_name}");
+            crate::log_debug!("adding terminal feature: {feature_name}", feature_name = feature_name);
             enabled.insert(bit);
         }
     }
@@ -314,7 +331,7 @@ pub fn tty_feature_present(
         return false;
     };
     if term
-        .applied_features
+        .applied_features()
         .contains(feature_bit(index))
     {
         return true;
@@ -331,7 +348,7 @@ pub fn tty_feature_present(
         return false;
     }
     if !term
-        .flags
+        .flags()
         .contains(feature.flags)
     {
         return false;
@@ -345,58 +362,8 @@ pub fn tty_feature_present(
                 .split(|&byte| byte == b'=')
                 .next()
                 .unwrap_or(entry);
-            tty_term_has_name(term, capability_name)
+            term.has_name(capability_name)
         })
-}
-
-/// Applies the client's features that are not applied yet: their
-/// capabilities and flags. Returns whether capabilities changed (so overrides
-/// must be reapplied) and whether UTF-8 was newly enabled.
-pub fn tty_apply_features(term: &mut TermCaps, features: TerminalFeatures) -> (bool, bool) {
-    if features.is_empty() {
-        return (false, false);
-    }
-    let mut enable_utf8 = false;
-    crate::log_debug!("applying terminal features: {}", LogBytes(tty_get_features(features).to_bytes()));
-    for (index, feature) in TERM_FEATURES
-        .iter()
-        .enumerate()
-    {
-        let bit = feature_bit(index);
-        if term
-            .applied_features
-            .contains(bit)
-            || !features.contains(bit)
-        {
-            continue;
-        }
-        crate::log_debug!(
-            "applying terminal feature: {}",
-            LogBytes(
-                feature
-                    .name
-                    .to_bytes()
-            )
-        );
-        for capability in feature.capabilities {
-            crate::log_debug!("adding capability: {}", LogBytes(capability.to_bytes()));
-            tty_term_apply(term, capability.to_bytes(), true);
-        }
-        term.flags
-            .insert(feature.flags);
-        if feature.name == c"utf8" {
-            enable_utf8 = true;
-        }
-    }
-    if term
-        .applied_features
-        .contains(features)
-    {
-        return (false, enable_utf8);
-    }
-    term.applied_features
-        .insert(features);
-    (true, enable_utf8)
 }
 
 /// Adds the features terminal `name` is known to support at `version` (0 for any version).
@@ -435,6 +402,31 @@ pub(crate) fn default_features(
 #[cfg(test)]
 mod tests {
     use super::{TerminalFeatures, feature_bit, tty_parse_features};
+
+    mod feature_encoding {
+        use super::*;
+
+        /// Given the fixed feature table, when encoded and printed, then bit order and canonical names are stable.
+        #[test]
+        fn all_feature_bits_keep_the_fixed_tmux_table_order() {
+            // Given
+            let names = b"256,bpaste,ccolour,clipboard,hyperlinks,cstyle,extkeys,focus,ignorefkeys,margins,mouse,osc7,overline,progressbar,rectfill,RGB,sixel,strikethrough,sync,title,usstyle,utf8";
+            let mut enabled = TerminalFeatures::empty();
+            // When
+            tty_parse_features(names, b",", &mut enabled, None);
+            // Then
+            assert_eq!(enabled, TerminalFeatures::ALL);
+            assert_eq!(super::super::tty_get_features(enabled).to_bytes(), names);
+            for (index, name) in names
+                .split(|byte| *byte == b',')
+                .enumerate()
+            {
+                let mut feature = TerminalFeatures::empty();
+                tty_parse_features(name, b",", &mut feature, None);
+                assert_eq!(feature, feature_bit(index), "feature {name:?} at {index}");
+            }
+        }
+    }
 
     fn bit(name: &str) -> TerminalFeatures {
         let index = super::TERM_FEATURES

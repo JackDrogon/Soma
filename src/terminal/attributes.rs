@@ -3,26 +3,23 @@
 use crate::terminal::grid::CellAttributes;
 use core::fmt;
 
-/// Every attribute a list can name, in the order tmux prints them.
-const ATTRIBUTE_NAMES: [(&str, CellAttributes); 14] = [
-    ("acs", CellAttributes::CHARSET),
-    ("bright", CellAttributes::BRIGHT),
-    ("dim", CellAttributes::DIM),
-    ("underscore", CellAttributes::UNDERSCORE),
-    ("blink", CellAttributes::BLINK),
-    ("reverse", CellAttributes::REVERSE),
-    ("hidden", CellAttributes::HIDDEN),
-    ("italics", CellAttributes::ITALICS),
-    ("strikethrough", CellAttributes::STRIKETHROUGH),
-    ("double-underscore", CellAttributes::DOUBLE_UNDERSCORE),
-    ("curly-underscore", CellAttributes::CURLY_UNDERSCORE),
-    ("dotted-underscore", CellAttributes::DOTTED_UNDERSCORE),
-    ("dashed-underscore", CellAttributes::DASHED_UNDERSCORE),
-    ("overline", CellAttributes::OVERLINE),
+/// Style names, attributes and `capture-pane -D` names, in their shared tmux output order.
+pub(crate) const ATTRIBUTE_NAMES: [(&str, CellAttributes, &str); 14] = [
+    ("acs", CellAttributes::CHARSET, "CHARSET"),
+    ("bright", CellAttributes::BRIGHT, "BRIGHT"),
+    ("dim", CellAttributes::DIM, "DIM"),
+    ("underscore", CellAttributes::UNDERSCORE, "UNDERSCORE"),
+    ("blink", CellAttributes::BLINK, "BLINK"),
+    ("reverse", CellAttributes::REVERSE, "REVERSE"),
+    ("hidden", CellAttributes::HIDDEN, "HIDDEN"),
+    ("italics", CellAttributes::ITALICS, "ITALICS"),
+    ("strikethrough", CellAttributes::STRIKETHROUGH, "STRIKETHROUGH"),
+    ("double-underscore", CellAttributes::DOUBLE_UNDERSCORE, "UNDERSCORE_2"),
+    ("curly-underscore", CellAttributes::CURLY_UNDERSCORE, "UNDERSCORE_3"),
+    ("dotted-underscore", CellAttributes::DOTTED_UNDERSCORE, "UNDERSCORE_4"),
+    ("dashed-underscore", CellAttributes::DASHED_UNDERSCORE, "UNDERSCORE_5"),
+    ("overline", CellAttributes::OVERLINE, "OVERLINE"),
 ];
-/// Read as `bright`, never printed. Printed last; only the style parser reads
-/// `noattr` back, as a directive.
-
 /// An attribute list that names something unknown or is malformed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvalidAttributes;
@@ -35,11 +32,11 @@ impl fmt::Display for CellAttributes {
             return f.write_str("none");
         }
         let mut separator = "";
-        for (name, attribute) in ATTRIBUTE_NAMES
+        let names = ATTRIBUTE_NAMES
             .iter()
-            .chain([&("noattr", CellAttributes::NO_ATTRIBUTES)])
-        {
-            if self.contains(*attribute) {
+            .map(|&(name, attribute, _)| (name, attribute));
+        for (name, attribute) in names.chain([("noattr", CellAttributes::NO_ATTRIBUTES)]) {
+            if self.contains(attribute) {
                 write!(f, "{separator}{name}")?;
                 separator = ",";
             }
@@ -69,12 +66,14 @@ impl TryFrom<&[u8]> for CellAttributes {
         list.split(is_separator)
             .filter(|name| !name.is_empty())
             .try_fold(Self::empty(), |attributes, name| {
-                let (_, attribute) = ATTRIBUTE_NAMES
+                let names = ATTRIBUTE_NAMES
                     .iter()
-                    .chain([&("bold", CellAttributes::BRIGHT)])
+                    .map(|&(name, attribute, _)| (name, attribute));
+                let (_, attribute) = names
+                    .chain([("bold", CellAttributes::BRIGHT)])
                     .find(|(known, _)| name.eq_ignore_ascii_case(known.as_bytes()))
                     .ok_or(InvalidAttributes)?;
-                Ok(attributes | *attribute)
+                Ok(attributes | attribute)
             })
     }
 }
@@ -88,6 +87,33 @@ impl TryFrom<&[u8]> for CellAttributes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod output_names {
+        use super::*;
+
+        /// Given every named bit, when style and grid diagnostics print, then their distinct spellings keep order.
+        #[test]
+        fn style_and_capture_names_keep_their_spellings_and_order() {
+            // Given
+            let attributes = CellAttributes::all().difference(CellAttributes::NO_ATTRIBUTES);
+            // When / Then
+            assert_eq!(
+                attributes.to_string(),
+                "acs,bright,dim,underscore,blink,reverse,hidden,italics,strikethrough,double-underscore,curly-underscore,dotted-underscore,dashed-underscore,overline"
+            );
+            assert_eq!(
+                attributes.names(),
+                "CHARSET,BRIGHT,DIM,UNDERSCORE,BLINK,REVERSE,HIDDEN,ITALICS,STRIKETHROUGH,UNDERSCORE_2,UNDERSCORE_3,UNDERSCORE_4,UNDERSCORE_5,OVERLINE"
+            );
+            assert_eq!(CellAttributes::empty().names(), "NONE", "empty diagnostics changed");
+            assert_eq!(CellAttributes::NO_ATTRIBUTES.names(), "NONE", "style-only bit leaked into diagnostics");
+            assert_eq!(
+                (CellAttributes::CHARSET | CellAttributes::DOUBLE_UNDERSCORE).names(),
+                "CHARSET,UNDERSCORE_2",
+                "sparse diagnostic order changed"
+            );
+        }
+    }
 
     fn from_string(text: &[u8]) -> Option<CellAttributes> {
         CellAttributes::try_from(text).ok()

@@ -2,26 +2,6 @@ use super::*;
 use crate::geometry::{Point, Rect, Size};
 use crate::mux::model::ModelRegistry;
 
-pub(crate) fn window_pane_send_resize(pane: &Pane, size: Size, pixels: Size) {
-    let Some(descriptor) = pane.descriptor() else {
-        return;
-    };
-    crate::log_debug!(
-        "window_pane_send_resize: %{} resize to {},{}",
-        pane.id
-            .get(),
-        size.width,
-        size.height
-    );
-    if let Err(error) = crate::platform::osdep_linux::set_terminal_size(descriptor, size, pixels) {
-        crate::fatal!(error, "ioctl failed");
-    }
-}
-
-pub(crate) fn window_pane_contains(core: &CoreState, pane: PaneKey, point: Point) -> bool {
-    Windows::new(core).pane_contains(pane, point.x, point.y, false)
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Direction {
     Up,
@@ -92,39 +72,84 @@ impl Pane {
     pub(crate) fn full_geometry(&self, window: &Window, registry: &ModelRegistry) -> Rect<i32> {
         let scrollbar_width = if self.reserves_scrollbar(window, registry) {
             (self
-                .scrollbar_style
+                .scrollbar_style()
                 .scrollbar_width()
                 + self
-                    .scrollbar_style
+                    .scrollbar_style()
                     .scrollbar_pad()) as u32
         } else {
             0
         };
         Rect {
             origin: Point {
-                x: self.xoff
-                    - if window.sb_pos == PANE_SCROLLBARS_LEFT {
+                x: self
+                    .position()
+                    .x
+                    - if window
+                        .scrollbar()
+                        .1
+                        == ScrollbarPosition::Left
+                    {
                         scrollbar_width as i32
                     } else {
                         0
                     },
-                y: self.yoff,
+                y: self
+                    .position()
+                    .y,
             },
             size: Size {
-                width: self.sx + scrollbar_width,
-                height: self.sy,
+                width: self
+                    .size()
+                    .width
+                    + scrollbar_width,
+                height: self
+                    .size()
+                    .height,
             },
         }
     }
 }
 
-pub(crate) fn window_pane_adjacent(core: &CoreState, pane: PaneKey, direction: Direction) -> Option<PaneKey> {
-    Windows::new(core).adjacent_pane(pane, direction)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mux::window::test_support::window_empty;
+
+    mod full_geometry {
+        use super::*;
+
+        /// Given a pane at a negative offset without a reserved scrollbar, when measured, then its rect is exact.
+        #[test]
+        fn an_unreserved_scrollbar_leaves_position_and_size_unchanged() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let window = test_support::window(&core, Size::default());
+            let mut pane = Pane::empty();
+            let position = Point {
+                x: -3,
+                y: 7,
+            };
+            let size = Size {
+                width: 12,
+                height: 4,
+            };
+            pane.set_position(position);
+            pane.queue_resize(size.width, size.height);
+
+            // When
+            let geometry = core.with_registry(|registry| pane.full_geometry(&window, registry));
+
+            // Then
+            assert_eq!(
+                geometry,
+                Rect {
+                    origin: position,
+                    size
+                }
+            );
+        }
+    }
 
     mod terminal_resize {
         use super::*;
@@ -133,12 +158,11 @@ mod tests {
         #[test]
         fn pty_resize_keeps_dimension_truncation() {
             // Given
-            let pty = nix::pty::openpty(None, None).unwrap();
+            let pty = crate::platform::pty::open_pty(None, None).unwrap();
             let mut pane = Pane::empty();
-            pane.endpoint = Some(*crate::app::endpoint::test_support::pending_endpoint(pty.master, true, true));
+            pane.install_endpoint(*crate::app::endpoint::test_support::pending_endpoint(pty.master, true, true));
             // When
-            window_pane_send_resize(
-                &pane,
+            pane.send_resize(
                 Size {
                     width: 65536 + 83,
                     height: 65536 + 27,
@@ -173,36 +197,36 @@ mod tests {
     ) -> (ModelRegistry, WindowKey, Vec<PaneKey>) {
         let mut registry = ModelRegistry::new();
         let mut window = Box::new(window_empty());
-        window.sx = width;
-        window.sy = height;
-        let window_key = registry
-            .try_insert_window(window)
-            .unwrap_or_else(|_| panic!("window fixture"));
+        window.set_size(Size {
+            width,
+            height,
+        });
+        let window_key = registry.insert_window(window);
         registry
             .window_mut(window_key)
             .unwrap()
-            .key = Some(window_key);
+            .bind(WindowId::new(0), window_key);
         let mut keys = Vec::new();
         for &(x, y, width, height) in panes {
             let mut pane = Box::new(Pane::empty());
-            pane.window = Some(window_key);
-            pane.xoff = x;
-            pane.yoff = y;
-            pane.sx = width;
-            pane.sy = height;
-            let key = registry
-                .try_insert_pane(pane)
-                .unwrap_or_else(|_| panic!("pane fixture"));
-            registry
-                .pane_mut(key)
-                .unwrap()
-                .key = Some(key);
+            pane.move_to_window(window_key);
+            pane.set_position(Point {
+                x,
+                y,
+            });
+            pane.queue_resize(width, height);
+            let key = PaneRecordsMut::new(&mut registry).create_pane(pane);
             keys.push(key);
         }
-        registry
+        let window = registry
             .window_mut(window_key)
-            .unwrap()
-            .panes = keys.clone();
+            .unwrap();
+        for (index, &key) in keys
+            .iter()
+            .enumerate()
+        {
+            window.insert_pane_at(index, index, key);
+        }
         (registry, window_key, keys)
     }
 
@@ -244,11 +268,11 @@ mod tests {
         registry
             .pane_mut(panes[2])
             .unwrap()
-            .active_point = 2;
+            .set_active_point(2);
         registry
             .pane_mut(panes[3])
             .unwrap()
-            .active_point = 9;
+            .set_active_point(9);
         let window = registry
             .window(key)
             .unwrap();

@@ -1,90 +1,90 @@
 use std::ffi::CStr;
+use std::rc::Rc;
 
 use bstr::{BStr, BString};
 
 use crate::app::core::CoreState;
 use crate::command::arguments::Args;
-use crate::command::arguments::args_parse;
 pub use crate::command::arguments::{ArgValue, ArgumentParseSpec};
 pub use crate::command::cmd_find::{FindFlags, TargetKind};
+use crate::command::cmd_parse::CmdParseFlags;
 use crate::command::cmd_queue::CmdCtx;
-use crate::command::target_finder::TargetFinder;
-use crate::mux::model::{PaneKey, SessionKey, WinLinkKey};
 pub use crate::mux::window::Pane;
 use crate::terminal::tty_keys::MouseEvent;
+use crate::terminal::utf8::Utf8State;
 
 use crate::app::log::LogBytes;
 use crate::command::arguments::{ArgsError, args_escape};
-use crate::command::cmd_attach_session::cmd_attach_session_entry;
-use crate::command::cmd_bind_key::cmd_bind_key_entry;
-use crate::command::cmd_break_pane::cmd_break_pane_entry;
-use crate::command::cmd_capture_pane::{cmd_capture_pane_entry, cmd_clear_history_entry};
+use crate::command::cmd_attach_session::CMD_ATTACH_SESSION_ENTRY;
+use crate::command::cmd_bind_key::CMD_BIND_KEY_ENTRY;
+use crate::command::cmd_break_pane::CMD_BREAK_PANE_ENTRY;
+use crate::command::cmd_capture_pane::{CMD_CAPTURE_PANE_ENTRY, CMD_CLEAR_HISTORY_ENTRY};
 use crate::command::cmd_choose_tree::{
-    cmd_choose_buffer_entry, cmd_choose_client_entry, cmd_choose_tree_entry, cmd_customize_mode_entry,
-    cmd_display_panes_entry, cmd_switch_mode_entry,
+    CMD_CHOOSE_BUFFER_ENTRY, CMD_CHOOSE_CLIENT_ENTRY, CMD_CHOOSE_TREE_ENTRY, CMD_CUSTOMIZE_MODE_ENTRY,
+    CMD_DISPLAY_PANES_ENTRY, CMD_SWITCH_MODE_ENTRY,
 };
-use crate::command::cmd_command_prompt::cmd_command_prompt_entry;
-use crate::command::cmd_confirm_before::cmd_confirm_before_entry;
-use crate::command::cmd_copy_mode::{cmd_clock_mode_entry, cmd_copy_mode_entry};
-use crate::command::cmd_detach_client::{cmd_detach_client_entry, cmd_suspend_client_entry};
-use crate::command::cmd_display_menu::{cmd_display_menu_entry, cmd_display_popup_entry};
-use crate::command::cmd_display_message::cmd_display_message_entry;
-use crate::command::cmd_find_window::cmd_find_window_entry;
-use crate::command::cmd_if_shell::cmd_if_shell_entry;
-use crate::command::cmd_join_pane::{cmd_join_pane_entry, cmd_move_pane_entry};
-use crate::command::cmd_kill_pane::cmd_kill_pane_entry;
-use crate::command::cmd_kill_server::{cmd_kill_server_entry, cmd_start_server_entry};
-use crate::command::cmd_kill_session::cmd_kill_session_entry;
-use crate::command::cmd_kill_window::{cmd_kill_window_entry, cmd_unlink_window_entry};
-use crate::command::cmd_list_buffers::cmd_list_buffers_entry;
-use crate::command::cmd_list_clients::cmd_list_clients_entry;
-use crate::command::cmd_list_commands::cmd_list_commands_entry;
-use crate::command::cmd_list_keys::cmd_list_keys_entry;
-use crate::command::cmd_list_panes::cmd_list_panes_entry;
-use crate::command::cmd_list_sessions::cmd_list_sessions_entry;
-use crate::command::cmd_list_windows::cmd_list_windows_entry;
-use crate::command::cmd_load_buffer::cmd_load_buffer_entry;
-use crate::command::cmd_lock_server::{cmd_lock_client_entry, cmd_lock_server_entry, cmd_lock_session_entry};
-use crate::command::cmd_move_window::{cmd_link_window_entry, cmd_move_window_entry};
-use crate::command::cmd_new_session::{cmd_has_session_entry, cmd_new_session_entry};
-use crate::command::cmd_new_window::cmd_new_window_entry;
-use crate::command::cmd_paste_buffer::cmd_paste_buffer_entry;
-use crate::command::cmd_pipe_pane::cmd_pipe_pane_entry;
-use crate::command::cmd_refresh_client::cmd_refresh_client_entry;
-use crate::command::cmd_rename_session::cmd_rename_session_entry;
-use crate::command::cmd_rename_window::cmd_rename_window_entry;
-use crate::command::cmd_resize_pane::cmd_resize_pane_entry;
-use crate::command::cmd_resize_window::cmd_resize_window_entry;
-use crate::command::cmd_respawn_pane::cmd_respawn_pane_entry;
-use crate::command::cmd_respawn_window::cmd_respawn_window_entry;
-use crate::command::cmd_rotate_window::cmd_rotate_window_entry;
-use crate::command::cmd_run_shell::cmd_run_shell_entry;
-use crate::command::cmd_save_buffer::{cmd_save_buffer_entry, cmd_show_buffer_entry};
+use crate::command::cmd_command_prompt::CMD_COMMAND_PROMPT_ENTRY;
+use crate::command::cmd_confirm_before::CMD_CONFIRM_BEFORE_ENTRY;
+use crate::command::cmd_copy_mode::{CMD_CLOCK_MODE_ENTRY, CMD_COPY_MODE_ENTRY};
+use crate::command::cmd_detach_client::{CMD_DETACH_CLIENT_ENTRY, CMD_SUSPEND_CLIENT_ENTRY};
+use crate::command::cmd_display_menu::{CMD_DISPLAY_MENU_ENTRY, CMD_DISPLAY_POPUP_ENTRY};
+use crate::command::cmd_display_message::CMD_DISPLAY_MESSAGE_ENTRY;
+use crate::command::cmd_find_window::CMD_FIND_WINDOW_ENTRY;
+use crate::command::cmd_if_shell::CMD_IF_SHELL_ENTRY;
+use crate::command::cmd_join_pane::{CMD_JOIN_PANE_ENTRY, CMD_MOVE_PANE_ENTRY};
+use crate::command::cmd_kill_pane::CMD_KILL_PANE_ENTRY;
+use crate::command::cmd_kill_server::{CMD_KILL_SERVER_ENTRY, CMD_START_SERVER_ENTRY};
+use crate::command::cmd_kill_session::CMD_KILL_SESSION_ENTRY;
+use crate::command::cmd_kill_window::{CMD_KILL_WINDOW_ENTRY, CMD_UNLINK_WINDOW_ENTRY};
+use crate::command::cmd_list_buffers::CMD_LIST_BUFFERS_ENTRY;
+use crate::command::cmd_list_clients::CMD_LIST_CLIENTS_ENTRY;
+use crate::command::cmd_list_commands::CMD_LIST_COMMANDS_ENTRY;
+use crate::command::cmd_list_keys::CMD_LIST_KEYS_ENTRY;
+use crate::command::cmd_list_panes::CMD_LIST_PANES_ENTRY;
+use crate::command::cmd_list_sessions::CMD_LIST_SESSIONS_ENTRY;
+use crate::command::cmd_list_windows::CMD_LIST_WINDOWS_ENTRY;
+use crate::command::cmd_load_buffer::CMD_LOAD_BUFFER_ENTRY;
+use crate::command::cmd_lock_server::{CMD_LOCK_CLIENT_ENTRY, CMD_LOCK_SERVER_ENTRY, CMD_LOCK_SESSION_ENTRY};
+use crate::command::cmd_move_window::{CMD_LINK_WINDOW_ENTRY, CMD_MOVE_WINDOW_ENTRY};
+use crate::command::cmd_new_session::{CMD_HAS_SESSION_ENTRY, CMD_NEW_SESSION_ENTRY};
+use crate::command::cmd_new_window::CMD_NEW_WINDOW_ENTRY;
+use crate::command::cmd_paste_buffer::CMD_PASTE_BUFFER_ENTRY;
+use crate::command::cmd_pipe_pane::CMD_PIPE_PANE_ENTRY;
+use crate::command::cmd_refresh_client::CMD_REFRESH_CLIENT_ENTRY;
+use crate::command::cmd_rename_session::CMD_RENAME_SESSION_ENTRY;
+use crate::command::cmd_rename_window::CMD_RENAME_WINDOW_ENTRY;
+use crate::command::cmd_resize_pane::CMD_RESIZE_PANE_ENTRY;
+use crate::command::cmd_resize_window::CMD_RESIZE_WINDOW_ENTRY;
+use crate::command::cmd_respawn_pane::CMD_RESPAWN_PANE_ENTRY;
+use crate::command::cmd_respawn_window::CMD_RESPAWN_WINDOW_ENTRY;
+use crate::command::cmd_rotate_window::CMD_ROTATE_WINDOW_ENTRY;
+use crate::command::cmd_run_shell::CMD_RUN_SHELL_ENTRY;
+use crate::command::cmd_save_buffer::{CMD_SAVE_BUFFER_ENTRY, CMD_SHOW_BUFFER_ENTRY};
 use crate::command::cmd_select_layout::{
-    cmd_next_layout_entry, cmd_previous_layout_entry, cmd_select_layout_entry,
+    CMD_NEXT_LAYOUT_ENTRY, CMD_PREVIOUS_LAYOUT_ENTRY, CMD_SELECT_LAYOUT_ENTRY,
 };
-use crate::command::cmd_select_pane::{cmd_last_pane_entry, cmd_select_pane_entry};
+use crate::command::cmd_select_pane::{CMD_LAST_PANE_ENTRY, CMD_SELECT_PANE_ENTRY};
 use crate::command::cmd_select_window::{
-    cmd_last_window_entry, cmd_next_window_entry, cmd_previous_window_entry, cmd_select_window_entry,
+    CMD_LAST_WINDOW_ENTRY, CMD_NEXT_WINDOW_ENTRY, CMD_PREVIOUS_WINDOW_ENTRY, CMD_SELECT_WINDOW_ENTRY,
 };
-use crate::command::cmd_send_keys::{cmd_send_keys_entry, cmd_send_prefix_entry};
-use crate::command::cmd_server_access::cmd_server_access_entry;
-use crate::command::cmd_set_buffer::{cmd_delete_buffer_entry, cmd_set_buffer_entry};
-use crate::command::cmd_set_environment::cmd_set_environment_entry;
-use crate::command::cmd_set_option::{cmd_set_hook_entry, cmd_set_option_entry, cmd_set_window_option_entry};
-use crate::command::cmd_show_environment::cmd_show_environment_entry;
-use crate::command::cmd_show_messages::cmd_show_messages_entry;
+use crate::command::cmd_send_keys::{CMD_SEND_KEYS_ENTRY, CMD_SEND_PREFIX_ENTRY};
+use crate::command::cmd_server_access::CMD_SERVER_ACCESS_ENTRY;
+use crate::command::cmd_set_buffer::{CMD_DELETE_BUFFER_ENTRY, CMD_SET_BUFFER_ENTRY};
+use crate::command::cmd_set_environment::CMD_SET_ENVIRONMENT_ENTRY;
+use crate::command::cmd_set_option::{CMD_SET_HOOK_ENTRY, CMD_SET_OPTION_ENTRY, CMD_SET_WINDOW_OPTION_ENTRY};
+use crate::command::cmd_show_environment::CMD_SHOW_ENVIRONMENT_ENTRY;
+use crate::command::cmd_show_messages::CMD_SHOW_MESSAGES_ENTRY;
 use crate::command::cmd_show_options::{
-    cmd_show_hooks_entry, cmd_show_options_entry, cmd_show_window_options_entry,
+    CMD_SHOW_HOOKS_ENTRY, CMD_SHOW_OPTIONS_ENTRY, CMD_SHOW_WINDOW_OPTIONS_ENTRY,
 };
-use crate::command::cmd_show_prompt_history::{cmd_clear_prompt_history_entry, cmd_show_prompt_history_entry};
-use crate::command::cmd_source_file::cmd_source_file_entry;
-use crate::command::cmd_split_window::{cmd_new_pane_entry, cmd_split_window_entry};
-use crate::command::cmd_swap_pane::cmd_swap_pane_entry;
-use crate::command::cmd_swap_window::cmd_swap_window_entry;
-use crate::command::cmd_switch_client::cmd_switch_client_entry;
-use crate::command::cmd_unbind_key::cmd_unbind_key_entry;
-use crate::command::cmd_wait_for::cmd_wait_for_entry;
+use crate::command::cmd_show_prompt_history::{CMD_CLEAR_PROMPT_HISTORY_ENTRY, CMD_SHOW_PROMPT_HISTORY_ENTRY};
+use crate::command::cmd_source_file::CMD_SOURCE_FILE_ENTRY;
+use crate::command::cmd_split_window::{CMD_NEW_PANE_ENTRY, CMD_SPLIT_WINDOW_ENTRY};
+use crate::command::cmd_swap_pane::CMD_SWAP_PANE_ENTRY;
+use crate::command::cmd_swap_window::CMD_SWAP_WINDOW_ENTRY;
+use crate::command::cmd_switch_client::CMD_SWITCH_CLIENT_ENTRY;
+use crate::command::cmd_unbind_key::CMD_UNBIND_KEY_ENTRY;
+use crate::command::cmd_wait_for::CMD_WAIT_FOR_ENTRY;
 use crate::platform::bytes::c_string_bytes;
 
 /// One parsed command: its table entry, its arguments and where it was read.
@@ -98,7 +98,7 @@ pub struct Command {
     group: u32,
     file: Option<BString>,
     line: u32,
-    parse_flags: i32,
+    parse_flags: CmdParseFlags,
 }
 
 impl Command {
@@ -108,7 +108,7 @@ impl Command {
         args: Box<Args>,
         file: Option<BString>,
         line: u32,
-        parse_flags: i32,
+        parse_flags: CmdParseFlags,
     ) -> Self {
         Command {
             entry,
@@ -133,7 +133,7 @@ impl Command {
             self.file
                 .clone(),
             self.line,
-            0,
+            CmdParseFlags::empty(),
         )
     }
 
@@ -147,7 +147,7 @@ impl Command {
         &self.args
     }
 
-    pub(crate) fn parse_flags(&self) -> i32 {
+    pub(crate) fn parse_flags(&self) -> CmdParseFlags {
         self.parse_flags
     }
 
@@ -172,7 +172,7 @@ impl Command {
     }
 
     /// The command as it is typed: the name, then the arguments if any.
-    pub(crate) fn print(&self) -> Vec<u8> {
+    pub(crate) fn print(&self, utf8: &Utf8State) -> Vec<u8> {
         let mut printed = self
             .entry
             .name
@@ -180,7 +180,7 @@ impl Command {
             .to_vec();
         let arguments = self
             .args
-            .print();
+            .print(utf8);
         if !arguments.is_empty() {
             printed.push(b' ');
             printed.extend_from_slice(&arguments);
@@ -198,19 +198,19 @@ impl Command {
 pub struct CmdList {
     group: u32,
     commands: Vec<Command>,
-}
-
-fn cmd_list_take_group(core: &CoreState) -> u32 {
-    core.with_command_state(crate::command::cmd_queue::CommandState::take_list_group)
+    utf8: Rc<Utf8State>,
 }
 
 impl CmdList {
     /// An empty list with a group of its own.
     #[must_use]
-    pub fn new(core: &CoreState) -> Self {
+    pub(crate) fn new(core: &CoreState) -> Self {
         CmdList {
-            group: cmd_list_take_group(core),
+            group: core
+                .command_state()
+                .take_list_group(),
             commands: Vec::new(),
+            utf8: Rc::clone(core.utf8()),
         }
     }
 
@@ -241,32 +241,36 @@ impl CmdList {
     pub fn move_from(&mut self, core: &CoreState, from: &mut CmdList) {
         self.commands
             .append(&mut from.commands);
-        self.group = cmd_list_take_group(core);
+        self.group = core
+            .command_state()
+            .take_list_group();
     }
 
     /// A copy with `%1`, `%2`… replaced by `words`. The copy's groups are new
     /// but split the commands where the original's did.
     pub(crate) fn copy_with_template(&self, core: &CoreState, words: &[BString]) -> CmdList {
-        crate::log_debug!("cmd_list_copy: {}", LogBytes(&self.print(0)));
+        crate::log_debug!("cmd_list_copy: {}", LogBytes(&self.print(CmdListPrint::empty())));
         let mut copy = CmdList::new(core);
         let mut group = self.group;
         for command in &self.commands {
             if command.group != group {
-                copy.group = cmd_list_take_group(core);
+                copy.group = core
+                    .command_state()
+                    .take_list_group();
                 group = command.group;
             }
             copy.append(command.copy_with_template(core, words));
         }
-        crate::log_debug!("cmd_list_copy: {}", LogBytes(&copy.print(0)));
+        crate::log_debug!("cmd_list_copy: {}", LogBytes(&copy.print(CmdListPrint::empty())));
         copy
     }
 
     /// The commands joined by ` ; `, or by ` ;; ` where the group changes
-    /// unless [`CMD_LIST_PRINT_NO_GROUPS`] is given;
-    /// [`CMD_LIST_PRINT_ESCAPED`] escapes the semicolons.
-    pub fn print(&self, flags: i32) -> Vec<u8> {
-        let escaped = flags & CMD_LIST_PRINT_ESCAPED != 0;
-        let no_groups = flags & CMD_LIST_PRINT_NO_GROUPS != 0;
+    /// unless [`CmdListPrint::NO_GROUPS`] is given;
+    /// [`CmdListPrint::ESCAPED`] escapes the semicolons.
+    pub fn print(&self, flags: CmdListPrint) -> Vec<u8> {
+        let escaped = flags.contains(CmdListPrint::ESCAPED);
+        let no_groups = flags.contains(CmdListPrint::NO_GROUPS);
         let (single_separator, double_separator): (&[u8], &[u8]) = if escaped {
             (b" \\; ", b" \\;\\; ")
         } else {
@@ -278,7 +282,7 @@ impl CmdList {
             .iter()
             .peekable();
         while let Some(command) = commands.next() {
-            printed.extend_from_slice(&command.print());
+            printed.extend_from_slice(&command.print(&self.utf8));
             if let Some(next) = commands.peek() {
                 printed.extend_from_slice(if !no_groups && command.group != next.group {
                     double_separator
@@ -396,103 +400,112 @@ pub const CMD_TARGET_WINDOW_USAGE: &CStr = c"[-t target-window]";
 pub const CMD_TARGET_SESSION_USAGE: &CStr = c"[-t target-session]";
 pub const CMD_TARGET_CLIENT_USAGE: &CStr = c"[-t target-client]";
 pub const CMD_BUFFER_USAGE: &CStr = c"[-b buffer-name]";
-pub const CMD_LIST_PRINT_ESCAPED: i32 = 0x1;
-pub const CMD_LIST_PRINT_NO_GROUPS: i32 = 0x2;
+
+bitflags::bitflags! {
+    /// How [`CmdList::print`] joins the commands.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct CmdListPrint: u8 {
+        /// Escape the separating semicolons (`\;`), as `list-keys` prints them.
+        const ESCAPED = 0x1;
+        /// Join every command with ` ; `, ignoring group boundaries.
+        const NO_GROUPS = 0x2;
+    }
+}
 /// Every command, in the order `list-commands` prints them and name lookup
 /// walks them.
 pub static CMD_TABLE: [&CommandEntry; 92] = [
-    &cmd_attach_session_entry,
-    &cmd_bind_key_entry,
-    &cmd_break_pane_entry,
-    &cmd_capture_pane_entry,
-    &cmd_choose_buffer_entry,
-    &cmd_choose_client_entry,
-    &cmd_choose_tree_entry,
-    &cmd_clear_history_entry,
-    &cmd_clear_prompt_history_entry,
-    &cmd_clock_mode_entry,
-    &cmd_command_prompt_entry,
-    &cmd_confirm_before_entry,
-    &cmd_copy_mode_entry,
-    &cmd_customize_mode_entry,
-    &cmd_delete_buffer_entry,
-    &cmd_detach_client_entry,
-    &cmd_display_menu_entry,
-    &cmd_display_message_entry,
-    &cmd_display_popup_entry,
-    &cmd_display_panes_entry,
-    &cmd_find_window_entry,
-    &cmd_has_session_entry,
-    &cmd_if_shell_entry,
-    &cmd_join_pane_entry,
-    &cmd_kill_pane_entry,
-    &cmd_kill_server_entry,
-    &cmd_kill_session_entry,
-    &cmd_kill_window_entry,
-    &cmd_last_pane_entry,
-    &cmd_last_window_entry,
-    &cmd_link_window_entry,
-    &cmd_list_buffers_entry,
-    &cmd_list_clients_entry,
-    &cmd_list_commands_entry,
-    &cmd_list_keys_entry,
-    &cmd_list_panes_entry,
-    &cmd_list_sessions_entry,
-    &cmd_list_windows_entry,
-    &cmd_load_buffer_entry,
-    &cmd_lock_client_entry,
-    &cmd_lock_server_entry,
-    &cmd_lock_session_entry,
-    &cmd_move_pane_entry,
-    &cmd_move_window_entry,
-    &cmd_new_pane_entry,
-    &cmd_new_session_entry,
-    &cmd_new_window_entry,
-    &cmd_next_layout_entry,
-    &cmd_next_window_entry,
-    &cmd_paste_buffer_entry,
-    &cmd_pipe_pane_entry,
-    &cmd_previous_layout_entry,
-    &cmd_previous_window_entry,
-    &cmd_refresh_client_entry,
-    &cmd_rename_session_entry,
-    &cmd_rename_window_entry,
-    &cmd_resize_pane_entry,
-    &cmd_resize_window_entry,
-    &cmd_respawn_pane_entry,
-    &cmd_respawn_window_entry,
-    &cmd_rotate_window_entry,
-    &cmd_run_shell_entry,
-    &cmd_save_buffer_entry,
-    &cmd_select_layout_entry,
-    &cmd_select_pane_entry,
-    &cmd_select_window_entry,
-    &cmd_send_keys_entry,
-    &cmd_send_prefix_entry,
-    &cmd_server_access_entry,
-    &cmd_set_buffer_entry,
-    &cmd_set_environment_entry,
-    &cmd_set_hook_entry,
-    &cmd_set_option_entry,
-    &cmd_set_window_option_entry,
-    &cmd_show_buffer_entry,
-    &cmd_show_environment_entry,
-    &cmd_show_hooks_entry,
-    &cmd_show_messages_entry,
-    &cmd_show_options_entry,
-    &cmd_show_prompt_history_entry,
-    &cmd_show_window_options_entry,
-    &cmd_source_file_entry,
-    &cmd_split_window_entry,
-    &cmd_start_server_entry,
-    &cmd_suspend_client_entry,
-    &cmd_swap_pane_entry,
-    &cmd_swap_window_entry,
-    &cmd_switch_client_entry,
-    &cmd_switch_mode_entry,
-    &cmd_unbind_key_entry,
-    &cmd_unlink_window_entry,
-    &cmd_wait_for_entry,
+    &CMD_ATTACH_SESSION_ENTRY,
+    &CMD_BIND_KEY_ENTRY,
+    &CMD_BREAK_PANE_ENTRY,
+    &CMD_CAPTURE_PANE_ENTRY,
+    &CMD_CHOOSE_BUFFER_ENTRY,
+    &CMD_CHOOSE_CLIENT_ENTRY,
+    &CMD_CHOOSE_TREE_ENTRY,
+    &CMD_CLEAR_HISTORY_ENTRY,
+    &CMD_CLEAR_PROMPT_HISTORY_ENTRY,
+    &CMD_CLOCK_MODE_ENTRY,
+    &CMD_COMMAND_PROMPT_ENTRY,
+    &CMD_CONFIRM_BEFORE_ENTRY,
+    &CMD_COPY_MODE_ENTRY,
+    &CMD_CUSTOMIZE_MODE_ENTRY,
+    &CMD_DELETE_BUFFER_ENTRY,
+    &CMD_DETACH_CLIENT_ENTRY,
+    &CMD_DISPLAY_MENU_ENTRY,
+    &CMD_DISPLAY_MESSAGE_ENTRY,
+    &CMD_DISPLAY_POPUP_ENTRY,
+    &CMD_DISPLAY_PANES_ENTRY,
+    &CMD_FIND_WINDOW_ENTRY,
+    &CMD_HAS_SESSION_ENTRY,
+    &CMD_IF_SHELL_ENTRY,
+    &CMD_JOIN_PANE_ENTRY,
+    &CMD_KILL_PANE_ENTRY,
+    &CMD_KILL_SERVER_ENTRY,
+    &CMD_KILL_SESSION_ENTRY,
+    &CMD_KILL_WINDOW_ENTRY,
+    &CMD_LAST_PANE_ENTRY,
+    &CMD_LAST_WINDOW_ENTRY,
+    &CMD_LINK_WINDOW_ENTRY,
+    &CMD_LIST_BUFFERS_ENTRY,
+    &CMD_LIST_CLIENTS_ENTRY,
+    &CMD_LIST_COMMANDS_ENTRY,
+    &CMD_LIST_KEYS_ENTRY,
+    &CMD_LIST_PANES_ENTRY,
+    &CMD_LIST_SESSIONS_ENTRY,
+    &CMD_LIST_WINDOWS_ENTRY,
+    &CMD_LOAD_BUFFER_ENTRY,
+    &CMD_LOCK_CLIENT_ENTRY,
+    &CMD_LOCK_SERVER_ENTRY,
+    &CMD_LOCK_SESSION_ENTRY,
+    &CMD_MOVE_PANE_ENTRY,
+    &CMD_MOVE_WINDOW_ENTRY,
+    &CMD_NEW_PANE_ENTRY,
+    &CMD_NEW_SESSION_ENTRY,
+    &CMD_NEW_WINDOW_ENTRY,
+    &CMD_NEXT_LAYOUT_ENTRY,
+    &CMD_NEXT_WINDOW_ENTRY,
+    &CMD_PASTE_BUFFER_ENTRY,
+    &CMD_PIPE_PANE_ENTRY,
+    &CMD_PREVIOUS_LAYOUT_ENTRY,
+    &CMD_PREVIOUS_WINDOW_ENTRY,
+    &CMD_REFRESH_CLIENT_ENTRY,
+    &CMD_RENAME_SESSION_ENTRY,
+    &CMD_RENAME_WINDOW_ENTRY,
+    &CMD_RESIZE_PANE_ENTRY,
+    &CMD_RESIZE_WINDOW_ENTRY,
+    &CMD_RESPAWN_PANE_ENTRY,
+    &CMD_RESPAWN_WINDOW_ENTRY,
+    &CMD_ROTATE_WINDOW_ENTRY,
+    &CMD_RUN_SHELL_ENTRY,
+    &CMD_SAVE_BUFFER_ENTRY,
+    &CMD_SELECT_LAYOUT_ENTRY,
+    &CMD_SELECT_PANE_ENTRY,
+    &CMD_SELECT_WINDOW_ENTRY,
+    &CMD_SEND_KEYS_ENTRY,
+    &CMD_SEND_PREFIX_ENTRY,
+    &CMD_SERVER_ACCESS_ENTRY,
+    &CMD_SET_BUFFER_ENTRY,
+    &CMD_SET_ENVIRONMENT_ENTRY,
+    &CMD_SET_HOOK_ENTRY,
+    &CMD_SET_OPTION_ENTRY,
+    &CMD_SET_WINDOW_OPTION_ENTRY,
+    &CMD_SHOW_BUFFER_ENTRY,
+    &CMD_SHOW_ENVIRONMENT_ENTRY,
+    &CMD_SHOW_HOOKS_ENTRY,
+    &CMD_SHOW_MESSAGES_ENTRY,
+    &CMD_SHOW_OPTIONS_ENTRY,
+    &CMD_SHOW_PROMPT_HISTORY_ENTRY,
+    &CMD_SHOW_WINDOW_OPTIONS_ENTRY,
+    &CMD_SOURCE_FILE_ENTRY,
+    &CMD_SPLIT_WINDOW_ENTRY,
+    &CMD_START_SERVER_ENTRY,
+    &CMD_SUSPEND_CLIENT_ENTRY,
+    &CMD_SWAP_PANE_ENTRY,
+    &CMD_SWAP_WINDOW_ENTRY,
+    &CMD_SWITCH_CLIENT_ENTRY,
+    &CMD_SWITCH_MODE_ENTRY,
+    &CMD_UNBIND_KEY_ENTRY,
+    &CMD_UNLINK_WINDOW_ENTRY,
+    &CMD_WAIT_FOR_ENTRY,
 ];
 pub(crate) fn log_argv_bytes<'a>(words: impl IntoIterator<Item = &'a [u8]>, prefix: &CStr) {
     for (index, word) in words
@@ -576,13 +589,13 @@ pub(crate) fn cmd_unpack_argv(buffer: &[u8], argc: i32) -> Result<Vec<BString>, 
     Ok(words)
 }
 /// Joins argv bytes into the command line the parser reads back.
-pub(crate) fn cmd_stringify_words<'a>(words: impl IntoIterator<Item = &'a [u8]>) -> BString {
+pub(crate) fn cmd_stringify_words<'a>(utf8: &Utf8State, words: impl IntoIterator<Item = &'a [u8]>) -> BString {
     let mut line = Vec::new();
     for (index, word) in words
         .into_iter()
         .enumerate()
     {
-        let escaped = args_escape(word);
+        let escaped = args_escape(utf8, word);
         crate::log_debug!("cmd_stringify_argv: {} {} = {}", index, LogBytes(word), LogBytes(&escaped));
         if index > 0 {
             line.push(b' ');
@@ -670,7 +683,7 @@ impl Command {
         values: &[ArgValue],
         file: Option<&[u8]>,
         line: u32,
-        parse_flags: i32,
+        parse_flags: CmdParseFlags,
     ) -> Result<Command, Vec<u8>> {
         let Some(ArgValue::String(name)) = values.first() else {
             return Err(b"no command".to_vec());
@@ -679,18 +692,21 @@ impl Command {
         let name = entry
             .name
             .to_bytes();
-        let args = args_parse(&entry.args, values).map_err(|error| match error {
-            ArgsError::Usage => [
-                b"usage: ",
-                name,
-                b" ",
-                entry
-                    .usage
-                    .to_bytes(),
-            ]
-            .concat(),
-            ArgsError::Cause(cause) => [b"command ", name, b": ", &cause].concat(),
-        })?;
+        let args = entry
+            .args
+            .parse(values)
+            .map_err(|error| match error {
+                ArgsError::Usage => [
+                    b"usage: ",
+                    name,
+                    b" ",
+                    entry
+                        .usage
+                        .to_bytes(),
+                ]
+                .concat(),
+                ArgsError::Cause(cause) => [b"command ", name, b": ", &cause].concat(),
+            })?;
         let file = file.map(|file| BString::from(c_string_bytes(file)));
         Ok(Command::new(entry, args, file, line, parse_flags))
     }
@@ -707,35 +723,24 @@ impl Pane {
         let x = x.wrapping_add(mouse.offset_x);
         let mut y = y.wrapping_add(mouse.offset_y);
         crate::log_debug!("cmd_mouse_at: x={}, y={}{}", x, y, if last { " (last)" } else { "" });
-        if mouse.status_at == 0 && y >= mouse.status_lines {
+        if mouse.status_at == Some(0) && y >= mouse.status_lines {
             y -= mouse.status_lines;
         }
 
         // C compared the positions as `int`; inside the pane they are at least
         // its offset, so the differences below are the positions in the pane.
         let (x, y) = (x as i32, y as i32);
-        if x < self.xoff || x >= self.xoff + self.sx as i32 {
+        let position = self.position();
+        let size = self.size();
+        if x < position.x || x >= position.x + size.width as i32 {
             return None;
         }
-        if y < self.yoff || y >= self.yoff + self.sy as i32 {
+        if y < position.y || y >= position.y + size.height as i32 {
             return None;
         }
-        Some(((x - self.xoff) as u32, (y - self.yoff) as u32))
+        Some(((x - position.x) as u32, (y - position.y) as u32))
     }
 }
-/// The live winlink and session named by a mouse report.
-pub(crate) fn cmd_mouse_window(core: &CoreState, mouse: &MouseEvent) -> Option<(WinLinkKey, SessionKey)> {
-    let (session, winlink) = core.with_registry(|registry| TargetFinder::new(registry).mouse_window(mouse));
-    Some((winlink?, session?))
-}
-
-/// The live mouse pane, session and winlink, respecting window membership and modal panes.
-pub(crate) fn cmd_mouse_pane(core: &CoreState, mouse: &MouseEvent) -> Option<(PaneKey, SessionKey, WinLinkKey)> {
-    let (session, target) = core.with_registry(|registry| TargetFinder::new(registry).mouse_pane(mouse));
-    let (winlink, pane) = target?;
-    Some((pane, session?, winlink))
-}
-
 /// How a `%` replacement is quoted, chosen by the `%` that follows it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TemplateQuote {
@@ -822,13 +827,12 @@ mod tests {
     use std::process::Command as ProcessCommand;
 
     use crate::app::log::{log_add_level, log_open};
-    use crate::platform::compat::vis::strvisx_into;
-    use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
+    use crate::command::cmd_parse::CmdParseFlags;
+    use crate::platform::compat::vis::{VisFlags, strvisx_into};
 
     use bstr::{BStr, BString};
 
     use super::{CMD_TABLE, Command, cmd_log_argv};
-    use crate::command::arguments::Args;
 
     const CHILD_ENV: &str = "SOMA_CMD_LOG_ARGV_CHILD";
     const CHILD_TEST: &str = "command::cmd::tests::capture_child";
@@ -836,6 +840,45 @@ mod tests {
 
     mod registered_commands {
         use super::super::{CMD_TABLE, cmd_find};
+
+        /// Given the command registry, when listing its names, then the fixed tmux order is unchanged.
+        #[test]
+        fn listing_keeps_the_registered_command_order() {
+            // Given
+            let expected = concat!(
+                "attach-session bind-key break-pane capture-pane choose-buffer choose-client choose-tree ",
+                "clear-history clear-prompt-history clock-mode command-prompt confirm-before copy-mode ",
+                "customize-mode delete-buffer detach-client display-menu display-message display-popup ",
+                "display-panes find-window has-session if-shell join-pane kill-pane kill-server kill-session ",
+                "kill-window last-pane last-window link-window list-buffers list-clients list-commands ",
+                "list-keys list-panes list-sessions list-windows load-buffer lock-client lock-server ",
+                "lock-session move-pane move-window new-pane new-session new-window next-layout next-window ",
+                "paste-buffer pipe-pane previous-layout previous-window refresh-client rename-session ",
+                "rename-window resize-pane resize-window respawn-pane respawn-window rotate-window run-shell ",
+                "save-buffer select-layout select-pane select-window send-keys send-prefix server-access ",
+                "set-buffer set-environment set-hook set-option set-window-option show-buffer show-environment ",
+                "show-hooks show-messages show-options show-prompt-history show-window-options source-file ",
+                "split-window start-server suspend-client swap-pane swap-window switch-client switch-mode ",
+                "unbind-key unlink-window wait-for",
+            );
+
+            // When
+            let names: Vec<_> = CMD_TABLE
+                .iter()
+                .map(|entry| {
+                    entry
+                        .name
+                        .to_bytes()
+                })
+                .collect();
+
+            // Then
+            let expected: Vec<_> = expected
+                .as_bytes()
+                .split(|byte| *byte == b' ')
+                .collect();
+            assert_eq!(names, expected, "command registry order changed");
+        }
 
         /// Given the registered command table, when names and aliases are looked up,
         /// then each resolves to its original entry rather than an ambiguous prefix.
@@ -856,48 +899,119 @@ mod tests {
         }
     }
 
-    #[test]
-    fn mouse_positions_keep_status_viewport_offsets_previous_reports_and_pane_edges() {
-        let mut pane = crate::mux::window::Pane::empty();
-        pane.xoff = 10;
-        pane.yoff = 5;
-        pane.sx = 20;
-        pane.sy = 10;
-        let mut mouse = crate::terminal::tty_keys::MouseEvent {
-            x: 10,
-            y: 6,
-            last_x: 12,
-            last_y: 8,
-            status_at: 0,
-            status_lines: 1,
-            ..Default::default()
-        };
-        assert_eq!(pane.mouse_position(&mouse, false), Some((0, 0)));
-        assert_eq!(pane.mouse_position(&mouse, true), Some((2, 2)));
-        mouse.offset_x = 1;
-        mouse.offset_y = 2;
-        assert_eq!(pane.mouse_position(&mouse, false), Some((1, 2)));
-        mouse.x = 29;
-        assert_eq!(pane.mouse_position(&mouse, false), None);
-        mouse.x = 9;
-        assert_eq!(pane.mouse_position(&mouse, false), Some((0, 2)));
-        mouse.x = 8;
-        assert_eq!(pane.mouse_position(&mouse, false), None);
+    mod mouse_positions {
+        use crate::terminal::input::test_support::PaneFixture;
+
+        /// A pane offset from the viewport origin, with distinct right and bottom edges.
+        fn pane() -> PaneFixture {
+            let fixture = PaneFixture::new(0);
+            let core = fixture.core();
+            crate::mux::window::window_pane_resize(
+                core,
+                fixture.pane(),
+                crate::geometry::Size {
+                    width: 20,
+                    height: 10,
+                },
+            );
+            core.with_registry_mut(|registry| {
+                registry
+                    .pane_mut(fixture.pane())
+                    .unwrap()
+                    .set_position(crate::geometry::Point {
+                        x: 10,
+                        y: 5,
+                    });
+            });
+            fixture
+        }
+
+        /// Given viewport and status offsets, when translating either report, then pane coordinates keep both.
+        #[test]
+        fn status_viewport_offsets_previous_reports_and_pane_edges_are_preserved() {
+            // Given
+            let fixture = pane();
+            let mut mouse = crate::terminal::tty_keys::MouseEvent {
+                x: 10,
+                y: 6,
+                last_x: 12,
+                last_y: 8,
+                status_at: Some(0),
+                status_lines: 1,
+                ..Default::default()
+            };
+            // When / Then
+            fixture
+                .core()
+                .with_registry(|registry| {
+                    let pane = registry
+                        .pane(fixture.pane())
+                        .unwrap();
+                    assert_eq!(pane.mouse_position(&mouse, false), Some((0, 0)));
+                    assert_eq!(pane.mouse_position(&mouse, true), Some((2, 2)));
+                    mouse.offset_x = 1;
+                    mouse.offset_y = 2;
+                    assert_eq!(pane.mouse_position(&mouse, false), Some((1, 2)));
+                    mouse.x = 29;
+                    assert_eq!(pane.mouse_position(&mouse, false), None);
+                    mouse.x = 9;
+                    assert_eq!(pane.mouse_position(&mouse, false), Some((0, 2)));
+                    mouse.x = 8;
+                    assert_eq!(pane.mouse_position(&mouse, false), None);
+                });
+        }
+
+        /// Given each pane edge and an unsigned wrapped report, when translated, then only interior cells match.
+        #[test]
+        fn right_bottom_and_wrapped_coordinates_stay_outside() {
+            // Given
+            let fixture = pane();
+            for (x, y, expected) in [
+                (10, 5, Some((0, 0))),
+                (29, 14, Some((19, 9))),
+                (30, 5, None),
+                (10, 15, None),
+                (9, 5, None),
+                (10, 4, None),
+                (u32::MAX, 5, None),
+            ] {
+                let mouse = crate::terminal::tty_keys::MouseEvent {
+                    x,
+                    y,
+                    ..Default::default()
+                };
+                // When / Then
+                fixture
+                    .core()
+                    .with_registry(|registry| {
+                        let pane = registry
+                            .pane(fixture.pane())
+                            .unwrap();
+                        assert_eq!(pane.mouse_position(&mouse, false), expected, "report ({x}, {y})");
+                    });
+            }
+        }
     }
 
     #[test]
     fn source_accessors_borrow_empty_non_utf8_and_nul_cut_bytes() {
         let source = CStr::from_bytes_until_nul(b"file-\xff\0ignored").expect("fixture has a NUL");
-        let command =
-            Command::new(CMD_TABLE[0], Box::new(Args::default()), Some(BString::from(source.to_bytes())), 17, 0);
+        let command = Command::new(
+            CMD_TABLE[0],
+            Box::default(),
+            Some(BString::from(source.to_bytes())),
+            17,
+            CmdParseFlags::empty(),
+        );
         assert_eq!(command.file(), Some(BStr::new(b"file-\xff")));
         assert_eq!(command.line(), 17);
 
-        let empty = Command::new(CMD_TABLE[0], Box::new(Args::default()), Some(BString::default()), 0, 0);
+        let empty =
+            Command::new(CMD_TABLE[0], Box::default(), Some(BString::default()), 0, CmdParseFlags::empty());
         assert_eq!(empty.file(), Some(BStr::new(b"")));
         assert_eq!(empty.line(), 0);
 
-        let unknown = Command::new(CMD_TABLE[0], Box::new(Args::default()), None, 9, 0);
+        let unknown = Command::new(CMD_TABLE[0], Box::default(), None, 9, CmdParseFlags::empty());
         assert_eq!(unknown.file(), None);
         assert_eq!(unknown.line(), 9);
     }
@@ -905,7 +1019,7 @@ mod tests {
     #[test]
     fn parsing_keeps_raw_source_bytes_and_the_legacy_nul_cut() {
         let values = [crate::command::arguments::ArgValue::String(BString::from(b"list-keys"))];
-        let command = Command::parse(&values, Some(b"file-\xff\0ignored"), 17, 0)
+        let command = Command::parse(&values, Some(b"file-\xff\0ignored"), 17, CmdParseFlags::empty())
             .unwrap_or_else(|cause| panic!("command was rejected: {}", cause.escape_ascii()));
         assert_eq!(command.file(), Some(BStr::new(b"file-\xff")));
         assert_eq!(command.line(), 17);
@@ -980,7 +1094,7 @@ mod tests {
     fn vis_bytes(src: &[u8]) -> Vec<u8> {
         assert!(!src.contains(&0), "fixture bytes must not contain NUL");
         let mut encoded = Vec::with_capacity(src.len());
-        strvisx_into(&mut encoded, src, VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL);
+        strvisx_into(&mut encoded, src, VisFlags::OCTAL | VisFlags::CSTYLE | VisFlags::TAB | VisFlags::NL);
         encoded
     }
 
@@ -1045,7 +1159,8 @@ mod tests {
 
         #[test]
         fn template_forms() {
-            let cases: &[(&[u8], &[u8], i32, &[u8])] = &[
+            type TemplateCase<'a> = (&'a [u8], &'a [u8], i32, &'a [u8]);
+            let cases: &[TemplateCase<'_>] = &[
                 (b"plain", b"it's", 1, b"plain"),
                 (b"%1", b"it's", 1, b"it's"),
                 (b"%2", b"it's", 1, b"%2"),
@@ -1121,10 +1236,11 @@ mod tests {
 
         #[test]
         fn argv_stringifying() {
-            let _guard = crate::terminal::utf8::tests::utf8_ctype();
+            let _guard = crate::terminal::utf8::tests::utf8_fixture();
             let words = [b"new-window".as_slice(), b"", b"echo hi", b"~", b"\xe9"];
             let line = |count: usize| {
                 cmd_stringify_words(
+                    _guard.utf8(),
                     words[..count]
                         .iter()
                         .copied(),
@@ -1154,9 +1270,7 @@ mod tests {
 
         use super::super::*;
         use crate::app::server::tests::message::global_options_guard;
-        use crate::command::cmd_parse::{
-            CMD_PARSE_NOALIAS, CMD_PARSE_ONEGROUP, CommandParseInput, ParseError, cmd_parse_from_arguments,
-        };
+        use crate::command::cmd_parse::{CommandParseInput, ParseError, cmd_parse_from_arguments};
         use crate::config::options::{OPTIONS_TABLE, OptionStore};
 
         /// Recorded from the TAILQ-based `Command`/`CmdList` implementation.
@@ -1191,8 +1305,11 @@ mod tests {
         ];
 
         /// Parse input variants: file and line, one group, and no aliases.
-        const INPUTS: &[(i32, Option<&CStr>, u32)] =
-            &[(0, Some(c"test.conf"), 7), (CMD_PARSE_ONEGROUP, None, 0), (CMD_PARSE_NOALIAS, None, 3)];
+        const INPUTS: &[(CmdParseFlags, Option<&CStr>, u32)] = &[
+            (CmdParseFlags::empty(), Some(c"test.conf"), 7),
+            (CmdParseFlags::ONE_GROUP, None, 0),
+            (CmdParseFlags::NO_ALIAS, None, 3),
+        ];
 
         enum Word {
             Text(&'static [u8]),
@@ -1272,7 +1389,7 @@ mod tests {
                 .iter()
                 .map(|word| ArgValue::from(*word))
                 .collect();
-            Command::parse(&values, Some(b"one.conf"), 11, 0).map_err(|cause| {
+            Command::parse(&values, Some(b"one.conf"), 11, CmdParseFlags::empty()).map_err(|cause| {
                 cause
                     .escape_ascii()
                     .to_string()
@@ -1283,12 +1400,13 @@ mod tests {
 
         fn describe(out: &mut String, list: &CmdList, groups: &mut Groups) {
             for flags in [
-                0,
-                CMD_LIST_PRINT_ESCAPED,
-                CMD_LIST_PRINT_NO_GROUPS,
-                CMD_LIST_PRINT_ESCAPED | CMD_LIST_PRINT_NO_GROUPS,
+                CmdListPrint::empty(),
+                CmdListPrint::ESCAPED,
+                CmdListPrint::NO_GROUPS,
+                CmdListPrint::ESCAPED | CmdListPrint::NO_GROUPS,
             ] {
-                writeln!(out, "  print {flags}: {}", shown(&list.print(flags))).unwrap();
+                // The transcript digest keeps the numeric flag values.
+                writeln!(out, "  print {}: {}", flags.bits(), shown(&list.print(flags))).unwrap();
             }
             for command in list.commands() {
                 let file = command
@@ -1306,8 +1424,10 @@ mod tests {
                     groups.name(command.group()),
                     file,
                     command.line(),
-                    command.parse_flags(),
-                    shown(&command.print()),
+                    command
+                        .parse_flags()
+                        .bits(),
+                    shown(&command.print(&list.utf8)),
                 )
                 .unwrap();
             }
@@ -1360,7 +1480,7 @@ mod tests {
                         ..Default::default()
                     };
                     let result = CmdList::parse(core, source.to_bytes(), Some(&mut input));
-                    writeln!(out, "source {flags} {:?}:", source).unwrap();
+                    writeln!(out, "source {} {:?}:", flags.bits(), source).unwrap();
                     record_result(core, out, result);
                 }
             }
@@ -1471,7 +1591,7 @@ mod tests {
 
         fn transcript() -> String {
             let _guard = global_options_guard();
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let mut out = String::new();
             {
                 let mut options = core
@@ -1545,6 +1665,14 @@ mod tests {
 
         /// Every entry has a handler now that `exec` is not optional.
         fn describe(out: &mut String, entry: &CommandEntry) {
+            // The recorded digest predates the unsigned bound; an unbounded count stays `-1` in the transcript.
+            let upper = match entry
+                .args
+                .upper
+            {
+                u32::MAX => -1,
+                bound => i64::from(bound),
+            };
             write!(
                 out,
                 "{} alias={} template={} lower={} upper={} cb={} usage={}",
@@ -1558,9 +1686,7 @@ mod tests {
                 entry
                     .args
                     .lower,
-                entry
-                    .args
-                    .upper,
+                upper,
                 entry
                     .args
                     .cb

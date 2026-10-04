@@ -10,15 +10,15 @@ tmux control mode（`-C`/`-CC`）的公开文本协议：命令行读入、回�
 | --- | --- |
 | 模块声明、对外门面导出、跨文件测试 fixture | `mod.rs` |
 | `ControlCtx` 定义、完整实现与私有领域操作组合 | `context.rs` |
-| `ControlClients` 领域视图、通知资格与保留 client payload census | `clients.rs` |
-| 每 client 状态、pane/window/block 注册与所有权 | `state.rs` |
-| `ControlReplies`、`ControlLine`、回复预算、guard 与延迟通知 | `reply.rs` |
-| `ControlOutputQueue`、`%output`/`%extended-output` 编码、pending 调度与 age 流控 | `output.rs` |
+| `ControlClients` 领域视图、通知资格与扇出、deferred output/EOF dispatch、保留 client payload census | `clients.rs` |
+| 每 client 状态、pane/window/block 注册与所有权、回复写入/输出刷新与 age 流控规则 | `state.rs` |
+| `ControlReplies`、`ControlLine`、`ControlReplyBuffer`（回复预算、guard 与延迟通知） | `reply.rs` |
+| `ControlOutputQueue`、`%output`/`%extended-output` 编码与 pending 调度 | `output.rs` |
 | `ControlPaneOutput`：pane cursor、off/pause/continue 与背压读取判断 | `pane_output.rs` |
-| `ControlTransport`、endpoint 所有权、事件、打开/关闭、退出等待 | `transport.rs` |
+| `ControlTransport`、`ControlTransportState`（生命周期标志）、`ImmediateControlOutput`、endpoint 所有权、事件、打开/关闭、退出等待 | `transport.rs` |
 | LF 分行、命令提交与 parse-error framing | `input.rs` |
 | `ControlSubscriptions`、`%subscribe` 增删与 monitor change 映射 | `subscription.rs` |
-| 事件路由与 control client 选择 | `notify.rs` |
+| 事件路由与 pinned payload 的 ID/名称读取规则 | `notify.rs` |
 | 通知字节编码及 golden tests | `notification.rs` |
 
 描述符 I/O 经 `src/app/endpoint.rs`；上游对照 `control.c`、`control-notify.c` 与 `regress/control-client-sanity.sh`。

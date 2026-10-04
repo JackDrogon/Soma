@@ -318,7 +318,7 @@ mod tests {
         #[test]
         fn target_builtins_remain_absent_without_objects() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let mut tree = crate::format::test_support::tree(&core);
             let keys: &[&[u8]] = &[
                 b"window_bigger",
@@ -353,8 +353,20 @@ mod tests {
                 b"mouse_hyperlink",
                 b"mouse_line",
                 b"mouse_pane",
+                b"mouse_status_range",
                 b"mouse_x",
                 b"mouse_y",
+                b"pane_private_modes",
+                b"pane_key_mode",
+                b"pane_path",
+                b"pane_tabs",
+                b"pane_title",
+                b"pane_pb_state",
+                b"pane_pb_progress",
+                b"cursor_character",
+                b"cursor_shape",
+                b"cursor_colour",
+                b"history_all_bytes",
             ];
             for &key in keys {
                 // When
@@ -381,33 +393,20 @@ mod tests {
         use core::cell::Cell;
         use std::ffi::CString;
 
-        use crate::app::log::{log_add_level, log_get_level, log_open};
-        use crate::format::test_support::assert_child_started;
-        use crate::platform::alloc_failure_harness::{
-            arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root, run_child,
-        };
-        use crate::platform::bytes::{c_string_bytes, try_build_bytes, try_build_c_string};
+        use crate::app::log::log_get_level;
+        use crate::platform::bytes::{build_bytes, build_c_string, c_string_bytes};
 
         use super::super::*;
 
-        /// Bytes the child's message carries. Odd and unused by the other allocation
-        /// harnesses so no unrelated reservation matches it.
-        const MESSAGE_SIZE: usize = 6181;
-
-        const CHILD_ENV: &str = "SOMA_FORMAT_LOG_ALLOC_FAILURE_CHILD";
-        const CHILD_TEST: &str = "format::callbacks::tests::log::allocation_failure_child";
-        const LOG_PREFIX: &str = "tmux-format-log-allocation-";
-        const PROCEEDED: &str = "proceeded";
-
         fn built(build: impl FnOnce(&mut crate::platform::bytes::ByteWriter)) -> Vec<u8> {
-            let message = try_build_bytes(build).expect("message must fit");
+            let message = build_bytes(build);
             c_string_bytes(&message).to_vec()
         }
 
-        fn with_expand_state(flags: i32, body: impl FnOnce(&mut Expander<'_, '_>)) {
-            let core = crate::app::core::test_core();
-            let mut tree = FormatTree::new_no_jobs(&core, None, None, 0, flags);
-            body(&mut Expander::new(&mut tree, 0));
+        fn with_expand_state(flags: FormatFlags, body: impl FnOnce(&mut Expander<'_, '_>)) {
+            let core = crate::app::core::test_support::test_core();
+            let mut tree = FormatTree::new_no_jobs(&core, None, None, FormatTag::None, flags);
+            body(&mut Expander::new(&mut tree, ExpandFlags::empty()));
         }
 
         /// `format_log1` evaluated its arguments and then returned without formatting
@@ -416,7 +415,7 @@ mod tests {
         fn logging_disabled_does_not_run_the_builder() {
             assert_eq!(log_get_level(), 0, "another test left logging enabled");
             let called = Cell::new(false);
-            with_expand_state(0, |expander| {
+            with_expand_state(FormatFlags::empty(), |expander| {
                 expander.log(b"format_log", |_| called.set(true));
             });
             assert!(!called.get(), "a disabled log still ran the message builder");
@@ -425,13 +424,13 @@ mod tests {
         #[test]
         fn verbose_flag_runs_the_builder_without_a_cmdq_item() {
             let called = Cell::new(false);
-            with_expand_state(FORMAT_VERBOSE, |expander| {
+            with_expand_state(FormatFlags::VERBOSE, |expander| {
                 expander.log(b"format_log", |message| {
                     called.set(true);
                     message.bytes(b"hi");
                 });
             });
-            assert!(called.get(), "FORMAT_VERBOSE must still assemble the message");
+            assert!(called.get(), "verbose logging must still assemble the message");
         }
 
         #[test]
@@ -445,13 +444,12 @@ mod tests {
             });
             assert_eq!(native, b"format 'caf\xe9 \xff' found: caf\xe9 \xff");
 
-            let terminated = try_build_c_string(|writer| {
+            let terminated = build_c_string(|writer| {
                 writer.bytes(b"head");
                 writer.narrow_char(0);
                 writer.bytes(b"tail");
-            })
-            .expect("message must fit");
-            assert_eq!(terminated, b"head\0");
+            });
+            assert_eq!(terminated.as_bytes_with_nul(), b"head\0");
         }
 
         #[test]
@@ -575,11 +573,6 @@ mod tests {
             assert_eq!(digest, 0x216e_a55c_2755_44f9);
         }
 
-        #[test]
-        fn message_allocation_failure_exits_like_fatal() {
-            prove_fatal("format-log-message", MESSAGE_SIZE, "fatal: Cannot allocate memory: xvasprintf");
-        }
-
         /// Given rounding ties and default precisions, when formatted, then the retired printf bytes remain.
         #[test]
         fn float_rounding_edges_match_frozen_c_snprintf() {
@@ -595,96 +588,21 @@ mod tests {
             }
         }
 
-        /// `try_build_c_string` copies the assembled bytes into a second buffer. That
-        /// reservation is a different allocation from the ByteWriter itself.
+        /// Given a verbose expansion, when logging a long message, then its builder runs to completion.
         #[test]
-        fn terminated_buffer_allocation_failure_exits_like_fatal() {
-            prove_fatal("format-log-terminated", MESSAGE_SIZE + 1, "fatal: Cannot allocate memory: xvasprintf");
-        }
-
-        #[test]
-        fn logging_succeeds_without_the_injected_failure() {
-            let run_root = new_run_root("format-log-proceeds");
-
-            let output = run_child(&run_root, CHILD_ENV, CHILD_TEST, MESSAGE_SIZE, None);
-            assert_child_started(&output);
-            let log = child_log(&run_root, LOG_PREFIX);
-
-            assert_eq!(
-                output
-                    .status
-                    .code(),
-                Some(0),
-                "proceeds child did not finish normally: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
-                output.status,
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
-            );
-            assert!(
-                !log.contains("fatal:"),
-                "proceeds child reported a fatal without an injected failure:\n{log}",
-            );
-            assert!(
-                run_root
-                    .join(PROCEEDED)
-                    .is_file(),
-                "proceeds child never finished format_log",
-            );
-
-            std::fs::remove_dir_all(&run_root).expect("failed to clean format-log allocation directory");
-        }
-
-        fn prove_fatal(case: &str, fail_size: usize, expected_fatal: &str) {
-            let run_root = new_run_root(case);
-            let preload = compile_interposer(&run_root);
-
-            let output = run_child(&run_root, CHILD_ENV, CHILD_TEST, fail_size, Some(&preload));
-            assert_child_started(&output);
-            let log = child_log(&run_root, LOG_PREFIX);
-
-            assert_eq!(
-                output
-                    .status
-                    .code(),
-                Some(1),
-                "{case} refused allocation did not exit like fatal: {}\nstdout:\n{}\nstderr:\n{}\nlog:\n{log}",
-                output.status,
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
-            );
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(
-                !stderr.contains("memory allocation of"),
-                "{case} aborted in the allocator instead of exiting like fatal:\n{stderr}",
-            );
-            assert_timestamped_fatal(&log, expected_fatal);
-            assert!(
-                !run_root
-                    .join(PROCEEDED)
-                    .exists(),
-                "{case} finished format_log after a refused allocation",
-            );
-
-            std::fs::remove_dir_all(&run_root).expect("failed to clean format-log allocation directory");
-        }
-
-        #[test]
-        fn allocation_failure_child() {
-            if std::env::var_os(CHILD_ENV).is_none() {
-                return;
-            }
-            log_add_level();
-            log_open(b"format-log-allocation");
-
-            let mut text = Vec::with_capacity(2 * MESSAGE_SIZE);
-            text.resize(MESSAGE_SIZE, b'x');
-
-            with_expand_state(FORMAT_VERBOSE, |expander| {
-                arm_interposer();
-                expander.log(b"format_log", |message| message.bytes(&text));
+        fn verbose_logging_builds_the_complete_long_message() {
+            // Given
+            let text = vec![b'x'; 6181];
+            let completed = Cell::new(false);
+            // When
+            with_expand_state(FormatFlags::VERBOSE, |expander| {
+                expander.log(b"format_log", |message| {
+                    message.bytes(&text);
+                    completed.set(true);
+                });
             });
-
-            std::fs::write(PROCEEDED, b"1").expect("failed to record format-log allocation progress");
+            // Then
+            assert!(completed.get(), "verbose logging skipped the builder");
         }
     }
 }

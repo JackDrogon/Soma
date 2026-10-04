@@ -1,6 +1,7 @@
 use super::*;
 use crate::app::core::CoreState;
 use crate::geometry::{Point, Rect, Size};
+use crate::terminal::terminfo::tparm::Variables;
 use std::cell::RefCell;
 use std::fs::File;
 
@@ -31,6 +32,7 @@ pub(crate) struct TtyOutputContext<'a> {
     discarded: &'a mut usize,
     options: TtyOutputOptions,
     log: &'a RefCell<Option<File>>,
+    variables: &'a Variables,
     overlay: Option<OverlayClip<'a>>,
     has_overlay: bool,
     effects: TtyEffects,
@@ -52,13 +54,13 @@ impl<'a> OverlayClip<'a> {
 
 impl<'a> TtyOutputContext<'a> {
     pub(crate) fn new(
+        core: &'a CoreState,
         name: &'a [u8],
         flags: ClientFlags,
         theme: ClientTheme,
         theme_colours: &'a [Colour; ThemeColour::COUNT],
         counters: (&'a mut usize, &'a mut usize),
         options: TtyOutputOptions,
-        log: &'a RefCell<Option<File>>,
     ) -> Self {
         Self {
             name,
@@ -68,15 +70,20 @@ impl<'a> TtyOutputContext<'a> {
             written: counters.0,
             discarded: counters.1,
             options,
-            log,
+            log: core.tty_log(),
+            variables: core.tparm_variables(),
             overlay: None,
             has_overlay: false,
             effects: TtyEffects::default(),
         }
     }
 
+    pub(super) fn tparm_variables(&self) -> &Variables {
+        self.variables
+    }
+
     // Capability bytes borrow a different Tty field. Sharing this accounting boundary avoids
-    // cloning those strings just to pass the entire terminal to tty_add.
+    // cloning those strings just to pass the entire terminal to Tty::add.
     pub(super) fn add(&mut self, output: &mut super::output::TtyOutput, blocked: bool, bytes: &[u8]) {
         if !output.queue(bytes, blocked) {
             return;
@@ -119,23 +126,13 @@ impl<'a> TtyOutputContext<'a> {
     }
     pub(super) fn check_ranges(&mut self, tty: &mut Tty, position: Point, width: u32) {
         if let Some(overlay) = &mut self.overlay {
-            crate::app::server_client::server_client_overlay_range(
-                overlay.area,
-                position,
-                width,
-                overlay.ranges,
-            );
+            overlay
+                .ranges
+                .exclude_overlay(overlay.area, position, width);
             return;
         }
         tty.r
-            .ranges
-            .clear();
-        tty.r
-            .ranges
-            .push(VisibleRange {
-                px: position.x,
-                nx: width,
-            });
+            .show_line(position.x, width);
     }
     pub(super) fn name(&self) -> &[u8] {
         self.name
@@ -193,7 +190,7 @@ pub(crate) struct TtyCellStyle<'a> {
 impl Default for TtyCellStyle<'_> {
     fn default() -> Self {
         Self {
-            defaults: &grid_default_cell,
+            defaults: &GRID_DEFAULT_CELL,
             palette: None,
             dim: 0,
             hyperlinks: None,
@@ -276,12 +273,10 @@ pub struct TtyCommandContext {
     /// Redraws the target whole when a command cannot be applied in place.
     pub(crate) redraw: TtyRedrawCallback,
     /// Whether a client is sent the command, placing the target on its terminal.
-    pub set_client: TtySetClientCallback,
+    pub(crate) set_client: TtySetClientCallback,
     /// Stable identity passed to callbacks instead of an object address.
     pub(crate) target: TtyCommandTarget,
     pub flags: TtyContextFlags,
-    #[cfg(test)]
-    record_command: Option<fn(&Self, TtyCommand<'_>)>,
     /// Cursor and scroll region before the screen was updated: where the
     /// command applies, as the screen already holds the new values.
     cursor: Point,
@@ -354,8 +349,6 @@ impl Default for TtyCommandContext {
             set_client: None,
             target: TtyCommandTarget::Detached,
             flags: TtyContextFlags::empty(),
-            #[cfg(test)]
-            record_command: None,
             cursor: Point::default(),
             scroll_upper: 0,
             scroll_lower: 0,
@@ -375,7 +368,153 @@ impl Default for TtyCommandContext {
     }
 }
 
+/// One axis of a target region clipped to what the terminal shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ClippedSpan {
+    /// Cells left off at the start of the span.
+    pub(super) skip: u32,
+    pub(super) start: u32,
+    pub(super) length: u32,
+}
+
+/// Clips a window span after accounting for terminal status-line offsets.
+/// The caller chooses the signed-origin visibility rule, as C differs for lines and areas.
+fn clip_span(
+    starts_visible: bool,
+    window_start: i32,
+    terminal_start: i32,
+    length: u32,
+    visible_start: u32,
+    visible_length: u32,
+) -> ClippedSpan {
+    let visible_end = i64::from(visible_start) + i64::from(visible_length);
+    let ends_visible = i64::from(window_start + length as i32) <= visible_end;
+    match (starts_visible, ends_visible) {
+        (true, true) => ClippedSpan {
+            skip: 0,
+            // Negative terminal positions are clipped at the drawing boundary.
+            start: (terminal_start - visible_start as i32).max(0) as u32,
+            length,
+        },
+        // Cut at both ends: tmux skips `visible_start` cells.
+        (false, false) => ClippedSpan {
+            skip: visible_start,
+            start: 0,
+            length: visible_length,
+        },
+        (false, true) => {
+            let skip = u32::try_from(visible_start as i32 - terminal_start).unwrap_or(length);
+            ClippedSpan {
+                skip,
+                start: 0,
+                length: length.saturating_sub(skip),
+            }
+        }
+        (true, false) => {
+            let start = (terminal_start - visible_start as i32).max(0) as u32;
+            ClippedSpan {
+                skip: 0,
+                start,
+                length: visible_length.saturating_sub(start),
+            }
+        }
+    }
+}
+
 impl TtyCommandContext {
+    /// Clips a target line to the visible columns and terminal row.
+    pub(super) fn clamp_line(&self, px: u32, py: u32, nx: u32) -> Option<(ClippedSpan, u32)> {
+        if !self.is_visible(px, py, nx, 1) {
+            return None;
+        }
+        let window_x = self.window_offset_x + px as i32;
+        let columns = clip_span(
+            window_x >= self.visible_x as i32,
+            window_x,
+            self.offset_x + px as i32,
+            nx,
+            self.visible_x,
+            self.visible_width,
+        );
+        if columns.length > nx {
+            crate::fatalx!("tty_clamp_line: x too big, {} > {nx}", columns.length);
+        }
+        Some((columns, self.terminal_y(py)?))
+    }
+
+    /// Clips a target rectangle, preserving C's unsigned-origin area-clamp boundary.
+    pub(super) fn clamp_area(&self, px: u32, py: u32, nx: u32, ny: u32) -> Option<(ClippedSpan, ClippedSpan)> {
+        if !self.is_visible(px, py, nx, ny) {
+            return None;
+        }
+        let window_x = self.window_offset_x + px as i32;
+        let window_y = self.window_offset_y + py as i32;
+        let mut columns = clip_span(
+            window_x >= self.visible_x as i32,
+            window_x,
+            self.offset_x + px as i32,
+            nx,
+            self.visible_x,
+            self.visible_width,
+        );
+        if !self
+            .flags
+            .contains(TtyContextFlags::WINDOW_BIGGER)
+            && window_x < 0
+            && window_x + nx as i32 >= 0
+        {
+            columns = ClippedSpan {
+                skip: 0,
+                // A negative pane offset crosses C's unsigned area-clamp boundary.
+                start: (self.offset_x as u32)
+                    .wrapping_add(px)
+                    .wrapping_sub(self.visible_x),
+                length: nx,
+            };
+        }
+        if columns.length > nx {
+            crate::fatalx!("tty_clamp_area: x too big, {} > {nx}", columns.length);
+        }
+        let rows = clip_span(
+            window_y >= self.visible_y as i32,
+            window_y,
+            self.offset_y + py as i32,
+            ny,
+            self.visible_y,
+            self.visible_height,
+        );
+        if rows.length > ny {
+            crate::fatalx!("tty_clamp_area: y too big, {} > {ny}", rows.length);
+        }
+        Some((columns, rows))
+    }
+
+    /// Whether a nonempty target rectangle intersects the visible terminal viewport.
+    pub(super) fn is_visible(&self, x: u32, y: u32, width: u32, height: u32) -> bool {
+        if width == 0 || height == 0 {
+            return false;
+        }
+        if !self
+            .flags
+            .contains(TtyContextFlags::WINDOW_BIGGER)
+        {
+            return true;
+        }
+        let offset = self.window_offset();
+        let x = offset.x + x as i32;
+        let y = offset.y + y as i32;
+        if self.visible_width == 0 || self.visible_height == 0 || x < 0 || y < 0 {
+            // C treats a negative origin as an unsigned coordinate beyond the view.
+            return false;
+        }
+        let right = i64::from(self.visible_x) + i64::from(self.visible_width);
+        let bottom = i64::from(self.visible_y) + i64::from(self.visible_height);
+        x + width as i32 > self.visible_x as i32
+            && i64::from(x) < right
+            && y + height as i32 > self.visible_y as i32
+            && i64::from(y) < bottom
+    }
+
     pub(crate) fn prepare_dispatch<'context, 'command>(
         &'context mut self,
         command: TtyCommand<'command>,
@@ -402,21 +541,13 @@ impl TtyCommandContext {
     pub(crate) fn capture_drawing_state(&mut self, screen: &Screen) {
         let grid = screen.grid();
         self.size = Size {
-            width: grid.width,
-            height: grid.height,
+            width: grid.width(),
+            height: grid.height(),
         };
-        self.cursor = Point {
-            x: screen.cursor_x,
-            y: screen.cursor_y,
-        };
-        self.scroll_upper = screen.scroll_upper;
-        self.scroll_lower = screen.scroll_lower;
+        self.cursor = screen.cursor();
+        (self.scroll_upper, self.scroll_lower) = screen.scroll_region();
         self.style
-            .set_hyperlinks(
-                screen
-                    .hyperlinks
-                    .as_ref(),
-            );
+            .set_hyperlinks(screen.hyperlinks());
     }
 
     pub(crate) fn clear_with(&mut self, background: Colour) {
@@ -502,7 +633,7 @@ impl TtyCommandStyle {
     }
 
     pub(crate) fn set_palette(&mut self, palette: &ColourPalette) {
-        self.palette = Some(tty_palette_snapshot(palette));
+        self.palette = Some(Rc::new(palette.clone()));
     }
 
     pub(crate) fn set_palette_snapshot(&mut self, palette: Rc<ColourPalette>) {
@@ -519,14 +650,126 @@ impl TtyCommandStyle {
     }
 }
 
-/// The palette a queued command draws with. Taken for every command, so it is
-/// a plain copy: the tables are usually absent and cost nothing to clone.
-pub(crate) fn tty_palette_snapshot(palette: &ColourPalette) -> Rc<ColourPalette> {
-    Rc::new(palette.clone())
+/// Selects one client or ends dispatch when the target needs a deferred redraw.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum TtyClientSelection {
+    Stop,
+    Skip,
+    Send,
 }
 
-pub type TtySetClientCallback = Option<fn(&CoreState, &mut TtyCommandContext, ClientKey) -> i32>;
+pub(crate) type TtySetClientCallback =
+    Option<fn(&CoreState, &mut TtyCommandContext, ClientKey) -> TtyClientSelection>;
 pub(crate) type TtyRedrawCallback = Option<fn(&CoreState, &TtyCommandContext)>;
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use crate::app::core::test_support::test_core;
+    use crate::app::core::{CoreOwner, CoreState};
+    use crate::config::options::OptionDef;
+    use crate::mux::model::ClientKey;
+    use crate::runtime::flow::{ResourceFlowProducer, data_entry};
+    use crate::runtime::io::{IoResources, ModelLink, UnregisteredResource};
+    pub(crate) use crate::terminal::tty::tests::Fixture;
+    use crate::terminal::tty_driver::{TtyTransport, tty_event_channel, tty_output_channel};
+    use std::io::Read;
+    use std::os::unix::net::UnixStream;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    /// Flushes queued bytes through the production transport to an owned socket, outside the registry borrow.
+    pub(crate) fn tty_bytes(core: &CoreState, key: ClientKey) -> Vec<u8> {
+        let runtime = crate::runtime::build_current_thread().expect("TTY output runtime");
+        runtime.block_on(async {
+            let (stream, mut reader) = UnixStream::pair().expect("TTY output socket");
+            stream
+                .set_nonblocking(true)
+                .expect("nonblocking TTY output");
+            reader
+                .set_nonblocking(true)
+                .expect("nonblocking TTY reader");
+            let mut resources = IoResources::default();
+            let resource = resources
+                .try_register(UnregisteredResource::fd(stream.into()), ModelLink::Role)
+                .expect("register TTY output socket");
+            let source = resources
+                .source(resource)
+                .expect("TTY output epoch");
+            let progress = resources
+                .transport_progress(resource)
+                .expect("TTY output progress");
+            let (sender, receiver) = tty_output_channel();
+            let length = core.with_registry_mut(|registry| {
+                let client = registry
+                    .client_mut(key)
+                    .expect("TTY output client");
+                let tty = client.tty_mut();
+                let length = tty.output_len();
+                tty.native_mut()
+                    .connect_output(sender, Rc::clone(&progress));
+                tty.submit_output();
+                length
+            });
+            if length == 0 {
+                return Vec::new();
+            }
+            let lease = resources
+                .try_lease_pollable(resource)
+                .expect("lease TTY output socket");
+            let (events, _receiver) = tty_event_channel();
+            let (cancel, cancelled) = tokio::sync::watch::channel(false);
+            let (data, _data_receiver) = data_entry();
+            let transport = TtyTransport::new(
+                source,
+                lease,
+                receiver,
+                events,
+                cancelled,
+                progress,
+                ResourceFlowProducer::new(source, data),
+            )
+            .run();
+            tokio::pin!(transport);
+            let read = async {
+                let mut bytes = Vec::with_capacity(length);
+                let mut buffer = [0; 4096];
+                while bytes.len() < length {
+                    match reader.read(&mut buffer) {
+                        Ok(0) => panic!("TTY output socket closed before all bytes arrived"),
+                        Ok(count) => bytes.extend_from_slice(&buffer[..count]),
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            tokio::task::yield_now().await;
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(error) => panic!("TTY output read: {error}"),
+                    }
+                }
+                bytes
+            };
+            tokio::time::timeout(Duration::from_secs(2), async {
+                tokio::select! {
+                    _ = &mut transport => panic!("TTY output transport exited before all bytes arrived"),
+                    bytes = read => {
+                        cancel.send(true).expect("stop TTY output transport");
+                        transport.await;
+                        bytes
+                    }
+                }
+            })
+            .await
+            .expect("TTY output deadline")
+        })
+    }
+
+    pub(crate) fn drawing_core() -> CoreOwner {
+        let core = test_core();
+        let extended_keys = OptionDef::find(b"extended-keys").expect("extended-keys is a known option");
+        core.global_options()
+            .borrow_mut()
+            .set_default(&core, extended_keys);
+        core
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -544,7 +787,7 @@ mod tests {
                 .underline_colour,
             Cell::ZEROED.underline_colour
         );
-        assert_ne!(context.defaults, grid_default_cell);
+        assert_ne!(context.defaults, GRID_DEFAULT_CELL);
         assert!(
             context
                 .flags
@@ -562,34 +805,5 @@ mod tests {
         );
         assert_eq!(context.cursor(), Point::default());
         assert_eq!(context.size(), Size::default());
-    }
-}
-
-#[cfg(test)]
-pub(crate) mod test_support {
-    use super::{TtyCommand, TtyCommandContext};
-    use crate::app::core::{CoreOwner, test_core};
-    use crate::config::options::OptionDef;
-    pub(crate) use crate::terminal::tty::tests::Fixture;
-
-    pub(crate) fn drawing_core() -> CoreOwner {
-        let core = test_core();
-        let extended_keys = OptionDef::find(b"extended-keys").expect("extended-keys is a known option");
-        core.global_options()
-            .borrow_mut()
-            .set_default(&core, extended_keys);
-        core
-    }
-
-    impl TtyCommandContext {
-        pub(crate) fn record_commands(&mut self, record: fn(&Self, TtyCommand<'_>)) {
-            self.record_command = Some(record);
-        }
-
-        pub(crate) fn record_dispatch(&self, command: TtyCommand<'_>) {
-            if let Some(record) = self.record_command {
-                record(self, command);
-            }
-        }
     }
 }

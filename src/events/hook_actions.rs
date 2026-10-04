@@ -71,7 +71,7 @@ mod tests {
         #[test]
         fn commands_share_lists_in_array_order_after_replacement() {
             // Given
-            let _core = crate::app::core::test_core();
+            let _core = crate::app::core::test_support::test_core();
             let mut options = OptionStore::new(None);
             let definition = OptionDef::find(b"alert-bell").unwrap();
             let option = options.entry_or_insert(definition);
@@ -125,7 +125,7 @@ mod tests {
                 actions[0]
                     .as_ref()
                     .unwrap()
-                    .print(0),
+                    .print(crate::command::cmd::CmdListPrint::empty()),
                 b"display-message first"
             );
         }
@@ -139,7 +139,7 @@ mod tests {
         #[test]
         fn user_hook_keeps_raw_bytes_and_marks_one_fire() {
             // Given
-            let _core = crate::app::core::test_core();
+            let _core = crate::app::core::test_support::test_core();
             let mut options = OptionStore::new(None);
             let option = options.set_string(b"@raw-hook", b"display-message \xff", false);
 

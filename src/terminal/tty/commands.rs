@@ -1,13 +1,4 @@
-use super::clip::{
-    for_each_range, tty_check_overlay, tty_clamp_line, tty_clear_pane_area, tty_clear_pane_line, tty_draw_pane,
-    tty_is_visible, tty_redraw_region,
-};
-use super::cursor::{
-    tty_cursor_output as tty_cursor, tty_cursor_pane_output as tty_cursor_pane,
-    tty_cursor_pane_unless_wrap_output as tty_cursor_pane_unless_wrap, tty_invalidate_output as tty_invalidate,
-    tty_margin_off_output as tty_margin_off, tty_margin_pane_output as tty_margin_pane,
-    tty_region_pane_output as tty_region_pane,
-};
+use super::clip::for_each_range;
 use super::*;
 use crate::geometry::{Point, Rect, Size};
 
@@ -41,17 +32,6 @@ pub enum TtyCommand<'a> {
     SyncStart,
 }
 
-fn tty_emulate_repeat(tty: &mut Tty, out: &mut TtyOutputContext<'_>, code: TtyCode, code1: TtyCode, count: u32) {
-    let term = tty.term();
-    if term.has(code) {
-        tty.put_code_i(out, code, count as i32);
-    } else {
-        for _ in 0..count {
-            tty.put_code(out, code1);
-        }
-    }
-}
-
 /// Redraws the command's count of cells at its cursor, where they show.
 impl TtyCommand<'_> {
     fn redraw_line(
@@ -62,14 +42,13 @@ impl TtyCommand<'_> {
     ) -> TtyEffects {
         let cursor = context.cursor();
         let (cursor_x, cursor_y) = (cursor.x, cursor.y);
-        let Some((columns, row)) = tty_clamp_line(context, cursor_x, cursor_y, count) else {
+        let Some((columns, row)) = context.clamp_line(cursor_x, cursor_y, count) else {
             return out.effects();
         };
-        tty_check_overlay_range(tty, out, columns.start, row, columns.length);
+        tty.check_overlay_range(out, columns.start, row, columns.length);
         for_each_range(tty, out, |tty, out, range| {
             let column = cursor_x + columns.skip + range.px - columns.start;
-            tty_draw_line(
-                tty,
+            tty.draw_line(
                 out,
                 context.drawing_screen(),
                 Point {
@@ -88,38 +67,7 @@ impl TtyCommand<'_> {
     }
 }
 
-/// Starts a synchronized update (DECSET 2026) unless one is open or output
-/// is blocked.
-pub(super) fn tty_sync_start(tty: &mut Tty, out: &mut TtyOutputContext<'_>) -> TtyEffects {
-    let flags = tty.flags;
-    if flags.intersects(TtyFlags::BLOCK | TtyFlags::SYNCING) {
-        return out.effects();
-    }
-    tty.flags |= TtyFlags::SYNCING;
-    let term = tty.term();
-    if term.has(TtyCode::TTYC_SYNC) {
-        crate::log_debug!("{} sync start", LogBytes(out.name()));
-        tty.put_code_i(out, TtyCode::TTYC_SYNC, 1);
-    }
-    out.effects()
-}
-
-/// Ends the open synchronized update, unless output is blocked.
-pub(super) fn tty_sync_end(tty: &mut Tty, out: &mut TtyOutputContext<'_>) -> TtyEffects {
-    let flags = tty.flags;
-    if flags.contains(TtyFlags::BLOCK) || !flags.contains(TtyFlags::SYNCING) {
-        return out.effects();
-    }
-    tty.flags &= !TtyFlags::SYNCING;
-    let term = tty.term();
-    if term.has(TtyCode::TTYC_SYNC) {
-        crate::log_debug!("{} sync end", LogBytes(out.name()));
-        tty.put_code_i(out, TtyCode::TTYC_SYNC, 2);
-    }
-    out.effects()
-}
-
-fn tty_client_ready(
+fn client_ready(
     context: &TtyCommandContext,
     client: &Client,
     registry: &crate::mux::model::ModelRegistry,
@@ -132,14 +80,14 @@ fn tty_client_ready(
                 .is_none()
         })
         || client
-            .tty
+            .tty()
             .term
             .is_none()
     {
         return false;
     }
     if client
-        .flags
+        .flags()
         .intersects(crate::app::server_client::ClientFlags::SUSPENDED)
     {
         return false;
@@ -151,10 +99,10 @@ fn tty_client_ready(
         return true;
     }
     !client
-        .flags
+        .flags()
         .intersects(crate::app::server_client::ClientFlags::REDRAW_WINDOW)
         && !client
-            .tty
+            .tty()
             .flags
             .contains(TtyFlags::FREEZE)
 }
@@ -205,7 +153,7 @@ impl TtyCommand<'_> {
             TtyCommand::ClearCharacters(count) => {
                 let cursor = context.cursor();
                 tty.default_attributes(out, context.background(), context.cell_style());
-                tty_clear_pane_line(tty, out, context, cursor.y, cursor.x, count, context.background());
+                tty.clear_pane_line(out, context, cursor.y, cursor.x, count, context.background());
                 out.effects()
             }
             TtyCommand::InsertLines(count) => {
@@ -229,7 +177,7 @@ impl TtyCommand<'_> {
             TtyCommand::SetSelection {
                 clip,
                 data,
-            } => tty_set_selection(tty, out, clip, data),
+            } => tty.set_selection(out, clip, data),
             TtyCommand::RawString(bytes) => Self::raw_string(tty, out, bytes),
             TtyCommand::SyncStart => Self::start_command_sync(tty, out, context),
         }
@@ -263,15 +211,13 @@ impl<'context, 'command> PreparedTtyDispatch<'context, 'command> {
             let ready = core.with_registry(|registry| {
                 registry
                     .client(client)
-                    .is_some_and(|client| tty_client_ready(context, client, registry))
+                    .is_some_and(|client| client_ready(context, client, registry))
             });
             if ready {
-                #[cfg(test)]
-                context.record_dispatch(command);
                 match set_client(core, context, client) {
-                    -1 => break,
-                    0 => {}
-                    _ => {
+                    TtyClientSelection::Stop => break,
+                    TtyClientSelection::Skip => {}
+                    TtyClientSelection::Send => {
                         crate::app::server_client::dispatch_client_tty_output(
                             core,
                             client,
@@ -307,12 +253,12 @@ impl TtyCommand<'_> {
             || !has_code && !has_code1
             || overlay_checks_content
         {
-            tty_draw_pane(tty, out, context, cursor.y);
+            tty.draw_pane(out, context, cursor.y);
             return out.effects();
         }
         tty.default_attributes(out, context.background(), context.cell_style());
-        tty_cursor_pane(tty, out, context, context.cursor());
-        tty_emulate_repeat(tty, out, code, code1, count);
+        tty.cursor_pane_output(out, context, context.cursor());
+        tty.emulate_repeat(out, code, code1, count);
         out.effects()
     }
 
@@ -341,14 +287,14 @@ impl TtyCommand<'_> {
             || size.height == 1
             || overlay_checks_content
         {
-            tty_redraw_region(tty, out, context);
+            tty.redraw_region(out, context);
             return out.effects();
         }
         tty.default_attributes(out, context.background(), context.cell_style());
-        tty_region_pane(tty, out, context, context.scroll_upper, context.scroll_lower);
-        tty_margin_off(tty, out);
-        tty_cursor_pane(tty, out, context, context.cursor());
-        tty_emulate_repeat(tty, out, code, code1, count);
+        tty.region_pane_output(out, context, context.scroll_upper, context.scroll_lower);
+        tty.margin_off_output(out);
+        tty.cursor_pane_output(out, context, context.cursor());
+        tty.emulate_repeat(out, code, code1, count);
         tty.cursor_x = None;
         tty.cursor
             .set_row(None);
@@ -362,7 +308,7 @@ impl TtyCommand<'_> {
         let overlay_checks_content = out.overlay_checks_content();
         let term = tty.term();
         let has_margins = term
-            .flags
+            .flags()
             .contains(TermFlags::DECSLRM);
         let has_region = term.has(TtyCode::TTYC_CSR);
         context
@@ -385,8 +331,8 @@ impl TtyCommand<'_> {
 impl TtyCommand<'_> {
     fn prepare_scroll(tty: &mut Tty, out: &mut TtyOutputContext<'_>, context: &TtyCommandContext) -> TtyEffects {
         tty.default_attributes(out, context.background(), context.cell_style());
-        tty_region_pane(tty, out, context, context.scroll_upper, context.scroll_lower);
-        tty_margin_pane(tty, out, context);
+        tty.region_pane_output(out, context, context.scroll_upper, context.scroll_lower);
+        tty.margin_pane_output(out, context);
         out.effects()
     }
 
@@ -396,12 +342,11 @@ impl TtyCommand<'_> {
             return out.effects();
         }
         if Self::cannot_scroll(tty, out, context) || !Self::has_reverse_index(tty) {
-            tty_redraw_region(tty, out, context);
+            tty.redraw_region(out, context);
             return out.effects();
         }
         Self::prepare_scroll(tty, out, context);
-        tty_cursor_pane(
-            tty,
+        tty.cursor_pane_output(
             out,
             context,
             Point {
@@ -425,7 +370,7 @@ impl TtyCommand<'_> {
         count: u32,
     ) -> TtyEffects {
         if Self::cannot_scroll(tty, out, context) {
-            tty_redraw_region(tty, out, context);
+            tty.redraw_region(out, context);
             return out.effects();
         }
         Self::prepare_scroll(tty, out, context);
@@ -435,12 +380,12 @@ impl TtyCommand<'_> {
             .region();
         if count == 1 || !term.has(TtyCode::TTYC_INDN) {
             if term
-                .flags
+                .flags()
                 .contains(TermFlags::DECSLRM)
             {
-                tty_cursor(tty, out, region.right, region.lower);
+                tty.cursor_output(out, region.right, region.lower);
             } else {
-                tty_cursor(tty, out, 0, region.lower);
+                tty.cursor_output(out, 0, region.lower);
             }
             for _ in 0..count {
                 tty.put_byte(out, b'\n');
@@ -450,7 +395,7 @@ impl TtyCommand<'_> {
                 .cursor
                 .row()
                 .unwrap_or(0);
-            tty_cursor(tty, out, 0, y);
+            tty.cursor_output(out, 0, y);
             tty.put_code_i(out, TtyCode::TTYC_INDN, count as i32);
         }
         out.effects()
@@ -464,12 +409,11 @@ impl TtyCommand<'_> {
     ) -> TtyEffects {
         let cursor = context.cursor();
         if Self::cannot_scroll(tty, out, context) || !Self::has_reverse_index(tty) {
-            tty_redraw_region(tty, out, context);
+            tty.redraw_region(out, context);
             return out.effects();
         }
         Self::prepare_scroll(tty, out, context);
-        tty_cursor_pane(
-            tty,
+        tty.cursor_pane_output(
             out,
             context,
             Point {
@@ -495,8 +439,8 @@ impl TtyCommand<'_> {
     ) -> TtyEffects {
         let size = context.size();
         tty.default_attributes(out, context.background(), context.cell_style());
-        tty_region_pane(tty, out, context, 0, size.height - 1);
-        tty_margin_off(tty, out);
+        tty.region_pane_output(out, context, 0, size.height - 1);
+        tty.margin_off_output(out);
         out.effects()
     }
 
@@ -521,9 +465,9 @@ impl TtyCommand<'_> {
                 height: below,
             },
         };
-        tty_clear_pane_area(tty, out, context, area, background);
+        tty.clear_pane_area(out, context, area, background);
         let rest = width.wrapping_sub(cursor_x);
-        tty_clear_pane_line(tty, out, context, cursor_y, cursor_x, rest, background);
+        tty.clear_pane_line(out, context, cursor_y, cursor_x, rest, background);
         out.effects()
     }
 
@@ -544,8 +488,8 @@ impl TtyCommand<'_> {
                 height: cursor_y,
             },
         };
-        tty_clear_pane_area(tty, out, context, area, background);
-        tty_clear_pane_line(tty, out, context, cursor_y, 0, cursor_x + 1, background);
+        tty.clear_pane_area(out, context, area, background);
+        tty.clear_pane_line(out, context, cursor_y, 0, cursor_x + 1, background);
         out.effects()
     }
 
@@ -556,7 +500,7 @@ impl TtyCommand<'_> {
             origin: Point::default(),
             size,
         };
-        tty_clear_pane_area(tty, out, context, area, context.background());
+        tty.clear_pane_area(out, context, area, context.background());
         out.effects()
     }
 
@@ -570,12 +514,11 @@ impl TtyCommand<'_> {
             out.redraw_target();
             return out.effects();
         }
-        attributes::tty_attributes_output(tty, out, &grid_default_cell, context.cell_style());
-        tty_region_pane(tty, out, context, 0, size.height - 1);
-        tty_margin_off(tty, out);
+        tty.attributes_output(out, &GRID_DEFAULT_CELL, context.cell_style());
+        tty.region_pane_output(out, context, 0, size.height - 1);
+        tty.margin_off_output(out);
         for y in 0..size.height {
-            tty_cursor_pane(
-                tty,
+            tty.cursor_pane_output(
                 out,
                 context,
                 Point {
@@ -598,7 +541,7 @@ impl TtyCommand<'_> {
     ) -> TtyEffects {
         let cursor = context.cursor();
         let (cursor_x, cursor_y) = (cursor.x, cursor.y);
-        if !tty_is_visible(context, cursor_x, cursor_y, 1, 1) {
+        if !context.is_visible(cursor_x, cursor_y, 1, 1) {
             return out.effects();
         }
         let (Some(px), Some(py)) = (context.terminal_x(cursor_x), context.terminal_y(cursor_y)) else {
@@ -608,19 +551,18 @@ impl TtyCommand<'_> {
             cell.character
                 .width(),
         );
-        if width == 1 && !tty_check_overlay(tty, out, px, py) {
+        if width == 1 && !tty.check_overlay(out, px, py) {
             return out.effects();
         }
         if width > 1 {
-            tty_check_overlay_range(tty, out, px, py, width);
+            tty.check_overlay_range(out, px, py, width);
             let mut visible = 0;
             for_each_range(tty, out, |_, _, range| visible += range.nx);
             if visible < width {
                 let (screen_cursor_x, screen_cursor_y) = context
                     .drawing_screen()
                     .cursor();
-                tty_draw_line(
-                    tty,
+                tty.draw_line(
                     out,
                     context.drawing_screen(),
                     Point {
@@ -643,17 +585,16 @@ impl TtyCommand<'_> {
             && cursor_y == context.scroll_lower
             && tty.full_width(context)
         {
-            tty_region_pane(tty, out, context, context.scroll_upper, context.scroll_lower);
+            tty.region_pane_output(out, context, context.scroll_upper, context.scroll_lower);
         }
-        tty_margin_off(tty, out);
+        tty.margin_off_output(out);
         let invalidate = context
             .flags
             .contains(TtyContextFlags::CELL_INVALIDATE);
         if invalidate {
-            tty_invalidate(tty, out);
+            tty.invalidate_output(out);
         }
-        tty_cursor_pane_unless_wrap(
-            tty,
+        tty.cursor_pane_unless_wrap_output(
             out,
             context,
             Point {
@@ -661,9 +602,9 @@ impl TtyCommand<'_> {
                 y: cursor_y,
             },
         );
-        attributes::tty_cell_output(tty, out, cell, context.cell_style());
+        tty.cell_output(out, cell, context.cell_style());
         if invalidate {
-            tty_invalidate(tty, out);
+            tty.invalidate_output(out);
         }
         out.effects()
     }
@@ -678,7 +619,7 @@ impl TtyCommand<'_> {
         let cursor = context.cursor();
         let (cursor_x, cursor_y) = (cursor.x, cursor.y);
         let count = bytes.len() as u32;
-        if !tty_is_visible(context, cursor_x, cursor_y, count, 1) {
+        if !context.is_visible(cursor_x, cursor_y, count, 1) {
             return out.effects();
         }
         let x = context
@@ -712,13 +653,12 @@ impl TtyCommand<'_> {
             ) {
                 out.redraw_target();
             } else {
-                tty_draw_pane(tty, out, context, cursor_y);
+                tty.draw_pane(out, context, cursor_y);
             }
             return out.effects();
         }
-        tty_margin_off(tty, out);
-        tty_cursor_pane_unless_wrap(
-            tty,
+        tty.margin_off_output(out);
+        tty.cursor_pane_unless_wrap_output(
             out,
             context,
             Point {
@@ -726,15 +666,14 @@ impl TtyCommand<'_> {
                 y: cursor_y,
             },
         );
-        attributes::tty_attributes_output(tty, out, cell, context.cell_style());
+        tty.attributes_output(out, cell, context.cell_style());
         let (Some(px), Some(py)) = (context.terminal_x(cursor_x), context.terminal_y(cursor_y)) else {
             return out.effects();
         };
-        tty_check_overlay_range(tty, out, px, py, count);
+        tty.check_overlay_range(out, px, py, count);
         for_each_range(tty, out, |tty, out, range| {
             let column = cursor_x + range.px - px;
-            tty_cursor_pane_unless_wrap(
-                tty,
+            tty.cursor_pane_unless_wrap_output(
                 out,
                 context,
                 Point {
@@ -749,36 +688,11 @@ impl TtyCommand<'_> {
     }
 }
 
-pub(super) fn tty_set_selection(
-    tty: &mut Tty,
-    out: &mut TtyOutputContext<'_>,
-    clip: &[u8],
-    data: &[u8],
-) -> TtyEffects {
-    let flags = tty.flags;
-    let term = tty.term();
-    if !flags.contains(TtyFlags::STARTED) || !term.has(TtyCode::TTYC_MS) {
-        return out.effects();
-    }
-    let mut encoded = vec![
-        0_u8;
-        4 * data
-            .len()
-            .div_ceil(3)
-            + 1
-    ];
-    let length =
-        crate::platform::base64::b64_ntop(data, &mut encoded).expect("base64 buffer is sized for the input");
-    tty.flags |= TtyFlags::NO_BLOCK;
-    tty.put_code_ss(out, TtyCode::TTYC_MS, clip, &encoded[..length]);
-    out.effects()
-}
-
 impl TtyCommand<'_> {
     fn raw_string(tty: &mut Tty, out: &mut TtyOutputContext<'_>, bytes: &[u8]) -> TtyEffects {
         tty.flags |= TtyFlags::NO_BLOCK;
-        output::tty_add(tty, out, bytes);
-        tty_invalidate(tty, out);
+        tty.add(out, bytes);
+        tty.invalidate_output(out);
         out.effects()
     }
 
@@ -795,7 +709,7 @@ impl TtyCommand<'_> {
             flags.contains(TtyContextFlags::SYNC) || has_overlay
         };
         if wanted {
-            return tty_sync_start(tty, out);
+            return tty.sync_start(out);
         }
         out.effects()
     }
@@ -807,10 +721,241 @@ mod tests {
     use crate::app::server_client::dispatch_client_tty_output;
     use std::ptr;
 
+    mod client_selection {
+        use super::*;
+
+        /// Given two ready clients, when a callback stops, skips or sends, then only selected clients receive bytes.
+        #[test]
+        fn callback_outcomes_control_dispatch_without_reordering_clients() {
+            // Given
+            let callbacks: [(TtySetClientCallback, [&[u8]; 2]); 3] = [
+                (Some(|_, _, _| TtyClientSelection::Stop), [b"", b""]),
+                (
+                    Some(|core, _, client| {
+                        if core.with_registry(|registry| registry.client_keys()[0] == client) {
+                            TtyClientSelection::Skip
+                        } else {
+                            TtyClientSelection::Send
+                        }
+                    }),
+                    [b"", b"selected"],
+                ),
+                (Some(|_, _, _| TtyClientSelection::Send), [b"selected", b"selected"]),
+            ];
+            for (callback, expected) in callbacks {
+                let fixture = crate::terminal::input::test_support::PaneFixture::new(2);
+                let mut context = TtyCommandContext::default();
+                context.set_client = callback;
+                // When
+                PreparedTtyDispatch::new(TtyCommand::RawString(b"selected"), &mut context).send(fixture.core());
+                // Then
+                assert_eq!(fixture.tty_bytes(0), expected[0]);
+                assert_eq!(fixture.tty_bytes(1), expected[1]);
+            }
+        }
+    }
+
+    mod output_families {
+        use super::*;
+        use crate::terminal::tty::tests::Fixture;
+
+        fn fixture(capabilities: &[&[u8]]) -> Fixture {
+            let fixture = Fixture::new();
+            let extended_keys = crate::config::options::OptionDef::find(b"extended-keys").unwrap();
+            let options = fixture
+                .core()
+                .global_options();
+            options
+                .borrow_mut()
+                .set_default(fixture.core(), extended_keys);
+            let mut term = Box::new(TermCaps::new(None, b"test", None));
+            for capability in capabilities {
+                term.apply(capability, false);
+            }
+            fixture.with_registered_tty(|tty| tty.install_term(term));
+            fixture
+        }
+
+        fn send(fixture: &Fixture, command: TtyOutputCommand<'_>) {
+            dispatch_client_tty_output(fixture.core(), fixture.client_key(), command);
+        }
+
+        fn bytes(fixture: &Fixture) -> Vec<u8> {
+            crate::terminal::tty::test_support::tty_bytes(fixture.core(), fixture.client_key())
+        }
+
+        /// Given output at the redraw budget, when checked, then blocking discards once and rejects later bytes.
+        #[test]
+        fn reaching_the_output_budget_blocks_and_discards_pending_bytes() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().expect("TTY block runtime");
+            let _entered = runtime.enter();
+            let fixture = fixture(&[]);
+            fixture.with_registered_tty(|tty| {
+                tty.set_size(
+                    Size {
+                        width: 1,
+                        height: 1,
+                    },
+                    Size::default(),
+                );
+            });
+            send(&fixture, TtyOutputCommand::Bytes(b"12345678"));
+            // When / Then
+            assert_eq!(
+                dispatch_client_tty_output(fixture.core(), fixture.client_key(), TtyOutputCommand::Block),
+                0
+            );
+            fixture.with_registered_tty(|tty| {
+                assert!(
+                    !tty.flags()
+                        .contains(TtyFlags::BLOCK)
+                );
+            });
+            send(&fixture, TtyOutputCommand::Bytes(b"9"));
+            assert_eq!(
+                dispatch_client_tty_output(fixture.core(), fixture.client_key(), TtyOutputCommand::Block),
+                1
+            );
+            fixture.with_registered_tty(|tty| {
+                assert!(
+                    tty.flags()
+                        .contains(TtyFlags::BLOCK)
+                );
+                assert_eq!(tty.output_len(), 0, "blocking retained pending output");
+            });
+            send(&fixture, TtyOutputCommand::Bytes(b"later"));
+            assert_eq!(bytes(&fixture), b"", "blocked output was sent");
+            fixture
+                .core()
+                .with_registry(|registry| {
+                    assert_eq!(
+                        registry
+                            .client(fixture.client_key())
+                            .unwrap()
+                            .discarded(),
+                        9
+                    );
+                });
+            send(&fixture, TtyOutputCommand::BlockExpired);
+            fixture
+                .core()
+                .with_registry(|registry| {
+                    assert_eq!(
+                        registry
+                            .client(fixture.client_key())
+                            .unwrap()
+                            .discarded(),
+                        14
+                    );
+                });
+        }
+
+        /// Given NO_BLOCK with queued output, when drained and checked, then normal blocking becomes eligible again.
+        #[test]
+        fn no_block_lasts_only_until_output_drains() {
+            // Given
+            let fixture = fixture(&[]);
+            fixture.with_registered_tty(|tty| {
+                tty.set_size(
+                    Size {
+                        width: 1,
+                        height: 1,
+                    },
+                    Size::default(),
+                );
+                tty.insert_flags(TtyFlags::NO_BLOCK);
+            });
+            send(&fixture, TtyOutputCommand::Bytes(b"123456789"));
+            // When / Then
+            assert_eq!(
+                dispatch_client_tty_output(fixture.core(), fixture.client_key(), TtyOutputCommand::Block),
+                0
+            );
+            assert_eq!(bytes(&fixture), b"123456789", "NO_BLOCK discarded output");
+            assert_eq!(
+                dispatch_client_tty_output(fixture.core(), fixture.client_key(), TtyOutputCommand::Block),
+                0
+            );
+            fixture.with_registered_tty(|tty| {
+                assert!(
+                    !tty.flags()
+                        .contains(TtyFlags::NO_BLOCK)
+                );
+            });
+        }
+
+        /// Given repeated attributes and a padding cell, only the first attributes and real cells are emitted.
+        #[test]
+        fn repeated_cells_reuse_attributes_and_padding_emits_nothing() {
+            let fixture = fixture(&[b"bold=B", b"sgr0=R"]);
+            let cell = Cell {
+                character: Utf8Char::from_byte(b'x'),
+                attributes: CellAttributes::BRIGHT,
+                ..GRID_DEFAULT_CELL
+            };
+            let padding = Cell {
+                flags: CellFlags::PADDING,
+                ..cell
+            };
+
+            for cell in [&cell, &padding, &cell] {
+                send(&fixture, TtyOutputCommand::Cell(cell, TtyCellStyle::default()));
+            }
+
+            assert_eq!(bytes(&fixture), b"RBxx");
+        }
+
+        /// Given a full-width pane, line and area erasure retain the cheapest terminal capabilities.
+        #[test]
+        fn pane_line_and_area_erasure_keep_their_transcript() {
+            let fixture = fixture(&[b"cup=C%p1%d,%p2%d;", b"el=end", b"el1=start", b"ed=area"]);
+            fixture.with_registered_tty(|tty| {
+                tty.set_size(
+                    Size {
+                        width: 80,
+                        height: 3,
+                    },
+                    Size::default(),
+                );
+            });
+            let mut screen = Screen::default();
+            screen.init(fixture.core(), 80, 3, 0);
+            let mut context = TtyCommandContext::default();
+            context.capture_drawing_state(&screen);
+            context.defaults = GRID_DEFAULT_CELL;
+            context.clear_with(Colour::Default);
+            context.visible_width = 80;
+            context.visible_height = 3;
+            send(&fixture, TtyOutputCommand::Cursor(2, 1));
+
+            send(&fixture, TtyOutputCommand::Command(TtyCommand::ClearCharacters(3), &context));
+            send(&fixture, TtyOutputCommand::Command(TtyCommand::ClearScreen, &context));
+
+            assert_eq!(bytes(&fixture), b"C1,2;C0,2;start\rarea");
+        }
+
+        /// Given mouse-mode changes, repeated requests emit no duplicate mode transitions.
+        #[test]
+        fn mouse_mode_transitions_are_cached() {
+            let fixture = fixture(&[b"kmous=mouse"]);
+            let mode = ScreenMode::CURSOR | ScreenMode::MOUSE_BUTTON;
+
+            send(&fixture, TtyOutputCommand::Mode(mode, None));
+            send(&fixture, TtyOutputCommand::Mode(mode, None));
+            send(&fixture, TtyOutputCommand::Mode(ScreenMode::CURSOR, None));
+
+            assert_eq!(
+                bytes(&fixture),
+                b"\x1b[?1006l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006h\x1b[?1000h\x1b[?1002h\x1b[?1006l\x1b[?1000l\x1b[?1002l\x1b[?1003l"
+            );
+        }
+    }
+
     mod command_output {
         use super::*;
         use crate::terminal::tty::tests::Fixture;
-        use crate::terminal::tty_term::{TermCaps, tty_term_apply};
+        use crate::terminal::tty_term::TermCaps;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         static REDRAWS: AtomicUsize = AtomicUsize::new(0);
@@ -824,9 +969,9 @@ mod tests {
                 .global_options()
                 .borrow_mut()
                 .set_default(fixture.core(), extended_keys);
-            let mut term = TermCaps::unregistered_for_test();
+            let mut term = Box::new(TermCaps::new(None, b"test", None));
             for capability in [b"el=end".as_slice(), b"el1=start", b"Sync=S%p1%d;", b"Ms=%p1%s::%p2%s;"] {
-                tty_term_apply(&mut term, capability, false);
+                term.apply(capability, false);
             }
             fixture.with_registered_tty(|tty| {
                 tty.term = Some(term);
@@ -838,7 +983,7 @@ mod tests {
             screen.init(fixture.core(), 80, 3, 0);
             let mut context = TtyCommandContext::default();
             context.capture_drawing_state(&screen);
-            context.defaults = grid_default_cell;
+            context.defaults = GRID_DEFAULT_CELL;
             context.clear_with(Colour::Default);
             context.visible_width = 80;
             context.visible_height = 3;
@@ -854,16 +999,31 @@ mod tests {
         }
 
         fn bytes(fixture: &Fixture) -> Vec<u8> {
+            crate::terminal::tty::test_support::tty_bytes(fixture.core(), fixture.client_key())
+        }
+
+        /// Given synchronized output, when start and end repeat, then only one pair reaches the terminal.
+        #[test]
+        fn synchronized_updates_emit_one_start_and_end() {
+            // Given
+            let (fixture, _) = fixture();
+            // When
+            for command in [
+                TtyOutputCommand::SyncStart,
+                TtyOutputCommand::SyncStart,
+                TtyOutputCommand::SyncEnd,
+                TtyOutputCommand::SyncEnd,
+            ] {
+                dispatch_client_tty_output(fixture.core(), fixture.client_key(), command);
+            }
+            // Then
+            assert_eq!(bytes(&fixture), b"S1;S2;", "repeated synchronized updates changed output");
             fixture.with_registered_tty(|tty| {
-                let chunks = tty
-                    .output
-                    .chunks()
-                    .iter();
-                chunks
-                    .flatten()
-                    .copied()
-                    .collect()
-            })
+                assert!(
+                    !tty.flags()
+                        .contains(TtyFlags::SYNCING)
+                )
+            });
         }
 
         /// Given a clipboard capability, when unopened and started terminals receive data, then only started output is encoded.
@@ -997,28 +1157,21 @@ mod tests {
             // Given
             let fixture = Fixture::new();
             fixture.with_registered_tty(|tty| {
-                tty.term = Some(TermCaps::unregistered_for_test());
+                tty.term = Some(Box::new(TermCaps::new(None, b"test", None)));
                 tty.cursor_x = Some(3);
             });
             // When
             execute_raw(&fixture, b"first\0\xff");
             execute_raw(&fixture, b"second");
             // Then
+            let output = crate::terminal::tty::test_support::tty_bytes(fixture.core(), fixture.client_key());
+            assert_eq!(output, b"first\0\xffsecond", "raw output {output:?}");
             fixture.with_registered_tty(|tty| {
-                let chunks = tty
-                    .output
-                    .chunks()
-                    .iter();
-                let output: Vec<_> = chunks
-                    .flatten()
-                    .copied()
-                    .collect();
-                assert_eq!(output, b"first\0\xffsecond", "raw output {output:?}");
                 assert_eq!(tty.cursor_x, None, "raw output must forget the cursor");
                 assert_eq!(
                     *tty.attributes
                         .current(),
-                    grid_default_cell,
+                    GRID_DEFAULT_CELL,
                     "raw output must forget attributes"
                 );
                 assert!(
@@ -1035,13 +1188,14 @@ mod tests {
         let _core = crate::terminal::tty::test_support::drawing_core();
         let mut screen = Screen::default();
         screen.init(&_core, 12, 6, 0);
-        screen.cursor_x = 3;
-        screen.cursor_y = 4;
-        screen.scroll_upper = 1;
-        screen.scroll_lower = 5;
+        screen.set_cursor(Point {
+            x: 3,
+            y: 4,
+        });
+        screen.set_scroll_region(1, 5);
         let mut context = TtyCommandContext::default();
         context.capture_drawing_state(&screen);
-        let cell = grid_default_cell;
+        let cell = GRID_DEFAULT_CELL;
         let mut wide = cell;
         wide.character
             .set_width(2);
@@ -1092,7 +1246,7 @@ mod tests {
         screen.init(&_core, 12, 6, 0);
         let mut context = TtyCommandContext::default();
         context.capture_drawing_state(&screen);
-        let cell = grid_default_cell;
+        let cell = GRID_DEFAULT_CELL;
         let bytes = *b"abc";
         let prepared = context.prepare_dispatch(
             TtyCommand::Cells {
@@ -1101,7 +1255,7 @@ mod tests {
             },
             &screen,
         );
-        screen.cursor_x = 7;
+        screen.set_cursor_x(7);
         let TtyCommand::Cells {
             cell: borrowed_cell,
             bytes: borrowed_bytes,
@@ -1112,6 +1266,6 @@ mod tests {
         assert!(ptr::eq(borrowed_cell, &cell));
         assert!(ptr::eq(borrowed_bytes.as_ptr(), bytes.as_ptr()));
         prepared.send(&_core);
-        assert_eq!(screen.cursor_x, 7);
+        assert_eq!(screen.cursor_x(), 7);
     }
 }

@@ -173,8 +173,11 @@ impl<'a> GetOpt<'a> {
 mod tests {
     use super::*;
 
+    /// One parsed option letter and its argument bytes.
+    type Seen<'a> = (u8, Option<&'a [u8]>);
+
     /// All options of `args` plus the final `optind`, with arguments as bytes.
-    fn scan<'a>(args: &'a [&'a CStr], optstring: &'a [u8]) -> (Vec<(u8, Option<&'a [u8]>)>, usize) {
+    fn scan<'a>(args: &'a [&'a CStr], optstring: &'a [u8]) -> (Vec<Seen<'a>>, usize) {
         let mut getopt = GetOpt::new(args, optstring);
         let mut seen = Vec::new();
         while let Some((opt, arg)) = getopt.next_opt() {
@@ -218,9 +221,9 @@ mod tests {
                 .unwrap()
                 .as_ptr(),
             // `-cls` is long enough that the option argument starts two bytes in.
-            args[1]
+            args[1].to_bytes()[2..]
                 .as_ptr()
-                .wrapping_add(2)
+                .cast()
         );
         let (_, detached) = getopt
             .next_opt()

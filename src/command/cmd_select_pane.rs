@@ -1,6 +1,4 @@
 use crate::app::core::CoreState;
-use crate::app::server::marked_pane_state;
-use crate::app::server::{server_check_marked, server_clear_marked, server_is_marked};
 use crate::app::server_actions::ServerActions;
 pub use crate::command::cmd_find::FindState;
 use std::ptr;
@@ -11,11 +9,8 @@ use crate::config::options::{OptionOwner, string as option_string};
 use crate::format::format_single_from_target;
 
 use crate::mux::model::{PaneKey, WindowKey};
+use crate::mux::window::Direction;
 use crate::mux::window::PaneFlags;
-use crate::mux::window::{
-    Direction, window_pane_adjacent, window_pop_zoom, window_push_zoom, window_redraw_active_switch,
-    window_set_active_pane,
-};
 
 use crate::events::{Notification, NotificationData};
 
@@ -24,7 +19,7 @@ pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 use crate::command::cmd::CmdEntryFlags;
-pub static cmd_select_pane_entry: CommandEntry = CommandEntry {
+pub static CMD_SELECT_PANE_ENTRY: CommandEntry = CommandEntry {
     name: c"select-pane",
     alias: Some(c"selectp"),
     args: ArgumentParseSpec {
@@ -43,7 +38,7 @@ pub static cmd_select_pane_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_select_pane_exec,
 };
-pub static cmd_last_pane_entry: CommandEntry = CommandEntry {
+pub static CMD_LAST_PANE_ENTRY: CommandEntry = CommandEntry {
     name: c"last-pane",
     alias: Some(c"lastp"),
     args: ArgumentParseSpec {
@@ -76,8 +71,7 @@ impl PaneSelection<'_> {
                 let pane = registry
                     .pane_mut(key)
                     .expect("input pane is registered");
-                pane.flags
-                    .set(PaneFlags::INPUTOFF, !enabled);
+                pane.set_flags(PaneFlags::INPUTOFF, !enabled);
                 pane.window_key()
                     .expect("input pane has a window")
             });
@@ -117,7 +111,7 @@ impl PaneSelection<'_> {
                         .expect("client snapshot is registered");
                     let Some(session) = client.session_key() else { continue };
                     if client
-                        .flags
+                        .flags()
                         .contains(ClientFlags::CONTROL)
                     {
                         continue;
@@ -125,20 +119,23 @@ impl PaneSelection<'_> {
                     let current = registry
                         .client_current_window(key)
                         .expect("attached client has a window");
+                    let client_size = client
+                        .tty()
+                        .size();
                     clients.push((
                         key,
-                        current.key == Some(self.window),
+                        current.key() == Some(self.window),
                         registry
                             .session_records()
                             .has_window(session, self.window),
-                        client
-                            .tty
-                            .width
-                            < window.sx,
-                        client
-                            .tty
+                        client_size.width
+                            < window
+                                .size()
+                                .width,
+                        client_size.height,
+                        window
+                            .size()
                             .height,
-                        window.sy,
                     ));
                 }
                 clients
@@ -160,14 +157,10 @@ impl PaneSelection<'_> {
                         return;
                     }
                     if is_current {
-                        client
-                            .flags
-                            .insert(ClientFlags::REDRAW_BORDERS);
+                        client.request_redraw_of(ClientFlags::REDRAW_BORDERS);
                     }
                     if is_linked {
-                        client
-                            .flags
-                            .insert(ClientFlags::REDRAW_STATUS);
+                        client.request_redraw_of(ClientFlags::REDRAW_STATUS);
                     }
                 });
         }
@@ -196,19 +189,25 @@ fn cmd_select_pane_marked_pane(command: &Command, ctx: &CmdCtx<'_, '_>) -> CmdRe
     if arguments.flag_count(b'm') != 0 && !visible {
         return Ok(CmdFlow::Normal);
     }
-    let previous = if server_check_marked(core) != 0 {
-        marked_pane_state(core).pane_key()
+    let previous = if ServerActions::new(core).has_valid_mark() {
+        core.server_state()
+            .marked_pane()
+            .pane_key()
     } else {
         None
     };
     if arguments.flag_count(b'M') != 0
-        || server_is_marked(core, target.session_key(), target.winlink_key(), Some(pane_key)) != 0
+        || ServerActions::new(core).is_marked(target.session_key(), target.winlink_key(), Some(pane_key))
     {
-        server_clear_marked(core);
+        core.server_state()
+            .clear_marked();
     } else {
         ServerActions::new(core).set_marked(target.session_key(), target.winlink_key(), Some(pane_key));
     }
-    let marked = marked_pane_state(core).pane_key();
+    let marked = core
+        .server_state()
+        .marked_pane()
+        .pane_key();
     let changed = marked
         .or(previous)
         .unwrap_or(pane_key);
@@ -243,12 +242,11 @@ fn cmd_select_pane_marked_pane(command: &Command, ctx: &CmdCtx<'_, '_>) -> CmdRe
             let pane = registry
                 .pane_mut(changed)
                 .expect("changed pane is registered");
-            pane.flags
-                .insert(
-                    crate::mux::window::PaneFlags::REDRAW
-                        | crate::mux::window::PaneFlags::STYLECHANGED
-                        | crate::mux::window::PaneFlags::THEMECHANGED,
-                );
+            pane.insert_flags(
+                crate::mux::window::PaneFlags::REDRAW
+                    | crate::mux::window::PaneFlags::STYLECHANGED
+                    | crate::mux::window::PaneFlags::THEMECHANGED,
+            );
             pane.window_key()
                 .expect("changed pane has a window")
         });
@@ -262,11 +260,13 @@ fn cmd_select_pane_marked_pane(command: &Command, ctx: &CmdCtx<'_, '_>) -> CmdRe
         let window = registry
             .window(window_key)
             .expect("selected window is registered");
-        pane.is_floating(&window.layout)
+        pane.is_floating(window.layout())
     });
     if floating {
-        window_redraw_active_switch(core, window_key, pane_key);
-        window_set_active_pane(core, window_key, pane_key, true);
+        core.windows()
+            .redraw_active_switch(window_key, pane_key);
+        core.windows()
+            .set_active_pane(window_key, pane_key, true);
     }
     Ok(CmdFlow::Normal)
 }
@@ -288,7 +288,7 @@ fn cmd_select_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
         window,
     };
     let zoom = arguments.flag_count(b'Z') != 0;
-    if ptr::eq(command.entry(), &cmd_last_pane_entry) || arguments.flag_count(b'l') != 0 {
+    if ptr::eq(command.entry(), &CMD_LAST_PANE_ENTRY) || arguments.flag_count(b'l') != 0 {
         let last = core.with_registry(|registry| {
             let window = registry
                 .window(window)
@@ -300,9 +300,9 @@ fn cmd_select_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
                 let active = window
                     .active_key()
                     .expect("selected window has an active pane");
-                last = match window.ordered_pane_neighbor(&window.panes, active, false) {
+                last = match window.ordered_pane_neighbor(window.panes(), active, false) {
                     Some(key) => Some(key),
-                    None => window.ordered_pane_neighbor(&window.panes, active, true),
+                    None => window.ordered_pane_neighbor(window.panes(), active, true),
                 };
             }
             last.filter(|&key| {
@@ -320,17 +320,29 @@ fn cmd_select_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
             return Ok(CmdFlow::Normal);
         }
         let visible = selection.visible(last);
-        if !visible && window_push_zoom(core, window, false, zoom) {
+        if !visible
+            && core
+                .windows()
+                .push_zoom(window, false, zoom)
+        {
             ServerActions::new(core).redraw_window(window);
         }
-        window_redraw_active_switch(core, window, last);
-        if window_set_active_pane(core, window, last, true) {
+        core.windows()
+            .redraw_active_switch(window, last);
+        if core
+            .windows()
+            .set_active_pane(window, last, true)
+        {
             let mut current = ctx.current_target();
             current.fill_from_winlink(core, winlink, FindFlags::empty());
             ctx.set_current_target(current);
             selection.redraw();
         }
-        if !visible && window_pop_zoom(core, window) {
+        if !visible
+            && core
+                .windows()
+                .pop_zoom(window)
+        {
             ServerActions::new(core).redraw_window(window);
         }
         return Ok(CmdFlow::Normal);
@@ -343,12 +355,11 @@ fn cmd_select_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
             let pane = registry
                 .pane_mut(pane)
                 .expect("styled pane is registered");
-            pane.options
+            pane.options_mut()
                 .set_string(b"window-style", style, false);
-            pane.options
+            pane.options_mut()
                 .set_string(b"window-active-style", style, false);
-            pane.flags
-                .insert(PaneFlags::REDRAW | PaneFlags::STYLECHANGED | PaneFlags::THEMECHANGED);
+            pane.insert_flags(PaneFlags::REDRAW | PaneFlags::STYLECHANGED | PaneFlags::THEMECHANGED);
         });
     }
     if arguments.flag_count(b'g') != 0 {
@@ -367,9 +378,13 @@ fn cmd_select_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
         None
     };
     if let Some(direction) = direction {
-        window_push_zoom(core, window, false, true);
-        let adjacent = window_pane_adjacent(core, pane, direction);
-        window_pop_zoom(core, window);
+        core.windows()
+            .push_zoom(window, false, true);
+        let adjacent = core
+            .windows()
+            .adjacent_pane(pane, direction);
+        core.windows()
+            .pop_zoom(window);
         let Some(adjacent) = adjacent else {
             return Ok(CmdFlow::Normal);
         };
@@ -417,18 +432,30 @@ fn cmd_select_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
         return Ok(CmdFlow::Normal);
     }
     let visible = selection.visible(pane);
-    if !visible && window_push_zoom(core, window, false, zoom) {
+    if !visible
+        && core
+            .windows()
+            .push_zoom(window, false, zoom)
+    {
         ServerActions::new(core).redraw_window(window);
     }
-    window_redraw_active_switch(core, window, pane);
-    if window_set_active_pane(core, window, pane, true) {
+    core.windows()
+        .redraw_active_switch(window, pane);
+    if core
+        .windows()
+        .set_active_pane(window, pane, true)
+    {
         let mut current = ctx.current_target();
         current.fill_from_winlink_pane(core, winlink, pane, FindFlags::empty());
         ctx.set_current_target(current);
     }
     ctx.insert_hook(Some(&ctx.current_target()), |name| name.bytes(b"after-select-pane"));
     selection.redraw();
-    if !visible && window_pop_zoom(core, window) {
+    if !visible
+        && core
+            .windows()
+            .pop_zoom(window)
+    {
         ServerActions::new(core).redraw_window(window);
     }
     Ok(CmdFlow::Normal)
@@ -441,123 +468,66 @@ mod tests {
     mod redraw {
         use super::*;
         use crate::app::server_client::ClientFlags;
-        use crate::mux::window::{WinLink, window_empty};
+        use crate::mux::window::test_support::window_empty;
 
         /// Given attached clients of different sizes, when selecting a pane, then only undersized clients fully redraw.
         #[test]
         fn fitting_clients_redraw_borders_and_status_but_control_clients_do_not() {
             // Given
-            let core = crate::app::core::test_core();
-            let (target, clients) = core.with_registry_mut(|registry| {
-                let session = Box::new(crate::mux::session::Session {
-                    id: crate::mux::SessionId::new(1),
-                    model: Some(core.handle()),
-                    key: None,
-                    name: b"selection"
-                        .as_slice()
-                        .into(),
-                    cwd: None,
-                    creation_time: Default::default(),
-                    last_attached_time: Default::default(),
-                    activity_time: Default::default(),
-                    lock_deadline_order: None,
-                    curw: None,
-                    lastw: Vec::new(),
-                    windows: Default::default(),
-                    statusat: 0,
-                    statuslines: 0,
-                    options: Box::new(crate::config::options::OptionStore::new(Some(
-                        crate::config::options::OptionScope::SESSION,
-                    ))),
-                    flags: Default::default(),
-                    attached: 0,
-                    tio: None,
-                    environ: Box::default(),
-                });
-                let session = registry
-                    .try_insert_session(session)
-                    .ok()
-                    .unwrap();
-                registry
-                    .session_mut(session)
-                    .unwrap()
-                    .key = Some(session);
-                registry
-                    .unpin_session(session)
-                    .unwrap();
+            let core = crate::app::core::test_support::test_core();
+            let session = crate::mux::session::fixtures::register_session(&core, 1, b"selection", 0);
+            let (window, winlink) = core.with_registry_mut(|registry| {
                 let mut window = Box::new(window_empty());
-                window.id = registry.allocate_window_id();
-                window.model = Some(core.handle());
-                window.sx = 80;
-                window.sy = 24;
-                let window = registry
-                    .try_insert_window(window)
-                    .unwrap_or_else(|_| panic!("window fixture"));
-                registry
-                    .window_mut(window)
-                    .unwrap()
-                    .key = Some(window);
-                let winlink = Box::new(WinLink {
-                    idx: 0,
-                    model: core.handle(),
-                    key: None,
-                    session,
-                    window_key: Some(window),
-                    flags: 0,
+                window.set_size(crate::geometry::Size {
+                    width: 80,
+                    height: 24,
                 });
+                let window = registry
+                    .window_registry_mut()
+                    .create_window(window);
                 let winlink = registry
-                    .try_insert_winlink(winlink)
-                    .unwrap_or_else(|_| panic!("winlink fixture"));
-                registry
-                    .winlink_mut(winlink)
-                    .unwrap()
-                    .key = Some(winlink);
-                registry
-                    .window_mut(window)
-                    .unwrap()
-                    .winlinks
-                    .push(winlink);
-                let session_state = registry
-                    .session_mut(session)
+                    .winlinks_mut()
+                    .add_winlink(session, 0)
                     .unwrap();
-                session_state.curw = Some(winlink);
-                session_state
-                    .windows
-                    .insert(0, winlink);
-                let mut clients = Vec::new();
-                for (width, flags) in
-                    [(80, ClientFlags::empty()), (79, ClientFlags::empty()), (79, ClientFlags::CONTROL)]
-                {
-                    let mut client = Box::new(crate::app::server_client::Client::empty());
-                    client.core_handle = Some(core.handle());
-                    client.set_session(registry.session(session));
-                    client
-                        .tty
-                        .width = width;
-                    client
-                        .tty
-                        .height = 24;
-                    client.flags = flags;
-                    let client = registry
-                        .try_insert_client(client)
-                        .unwrap_or_else(|_| panic!("client fixture"));
-                    registry
+                registry
+                    .session_mut(session)
+                    .unwrap()
+                    .set_current_key(Some(winlink));
+                (window, winlink)
+            });
+            core.windows()
+                .set_link_window(winlink, window);
+            let mut clients = Vec::new();
+            for (width, flags) in
+                [(80, ClientFlags::empty()), (79, ClientFlags::empty()), (79, ClientFlags::CONTROL)]
+            {
+                let client =
+                    crate::app::server_client::test_support::register_test_client_with_flags_and_session(
+                        &core,
+                        b"",
+                        flags,
+                        Some(session),
+                    );
+                core.with_registry_mut(|registry| {
+                    let tty = registry
                         .client_mut(client)
                         .unwrap()
-                        .model_key = Some(client);
-                    clients.push(client);
-                }
-                let mut target = FindState::default();
-                target.set_window(registry.window(window));
-                (target, clients)
-            });
+                        .tty_mut();
+                    tty.set_size(
+                        crate::geometry::Size {
+                            width,
+                            height: 24,
+                        },
+                        tty.cell_pixels(),
+                    );
+                });
+                clients.push(client);
+            }
 
             // When
             PaneSelection {
                 core: &core,
-                window: target
-                    .window_key()
-                    .unwrap(),
+                window,
             }
             .redraw();
 
@@ -566,15 +536,15 @@ mod tests {
                 let fitting = registry
                     .client(clients[0])
                     .unwrap()
-                    .flags;
+                    .flags();
                 let undersized = registry
                     .client(clients[1])
                     .unwrap()
-                    .flags;
+                    .flags();
                 let control = registry
                     .client(clients[2])
                     .unwrap()
-                    .flags;
+                    .flags();
                 assert!(
                     fitting.contains(ClientFlags::REDRAW_BORDERS | ClientFlags::REDRAW_STATUS),
                     "{fitting:?}"

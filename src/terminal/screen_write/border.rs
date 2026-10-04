@@ -1,57 +1,131 @@
 use super::*;
+use crate::mux::window::PaneBorderLines;
+use std::ops::Index;
 
-// Box-drawing cell types (tmux `CELL_*`), indexes into the border tables.
-pub(super) const CELL_UD: i32 = 1;
-pub(super) const CELL_LR: i32 = 2;
-pub(super) const CELL_RD: i32 = 3;
-pub(super) const CELL_LD: i32 = 4;
-pub(super) const CELL_RU: i32 = 5;
-pub(super) const CELL_LU: i32 = 6;
-pub(super) const CELL_URD: i32 = 9;
-pub(super) const CELL_ULD: i32 = 10;
-/// ACS characters for each cell type, drawn with the alternate charset.
-pub(super) const CELL_BORDERS: &[u8; 13] = b" xqlkmjwvtun~";
-pub(super) const SIMPLE_BORDERS: &[u8; 13] = b" |-+++++++++.";
-pub(super) const PADDED_BORDERS: &[u8; 13] = b"             ";
+/// Border junctions shared by box drawing, pane previews and screen redraw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BorderCellType {
+    Vertical,
+    Horizontal,
+    DownRight,
+    DownLeft,
+    UpRight,
+    UpLeft,
+    DownTee,
+    UpTee,
+    RightTee,
+    LeftTee,
+    Cross,
+    None,
+}
 
-/// Sets `cell` to the `cell_type` piece of a box drawn with `lines`.
-pub(super) fn screen_write_box_border_set(lines: BoxLines, cell_type: i32, cell: &mut Cell) {
-    let index = cell_type as usize;
-    match lines {
-        BoxLines::BOX_LINES_DOUBLE => {
-            cell.attributes
-                .remove(CellAttributes::CHARSET);
-            cell.character
-                .copy_from(tty_acs_double_borders(cell_type));
-        }
-        BoxLines::BOX_LINES_HEAVY => {
-            cell.attributes
-                .remove(CellAttributes::CHARSET);
-            cell.character
-                .copy_from(tty_acs_heavy_borders(cell_type));
-        }
-        BoxLines::BOX_LINES_ROUNDED => {
-            cell.attributes
-                .remove(CellAttributes::CHARSET);
-            cell.character
-                .copy_from(tty_acs_rounded_borders(cell_type));
-        }
-        BoxLines::BOX_LINES_SIMPLE => {
-            cell.attributes
-                .remove(CellAttributes::CHARSET);
-            cell.character = Utf8Char::from_byte(SIMPLE_BORDERS[index]);
-        }
-        BoxLines::BOX_LINES_PADDED => {
-            cell.attributes
-                .remove(CellAttributes::CHARSET);
-            cell.character = Utf8Char::from_byte(PADDED_BORDERS[index]);
-        }
-        BoxLines::BOX_LINES_SINGLE | BoxLines::BOX_LINES_DEFAULT => {
-            cell.attributes
-                .insert(CellAttributes::CHARSET);
-            cell.character = Utf8Char::from_byte(CELL_BORDERS[index]);
-        }
-        _ => {}
+// Only junctions can index these tables; their order follows the enum, not a C cell number.
+struct BorderTable<T>([T; 12]);
+
+impl<T> Index<BorderCellType> for BorderTable<T> {
+    type Output = T;
+
+    fn index(&self, kind: BorderCellType) -> &T {
+        &self.0[kind as usize]
+    }
+}
+
+const ACS_BORDERS: BorderTable<u8> = BorderTable(*b"xqlkmjwvtun~");
+const ASCII_BORDERS: BorderTable<u8> = BorderTable(*b"|-+++++++++.");
+static DOUBLE_BORDERS: BorderTable<Utf8Char> = BorderTable([
+    Utf8Char::from_parts(b"\xE2\x95\x91", 1),
+    Utf8Char::from_parts(b"\xE2\x95\x90", 1),
+    Utf8Char::from_parts(b"\xE2\x95\x94", 1),
+    Utf8Char::from_parts(b"\xE2\x95\x97", 1),
+    Utf8Char::from_parts(b"\xE2\x95\x9A", 1),
+    Utf8Char::from_parts(b"\xE2\x95\x9D", 1),
+    Utf8Char::from_parts(b"\xE2\x95\xA6", 1),
+    Utf8Char::from_parts(b"\xE2\x95\xA9", 1),
+    Utf8Char::from_parts(b"\xE2\x95\xA0", 1),
+    Utf8Char::from_parts(b"\xE2\x95\xA3", 1),
+    Utf8Char::from_parts(b"\xE2\x95\xAC", 1),
+    Utf8Char::from_parts(b"\xC2\xB7", 1),
+]);
+static HEAVY_BORDERS: BorderTable<Utf8Char> = BorderTable([
+    Utf8Char::from_parts(b"\xE2\x94\x83", 1),
+    Utf8Char::from_parts(b"\xE2\x94\x81", 1),
+    Utf8Char::from_parts(b"\xE2\x94\x8F", 1),
+    Utf8Char::from_parts(b"\xE2\x94\x93", 1),
+    Utf8Char::from_parts(b"\xE2\x94\x97", 1),
+    Utf8Char::from_parts(b"\xE2\x94\x9B", 1),
+    Utf8Char::from_parts(b"\xE2\x94\xB3", 1),
+    Utf8Char::from_parts(b"\xE2\x94\xBB", 1),
+    Utf8Char::from_parts(b"\xE2\x94\xA3", 1),
+    Utf8Char::from_parts(b"\xE2\x94\xAB", 1),
+    Utf8Char::from_parts(b"\xE2\x95\x8B", 1),
+    Utf8Char::from_parts(b"\xC2\xB7", 1),
+]);
+static ROUNDED_BORDERS: BorderTable<Utf8Char> = BorderTable([
+    Utf8Char::from_parts(b"\xE2\x94\x82", 1),
+    Utf8Char::from_parts(b"\xE2\x94\x80", 1),
+    Utf8Char::from_parts(b"\xE2\x95\xAD", 1),
+    Utf8Char::from_parts(b"\xE2\x95\xAE", 1),
+    Utf8Char::from_parts(b"\xE2\x95\xB0", 1),
+    Utf8Char::from_parts(b"\xE2\x95\xAF", 1),
+    Utf8Char::from_parts(b"\xE2\x94\xB3", 1),
+    Utf8Char::from_parts(b"\xE2\x94\xBB", 1),
+    Utf8Char::from_parts(b"\xE2\x94\x9C", 1),
+    Utf8Char::from_parts(b"\xE2\x94\xA4", 1),
+    Utf8Char::from_parts(b"\xE2\x95\x8B", 1),
+    Utf8Char::from_parts(b"\xC2\xB7", 1),
+]);
+
+impl BorderCellType {
+    /// The single-line ACS character; the caller selects the alternate charset.
+    pub(crate) fn single(self) -> Utf8Char {
+        Utf8Char::from_byte(ACS_BORDERS[self])
+    }
+
+    /// Applies a box style without changing the template's other attributes.
+    pub(crate) fn set_box_cell(self, lines: BoxLines, cell: &mut Cell) {
+        let character = match lines {
+            BoxLines::BOX_LINES_DOUBLE => DOUBLE_BORDERS[self],
+            BoxLines::BOX_LINES_HEAVY => HEAVY_BORDERS[self],
+            BoxLines::BOX_LINES_ROUNDED => ROUNDED_BORDERS[self],
+            BoxLines::BOX_LINES_SIMPLE => Utf8Char::from_byte(ASCII_BORDERS[self]),
+            BoxLines::BOX_LINES_PADDED => Utf8Char::from_byte(b' '),
+            BoxLines::BOX_LINES_SINGLE | BoxLines::BOX_LINES_DEFAULT => self.single(),
+            _ => return,
+        };
+        let charset = matches!(lines, BoxLines::BOX_LINES_SINGLE | BoxLines::BOX_LINES_DEFAULT);
+        cell.attributes
+            .set(CellAttributes::CHARSET, charset);
+        cell.character = character;
+    }
+
+    /// Applies a pane style, preserving numbered borders and the no-pane fill marker.
+    pub(crate) fn set_pane_cell(self, lines: PaneBorderLines, pane_index: Option<u32>, cell: &mut Cell) {
+        cell.attributes
+            .remove(CellAttributes::CHARSET);
+        cell.character = match lines {
+            PaneBorderLines::PANE_LINES_NUMBER if self == Self::None => {
+                cell.attributes
+                    .insert(CellAttributes::CHARSET);
+                self.single()
+            }
+            PaneBorderLines::PANE_LINES_NUMBER => {
+                let character = match pane_index {
+                    Some(index) => b'0' + (index % 10) as u8,
+                    None => b'*',
+                };
+                Utf8Char::from_byte(character)
+            }
+            PaneBorderLines::PANE_LINES_DOUBLE => DOUBLE_BORDERS[self],
+            PaneBorderLines::PANE_LINES_HEAVY => HEAVY_BORDERS[self],
+            PaneBorderLines::PANE_LINES_ROUNDED => ROUNDED_BORDERS[self],
+            PaneBorderLines::PANE_LINES_SIMPLE => Utf8Char::from_byte(ASCII_BORDERS[self]),
+            PaneBorderLines::PANE_LINES_NONE | PaneBorderLines::PANE_LINES_SPACES => Utf8Char::from_byte(b' '),
+            _ => {
+                cell.attributes
+                    .insert(CellAttributes::CHARSET);
+                self.single()
+            }
+        };
     }
 }
 
@@ -59,78 +133,92 @@ pub(super) fn screen_write_box_border_set(lines: BoxLines, cell_type: i32, cell:
 pub(super) fn border_cell(template: Option<&Cell>) -> Cell {
     match template {
         Some(cell) => *cell,
-        None => grid_default_cell,
+        None => GRID_DEFAULT_CELL,
     }
 }
 
-/// Draws a horizontal line `width` long from the cursor, with a tee at the
-/// `left` or `right` end joining a vertical border. The cursor stays put.
-pub fn screen_write_hline(
-    writer: &mut ScreenWriter<'_>,
-    width: u32,
-    left: i32,
-    right: i32,
-    lines: BoxLines,
-    border_template: Option<&Cell>,
-) {
-    let (cursor_x, cursor_y) = (
-        writer
-            .screen
-            .cursor_x,
-        writer
-            .screen
-            .cursor_y,
-    );
-    let mut cell = border_cell(border_template);
-    cell.attributes
-        .insert(CellAttributes::CHARSET);
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    let first = if left != 0 { CELL_URD } else { CELL_LR };
-    screen_write_box_border_set(lines, first, &mut cell);
-    writer.write_cell(&cell);
-    screen_write_box_border_set(lines, CELL_LR, &mut cell);
-    // Never 0: every caller passes a menu width + 4 or a tree/client preview width,
-    // which mode_tree only draws when it is non-zero (mode-tree.c box_x != 0).
-    for _ in 1..width - 1 {
-        writer.write_cell(&cell);
+    mod box_cells {
+        use super::*;
+
+        /// Given every box style and junction, when applied, then bytes, width and unrelated style stay fixed.
+        #[test]
+        fn every_style_preserves_each_junction_and_template() {
+            // Given
+            let template = Cell {
+                attributes: CellAttributes::BRIGHT | CellAttributes::CHARSET,
+                foreground: Colour::Palette(2),
+                background: Colour::Palette(3),
+                flags: CellFlags::NO_PALETTE,
+                ..GRID_DEFAULT_CELL
+            };
+            let styles = [
+                (BoxLines::BOX_LINES_DEFAULT, "xqlkmjwvtun~", true),
+                (BoxLines::BOX_LINES_SINGLE, "xqlkmjwvtun~", true),
+                (BoxLines::BOX_LINES_SIMPLE, "|-+++++++++.", false),
+                (BoxLines::BOX_LINES_DOUBLE, "║═╔╗╚╝╦╩╠╣╬·", false),
+                (BoxLines::BOX_LINES_HEAVY, "┃━┏┓┗┛┳┻┣┫╋·", false),
+                (BoxLines::BOX_LINES_ROUNDED, "│─╭╮╰╯┳┻├┤╋·", false),
+                (BoxLines::BOX_LINES_PADDED, "            ", false),
+            ];
+            let kinds = [
+                BorderCellType::Vertical,
+                BorderCellType::Horizontal,
+                BorderCellType::DownRight,
+                BorderCellType::DownLeft,
+                BorderCellType::UpRight,
+                BorderCellType::UpLeft,
+                BorderCellType::DownTee,
+                BorderCellType::UpTee,
+                BorderCellType::RightTee,
+                BorderCellType::LeftTee,
+                BorderCellType::Cross,
+                BorderCellType::None,
+            ];
+            for (lines, glyphs, charset) in styles {
+                for (kind, glyph) in kinds
+                    .into_iter()
+                    .zip(glyphs.chars())
+                {
+                    let mut cell = template;
+                    // When
+                    kind.set_box_cell(lines, &mut cell);
+                    // Then
+                    let mut bytes = [0; 4];
+                    let mut expected = template;
+                    expected.character = Utf8Char::from_parts(
+                        glyph
+                            .encode_utf8(&mut bytes)
+                            .as_bytes(),
+                        1,
+                    );
+                    expected
+                        .attributes
+                        .set(CellAttributes::CHARSET, charset);
+                    assert_eq!(cell, expected, "style {lines:?}, junction {kind:?}");
+                }
+            }
+        }
+
+        /// Given no box lines or an unknown style, when applied, then the existing cell is untouched.
+        #[test]
+        fn absent_and_unknown_styles_leave_the_cell_unchanged() {
+            // Given
+            let template = Cell {
+                character: Utf8Char::from_byte(b'!'),
+                attributes: CellAttributes::BRIGHT | CellAttributes::CHARSET,
+                ..GRID_DEFAULT_CELL
+            };
+            for lines in [BoxLines::BOX_LINES_NONE, BoxLines::from_option(99)] {
+                let mut cell = template;
+                // When
+                BorderCellType::DownRight.set_box_cell(lines, &mut cell);
+                // Then
+                assert_eq!(cell, template, "style {lines:?}");
+            }
+        }
     }
-    let last = if right != 0 { CELL_ULD } else { CELL_LR };
-    screen_write_box_border_set(lines, last, &mut cell);
-    writer.write_cell(&cell);
-
-    writer.set_cursor(Some(cursor_x), Some(cursor_y));
-}
-
-/// Draws a vertical ACS line `height` long down from the cursor, with a tee
-/// at the `top` or `bottom` end. The cursor stays put.
-pub fn screen_write_vline(
-    writer: &mut ScreenWriter<'_>,
-    height: u32,
-    top: i32,
-    bottom: i32,
-    template: Option<&Cell>,
-) {
-    let (cursor_x, cursor_y) = (
-        writer
-            .screen
-            .cursor_x,
-        writer
-            .screen
-            .cursor_y,
-    );
-    let mut cell = border_cell(template);
-    cell.attributes
-        .insert(CellAttributes::CHARSET);
-
-    writer.put_char(&cell, if top != 0 { b'w' } else { b'x' });
-    // Never 0: callers pass a non-zero preview height (mode-tree.c box_y != 0) or
-    // `sy - i` only when `i < sy`.
-    for i in 1..height - 1 {
-        writer.set_cursor(Some(cursor_x), Some(cursor_y + i));
-        writer.put_char(&cell, b'x');
-    }
-    writer.set_cursor(Some(cursor_x), Some(cursor_y + height - 1));
-    writer.put_char(&cell, if bottom != 0 { b'v' } else { b'x' });
-
-    writer.set_cursor(Some(cursor_x), Some(cursor_y));
 }

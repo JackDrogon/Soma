@@ -1,20 +1,26 @@
 use super::entry::OptionEntry;
 use super::error::OptionError;
 use super::name::OptionName;
-use super::value::{ArrayKey, OptionValue, text_or_fatal};
+use super::value::ArrayKey;
 use crate::app::core::CoreState;
 use crate::app::log::LogBytes;
 use crate::command::cmd::CmdList;
-use crate::command::cmd_parse::CommandParseInput;
 use crate::config::key_string::Key;
-use crate::config::options::{OptionDef, OptionFlags, OptionKind, OptionScope};
-use crate::platform::bytes::{c_string_bytes, try_build_bytes};
+use crate::config::options::{OptionDef, OptionKind, OptionScope};
+use crate::platform::bytes::c_string_bytes;
 use crate::platform::compat::strtonum::strtonum;
 use crate::terminal::colour::Colour;
-use crate::terminal::style::{Style, StyleHyperlinkStore};
+use crate::terminal::style::StyleHyperlinkStore;
 use bstr::BString;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+
+/// Text and update rules supplied by option commands and the interactive editor.
+pub(crate) struct OptionTextUpdate<'a> {
+    pub value: Option<&'a [u8]>,
+    pub append: bool,
+    pub inherited_number: Option<i64>,
+}
 
 /// One option tree: the options set at one scope, and the scope a name that is
 /// not set here is looked up in.
@@ -24,23 +30,6 @@ pub struct OptionStore {
     /// The global schema scope this local tree inherits when creating an entry.
     inherits: Option<OptionScope>,
     global: bool,
-}
-
-#[cfg(test)]
-mod test_support {
-    use super::{OptionDef, OptionEntry, OptionStore};
-
-    impl OptionStore {
-        /// Builds an empty schema entry for tests of individual option values.
-        pub(crate) fn insert_empty(&mut self, definition: &'static OptionDef) -> &mut OptionEntry {
-            self.insert_entry(
-                definition
-                    .name
-                    .as_bytes(),
-                Some(definition),
-            )
-        }
-    }
 }
 
 impl OptionStore {
@@ -104,18 +93,9 @@ impl OptionStore {
 
     /// Snapshots the string items set directly on an array option in key order.
     pub(crate) fn array_items(&self, name: &[u8]) -> Vec<(ArrayKey, BString)> {
-        let Some(entry) = self.get_only(name) else {
-            return Vec::new();
-        };
-        if !entry.is_array() {
-            return Vec::new();
-        }
-        entry
-            .value
-            .array()
-            .iter()
-            .map(|(key, item)| (key.clone(), item.string()))
-            .collect()
+        self.get_only(name)
+            .map(OptionEntry::string_array_snapshot)
+            .unwrap_or_default()
     }
 
     /// Sets a string from raw bytes, preserving the existing append and cache path.
@@ -124,23 +104,7 @@ impl OptionStore {
         let value = c_string_bytes(value.as_ref());
         let existing = self.get_only(name);
         let text = if let Some(existing) = existing.filter(|entry| append && entry.is_string()) {
-            let separator = existing
-                .definition
-                .and_then(|definition| definition.separator)
-                .unwrap_or("")
-                .as_bytes();
-            text_or_fatal(
-                try_build_bytes(|message| {
-                    message.bytes(
-                        existing
-                            .value
-                            .string(),
-                    );
-                    message.bytes(separator);
-                    message.bytes(value);
-                }),
-                "xvasprintf",
-            )
+            existing.appended_string(value)
         } else {
             BString::from(value)
         };
@@ -151,27 +115,17 @@ impl OptionStore {
                 self.own_entry(name);
             }
         }
-        let entry = self
-            .get_only_mut(name)
-            .expect("the string setter created its entry");
-        if !entry.is_string() {
-            crate::fatalx!("option {} is not a string", LogBytes(name));
-        }
-        entry.value = OptionValue::String(text);
-        entry.cached = false;
-        entry
+        self.get_only_mut(name)
+            .expect("the string setter created its entry")
+            .set_string(name, text)
     }
 
     /// Sets a number through the same entry-creation path as the legacy setter.
     pub fn set_number(&mut self, name: &[u8], value: i64) -> &mut OptionEntry {
         let name = c_string_bytes(name);
         Self::refuse_user_option(name);
-        let entry = self.own_entry(name);
-        if !entry.is_number() {
-            crate::fatalx!("option {} is not a number", LogBytes(name));
-        }
-        entry.value = OptionValue::Number(value);
-        entry
+        self.own_entry(name)
+            .set_number(name, value)
     }
 
     /// Inserts a fresh schema entry holding its default value.
@@ -190,31 +144,8 @@ impl OptionStore {
         let name = definition
             .name
             .as_bytes();
-        let option = self.insert_entry(name, Some(definition));
-        // Defaults that do not parse leave the value empty; C ignored those errors too.
-        if definition
-            .flags
-            .contains(OptionFlags::ARRAY)
-        {
-            if definition
-                .default_array
-                .is_empty()
-            {
-                let _ = option.array_assign(
-                    core,
-                    definition
-                        .default_text()
-                        .as_bytes(),
-                );
-            } else {
-                for (index, item) in (0u32..).zip(definition.default_array) {
-                    let _ = option.set_item_text(core, ArrayKey::Index(index), item.as_bytes(), false);
-                }
-            }
-            return option;
-        }
-        option.value = OptionValue::scalar_default(definition, command);
-        option
+        self.insert_entry(name, Some(definition))
+            .set_default(core, command)
     }
 
     /// Only strings can be user options; setting one to anything else is a bug.
@@ -234,10 +165,9 @@ impl OptionStore {
                 .expect("the existing entry remains in this store");
         }
         let definition = self.parent_definition(name);
-        let entry = self.insert_entry(name, Some(definition));
         // Scalar setters immediately replace command values; parsing the displaced default would re-enter stores.
-        entry.value = OptionValue::scalar_default(definition, None);
-        entry
+        self.insert_entry(name, Some(definition))
+            .set_scalar_default(None)
     }
 
     /// Inserts a fresh entry for `name`, replacing an existing canonical or aliased entry.
@@ -255,18 +185,7 @@ impl OptionStore {
         let name = BString::from(name);
         self.entries
             .entry(name.clone())
-            .or_insert_with(|| {
-                Box::new(OptionEntry {
-                    name,
-                    definition,
-                    value: OptionValue::empty(definition),
-                    cached: false,
-                    style: Style::default(),
-                    monitor: None,
-                    fire_count: 0,
-                    fire_time: 0,
-                })
-            })
+            .or_insert_with(|| Box::new(OptionEntry::new(name, definition)))
     }
 
     fn parent_definition(&self, name: &[u8]) -> &'static OptionDef {
@@ -320,12 +239,8 @@ impl OptionStore {
     pub fn set_command(&mut self, name: &[u8], value: Rc<CmdList>) -> &mut OptionEntry {
         let name = c_string_bytes(name);
         Self::refuse_user_option(name);
-        let option = self.own_entry(name);
-        if !option.is_command() {
-            crate::fatalx!("option {} is not a command", LogBytes(name));
-        }
-        option.value = OptionValue::Command(Some(value));
-        option
+        self.own_entry(name)
+            .set_command(name, value)
     }
 
     /// Unsets an option or one array item, restoring a global schema default when required.
@@ -358,27 +273,27 @@ impl OptionStore {
     }
 
     /// Parses and stores text according to an option definition; rejected strings are rolled back.
-    pub fn set_from_text(
+    pub(crate) fn set_from_text(
         &mut self,
         core: &CoreState,
         links: &StyleHyperlinkStore,
         definition: Option<&'static OptionDef>,
         name: &[u8],
-        value: Option<&[u8]>,
-        append: bool,
-        inherited_number: Option<i64>,
+        update: OptionTextUpdate<'_>,
     ) -> Result<(), OptionError> {
         let name = c_string_bytes(name);
-        let value = value.map(c_string_bytes);
+        let value = update
+            .value
+            .map(c_string_bytes);
         let kind = match definition {
             Some(definition) => definition.kind,
             None if OptionName::is_user(name) => OptionKind::String,
             None => return Err("bad option name".into()),
         };
         match (kind, definition) {
-            (OptionKind::Flag, _) => return self.set_flag_from_text(name, value, inherited_number),
+            (OptionKind::Flag, _) => return self.set_flag_from_text(name, value, update.inherited_number),
             (OptionKind::Choice, Some(definition)) => {
-                return self.set_choice_from_text(definition, name, value, inherited_number);
+                return self.set_choice_from_text(definition, name, value, update.inherited_number);
             }
             _ => {}
         }
@@ -386,11 +301,7 @@ impl OptionStore {
             return Err("empty value".into());
         };
         if matches!(kind, OptionKind::Command) {
-            let mut input = CommandParseInput {
-                core: Some(core.handle()),
-                ..Default::default()
-            };
-            let command = CmdList::parse(core, value, Some(&mut input)).map_err(OptionError::from)?;
+            let command = CmdList::parse(core, value, None).map_err(OptionError::from)?;
             self.set_command(name, command);
             return Ok(());
         }
@@ -400,7 +311,7 @@ impl OptionStore {
                     .get_only(name)
                     .map(|entry| entry.to_bytes(core.utf8(), None, false));
                 let new = self
-                    .set_string(name, value, append)
+                    .set_string(name, value, update.append)
                     .to_bytes(core.utf8(), None, false);
                 if let Some(definition) = definition
                     && let Err(error) = definition.validate(links, new.as_ref())
@@ -502,25 +413,228 @@ impl OptionStore {
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use super::{CoreState, OptionDef, OptionEntry, OptionStore};
+
+    /// Creates an entry through the default path, then clears array defaults before assigning fixture items.
+    pub(crate) fn empty_option<'a>(
+        options: &'a mut OptionStore,
+        definition: &'static OptionDef,
+    ) -> &'a mut OptionEntry {
+        let entry = options.set_default_prepared(&CoreState::new(), definition, None);
+        entry.array_clear();
+        entry
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use super::test_support::empty_option;
     use super::*;
+
+    mod entry_updates {
+        use super::*;
+        use crate::config::options::OptionOwner;
+
+        /// Given an array default, when cleared for replacement, then only explicitly assigned raw items remain.
+        #[test]
+        fn defaulted_arrays_can_be_replaced_without_retaining_default_items() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let definition = OptionDef::find(b"update-environment").unwrap();
+            let mut options = OptionStore::new(None);
+            let entry = options.set_default(&core, definition);
+            assert!(
+                entry
+                    .array_items()
+                    .count()
+                    > 0
+            );
+
+            // When
+            entry.array_clear();
+            entry
+                .array_set(&core, b"0", b"RAW_\xff", false)
+                .unwrap();
+
+            // Then
+            assert_eq!(
+                entry
+                    .array_items()
+                    .count(),
+                1
+            );
+            assert_eq!(entry.to_bytes(core.utf8(), None, false), b"RAW_\xff");
+        }
+
+        /// Given an existing schema string, when appended, then its separator and address are preserved.
+        #[test]
+        fn appending_preserves_entry_identity_and_raw_bytes_with_the_schema_separator() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let definition = Box::leak(Box::new(OptionDef {
+                name: "test-separated-string",
+                separator: Some(":"),
+                default_string: Some(""),
+                ..OptionDef::UNSPECIFIED
+            }));
+            let mut options = OptionStore::new(None);
+            empty_option(&mut options, definition);
+            let entry = options.set_string(b"test-separated-string", b"first-\xff\0ignored", false);
+            let original = std::ptr::from_ref(entry);
+
+            // When
+            let entry = options.set_string(b"test-separated-string", b"tail-\xfe\0ignored", true);
+
+            // Then
+            assert!(std::ptr::eq(original, entry), "append replaced the entry");
+            assert_eq!(
+                entry.to_bytes(core.utf8(), None, false),
+                b"first-\xff:tail-\xfe",
+                "append bytes changed"
+            );
+            assert!(
+                std::ptr::eq(
+                    entry
+                        .definition()
+                        .unwrap(),
+                    definition
+                ),
+                "append replaced the schema"
+            );
+        }
+
+        /// Given a cached style, when appended or replaced, then the next read parses the new value.
+        #[test]
+        fn append_and_replace_invalidate_the_style_cache() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let definition = OptionDef::find(b"window-status-style").unwrap();
+            let mut options = core
+                .global_window_options()
+                .borrow_mut();
+            options.set_default(&core, definition);
+            options.set_string(b"window-status-style", b"fg=red", false);
+            drop(options);
+            let view = core.options(OptionOwner::GlobalWindow);
+            let first = view
+                .style(b"window-status-style", None)
+                .unwrap();
+
+            // When
+            core.global_window_options()
+                .borrow_mut()
+                .set_string(b"window-status-style", b"bg=blue", true);
+            let appended = view
+                .style(b"window-status-style", None)
+                .unwrap();
+            core.global_window_options()
+                .borrow_mut()
+                .set_string(b"window-status-style", b"fg=green", false);
+            let replaced = view
+                .style(b"window-status-style", None)
+                .unwrap();
+
+            // Then
+            core.with_style_hyperlinks(|links| {
+                assert_ne!(first.to_bytes(links), appended.to_bytes(links), "append retained the old cache");
+                assert_ne!(
+                    appended.to_bytes(links),
+                    replaced.to_bytes(links),
+                    "replacement retained the old cache"
+                );
+            });
+        }
+    }
 
     mod defaults_and_errors {
         use super::*;
         use crate::app::server::tests::message::global_options_guard;
+
+        /// Given raw user-option bytes, when text is appended, then NUL suffixes are ignored without UTF-8 loss.
+        #[test]
+        fn text_updates_keep_raw_bytes_and_append_to_the_existing_value() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let mut options = OptionStore::new(None);
+            options.set_string(b"@raw", b"before-", false);
+
+            // When
+            core.with_style_hyperlinks(|links| {
+                options.set_from_text(
+                    &core,
+                    links,
+                    None,
+                    b"@raw\0ignored",
+                    OptionTextUpdate {
+                        value: Some(b"\xff\0hidden"),
+                        append: true,
+                        inherited_number: None,
+                    },
+                )
+            })
+            .expect("raw user-option update succeeds");
+
+            // Then
+            assert_eq!(
+                options
+                    .get_only(b"@raw")
+                    .unwrap()
+                    .to_bytes(core.utf8(), None, false),
+                b"before-\xff",
+                "appended option bytes",
+            );
+        }
+
+        /// Given an inherited flag, when no text is provided, then the local value toggles that inherited number.
+        #[test]
+        fn omitted_flag_text_toggles_the_inherited_value() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let definition = OptionDef::find(b"status").expect("status schema");
+            for (inherited, expected) in [(0, b"on".as_slice()), (1, b"off".as_slice())] {
+                let mut options = OptionStore::new(Some(OptionScope::SESSION));
+
+                // When
+                core.with_style_hyperlinks(|links| {
+                    options.set_from_text(
+                        &core,
+                        links,
+                        Some(definition),
+                        b"status",
+                        OptionTextUpdate {
+                            value: None,
+                            append: false,
+                            inherited_number: Some(inherited),
+                        },
+                    )
+                })
+                .expect("inherited flag update succeeds");
+
+                // Then
+                assert_eq!(
+                    options
+                        .get_only(b"status")
+                        .unwrap()
+                        .to_bytes(core.utf8(), None, false),
+                    expected,
+                    "inherited {inherited}"
+                );
+            }
+        }
 
         /// Given a command option, when command text is stored, then it is parsed and
         /// prints back as the same command bytes.
         #[test]
         fn command_text_is_parsed_into_a_command_option() {
             // Given
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             core.global_options()
                 .borrow_mut()
                 .set_default(&core, OptionDef::find(b"command-alias").unwrap());
             let definition = OptionDef::find(b"default-client-command").unwrap();
             let mut options = OptionStore::new(None);
-            options.insert_empty(definition);
+            empty_option(&mut options, definition);
 
             // When
             let result = core.with_style_hyperlinks(|links| {
@@ -529,9 +643,11 @@ mod tests {
                     links,
                     Some(definition),
                     b"default-client-command",
-                    Some(b"new-session"),
-                    false,
-                    None,
+                    OptionTextUpdate {
+                        value: Some(b"new-session"),
+                        append: false,
+                        inherited_number: None,
+                    },
                 )
             });
 
@@ -549,7 +665,7 @@ mod tests {
         fn defaults_replace_scalar_values_and_array_items() {
             // Given
             let _guard = global_options_guard();
-            let _core = crate::app::core::test_core();
+            let _core = crate::app::core::test_support::test_core();
             let mut options = OptionStore::new(Some(OptionScope::SESSION));
             let scalar = OptionDef::find(b"status-left").expect("status-left schema");
             let array = OptionDef::find(b"update-environment").expect("update-environment schema");
@@ -586,9 +702,10 @@ mod tests {
         fn rejected_values_keep_error_text_and_do_not_create_entries() {
             // Given
             let _guard = global_options_guard();
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let mut options = OptionStore::new(Some(OptionScope::SESSION));
-            let cases: [(&[u8], Option<&[u8]>, &[u8]); 5] = [
+            type RejectedText<'a> = (&'a [u8], Option<&'a [u8]>, &'a [u8]);
+            let cases: [RejectedText<'_>; 5] = [
                 (b"missing", Some(b"x"), b"bad option name"),
                 (b"status-left", None, b"empty value"),
                 (b"base-index", Some(b"-1"), b"value is too small: -1"),
@@ -599,7 +716,17 @@ mod tests {
                 // When
                 let error = core
                     .with_style_hyperlinks(|links| {
-                        options.set_from_text(&core, links, OptionDef::find(name), name, value, false, None)
+                        options.set_from_text(
+                            &core,
+                            links,
+                            OptionDef::find(name),
+                            name,
+                            OptionTextUpdate {
+                                value,
+                                append: false,
+                                inherited_number: None,
+                            },
+                        )
                     })
                     .expect_err("invalid option text was accepted");
 
@@ -650,9 +777,11 @@ mod tests {
     mod byte_api {
         use crate::app::core::CoreState;
         use crate::app::server::tests::message::global_options_guard;
+        use crate::config::options::value::OptionValue;
         use crate::config::options::*;
         use crate::mux::model::{PaneKey, WindowKey};
         use crate::mux::window::Pane;
+        use crate::terminal::style::Style;
 
         use super::super::*;
 
@@ -681,7 +810,7 @@ mod tests {
         #[test]
         fn methods_preserve_byte_names_values_parent_lookup_and_item_ownership() {
             let _guard = global_options_guard();
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let mut options = store(None);
             let raw_name = [b'@', 0xff, b'n', 0, b'x'];
             let entry = options.set_string(&raw_name, [0xfe, b'v', 0, b'x'], false);
@@ -709,13 +838,18 @@ mod tests {
             options
                 .get_only_mut(&raw_name)
                 .expect("raw option is present")
-                .cached = true;
+                .cache_style(Style::default());
             options.set_string(&raw_name, b"tail", true);
             let entry = options
                 .get_only(&raw_name)
                 .expect("raw option is still present");
             assert_eq!(bytes(&entry.to_bytes(core.utf8(), None, false)), &[0xfe, b'v', b't', b'a', b'i', b'l']);
-            assert!(!entry.cached, "the shared setter path must invalidate the style cache");
+            assert!(
+                entry
+                    .cached_style()
+                    .is_none(),
+                "the shared setter path must invalidate the style cache"
+            );
             options.set_string(b"@empty", b"", false);
             assert_eq!(
                 options
@@ -888,7 +1022,7 @@ mod tests {
         #[test]
         fn owner_lookup_releases_each_store_before_resolving_the_next_owner() {
             let _guard = global_options_guard();
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
 
             core.global_options()
                 .borrow_mut()
@@ -930,39 +1064,35 @@ mod tests {
                 registry
                     .pane_mut(pane)
                     .expect("registered pane exists")
-                    .window = Some(second_window);
+                    .move_to_window(second_window);
             });
             assert_eq!(string(&core, OptionOwner::Pane(pane), b"@window"), b"second");
         }
 
         fn register_window(core: &CoreState, value: &[u8]) -> WindowKey {
-            let mut window = Box::new(crate::mux::window::window_empty());
+            let mut window = Box::new(crate::mux::window::test_support::window_empty());
             window
-                .options
+                .options_mut()
                 .set_string(b"@window", value, false);
             core.with_registry_mut(|registry| {
-                let Ok(key) = registry.try_insert_window(window) else {
-                    panic!("test window registry is full");
-                };
+                let key = registry.insert_window(window);
                 registry
                     .window_mut(key)
                     .expect("registered window exists")
-                    .key = Some(key);
+                    .bind(crate::mux::WindowId::default(), key);
                 key
             })
         }
 
         fn register_pane(core: &CoreState, window: WindowKey) -> PaneKey {
             let mut pane = Box::new(Pane::empty());
-            pane.window = Some(window);
+            pane.move_to_window(window);
             core.with_registry_mut(|registry| {
-                let Ok(key) = registry.try_insert_pane(pane) else {
-                    panic!("test pane registry is full");
-                };
+                let key = registry.insert_pane(pane);
                 registry
                     .pane_mut(key)
                     .expect("registered pane exists")
-                    .key = Some(key);
+                    .bind(crate::mux::PaneId::default(), key);
                 key
             })
         }
@@ -974,12 +1104,12 @@ mod tests {
 
         use crate::app::core::CoreState;
         use crate::app::server::tests::message::global_options_guard;
+        use crate::config::options::store::test_support::empty_option;
         use crate::config::options::*;
-        use crate::environment::Environment;
-        use crate::mux::SessionId;
-        use crate::mux::session::{Session, SessionFlags, SessionTime};
-        use crate::mux::window::{Pane, WinLinkMap, WinLinkStack, window_empty};
-        use crate::platform::bytes::build_c_string_or_fatal;
+        use crate::mux::session::fixtures::register_session;
+        use crate::mux::window::{Pane, test_support::window_empty};
+        use crate::platform::bytes::build_c_string;
+        use crate::terminal::style::Style;
         use std::ffi::CStr;
         use std::io::Write as _;
 
@@ -1042,39 +1172,26 @@ mod tests {
                 }
             }
 
-            let session = core.with_registry_mut(|registry| {
-                let Ok(key) = registry.try_insert_session(Box::new(test_session())) else {
-                    panic!("session fixture insertion failed");
-                };
-                registry
-                    .session_mut(key)
-                    .expect("registered session exists")
-                    .key = Some(key);
-                key
-            });
+            let session = register_session(core, 0, b"", 1);
             let window = core.with_registry_mut(|registry| {
                 let mut window = Box::new(window_empty());
-                window.options = Box::new(OptionStore::new(Some(OptionScope::WINDOW)));
-                let Ok(key) = registry.try_insert_window(window) else {
-                    panic!("window fixture insertion failed");
-                };
+                *window.options_mut() = OptionStore::new(Some(OptionScope::WINDOW));
+                let key = registry.insert_window(window);
                 registry
                     .window_mut(key)
                     .expect("registered window exists")
-                    .key = Some(key);
+                    .bind(crate::mux::WindowId::default(), key);
                 key
             });
             let pane = core.with_registry_mut(|registry| {
                 let mut pane = Box::new(Pane::empty());
-                pane.window = Some(window);
-                pane.options = Box::new(OptionStore::new(Some(OptionScope::WINDOW)));
-                let Ok(key) = registry.try_insert_pane(pane) else {
-                    panic!("pane fixture insertion failed");
-                };
+                pane.move_to_window(window);
+                *pane.options_mut() = OptionStore::new(Some(OptionScope::WINDOW));
+                let key = registry.insert_pane(pane);
                 registry
                     .pane_mut(key)
                     .expect("registered pane exists")
-                    .key = Some(key);
+                    .bind(crate::mux::PaneId::default(), key);
                 key
             });
             [
@@ -1087,36 +1204,12 @@ mod tests {
             ]
         }
 
-        fn test_session() -> Session {
-            Session {
-                id: SessionId::default(),
-                model: None,
-                key: None,
-                name: BString::default(),
-                cwd: None,
-                creation_time: SessionTime::default(),
-                last_attached_time: SessionTime::default(),
-                activity_time: SessionTime::default(),
-                lock_deadline_order: None,
-                curw: None,
-                lastw: WinLinkStack::new(),
-                windows: WinLinkMap::new(),
-                statusat: 0,
-                statuslines: 0,
-                options: Box::new(OptionStore::new(Some(OptionScope::SESSION))),
-                flags: SessionFlags::empty(),
-                attached: 0,
-                tio: None,
-                environ: Box::new(Environment::default()),
-            }
-        }
-
         /// Given a session without a local value, when read and then overridden/unset, then inheritance stays live.
         #[test]
         fn session_lookups_fall_back_to_global_and_local_values_take_precedence() {
             // Given
             let _guard = global_options_guard();
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let trees = build_trees(&core);
             let session = core.options(trees[SESSION]);
             core.global_session_options()
@@ -1155,7 +1248,7 @@ mod tests {
         fn inherited_style_cache_is_invalidated_by_a_new_value() {
             // Given
             let _guard = global_options_guard();
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let trees = build_trees(&core);
             let window = core.options(trees[WINDOW]);
             core.global_window_options()
@@ -1206,26 +1299,26 @@ mod tests {
                 ),
                 OptionOwner::Session(key) => core.with_registry(|registry| {
                     read(
-                        &registry
+                        registry
                             .session(key)
                             .expect("registered session exists")
-                            .options,
+                            .options(),
                     )
                 }),
                 OptionOwner::Window(key) => core.with_registry(|registry| {
                     read(
-                        &registry
+                        registry
                             .window_storage(key)
                             .expect("registered window exists")
-                            .options,
+                            .options(),
                     )
                 }),
                 OptionOwner::Pane(key) => core.with_registry(|registry| {
                     read(
-                        &registry
+                        registry
                             .pane(key)
                             .expect("registered pane exists")
-                            .options,
+                            .options(),
                     )
                 }),
             }
@@ -1254,26 +1347,26 @@ mod tests {
                 ),
                 OptionOwner::Session(key) => core.with_registry_mut(|registry| {
                     update(
-                        &mut registry
+                        registry
                             .session_mut(key)
                             .expect("registered session exists")
-                            .options,
+                            .options_mut(),
                     )
                 }),
                 OptionOwner::Window(key) => core.with_registry_mut(|registry| {
                     update(
-                        &mut registry
+                        registry
                             .window_mut(key)
                             .expect("registered window exists")
-                            .options,
+                            .options_mut(),
                     )
                 }),
                 OptionOwner::Pane(key) => core.with_registry_mut(|registry| {
                     update(
-                        &mut registry
+                        registry
                             .pane_mut(key)
                             .expect("registered pane exists")
-                            .options,
+                            .options_mut(),
                     )
                 }),
             }
@@ -1339,9 +1432,11 @@ mod tests {
                         links,
                         definition,
                         name.to_bytes(),
-                        value.map(CStr::to_bytes),
-                        append,
-                        None,
+                        OptionTextUpdate {
+                            value: value.map(CStr::to_bytes),
+                            append,
+                            inherited_number: None,
+                        },
                     )
                 })
             });
@@ -1356,7 +1451,7 @@ mod tests {
                 .is_none()
             {
                 let definition = OptionDef::find(name.to_bytes()).expect("array option is in the schema");
-                options.insert_empty(definition);
+                empty_option(options, definition);
             }
             options
                 .get_only_mut(name.to_bytes())
@@ -1420,16 +1515,10 @@ mod tests {
                                     .flags
                                     .contains(OptionFlags::COLOUR)
                             });
-                        let mut style = Style::from(crate::terminal::grid::grid_default_cell);
+                        let mut style = Style::from(crate::terminal::grid::GRID_DEFAULT_CELL);
                         core.with_style_hyperlinks(|links| {
                             style
-                                .parse_option(
-                                    links,
-                                    entry
-                                        .value
-                                        .string(),
-                                    colour_only,
-                                )
+                                .parse_option(links, entry.required_string(name.to_bytes()), colour_only)
                                 .ok()
                                 .map(|()| style)
                         })
@@ -1452,7 +1541,7 @@ mod tests {
                     if entry.is_array() {
                         for item in entry.array_items() {
                             let key = item.key();
-                            let key_c = build_c_string_or_fatal(|value| value.bytes(&key));
+                            let key_c = build_c_string(|value| value.bytes(&key));
                             let value = entry.to_bytes(core.utf8(), Some(key_c.to_bytes()), false);
                             writeln!(out, "{option:?}[{key:?}] = {value:?}").unwrap();
                         }
@@ -1506,10 +1595,11 @@ mod tests {
                 c"nope",
             ] {
                 let found = OptionName::resolve(text.to_bytes()).map(|name| {
+                    let (name, key) = name.into_parts();
                     let option_name = core
                         .options(trees[from])
-                        .with_entry(&name.name, |option| option.map(|option| BString::from(option.name())));
-                    option_name.map(|option_name| (option_name, name.name, name.key))
+                        .with_entry(&name, |option| option.map(|option| BString::from(option.name())));
+                    option_name.map(|option_name| (option_name, name, key))
                 });
                 let ambiguous = matches!(found, Err(OptionMatchError::Ambiguous));
                 write!(out, "match {} {text:?} -> ambiguous={}", LABELS[from], u8::from(ambiguous)).unwrap();
@@ -1642,7 +1732,7 @@ mod tests {
         fn listings_lookups_and_errors_are_unchanged() {
             let _guard = global_options_guard();
             let mut out = Vec::new();
-            let core = crate::app::core::test_core();
+            let core = crate::app::core::test_support::test_core();
             let trees = build_trees(&core);
             run_corpus(&mut out, &core, &trees);
             for (index, name) in LABELS

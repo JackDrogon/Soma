@@ -1,5 +1,149 @@
 #[cfg(test)]
 mod tests {
+    mod sgr_and_replies {
+        use crate::terminal::colour::Colour;
+        use crate::terminal::grid::CellAttributes;
+        use crate::terminal::input::test_support::ReplyFixture;
+
+        /// Given split SGR colours and underline styles, when completed, then printed cells retain them and replies drain.
+        #[test]
+        fn split_sgr_updates_cells_and_replies_are_taken_once() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let mut fixture = ReplyFixture::new();
+            fixture.parse(b"\x1b[38;2;12;34");
+
+            // When
+            fixture.parse(b";56;48:5:42;4:3mX\x1b[6n");
+
+            // Then
+            let cell = fixture.screen.grid().view_cell(0, 0);
+            assert_eq!(cell.foreground, Colour::Rgb(12, 34, 56), "split RGB changed");
+            assert_eq!(cell.background, Colour::Palette(42), "colon palette changed");
+            assert!(cell.attributes.contains(CellAttributes::CURLY_UNDERSCORE), "underline style changed");
+            assert_eq!(fixture.replies(), b"\x1b[1;2R", "cursor reply changed");
+            assert!(fixture.replies().is_empty(), "reply was not drained");
+            fixture.free();
+        }
+    }
+
+    mod screen_state {
+        use crate::geometry::Point;
+        use crate::terminal::input::test_support::ReplyFixture;
+        use crate::terminal::screen::{CursorStyle, ScreenMode};
+
+        /// Given either OSC terminator, when progress states arrive split, then unknown states leave the bar intact.
+        #[test]
+        fn progress_states_keep_percentages_and_ignore_unknown_numbers() {
+            use crate::terminal::screen::ProgressBarState as State;
+
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            for end in [b"\x07".as_slice(), b"\x1B\\"] {
+                let mut fixture = ReplyFixture::new();
+                for (payload, state, percentage) in [
+                    ("1;37", State::PROGRESS_BAR_NORMAL, 37),
+                    ("2;81", State::PROGRESS_BAR_ERROR, 81),
+                    ("3;99", State::PROGRESS_BAR_INDETERMINATE, 81),
+                    ("4", State::PROGRESS_BAR_PAUSED, 81),
+                    ("0;12", State::PROGRESS_BAR_HIDDEN, 12),
+                    ("1;100", State::PROGRESS_BAR_NORMAL, 100),
+                    ("5;40", State::PROGRESS_BAR_NORMAL, 100),
+                    ("4294967295;40", State::PROGRESS_BAR_NORMAL, 100),
+                    ("-1;40", State::PROGRESS_BAR_NORMAL, 100),
+                    ("1;101", State::PROGRESS_BAR_NORMAL, 100),
+                ] {
+                    for byte in format!("\x1B]9;4;{payload}").bytes().chain(end.iter().copied()) {
+                        fixture.parse(&[byte]);
+                    }
+                    let progress = fixture.screen.progress_bar();
+                    assert!(progress.state == state, "state for {payload}");
+                    assert_eq!(progress.progress, percentage, "percentage for {payload}");
+                }
+                fixture.free();
+            }
+        }
+
+        /// Given custom tab stops, when moving and clearing them, then both directions use the remaining stops.
+        #[test]
+        fn tabs_follow_set_and_clear_sequences() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
+            let _entered = runtime.enter();
+            let mut fixture = ReplyFixture::new();
+            fixture.parse(b"\x1B[3g\x1B[1;5H\x1BH\x1B[1;10H\x1BH\x1B[H");
+
+            // When / Then
+            for (bytes, column) in [
+                (b"\t".as_slice(), 4),
+                (b"\t", 9),
+                (b"\x1B[Z", 4),
+                (b"\x1B[Z", 0),
+                (b"\x1B[1;5H\x1B[0g\x1B[H\t", 9),
+                (b"\x1B[3g\x1B[H\t", 79),
+                (b"\x1B[Z", 0),
+            ] {
+                fixture.parse(bytes);
+                assert_eq!(fixture.screen.cursor(), Point { x: column, y: 0 }, "{bytes:?}");
+            }
+            assert!(!fixture.screen.tab_stops().contains(4), "cleared stop survived");
+            assert!(!fixture.screen.tab_stops().contains(9), "clear-all left a stop");
+            fixture.free();
+        }
+
+        /// Given an explicit blinking override, when DECSCUSR changes shape, then only blinking changes and zero clears the override.
+        #[test]
+        fn cursor_styles_preserve_other_modes_and_default_clears_override() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
+            let _entered = runtime.enter();
+            let mut fixture = ReplyFixture::new();
+            fixture.parse(b"\x1B[4h\x1B[?12h");
+
+            // When / Then
+            for (number, shape, blinking) in [
+                (1, CursorStyle::Block, true),
+                (2, CursorStyle::Block, false),
+                (3, CursorStyle::Underline, true),
+                (4, CursorStyle::Underline, false),
+                (5, CursorStyle::Bar, true),
+                (6, CursorStyle::Bar, false),
+                (7, CursorStyle::Bar, false),
+                (0, CursorStyle::Default, false),
+            ] {
+                fixture.parse(format!("\x1B[{number} ").as_bytes());
+                fixture.parse(b"q");
+                let screen = &fixture.screen;
+                assert_eq!(screen.cursor_style(), shape, "style {number}");
+                assert_eq!(screen.mode().contains(ScreenMode::CURSOR_BLINKING), blinking, "style {number}");
+                assert_eq!(screen.mode().contains(ScreenMode::CURSOR_BLINKING_SET), number != 0, "style {number}");
+                assert!(screen.mode().contains(ScreenMode::INSERT), "style {number} cleared insert mode");
+            }
+            fixture.free();
+        }
+
+        /// Given a cursor saved inside an origin-relative region, when restored, then both its point and origin mode return.
+        #[test]
+        fn saved_cursor_restores_origin_and_absolute_reply_coordinates() {
+            // Given
+            let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
+            let _entered = runtime.enter();
+            let mut fixture = ReplyFixture::new();
+            fixture.parse(b"\x1B[3;10r\x1B[?6h\x1B[2;5H\x1B7");
+
+            // When
+            fixture.parse(b"\x1B[?6l\x1B[H\x1B8\x1B[6n");
+
+            // Then
+            assert_eq!(fixture.screen.cursor(), Point { x: 4, y: 3 }, "saved point was not restored");
+            assert_eq!(fixture.screen.scroll_region(), (2, 9), "restore changed the scroll region");
+            assert!(fixture.screen.mode().contains(ScreenMode::ORIGIN), "origin mode was not restored");
+            assert_eq!(fixture.replies(), b"\x1B[4;5R", "DSR coordinates changed");
+            fixture.free();
+        }
+    }
+
     mod sequence_parsers {
         //! Edge tables and full-corpus digests frozen from the replaced C-shaped
         //! parsers on Linux x86_64 GNU. Corpus order and output framing are part
@@ -370,6 +514,7 @@ mod tests {
         #[test]
         fn osc_9_keeps_frozen_c_results() {
             use ProgressRequest::{Ignored, Malformed, Set};
+            use crate::terminal::screen::ProgressBarState as State;
 
             // Given
             let cases: &[(&[u8], ProgressRequest)] = &[
@@ -382,16 +527,16 @@ mod tests {
                 (b"4;;", Malformed),
                 (b"4;x", Malformed),
                 (b"4;5", Malformed),
-                (b"4;0", Set(0, -1)),
-                (b"4;1;", Set(1, -1)),
-                (b"4;4", Set(4, -1)),
+                (b"4;0", Set(State::PROGRESS_BAR_HIDDEN, -1)),
+                (b"4;1;", Set(State::PROGRESS_BAR_NORMAL, -1)),
+                (b"4;4", Set(State::PROGRESS_BAR_PAUSED, -1)),
                 (b"4;10", Malformed),
-                (b"4;1;0", Set(1, 0)),
-                (b"4;1;100", Set(1, 100)),
+                (b"4;1;0", Set(State::PROGRESS_BAR_NORMAL, 0)),
+                (b"4;1;100", Set(State::PROGRESS_BAR_NORMAL, 100)),
                 (b"4;1;101", Malformed),
                 (b"4;4;99999999999999999999", Malformed),
-                (b"4;1;0100", Set(1, 100)),
-                (b"4;1;00000", Set(1, 0)),
+                (b"4;1;0100", Set(State::PROGRESS_BAR_NORMAL, 100)),
+                (b"4;1;00000", Set(State::PROGRESS_BAR_NORMAL, 0)),
                 (b"4;1;-1", Malformed),
                 (b"4;1;+1", Malformed),
                 (b"4;1;1x", Malformed),
@@ -403,7 +548,11 @@ mod tests {
 
             let mut digest = CorpusDigest::new();
             let mut record = |payload: &[u8]| {
-                digest.record(parse_osc_9(payload));
+                // Keep the frozen numeric transcript independent of the Rust state representation.
+                match parse_osc_9(payload) {
+                    Set(state, progress) => digest.record(format_args!("Set({}, {progress})", state.osc_parameter())),
+                    request => digest.record(request),
+                }
             };
             each_string(b"4;0159x", 7, &mut record);
             for payload in [&b"4;1;100"[..], b"4;1;101", b"4;4;99999999999999999999", b"4;1;0100"] {
@@ -438,7 +587,7 @@ mod tests {
             ];
             for &(payload, expected) in exit_cases {
                 // When / Then
-                assert_eq!(osc_133_exit_status(payload), expected, "{payload:?}");
+                assert_eq!(i32::from(osc_133_exit_status(payload)), expected, "{payload:?}");
             }
             let prompt_cases: &[(&[u8], bool)] = &[
                 (b"P", false),
@@ -645,14 +794,10 @@ mod tests {
             let _entered = runtime.enter();
             let mut fixture = ReplyFixture::new();
             let cursor = |fixture: &ReplyFixture| {
-                (
-                    fixture
-                        .screen
-                        .cursor_x,
-                    fixture
-                        .screen
-                        .cursor_y,
-                )
+                let point = fixture
+                    .screen
+                    .cursor();
+                (point.x, point.y)
             };
 
             // Counts up to INT_MAX move as far as the screen allows.
@@ -686,14 +831,9 @@ mod tests {
             // A scroll region past the screen is refused.
             fixture.parse(b"\x1B[2147483647;2147483647r");
             assert_eq!(
-                (
-                    fixture
-                        .screen
-                        .scroll_upper,
-                    fixture
-                        .screen
-                        .scroll_lower
-                ),
+                fixture
+                    .screen
+                    .scroll_region(),
                 (0, 23)
             );
 
@@ -729,7 +869,7 @@ mod tests {
             assert_eq!(
                 fixture
                     .screen
-                    .cursor_colour,
+                    .cursor_colour(),
                 Colour::parse_x11(b"blue").expect("blue is an X11 colour")
             );
 
@@ -738,17 +878,16 @@ mod tests {
             assert_eq!(
                 fixture
                     .screen
-                    .progress_bar
-                    .state
-                    .0,
-                0
+                    .progress_bar()
+                    .state,
+                crate::terminal::screen::ProgressBarState::PROGRESS_BAR_HIDDEN
             );
             fixture.parse(b"\x1B[3;1H\x1B]133;D;99999999999999999999\x07");
             let marks = fixture
                 .screen
                 .grid()
                 .line(2)
-                .marks;
+                .marks();
             assert_eq!(marks.exit_status, 255);
 
             fixture.free();
