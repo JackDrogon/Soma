@@ -76,10 +76,11 @@ typecheck *args:
 check-lib *args:
     cargo check --workspace --locked --lib --message-format short {{ args }}
 
-# Type-check every target with the internal resource-probe cfg
+# Type-check every target with the internal resource-probe cfg; target/probe keeps the changed
+# RUSTFLAGS from invalidating target/debug
 [group('quality')]
 typecheck-probe:
-    RUSTFLAGS="--cfg soma_internal_resource_probe" cargo check --workspace --locked --all-targets
+    RUSTFLAGS="--cfg soma_internal_resource_probe" CARGO_TARGET_DIR=target/probe cargo check --workspace --locked --all-targets
 
 # Build the internal resource-probe binary into target/probe (never over target/debug), run every
 # lib test with the probe cfg (the ledger-counting tests only exist there), and run the standalone
@@ -238,7 +239,8 @@ test-lib *args:
 test-cargo:
     cargo test --workspace --locked --all-targets --all-features
 
-# Run fast verification (`just verify --full` runs all 151 upstream cases)
+# Acceptance: quick by default; `--full` adds the probe, all-features tests, tests/diff and all 151
+# upstream cases; `--only`/`--run-root` split a run into bounded steps (see tests/README.md)
 [group('test')]
 verify *args:
     bash tests/verify.sh {{ args }}

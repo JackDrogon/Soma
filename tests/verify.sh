@@ -6,9 +6,13 @@ SCRIPT_DIR=$(dirname "$(readlink -f "$0")")
 ROOT=$(readlink -f "$SCRIPT_DIR/..")
 OUTPUT_ROOT="$ROOT/_ref/tmp"
 SOURCE="$ROOT/_ref/progress/tmux-rust-port/tmp/20260912T041457Z/tmux-source"
+BASELINE="$ROOT/_ref/baseline/pre-idiom/tmux"
 BUILD_BINARY="$ROOT/target/debug/tmux"
 SCOPE=quick
 JOBS=64
+RUN_ROOT=
+ONLY=
+REPORT_ONLY=false
 QUICK_CASES=(
     control-client-sanity
     pane-ops
@@ -16,24 +20,74 @@ QUICK_CASES=(
     new-session-environment
 )
 
+# Stage catalogue, in summary order. Quick stages always belong to the scope; --full adds the rest.
+QUICK_STAGES=(
+    fmt-check source-rules upstream-runner-tests tool-tests typecheck lint cargo-build cargo-test
+    cli-smoke pty-32-facts lifecycle-contracts upstream-regress
+)
+FULL_STAGES=(
+    typecheck-probe resource-probe layout-contracts
+    diff-terminal diff-format diff-screenwriter diff-smoke diff-cmd diff-preview diff-list-order
+)
+# Stages that run the frozen binary snapshot (they pull in cargo-build).
+RUNTIME_STAGES=(
+    cli-smoke pty-32-facts lifecycle-contracts upstream-regress layout-contracts
+    diff-terminal diff-format diff-screenwriter diff-smoke diff-cmd diff-preview diff-list-order
+)
+declare -A STAGE_GROUPS=(
+    [static]="fmt-check source-rules upstream-runner-tests tool-tests"
+    [check]="typecheck lint typecheck-probe"
+    [test]="cargo-build cargo-test resource-probe"
+    [runtime]="${RUNTIME_STAGES[*]}"
+)
+# Differential comparisons against the frozen pre-migration build (tests/diff/README.md).
+declare -A DIFF_TOOLS=(
+    [diff-terminal]=terminal-diff.py
+    [diff-format]=format-diff.py
+    [diff-screenwriter]=screenwriter-golden.py
+    [diff-smoke]=smoke-compare.sh
+    [diff-cmd]=cmd-compare.sh
+    [diff-preview]=preview-format.sh
+    [diff-list-order]=list-order.sh
+)
+
 usage() {
     cat <<'EOF'
-usage: tests/verify.sh [--full] [--jobs COUNT]
+usage: tests/verify.sh [--full] [--jobs COUNT] [--only LIST] [--run-root PATH] [--baseline PATH] [--report]
 
-Runs one trustworthy local verification pipeline. The default quick scope builds
-target/debug/tmux, then runs all Cargo tests, the upstream runner tests, CLI
-smoke, the PTY and lifecycle contract checks, and four representative upstream
-cases alongside each other. --full replaces the four-case selection with all 151 frozen
-upstream cases.
+Runs one trustworthy local acceptance pipeline; exit 0 means every selected check passed.
+
+Quick scope (default): rustfmt check, source rule checks (tests/source), the Python tool tests,
+typecheck with zero warnings, Clippy -D warnings, then builds target/debug/tmux, freezes a read-only
+snapshot, and runs all Cargo tests, CLI smoke, the PTY and lifecycle contract checks, and four
+representative upstream cases alongside each other.
+
+--full adds the resource-probe cfg typecheck, the resource probe, all-features Cargo tests with
+doctests, the layout contracts, the differential comparisons of tests/diff against the frozen
+pre-migration build, and replaces the four upstream cases with all 151.
 
 Options:
-  --full          run all 151 frozen upstream regress cases (slow)
-  --jobs COUNT    upstream case workers, 1..64 (default: 64)
-  -h, --help      show this help
+  --full            use the full scope
+  --jobs COUNT      upstream case workers, 1..64 (default: 64)
+  --only LIST       comma-separated stages or groups (static, check, test, runtime) of the scope;
+                    runtime stages always rebuild and reuse the run root's frozen snapshot
+  --run-root PATH   absolute directory under _ref/tmp; an existing one from an earlier invocation
+                    with the same scope is reused, so a long run can be split into bounded steps
+  --baseline PATH   baseline binary for the full-scope comparisons
+                    (default: _ref/baseline/pre-idiom/tmux)
+  --report          run nothing; evaluate the run root and fail on any missing or failed stage
+  -h, --help        show this help
 
-All stages are bounded. Plain-text logs and failure evidence are retained in one
-unique _ref/tmp/verify-* directory. No archives are created.
+All stages are bounded. Plain-text logs, per-stage results and summary.json/summary.tsv are kept in
+the run root. Only the differential comparisons are retried, once, when the baseline disagrees with
+itself or the timing-sensitive list-order comparison differs; such a stage is reported as FLAKY.
+Upstream cases are never retried.
 EOF
+}
+
+die() {
+    printf 'ERROR %s\n' "$1" >&2
+    exit 2
 }
 
 while [[ $# -gt 0 ]]; do
@@ -42,10 +96,19 @@ while [[ $# -gt 0 ]]; do
             SCOPE=full
             shift
             ;;
-        --jobs)
+        --jobs | --only | --run-root | --baseline)
             [[ $# -ge 2 ]] || { usage >&2; exit 2; }
-            JOBS=$2
+            case $1 in
+                --jobs) JOBS=$2 ;;
+                --only) ONLY=$2 ;;
+                --run-root) RUN_ROOT=$2 ;;
+                --baseline) BASELINE=$2 ;;
+            esac
             shift 2
+            ;;
+        --report)
+            REPORT_ONLY=true
+            shift
             ;;
         -h | --help)
             usage
@@ -60,33 +123,92 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ ! $JOBS =~ ^[0-9]+$ ]] || ((JOBS < 1 || JOBS > 64)); then
-    printf 'ERROR --jobs must be an integer from 1 through 64\n' >&2
-    exit 2
+    die '--jobs must be an integer from 1 through 64'
 fi
-for command in /usr/bin/python3 /usr/bin/sha256sum /usr/bin/timeout cargo; do
+cd "$ROOT" || exit 2
+
+# Step 1: resolve the selected stages of the scope.
+SCOPE_STAGES=("${QUICK_STAGES[@]}")
+[[ $SCOPE == full ]] && SCOPE_STAGES+=("${FULL_STAGES[@]}")
+declare -A IN_SCOPE=() SELECTED=()
+for stage in "${SCOPE_STAGES[@]}"; do IN_SCOPE[$stage]=1; done
+if [[ $REPORT_ONLY == false ]]; then
+    if [[ -z $ONLY ]]; then
+        for stage in "${SCOPE_STAGES[@]}"; do SELECTED[$stage]=1; done
+    else
+        IFS=, read -ra requested <<<"$ONLY"
+        for item in "${requested[@]}"; do
+            if [[ -n ${STAGE_GROUPS[$item]:-} ]]; then
+                for stage in ${STAGE_GROUPS[$item]}; do
+                    [[ -n ${IN_SCOPE[$stage]:-} ]] && SELECTED[$stage]=1
+                done
+            elif [[ -n ${IN_SCOPE[$item]:-} ]]; then
+                SELECTED[$item]=1
+            else
+                die "unknown stage or group for the $SCOPE scope: $item"
+            fi
+        done
+    fi
+fi
+selected() { [[ -n ${SELECTED[$1]:-} ]]; }
+needs_baseline=false
+for stage in "${RUNTIME_STAGES[@]}"; do
+    selected "$stage" || continue
+    SELECTED[cargo-build]=1
+    [[ $stage == layout-contracts || $stage == diff-* ]] && needs_baseline=true
+done
+
+# Step 2: check the environment the selected stages need.
+for command in /usr/bin/python3 /usr/bin/sha256sum /usr/bin/timeout cargo just; do
     if ! command -v "$command" >/dev/null 2>&1; then
-        printf 'ERROR missing required command: %s\n' "$command" >&2
-        exit 2
+        die "missing required command: $command"
     fi
 done
-[[ -d $SOURCE/regress && -f $SOURCE/tmux.c ]] || {
-    printf 'ERROR fixed tmux source is unavailable: %s\n' "$SOURCE" >&2
-    exit 2
-}
+if selected upstream-regress && [[ ! -d $SOURCE/regress || ! -f $SOURCE/tmux.c ]]; then
+    die "fixed tmux source is unavailable: $SOURCE"
+fi
+if [[ $needs_baseline == true && ! -x $BASELINE ]]; then
+    die "baseline binary is not executable: $BASELINE"
+fi
 
+# Step 3: create or reuse the run root.
 mkdir -p "$OUTPUT_ROOT"
-RUN_ROOT=$(mktemp -d "$OUTPUT_ROOT/verify-XXXXXXXX") || exit 2
-mkdir "$RUN_ROOT/logs" "$RUN_ROOT/stages"
+if [[ -z $RUN_ROOT ]]; then
+    [[ $REPORT_ONLY == true ]] && die '--report needs --run-root'
+    RUN_ROOT=$(mktemp -d "$OUTPUT_ROOT/verify-XXXXXXXX") || exit 2
+else
+    [[ $RUN_ROOT == /* ]] || die "--run-root must be absolute: $RUN_ROOT"
+    parent=$(readlink -f "$(dirname "$RUN_ROOT")") || exit 2
+    [[ $parent == "$OUTPUT_ROOT" || $parent == "$OUTPUT_ROOT/"* ]] ||
+        die "--run-root must be under $OUTPUT_ROOT: $RUN_ROOT"
+    RUN_ROOT="$parent/$(basename "$RUN_ROOT")"
+fi
 BINARY="$RUN_ROOT/bin/tmux"
+if [[ -f $RUN_ROOT/config.txt ]]; then
+    recorded_scope=$(sed -n 's/^scope=//p' "$RUN_ROOT/config.txt")
+    [[ $recorded_scope == "$SCOPE" ]] ||
+        die "run root $RUN_ROOT was created for the $recorded_scope scope, not $SCOPE"
+elif [[ $REPORT_ONLY == true ]]; then
+    die "no verify run in $RUN_ROOT"
+else
+    mkdir -p "$RUN_ROOT/logs" "$RUN_ROOT/stages" || exit 2
+    printf 'scope=%s\njobs=%s\nsource=%s\nbaseline=%s\nbuild_binary=%s\nbinary=%s\n' \
+        "$SCOPE" "$JOBS" "$SOURCE" "$BASELINE" "$BUILD_BINARY" "$BINARY" \
+        >"$RUN_ROOT/config.txt"
+fi
 STARTED_NS=$(date +%s%N)
-printf 'scope=%s\njobs=%s\nsource=%s\nbuild_binary=%s\nbinary=%s\n' \
-    "$SCOPE" "$JOBS" "$SOURCE" "$BUILD_BINARY" "$BINARY" \
-    >"$RUN_ROOT/config.txt"
+
+# Moves the evidence of an earlier invocation aside so a rerun of a stage starts clean.
+set_aside() {
+    [[ -e $1 ]] && mv -- "$1" "$1.prev-$(date +%s%N)"
+    return 0
+}
 
 run_stage() {
     local label=$1 limit=$2 log started_ns ended_ns elapsed_ms exit_code stage_status
     shift 2
     log="$RUN_ROOT/logs/$label.log"
+    set_aside "$log"
     printf 'START %-18s limit=%ss log=%s\n' "$label" "$limit" "$log"
     printf '%q ' "$@" >"$RUN_ROOT/stages/$label.argv"
     printf '\n' >>"$RUN_ROOT/stages/$label.argv"
@@ -116,76 +238,187 @@ skip_stage() {
     printf '%-24s SKIP reason=%s log=%s\n' "$label" "$reason" "$log"
 }
 
-printf 'VERIFY scope=%s jobs=%d artifacts=%s\n' "$SCOPE" "$JOBS" "$RUN_ROOT"
-run_stage cargo-build 180 /bin/bash -c "
-    cargo build --workspace --locked || exit \$?
-    mkdir -- \"\$1\" || exit \$?
-    cp -- \"\$2\" \"\$3\" || exit \$?
-    chmod 0555 \"\$3\" || exit \$?
-    binary_hash=\$(/usr/bin/sha256sum \"\$3\") || exit \$?
-    printf \"%s\\n\" \"\$binary_hash\" >\"\$4\" || exit \$?
-    printf \"binary_sha256=%s\\n\" \"\${binary_hash%% *}\" >>\"\$5\" || exit \$?
-    chmod 0555 \"\$1\"
-" verify-build-and-snapshot "$RUN_ROOT/bin" "$BUILD_BINARY" "$BINARY" \
-    "$RUN_ROOT/binary.sha256" "$RUN_ROOT/config.txt" || :
-IFS=$'\t' read -r _ build_status _ <"$RUN_ROOT/stages/cargo-build.tsv"
+# Cargo reports warnings with exit 0; the acceptance bar is zero warnings. A script, not a function,
+# because run_stage executes its command through timeout.
+WARNING_FREE='output=$("$@" 2>&1)
+exit_code=$?
+printf "%s\n" "$output"
+((exit_code == 0)) || exit "$exit_code"
+if grep -qE "^warning(\[|:)" <<<"$output"; then
+    printf "ERROR compiler warnings are not allowed\n"
+    exit 1
+fi'
 
-# The build stage also freezes and hashes the runtime binary before any
-# parallel stage starts. Cargo may relink its target while the immutable
-# snapshot continues through every runtime consumer.
-run_stage cargo-test 180 cargo nextest run --workspace --locked --all-targets &
-cargo_test_pid=$!
-run_stage upstream-runner-tests 15 env PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 \
-    -m unittest discover -s "$ROOT/tests/upstream" -p 'test_*.py' &
-runner_tests_pid=$!
+# A differential comparison is retried once only when its result is inconclusive (exit 3: the
+# baseline disagrees with itself) or when the timing-sensitive list-order comparison differs.
+run_diff_stage() {
+    local label=$1 limit=$2 tool="$ROOT/tests/diff/${DIFF_TOOLS[$1]}" exit_code first_ms retry_ms log
+    local -a command=(bash "$tool")
+    [[ $tool == *.py ]] && command=(/usr/bin/python3 "$tool")
+    command+=(--binary "$BINARY" --baseline "$BASELINE")
+    set_aside "$RUN_ROOT/$label"
+    run_stage "$label" "$limit" "${command[@]}" --run-root "$RUN_ROOT/$label" && return 0
+    IFS=$'\t' read -r _ _ exit_code first_ms log <"$RUN_ROOT/stages/$label.tsv"
+    [[ $exit_code == 3 || ($label == diff-list-order && $exit_code == 1) ]] || return 1
+    set_aside "$RUN_ROOT/$label-retry"
+    run_stage "$label-retry" "$limit" "${command[@]}" --run-root "$RUN_ROOT/$label-retry" || return 1
+    IFS=$'\t' read -r _ _ _ retry_ms _ <"$RUN_ROOT/stages/$label-retry.tsv"
+    printf '%s\tFLAKY\t%d\t%d\t%s\n' "$label" "$exit_code" "$((first_ms + retry_ms))" "$log" \
+        >"$RUN_ROOT/stages/$label.tsv"
+    printf '%-24s FLAKY first_exit=%d retry=PASS log=%s\n' "$label" "$exit_code" "$log"
+}
 
-if [[ $build_status == PASS ]]; then
-    run_stage cli-smoke 40 bash "$ROOT/tests/e2e/cli-smoke.sh" \
-        --binary "$BINARY" --run-root "$RUN_ROOT/cli-smoke" &
-    cli_pid=$!
-    run_stage pty-32-facts 100 bash "$ROOT/tests/e2e/run-pty.sh" \
-        --binary "$BINARY" --run-root "$RUN_ROOT/pty-32-facts" &
-    pty_pid=$!
-    run_stage lifecycle-contracts 30 bash "$ROOT/tests/e2e/lifecycle-contracts.sh" \
-        --binary "$BINARY" --run-root "$RUN_ROOT/lifecycle-contracts" &
-    lifecycle_pid=$!
+if [[ $REPORT_ONLY == false ]]; then
+    printf 'VERIFY scope=%s jobs=%d stages=%s artifacts=%s\n' \
+        "$SCOPE" "$JOBS" "$(printf '%s\n' "${!SELECTED[@]}" | sort | paste -sd, -)" "$RUN_ROOT"
 
-    regress_limit=200
-    regress_args=(
-        bash "$ROOT/tests/upstream/run-regress.sh"
-        --source "$SOURCE"
-        --binary "$BINARY"
-        --run-root "$RUN_ROOT/upstream-regress"
-        --jobs "$JOBS"
-    )
-    if [[ $SCOPE == full ]]; then
-        regress_limit=7200
-        regress_args+=(--all)
-    else
-        regress_args+=("${QUICK_CASES[@]}")
+    # Step 4: static checks need no build lock and run beside everything else.
+    (
+        selected fmt-check && run_stage fmt-check 120 just fmt-check
+        if selected source-rules; then
+            set_aside "$RUN_ROOT/source-rules"
+            run_stage source-rules 150 /usr/bin/python3 "$ROOT/tests/source/check.py" \
+                --run-root "$RUN_ROOT/source-rules"
+        fi
+        selected tool-tests && run_stage tool-tests 60 env PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 \
+            -m unittest discover -s "$ROOT/tests/source" -p 'test_*.py'
+        :
+    ) &
+    static_pid=$!
+    runner_tests_pid=
+    if selected upstream-runner-tests; then
+        run_stage upstream-runner-tests 15 env PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 \
+            -m unittest discover -s "$ROOT/tests/upstream" -p 'test_*.py' &
+        runner_tests_pid=$!
     fi
-    run_stage upstream-regress "$regress_limit" "${regress_args[@]}" &
-    regress_pid=$!
 
-    wait "$cli_pid" || :
-    wait "$pty_pid" || :
-    wait "$lifecycle_pid" || :
-    wait "$regress_pid" || :
-else
-    skip_stage cli-smoke 'cargo-build or binary snapshot did not pass; refusing to test a stale binary'
-    skip_stage pty-32-facts 'cargo-build or binary snapshot did not pass; refusing to test a stale binary'
-    skip_stage lifecycle-contracts 'cargo-build or binary snapshot did not pass; refusing to test a stale binary'
-    skip_stage upstream-regress 'cargo-build or binary snapshot did not pass; refusing to test a stale binary'
+    # Step 5: compiler checks share one build directory lock, so they run in sequence.
+    if selected typecheck; then
+        run_stage typecheck 230 /bin/bash -c "$WARNING_FREE" warning-free just typecheck || :
+    fi
+    selected lint && { run_stage lint 230 just lint || :; }
+    if selected typecheck-probe; then
+        run_stage typecheck-probe 230 /bin/bash -c "$WARNING_FREE" warning-free just typecheck-probe || :
+    fi
+
+    # Step 6: build, then freeze and hash the runtime binary before any parallel stage starts.
+    # Cargo may relink its target while the immutable snapshot continues through every runtime
+    # consumer. A reused run root keeps its first snapshot and refuses a changed build.
+    build_status=SKIP
+    if selected cargo-build; then
+        run_stage cargo-build 180 /bin/bash -c "
+            cargo build --workspace --locked || exit \$?
+            if [[ -e \"\$3\" ]]; then
+                recorded=\$(cut -d ' ' -f 1 \"\$4\") || exit \$?
+                current=\$(/usr/bin/sha256sum \"\$2\") || exit \$?
+                if [[ \${current%% *} == \"\$recorded\" ]]; then
+                    printf 'reusing snapshot %s sha256=%s\\n' \"\$3\" \"\$recorded\"
+                    exit 0
+                fi
+                printf 'ERROR %s changed since this run root froze sha256=%s\\n' \"\$2\" \"\$recorded\" >&2
+                exit 1
+            fi
+            mkdir -- \"\$1\" || exit \$?
+            cp -- \"\$2\" \"\$3\" || exit \$?
+            chmod 0555 \"\$3\" || exit \$?
+            binary_hash=\$(/usr/bin/sha256sum \"\$3\") || exit \$?
+            printf \"%s\\n\" \"\$binary_hash\" >\"\$4\" || exit \$?
+            printf \"binary_sha256=%s\\n\" \"\${binary_hash%% *}\" >>\"\$5\" || exit \$?
+            chmod 0555 \"\$1\"
+        " verify-build-and-snapshot "$RUN_ROOT/bin" "$BUILD_BINARY" "$BINARY" \
+            "$RUN_ROOT/binary.sha256" "$RUN_ROOT/config.txt" || :
+        IFS=$'\t' read -r _ build_status _ <"$RUN_ROOT/stages/cargo-build.tsv"
+    fi
+
+    # Step 7: Cargo tests (and the probe build, which uses its own target directory) in one lane.
+    (
+        if selected cargo-test; then
+            if [[ $SCOPE == full ]]; then
+                run_stage cargo-test 230 just test
+            else
+                run_stage cargo-test 180 cargo nextest run --workspace --locked --all-targets
+            fi
+        fi
+        selected resource-probe && run_stage resource-probe 600 just resource-probe
+        :
+    ) &
+    cargo_test_pid=$!
+
+    # Step 8: runtime stages against the frozen snapshot, alongside each other.
+    runtime_pids=()
+    if [[ $build_status == PASS ]]; then
+        if selected cli-smoke; then
+            set_aside "$RUN_ROOT/cli-smoke"
+            run_stage cli-smoke 40 bash "$ROOT/tests/e2e/cli-smoke.sh" \
+                --binary "$BINARY" --run-root "$RUN_ROOT/cli-smoke" &
+            runtime_pids+=($!)
+        fi
+        if selected pty-32-facts; then
+            set_aside "$RUN_ROOT/pty-32-facts"
+            run_stage pty-32-facts 100 bash "$ROOT/tests/e2e/run-pty.sh" \
+                --binary "$BINARY" --run-root "$RUN_ROOT/pty-32-facts" &
+            runtime_pids+=($!)
+        fi
+        if selected lifecycle-contracts; then
+            set_aside "$RUN_ROOT/lifecycle-contracts"
+            run_stage lifecycle-contracts 30 bash "$ROOT/tests/e2e/lifecycle-contracts.sh" \
+                --binary "$BINARY" --run-root "$RUN_ROOT/lifecycle-contracts" &
+            runtime_pids+=($!)
+        fi
+        if selected layout-contracts; then
+            set_aside "$RUN_ROOT/layout-contracts"
+            run_stage layout-contracts 60 bash "$ROOT/tests/e2e/layout-contracts.sh" \
+                --binary "$BINARY" --baseline "$BASELINE" --run-root "$RUN_ROOT/layout-contracts" &
+            runtime_pids+=($!)
+        fi
+        if selected upstream-regress; then
+            regress_limit=200
+            regress_args=(
+                bash "$ROOT/tests/upstream/run-regress.sh"
+                --source "$SOURCE"
+                --binary "$BINARY"
+                --run-root "$RUN_ROOT/upstream-regress"
+                --jobs "$JOBS"
+            )
+            if [[ $SCOPE == full ]]; then
+                regress_limit=7200
+                regress_args+=(--all)
+            else
+                regress_args+=("${QUICK_CASES[@]}")
+            fi
+            set_aside "$RUN_ROOT/upstream-regress"
+            run_stage upstream-regress "$regress_limit" "${regress_args[@]}" &
+            runtime_pids+=($!)
+        fi
+        for stage in "${!DIFF_TOOLS[@]}"; do
+            selected "$stage" || continue
+            limit=120
+            # terminal-diff stops itself at its 220 s deadline; keep every stage under 240 s.
+            [[ $stage == diff-terminal ]] && limit=230
+            run_diff_stage "$stage" "$limit" &
+            runtime_pids+=($!)
+        done
+    else
+        for stage in "${RUNTIME_STAGES[@]}"; do
+            selected "$stage" || continue
+            skip_stage "$stage" 'cargo-build or binary snapshot did not pass; refusing to test a stale binary'
+        done
+    fi
+    for pid in "${runtime_pids[@]}"; do wait "$pid" || :; done
+    wait "$cargo_test_pid" || :
+    wait "$static_pid" || :
+    [[ -n $runner_tests_pid ]] && { wait "$runner_tests_pid" || :; }
 fi
-wait "$cargo_test_pid" || :
-wait "$runner_tests_pid" || :
 
+# Step 9: summarize every stage of the scope that this run root has recorded.
 ENDED_NS=$(date +%s%N)
 TOTAL_MS=$(((ENDED_NS - STARTED_NS) / 1000000))
 EXPECTED_REGRESS=${#QUICK_CASES[@]}
 [[ $SCOPE == full ]] && EXPECTED_REGRESS=151
+PARTIAL=false
+[[ -n $ONLY ]] && PARTIAL=true
 
-/usr/bin/python3 - "$RUN_ROOT" "$SCOPE" "$TOTAL_MS" "$EXPECTED_REGRESS" <<'PY'
+/usr/bin/python3 - "$RUN_ROOT" "$SCOPE" "$TOTAL_MS" "$EXPECTED_REGRESS" "$PARTIAL" "${SCOPE_STAGES[@]}" <<'PY'
 import json
 import pathlib
 import sys
@@ -194,10 +427,15 @@ root = pathlib.Path(sys.argv[1])
 scope = sys.argv[2]
 duration_ms = int(sys.argv[3])
 expected_regress = int(sys.argv[4])
-stage_order = ["cargo-test", "cargo-build", "upstream-runner-tests", "cli-smoke", "pty-32-facts", "lifecycle-contracts", "upstream-regress"]
-stages = []
+partial = sys.argv[5] == "true"
+stage_order = sys.argv[6:]
+stages, missing = [], []
 for label in stage_order:
-    fields = (root / "stages" / f"{label}.tsv").read_text().rstrip("\n").split("\t")
+    record = root / "stages" / f"{label}.tsv"
+    if not record.exists():
+        missing.append(label)
+        continue
+    fields = record.read_text().rstrip("\n").split("\t")
     stages.append({
         "name": fields[0],
         "status": fields[1],
@@ -206,6 +444,9 @@ for label in stage_order:
         "log": fields[4],
     })
 
+passed = all(stage["status"] in ("PASS", "FLAKY") for stage in stages)
+# A partial invocation judges only what has run so far; a complete or --report run needs every stage.
+passed = passed and (partial or not missing)
 regress = {"selected": expected_regress, "completed": 0, "pending": expected_regress,
            "pass": 0, "fail": 0, "timeout": 0}
 regress_summary = root / "upstream-regress" / "summary.tsv"
@@ -213,17 +454,21 @@ if regress_summary.exists():
     for line in regress_summary.read_text().splitlines():
         key, value = line.split("\t", 1)
         regress[key] = int(value)
-
-passed = all(stage["status"] == "PASS" for stage in stages)
-passed = passed and all(regress[key] == expected_regress for key in ("selected", "completed", "pass"))
-passed = passed and regress["pending"] == 0 and regress["fail"] == 0 and regress["timeout"] == 0
+if any(stage["name"] == "upstream-regress" for stage in stages):
+    passed = passed and all(regress[key] == expected_regress for key in ("selected", "completed", "pass"))
+    passed = passed and regress["pending"] == 0 and regress["fail"] == 0 and regress["timeout"] == 0
 exit_code = 0 if passed else 1
+flaky = [stage["name"] for stage in stages if stage["status"] == "FLAKY"]
+failed = [stage["name"] for stage in stages if stage["status"] not in ("PASS", "FLAKY")]
 summary = {
     "outcome": "PASS" if passed else "FAIL",
     "scope": scope,
+    "partial": partial,
     "duration_ms": duration_ms,
     "artifacts": str(root),
     "stages": stages,
+    "missing": missing,
+    "flaky": flaky,
     "regression": regress,
 }
 (root / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
@@ -232,12 +477,23 @@ with (root / "summary.tsv").open("w") as out:
     for stage in stages:
         out.write(f"stage\t{stage['name']}\t{stage['status']}\t{stage['exit_code']}\t"
                   f"{stage['duration_ms']}\t{stage['log']}\n")
+    for label in missing:
+        out.write(f"stage\t{label}\tMISSING\t-\t0\t-\n")
     out.write(f"regression\t{scope}\t{summary['outcome']}\t{exit_code}\t{duration_ms}\t{root / 'upstream-regress'}\n")
 
-print(f"REGRESSION selected={regress['selected']} completed={regress['completed']} "
-      f"pending={regress['pending']} pass={regress['pass']} fail={regress['fail']} "
-      f"timeout={regress['timeout']}")
-print(f"VERIFY {summary['outcome']} scope={scope} duration_ms={duration_ms} artifacts={root}")
+if any(stage["name"] == "upstream-regress" for stage in stages):
+    print(f"REGRESSION selected={regress['selected']} completed={regress['completed']} "
+          f"pending={regress['pending']} pass={regress['pass']} fail={regress['fail']} "
+          f"timeout={regress['timeout']}")
+for name in failed:
+    log = next(stage["log"] for stage in stages if stage["name"] == name)
+    print(f"FAILED {name} log={log}")
+if flaky:
+    print(f"FLAKY {','.join(flaky)}")
+if missing:
+    print(f"{'NOT_RUN' if partial else 'MISSING'} {','.join(missing)}")
+print(f"VERIFY {summary['outcome']} scope={scope} partial={str(partial).lower()} "
+      f"duration_ms={duration_ms} artifacts={root}")
 print(f"SUMMARY_JSON {root / 'summary.json'}")
 raise SystemExit(exit_code)
 PY

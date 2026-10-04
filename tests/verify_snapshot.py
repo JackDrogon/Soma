@@ -31,18 +31,26 @@ class VerifySnapshotTest(unittest.TestCase):
         for directory in (
             project / "tests/e2e",
             project / "tests/upstream",
+            project / "tests/source",
             project / "fake-bin",
             source / "regress",
         ):
             directory.mkdir(parents=True, exist_ok=True)
         shutil.copy2(VERIFY, project / "tests/verify.sh")
         (source / "tmux.c").write_text("mock source\n")
-        (project / "tests/upstream/test_noop.py").write_text(
+        noop_test = (
             "import unittest\n\n"
             "class NoopTest(unittest.TestCase):\n"
             "    def test_noop(self):\n"
             "        pass\n"
         )
+        (project / "tests/upstream/test_noop.py").write_text(noop_test)
+        (project / "tests/source/test_noop.py").write_text(noop_test)
+        # The static stages (rustfmt, typecheck, Clippy, source rules) are not under test here.
+        (project / "tests/source/check.py").write_text("print('RESULT PASS rules=0 failed=0')\n")
+        just = project / "fake-bin/just"
+        just.write_text("#!/usr/bin/env bash\nexit 0\n")
+        just.chmod(0o755)
 
         tmp = project / "_ref/tmp"
         tmp.mkdir(parents=True, exist_ok=True)
@@ -163,7 +171,7 @@ class VerifySnapshotTest(unittest.TestCase):
         return harness_root, project
 
     def run_verify(
-        self, project: Path, limit_seconds: int = 15
+        self, project: Path, limit_seconds: int = 15, args: tuple[str, ...] = ()
     ) -> tuple[subprocess.CompletedProcess[str], Path]:
         env = os.environ.copy()
         env["PATH"] = f"{project / 'fake-bin'}:/usr/bin:/bin"
@@ -176,6 +184,7 @@ class VerifySnapshotTest(unittest.TestCase):
                 "tests/verify.sh",
                 "--jobs",
                 "1",
+                *args,
             ],
             cwd=project,
             env=env,
@@ -251,6 +260,44 @@ class VerifySnapshotTest(unittest.TestCase):
         for stage in ("cli-smoke", "pty-32-facts", "lifecycle-contracts", "upstream-regress"):
             fields = (run_root / f"stages/{stage}.tsv").read_text().split("\t")
             self.assertEqual(fields[1], "SKIP")
+
+    def test_staged_run_passes_only_once_every_stage_has_run(self) -> None:
+        harness_root, project = self.make_project()
+        run_root = project / "_ref/tmp/verify-staged"
+        staged = ("--run-root", str(run_root))
+        diagnostic = f"harness: {harness_root}"
+
+        first, _ = self.run_verify(project, args=("--only", "static,check", *staged))
+        self.assertEqual(first.returncode, 0, diagnostic + first.stdout)
+        self.assertIn("NOT_RUN", first.stdout)
+
+        incomplete, _ = self.run_verify(project, args=("--report", *staged))
+        self.assertNotEqual(incomplete.returncode, 0, diagnostic + incomplete.stdout)
+        self.assertIn("MISSING", incomplete.stdout)
+
+        second, _ = self.run_verify(project, args=("--only", "test,runtime", *staged))
+        self.assertEqual(second.returncode, 0, diagnostic + second.stdout)
+
+        complete, _ = self.run_verify(project, args=("--report", *staged))
+        self.assertEqual(complete.returncode, 0, diagnostic + complete.stdout)
+        self.assertIn("VERIFY PASS", complete.stdout)
+
+    def test_reused_run_root_refuses_a_changed_build(self) -> None:
+        harness_root, project = self.make_project()
+        run_root = project / "_ref/tmp/verify-staged"
+        staged = ("--run-root", str(run_root))
+        diagnostic = f"harness: {harness_root}"
+
+        frozen, _ = self.run_verify(project, args=("--only", "test,runtime", *staged))
+        self.assertEqual(frozen.returncode, 0, diagnostic + frozen.stdout)
+
+        (project / "_ref/tmp/mock-tmux-a").write_bytes(BINARY_B)
+        changed, _ = self.run_verify(project, args=("--only", "cargo-build", *staged))
+        self.assertNotEqual(changed.returncode, 0, diagnostic + changed.stdout)
+        cargo_build = (run_root / "stages/cargo-build.tsv").read_text().split("\t")
+        self.assertEqual(cargo_build[1], "FAIL")
+        expected_hash = hashlib.sha256(BINARY_A).hexdigest()
+        self.assertEqual((run_root / "binary.sha256").read_text().split()[0], expected_hash)
 
     def test_stalled_mock_tree_times_out_without_lingering_children(self) -> None:
         harness_root, project = self.make_project(stalled=True)
