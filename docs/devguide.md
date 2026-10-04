@@ -34,11 +34,10 @@
   应用自身的 `no_mangle`、foreign declaration 和 C-layout 壳随相应调用方闭包一起删除， 不再以外部 C
   ABI 消费者确认为退休前置；增量迁移期间的存量声明要登记退休任务。 应用 C ABI
   与内存布局不是兼容承诺，迁移也不得新建长期存在的 FFI 适配层。
-- libc-family 类型、常量和声明统一在 `src/platform/libc_bindings.rs`，包括 system
-  libc 和 `src/platform/compat`
-  提供的兼容接口；尚未转换的调用方不得另起声明或改用第三方 `libc` crate 定义。
-  该文件与 OS 类 compat 模块是过渡边界，随调用方转换逐类删除，终态由 std、Tokio、rustix/nix 等
-  typed API 替代；终态 crate 级 `unsafe_code = "deny"`，剩余 unsafe 只在经审计的 OS 边界白名单内。
+- 集中 libc 声明文件已删除：应用代码不手写 `extern "C"` 声明、不复制 C 类型布局，也不直接依赖
+  `libc` crate。系统能力走 std、Tokio、rustix/nix 等 typed API；必须直接调用的 C 函数经 `nix::libc`
+  重导出并写 `// SAFETY:`。crate 级已设 `unsafe_code = "deny"`，剩余 unsafe 只在经审计的
+  OS 边界白名单内。
 - 字节串约定：终端、环境、参数、选项、缓冲区等数据按原始字节处理。拥有型用 `Vec<u8>` 或
   `bstr::BString`，借用型用 `&[u8]` 或 `&BStr`，字符串操作优先用 `bstr` 的 `ByteSlice`/`ByteVec`；
   `CString`/`CStr` 只出现在 OS 调用与 NUL 结尾边界。`BStr` 的 `Display` 会把非法字节替换为
@@ -47,11 +46,14 @@
 - 单元测试写在被测文件内唯一的 `#[cfg(test)] mod tests` 中（多组用内部子模块），不新增独立的
   `*_tests.rs` 文件或 `#[path]` 挂载。
 - 日志与致命错误用 `crate::log_debug!`、`crate::fatal!`、`crate::fatalx!`；原始字节参数用
-  `app::log::LogBytes` 包装，以保持与 C `%s` 相同的逐字节转义结果。C 变参入口仅供未迁移调用方过渡使用。
-  匿名类型按父结构和字段对应，不能仅凭生成名称合并；仍跨真实系统 ABI 的绑定须核对布局。
-  应用内部的重复类型则收敛为唯一 Rust 定义，不继续冻结 C 偏移。这些过渡规则不限制已迁移领域 改用
-  std、Tokio 或契约吻合的 typed Rust crate API；process child trampoline 经审计的单一
-  `nix::libc::execve` 调用属于该 OS 边界，不允许据此增加其他 direct libc 引用或手写声明。
+  `app::log::LogBytes` 包装，以保持与 C `%s` 相同的逐字节转义结果。
+- 系统能力走 std、Tokio 或契约吻合的 typed crate（`nix`、`rustix`）。仍须直接调用的 libc 函数（fork 后的
+  `execve`/`_exit`/`close_range`、锁屏 `system`、`getpwuid_r`）只经 `nix`
+  的 `libc` 重导出调用，每处带 `// SAFETY:`；不手写 `extern "C"` 声明，新增直接 libc 调用须先说明 typed API
+  为何不满足契约。
+- 错误以 `Result` 传递，领域错误类型为 `std::io::Error`（`io::Result`）。`Errno` 只出现在边界：系统调用处用 `?`
+  转换；std 没有 stable `ErrorKind` 的 errno（EIO、ENOEXEC、ECHILD、ELOOP 等）按原始数值比较；私有文件协议里
+  编解码的 errno 数值。用户可见的错误原因用 `ByteWriter::os_error`（C locale 的 `strerror` 文本）。
 - 事件基础设施已完成定向替换：`src/runtime/` 的 Tokio 后端是唯一产品实现，legacy 后端、
   `tokio-backend` feature、过渡期私有 FFI 和原生 libevent 链接都已删除。新增代码不得引入
   后端选择开关或运行时 fallback。使用原版
@@ -71,7 +73,8 @@
 - 测试同步例外仅限 [tests/README.md](../tests/README.md) 中已授权的 `tty-keys` 与
   `prompt-words-history` 一次性副本；冻结来源、产品解码、按键集合、断言和 case 超时不变。
   不扩展到其他 case，不用新结果覆盖首次失败。
-- 环境预构造 OOM 的定向例外以 [DIFF.md](../DIFF.md) 为准，不扩展为其他资源耗尽策略。
+- 内存耗尽走 Rust 默认处理（abort），不写可失败分配路径或其故障注入（[DIFF.md](../DIFF.md)，计划 D7）；
+  来自外部输入的长度仍按协议上限校验。
 - Tokio 默认切换、legacy 删除和功能验收已经完成；其历史计划和中间切片不能作为当前 Rust
   惯用化的完成证明。验收结果只查
   [主题记录](../_ref/progress/tokio-migration/README.md)，不从旧验收摘录推断当前状态，

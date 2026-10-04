@@ -1,24 +1,37 @@
-# Test Suite
+# 测试套件
 
-## Overview
+## 概览
 
-`tests/` contains Cargo tests, isolated CLI/PTY drivers, fixed-upstream regression tooling, and reference-contract probes. The authoritative case inventory, prerequisites, isolation model, and commands are in [`README.md`](README.md).
+`tests/` 包含 Cargo 测试、隔离的 CLI/PTY driver、固定上游回归工具和参考契约
+probe。权威的用例清单、前提、隔离模型与命令见 [`README.md`](README.md)。
 
-## Where to Look
+## 定位
 
-| Concern | Location |
-| --- | --- |
-| Unified quick/full verification | `verify.sh` |
-| CLI and real-PTY checks | `e2e/` |
-| Fixed tmux regression cases and adapters | `upstream/` |
-| Native reference-contract probes | `runtime/`, `fixtures/` |
-| Performance measurement tools | `perf/README.md` |
-| Shared bwrap setup | `lib/sandbox.sh` |
+| 关注点                                      | 位置                                                                                          |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Cargo 集成测试（每个文件一个 test crate）   | 顶层 `*.rs`                                                                                   |
+| 单元与模块测试                              | 与实现相邻的 `src/**` 内 `mod tests`                                                          |
+| 统一的 quick/full 验收入口                  | `verify.sh`                                                                                   |
+| 源码规则检查与棘轮名单                      | `source/`（`check.py`、`known/*.txt`）                                                        |
+| 与惯用化前冻结构建的差分对照                | `diff/`（基线 `_ref/baseline/pre-idiom/tmux`，见 [`diff/README.md`](diff/README.md)）         |
+| CLI 与真实 PTY 检查                         | `e2e/`                                                                                        |
+| 固定 tmux 回归用例与适配                    | `upstream/`                                                                                   |
+| 对固定 C 参考运行的原生契约 probe 脚本      | `runtime/`                                                                                    |
+| probe 使用的 C 源、期望输出与 terminfo 数据 | `fixtures/`                                                                                   |
+| 性能测量工具                                | [`perf/README.md`](perf/README.md)（主要入口）；局部约束见 [`perf/AGENTS.md`](perf/AGENTS.md) |
+| 共享 bwrap 设置                             | `lib/sandbox.sh`                                                                              |
 
-## Local Constraints
+## 局部约束
 
-- Use the documented bwrap-isolated entry points with a private socket and per-run output under `_ref/tmp`. A sandbox failure must not fall back to the host or a developer's default tmux server.
-- Keep fixed-C reference probes distinct from Soma product tests. A native contract trace is evidence about the reference implementation, not by itself acceptance of the Rust implementation.
-- Upstream adaptations operate only on disposable copies and are limited to the explicitly documented, authorized cases. Do not alter frozen source fixtures, silently broaden adaptations, retry-to-pass, or rewrite recorded failures.
-- `tests/perf/README.md` owns performance-tool usage and measurement conditions; consult it before changing those tools or interpreting their output.
-- Prefer targeted tests for the affected behavior, then the unified `just verify` entry point when its full prerequisites and runtime budget are available. Report exactly which checks ran.
+- 使用文档列出的 bwrap 隔离入口，配私有 socket，每次运行的输出放在 `_ref/tmp` 下。sandbox
+  失败不得回退到宿主或开发者默认的 tmux server。
+- 固定 C 参考 probe 与 Soma 产品测试保持区分。原生契约 trace 是关于参考实现的证据，本身不构成对 Rust
+  实现的验收。
+- 上游适配只作用于一次性副本，并限于明确记录、已授权的用例。不要改动冻结的源
+  fixture，不要悄悄扩大适配，不要重试直到通过，也不要改写已记录的失败。
+- [`perf/README.md`](perf/README.md)
+  负责性能工具的用法与测量条件；修改这些工具或解读其输出前先查阅。
+- 先跑受影响行为的定向测试，在完整前提与运行时间预算具备时再跑统一入口
+  `just verify`。如实汇报实际跑了哪些检查。
+- 验收检查（含源码规则与差分对照）属于仓库，放在 `tests/`；`_ref/` 只放每次运行的产物与本地冻结基线。
+  `source/known/*.txt` 是棘轮名单：只能为已审查的例外增加条目并写 `#` 理由，不得为让检查通过而放宽。

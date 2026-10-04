@@ -2,7 +2,7 @@
 
 这里收纳从固定 tmux `e880cf63e0a9fe095d7c5d313761520fb1a8653c`
 （`next-3.9`）迁移出的可重复测试入口。它们用于当前 Linux x86_64 的对照验证：
-生成模块仍是 1:1 C2Rust 翻译，事件基础设施则是 `src/runtime/` 这一唯一的 Tokio 后端。
+代码已由 C2Rust 翻译原地重构为惯用 Rust，事件基础设施则是 `src/runtime/` 这一唯一的 Tokio 后端。
 产品测试默认使用当前构建，没有后端选择参数，也不需要 libevent 运行时；固定 C 参考入口另见下文。
 通过不表示完整 tmux 兼容性。
 
@@ -14,16 +14,15 @@
 | `src/terminal/terminfo/mod.rs`、`tparm.rs` 的 `mod tests` | Rust terminfo 的搜索、别名、取消/缺失、raw bytes、32-bit numbers、损坏输入与参数展开测试；展开逐字节对照固定 ncurses fixture，正常 Cargo 测试不链接 ncurses。 |
 | `terminfo.rs`、`e2e/terminfo.sh`、`e2e/check-terminfo.py` | Cargo 自动发现的真实 PTY 回归：私有数据库优先级、双 client 能力快照、features/overrides、实际光标/sync 序列与精确错误；先复制只读 binary，使用预编译 fixture，不需要运行 tic。 |
 | `terminfo_linkage.rs` | 用 binutils `readelf`/`nm` 检查实际 Cargo binary 不含 ncurses/libtinfo 的 NEEDED、专用 RUNPATH 或七个原生 capability 符号。 |
-| `src/platform/libc_bindings.rs` 的 `mod tests`、`fixtures/libc_abi.c` | Cargo 库测试；在固定 Linux x86_64 GNU 基线上核对 21 项类型的大小、对齐及适用的关键字段偏移，涵盖 `pollfd`、`tm`、`regmatch_t` 及 `intptr_t`；另核对 `intptr_t` signedness 与 `SIG_IGN` 表示。 |
 | `process_spawn.rs`、`e2e/process-spawn.sh`、`e2e/check-process-spawn.py` | Cargo 自动发现的隔离进程回归；编译 test-only C exec probe，核对 pane 的 argc 分支、raw argv/env、cwd/PWD 与真实 PTY，以及 job 环境和异步退出。每次先保存只读 binary 快照和哈希，Rust 外层 45 秒上限，清理失败也令测试失败。 |
 | `process_bootstrap.rs`、`e2e/bootstrap.sh`、`e2e/check-bootstrap.py` | 默认只验证当前 binary 的 self-exec raw bytes、14 项 signal 状态、`-D`/autostart 与 test-only daemon/exec 故障注入；不依赖 `_ref` 旧 binary。显式 `--baseline PATH` 才运行基线到当前的双边对照，指定无效基线直接失败。 |
 | `control_disconnect.rs`、`e2e/control-disconnect.sh`、`e2e/check-control-disconnect.py` | 当前 Cargo binary 的隔离 control-client 断连回归；只杀本次 client，核对原 server/session/window/pane/进程身份、后续 pane 命令与精确 control 响应。先冻结只读 binary；另以 chmod 故障验证快照失败必须在运行时检查前退出。未读 startup 输出不等于填满管道，不据此宣称饱和背压。 |
 | `control_notify.rs`、`e2e/control-notify-skip.sh`、`e2e/check-control-notify-skip.sh` | 隔离 control 通知回归：两个 session 各挂一个 `-C` client，先连接的 client 所在 session 不含目标 window；对另一 session `split-window` 后，后一个 client 必须收到 `%layout-change`，前一个不得收到（固定 C 对被跳过的 client 用 `continue`）。等待均为带截止时间的轮询；同一脚本可经 `--binary`、`--ld-library-path` 对固定 C 基准运行。 |
 | `control_backpressure.rs`、`e2e/control-backpressure.sh`、`e2e/check-control-backpressure.py` | 隔离 control 背压回归：慢 reader 触发 pause、恢复后继续推进，且不影响同 server 的其他 client；另有负向控制，验证 harness 会拒绝伪造的通过证据。只操作本次私有 socket。Cargo 用例连续独立运行 3 次，每次都须观察到自动 `%pause`：该时机曾取决于 server 何时补写 control 队列，单次运行可能侥幸通过。 |
-| `src/runtime/reactor_tests.rs`、`reactor_fd_tests.rs`、`reactor_signal_tests.rs` | 唯一产品后端 legacy resource host 的 lib 测试：async wait 与 bounded synchronous dispatch、取消不丢 queued activation/revision、热源公平性，以及真实 socket I/O 的 readiness、方向校验、部分写/反向读、EOF 与真实 errno；注册保留/租约共享/回滚与 FD generation 误分类；信号只唤醒不饥饿、角色派发顺序、SIGCHLD 单次不计数、溢出与 shutdown 注销。PTY 尾数据后的 EIO 及 FD/signal 场景在 bwrap 子进程中执行。 |
-| `src/runtime/backend_tests.rs`、`backend_owner_tests.rs` | backend facade 与真实 owner 回收：pane、job、transient peer、input、monitor 的生命周期后 registry 与 FD 计数回到 baseline；已移植的 `job_transfer` 单独验证替换 watcher 时不转移原 FD 所有权，原 FD 仍可 I/O。 |
-| `src/runtime/buffer.rs`、`fd.rs`、`slots.rs` 的 `mod tests` | Rust evbuffer 语义（追加、pullup、drain、五种 EOL、`printf`/`vprintf` 走 libc 格式化边界、可失败扩容）与 FD 分类契约：regular/`/dev/null` 等 immediate 类走同步真实 I/O，pipe/socketpair/PTY 保持 pollable，非法 FD 报 `EBADF`，状态标志与调用方所有权不变。`slots.rs` 内含 token slot/generation 的单元测试。 |
-| `src/runtime/signal.rs`、`src/app/driver.rs` 的 `mod tests` | fresh bwrap 子场景核对已完成交付计数、POSIX pending 合并、残留 wake、SIGCHLD 不计数、溢出及 close/在途 unregister；driver 场景另核对真实 role signal 的计数、固定顺序、跨 turn 余量和 signal backlog 下 LegacyTail 继续服务。同 signum 一次性构造与首次注册顺序是明确前提，不外推为任意 bootstrap 保证。 |
+| `src/runtime/io.rs`、`deadline.rs`、`channel.rs`、`flow.rs` 的 `mod tests` | Tokio 资源表与就绪 I/O：租约读取不改字节、挂起描述符拒绝租约、join 即关闭屏障、pollable 只注册一次、immediate FD 不建 `AsyncFd`、关闭失败保留 task 与屏障、slot 回收与过期 task 预留；deadline 的 revision/派发顺序、重置与取消不分配、有界派发与派发中重新 arm；有界 channel 的容量、预留、取消与丢弃归还；写合并、部分写与丢弃截止点的进度计量。 |
+| `src/runtime/census.rs` 的 `mod tests` | 资源 census 与真实 owner 回收：未上报家族使快照不完整、见证不一致报错、task 租约/join 债务/取消/panic 的释放时点、描述符跨 owner 存活与有界 EOF 检查。 |
+| `src/runtime/buffer.rs`、`fd.rs`、`slots.rs` 的 `mod tests` | 原始字节缓冲（追加、限长 drain、五种 EOL 取行、二进制后缀、紧缩与释放）与 FD 分类契约：regular 与 Linux 内存设备为 immediate 类走同步真实 I/O，pipe/socketpair/PTY 保持 pollable，调用方所有权不变（FD 场景在私有 sandbox 子进程中执行）。`slots.rs` 覆盖 slot/generation 复用、过期 ID 拒绝与耗尽代退休。 |
+| `src/runtime/signal.rs`、`src/app/driver.rs` 的 `mod tests` | fresh bwrap 子场景核对已完成交付计数、POSIX pending 合并、残留 wake、SIGCHLD 不计数、溢出饱和、关闭幂等与注销后不再计数，以及 128 轮并发真实信号下“wake 就绪时计数已可见”；driver 场景另核对真实 role signal 的计数、固定顺序、跨 turn 余量和 signal backlog 下 endpoint 继续服务。handler 执行中被注销这一时点无法不加测试钩子制造，未覆盖。同 signum 一次性构造与首次注册顺序是明确前提，不外推为任意 bootstrap 保证。 |
 | `e2e/cli-smoke.sh` | CLI/server smoke：版本、创建私有 session、列出 session/pane、无效命令和私有 `kill-server`。每条命令分别保存 stdout、stderr、exit status。 |
 | `e2e/run-pty.sh` | bwrap 入口；调用 `e2e/check-pty.py` 完成真实 PTY attach、resize、suspend/resume、detach/reattach、SIGTERM/SIGHUP、termios 恢复和 session/pane 存活检查。当前报告包含 41 个 facts。 |
 | `e2e/lifecycle-contracts.sh`、`e2e/check-lifecycle-contracts.py` | bwrap 私有 socket 下的对象生命周期合约：跨 session 的 window link、group、公开 ID、销毁期间的等待命令、job/pipe、hook、copy-mode、真实 PTY client detach 与 pane SIGHUP。可通过 `--binary`、`--ld-library-path` 对同一脚本运行固定 C 基准，逐项结果保存在 `evidence/observations.json`。 |
@@ -39,13 +38,21 @@
 | `e2e/test_resource_probe.py`、`e2e/test_resource_proofs.py`、`e2e/test_control_backpressure.py`、`e2e/test_perf_tools.py`、`e2e/test_performance_measurement_boundary.py` | 确定性 Python 单元测试，直接 `python3` 运行即可，不需要真实 server、BCC 或 workload。它们只覆盖 driver 的数据处理、参数校验与失败传播；最后一项检查的是延期性能工作所用的测量边界脚本，不产生也不代表性能结论。 |
 | `perf/` | 性能压测工具包：两个 binary 的交替 A/B 采集（latency/throughput/slow-control 配置集）、短命 CLI 往返的 perf/bpftrace 剖析与 summarizer，以及它们的确定性测试。场景参数与运行规则见 [`perf/README.md`](perf/README.md)，现状与复盘见 [`docs/perf-optimization-review.md`](../docs/perf-optimization-review.md)。不属于 `just verify`，产出不代表功能验收。 |
 | `lib/sandbox.sh` | 运行时入口与 `perf/` 工具共用的最小 Linux bwrap sandbox 构造。 |
-| `verify.sh` | 统一验证入口；汇总阶段状态、耗时、日志路径与机器可读结果。 |
+| `verify.sh` | 统一验收入口（quick/full，可分段累积到同一 run root 再 `--report`）；汇总阶段状态、耗时、日志路径与机器可读结果。阶段清单见下文“统一验证入口”。 |
+| `source/check.py`、`source/known/*.txt` | 源码规则棘轮（Python stdlib）：`mod tests` 末置、`cfg(test)` 只门控模块、禁止 `_for_test` 标识符、测试后门、跨文件带前缀自由函数、dead-fn 候选、unsafe 分文件计数、`#[path]` 属性与 typos。名单外的新发现令规则失败，名单内已消失的只报 stale；每个扫描器上限 60 秒，日志与归一化结果写入 `_ref/tmp/soma-source-*`。扫描器本身（`test-mod-placement.py` 等六个）也可单独运行。 |
+| `source/test_check.py` | 确定性 Python 单元测试，不扫描真实仓库：位置归一化、new/stale、注释忽略、unsafe 计数升降、错误/超时传播、退出码与运行目录约束。 |
+| `diff/terminal-diff.py` | 与惯用化前冻结构建（`_ref/baseline/pre-idiom/tmux`）的终端差分；默认 400 个确定性 seed，比较终端输入、pane 状态、布局及真实 attach client 的增量/完整重绘；保留 render-flaky 判据与失败最小化。 |
+| `diff/format-diff.py`、`diff/format_corpus.py` | 格式展开差分；79 个固定例加默认 2400 个生成组合，逐字节比较退出码、stdout、stderr，覆盖嵌套、循环、运算、宽度、畸形表达式及非法 UTF-8。 |
+| `diff/screenwriter-golden.py` | 真实 PTY 的 11 项 TTY 字节/pane 应答对照（sync、备用屏、滚动条、颜色/主题查询、OSC 52）；先做三次基线自比，不稳定返回 3。 |
+| `diff/smoke-compare.sh` | 31 条固定 CLI/server 命令序列差分（session/window/pane、layout、hook、copy/choose/customize mode、buffer），保留前台 server panic/stderr 证据。 |
+| `diff/cmd-compare.sh` | targets、float、layout、spawn、session、capture 六组共 57 条命令差分，逐条比较退出码、stdout、stderr，`--group` 选组。 |
+| `diff/preview-format.sh` | 真实 attach client 下 client-info 与 option-value 渲染预览差分；只归一化动态身份、时间与字节计数字段。 |
+| `diff/list-order.sh` | list-keys 与 sessions/windows/panes/buffers/clients 的排序与正反序输出矩阵，共 92 份输出对照（含无效排序的错误输出）。 |
 | `verify_snapshot.rs`、`verify_snapshot.py` | Cargo 自动发现的 fake-tool runner 回归；确定性模拟 Cargo 测试阶段（`cargo nextest run`）替换 build-path binary，验证统一入口只使用先前的只读哈希快照，并验证快照失败会阻止运行时阶段。Rust 入口和 Python fake process group 均有 wall deadline，stalled mock control 还验证 blocked descendants 会被定向清理；它不运行或替代真实 Soma CLI/PTY QA。 |
 
 ## 前提与隔离
 
 - Linux x86_64，locale `C.UTF-8` 可用。
-- `src/platform/libc_bindings.rs` 的 ABI 测试需要 PATH 中可执行的系统 `cc` 和对应 glibc 开发头文件；缺失时明确失败，不跳过。
 - `/usr/bin/bwrap`、`/usr/bin/timeout`、`/usr/bin/prlimit`、`/usr/bin/python3`、
   `sha256sum`、`rg` 及上游脚本使用的基本 shell 工具可用。
 - bwrap 固定使用 `--unshare-all --die-with-parent --new-session --ro-bind / /`，并为
@@ -122,29 +129,67 @@ POSIX 屏蔽期间的合并区别，以及 callback 内 del/rearm/free 对旧批
 
 ## 统一验证入口
 
-日常使用默认 quick scope：
+`just verify` 是唯一的验收入口：退出 0 表示所选阶段全部通过，否则 stdout 的 `FAILED <阶段> log=<路径>`
+直接指向失败日志。日常使用默认 quick scope：
 
 ```bash
 just verify
 ```
 
-它先构建 `target/debug/tmux`，再把成功产物复制到本次 `verify-*` 目录中的独立
+quick scope 的阶段：
+
+| 阶段 | 内容 |
+| --- | --- |
+| `fmt-check` | `just fmt-check` |
+| `source-rules` | `tests/source/check.py`：源码规则对照 `source/known/*.txt` 棘轮名单 |
+| `upstream-runner-tests`、`tool-tests` | `tests/upstream`、`tests/source` 的确定性 Python 单元测试 |
+| `typecheck` | `just typecheck`，有任何 warning 即失败 |
+| `lint` | `just lint`（全 feature Clippy `-D warnings`） |
+| `cargo-build` | 构建并冻结只读快照 |
+| `cargo-test` | 全部 Cargo targets（默认 features） |
+| `cli-smoke`、`pty-32-facts`、`lifecycle-contracts` | CLI/server smoke、真实 PTY 生命周期检查（阶段名沿用历史标识，当前 41 个 facts）、对象生命周期合约 |
+| `upstream-regress` | 四项代表性上游回归 |
+
+它先跑格式、源码规则与编译检查（编译检查共用一个 build 目录锁，依次执行），再构建
+`target/debug/tmux`，把成功产物复制到本次 `verify-*` 目录中的独立
 只读 executable 并记录 SHA-256；构建或快照准备任一失败都会令 `cargo-build` 阶段失败，
 且运行时阶段只会 `SKIP`，不会回退到 target 或旧 binary。`config.txt` 分别记录原 build path、
-快照路径和哈希。准备通过后，并行运行
-全部 Cargo targets（包含 libc ABI）、upstream runner 的
-Python 结构与失败传播测试、CLI/server smoke、真实 PTY 生命周期检查、对象生命周期合约，
-以及四项明确的代表性上游回归：`control-client-sanity`、`pane-ops`、
-`format-modifiers`、`new-session-environment`。这四项分别覆盖 control mode、
-pane/session 操作、格式展开和受控环境传递；**quick scope 不是完整 151 项回归**。
+快照路径和哈希。准备通过后，Cargo 测试与运行时阶段并行；四项代表性上游回归是
+`control-client-sanity`、`pane-ops`、`format-modifiers`、`new-session-environment`，分别覆盖
+control mode、pane/session 操作、格式展开和受控环境传递；**quick scope 不是完整 151 项回归**。
 Cargo 测试即使并行重新链接 `target/debug/tmux`，CLI、PTY 和 upstream `--binary` 也始终指向
 准备阶段冻结的同一快照；每个阶段仍全部执行并单独汇报。
 
-完整回归必须显式请求：
+完整验收必须显式请求：
 
 ```bash
 just verify --full
 ```
+
+full scope 在 quick 之上增加：`typecheck-probe`（resource-probe cfg，0 warning）、`resource-probe`
+（`just resource-probe`）、`layout-contracts`，以及 [`diff/`](diff/README.md) 的 7 项差分对照
+（`diff-terminal`、`diff-format`、`diff-screenwriter`、`diff-smoke`、`diff-cmd`、`diff-preview`、
+`diff-list-order`，基线默认 `_ref/baseline/pre-idiom/tmux`，可用 `--baseline` 指定）；`cargo-test`
+改为 `just test`（all-features 加 doctest），上游回归改为全部 151 项。
+
+差分对照在基线自身不一致（工具退出 3）或时序敏感的 `diff-list-order` 出现差异时单独重跑一次，
+重跑通过记为 `FLAKY`（计为通过，汇总中单独列出，首次日志保留）；上游 case 从不重跑。
+
+完整验收超过单次命令预算时可分段执行，同一 `--run-root` 内的各段累积结果，最后用 `--report`
+判定（缺任何阶段即失败）。同一 run root 只冻结一次快照，之后若构建产物哈希变化，`cargo-build`
+直接失败：
+
+```bash
+R=$PWD/_ref/tmp/verify-accept
+just verify --full --run-root "$R" --only static,check
+just verify --full --run-root "$R" --only test
+just verify --full --run-root "$R" --only runtime   # 约 3 分钟；单次命令预算更紧时把 diff-terminal 单列一段
+just verify --full --run-root "$R" --report
+```
+
+`--only` 接受阶段名或组：`static`（格式、源码规则、Python 工具测试）、`check`（typecheck、lint、
+typecheck-probe）、`test`（构建、Cargo 测试、resource-probe）、`runtime`（全部运行时阶段，自动带上
+`cargo-build`）。分段调用只判定已运行的阶段，未运行的列为 `NOT_RUN`。
 
 统一验证默认使用 64 个 worker，也可用 `--jobs 1` 到 `--jobs 64` 调整；独立 upstream
 回归入口默认仍使用 1 个 worker。资源受限的

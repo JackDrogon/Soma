@@ -981,11 +981,13 @@ control-notify-events control-notify-guard pipe-pane run-shell-output if-shell-e
 - 目标：所有文件的对象指针参数改为 `&mut Server`（或拆分后的状态借用）加 ID，`unsafe fn` 清零到白名单以外。
 - 依赖：B11。
 
-- [ ] **B12.T1 命令上下文**：`CmdCtx` 持有 `&mut Server`、当前 client ID、队列 item 状态；handler 签名统一。
-- [ ] **B12.T2 模式与 format 上下文**：`ModeCtx`、`FormatContext` 通过 ID 查询 `Server`，无长期跨回调借用。
-- [ ] **B12.F\*** 逐文件第二遍：按附录 A 的批次顺序，每个文件完成 M12、删除剩余 foreign 声明、加 `#![deny(unsafe_code)]`。
-- [ ] **B12.T3 适配器退休**：B0.T1–T3 的变参入口、M8 过渡访问函数全部删除；`no_mangle` 为 0；C 变参定义为 0。
-- [ ] **B12.T4 方法化与改名**（原则 16）：函数体波中把已取引用/ID 的对象函数移入对应 `impl` 并去掉类型前缀；
+- [x] **B12.T1 命令上下文**：`CmdCtx` 持有 `&mut Server`、当前 client ID、队列 item 状态；handler 签名统一。
+  （按 D11 落地为借用根 `&CoreState` 的 `CmdCtx<'_, '_>`，handler 为 `fn(&Command, &mut CmdCtx) -> CmdResult`。）
+- [x] **B12.T2 模式与 format 上下文**：`ModeCtx`、`FormatContext` 通过 ID 查询 `Server`，无长期跨回调借用。
+- [x] **B12.F\*** 逐文件第二遍：按附录 A 的批次顺序，每个文件完成 M12、删除剩余 foreign 声明、加 `#![deny(unsafe_code)]`。
+  （逐文件 deny 已由 B14.T1 的 crate 级 `unsafe_code = "deny"` 取代；台账 375 done/done、23 done/n/a、123 deleted。）
+- [x] **B12.T3 适配器退休**：B0.T1–T3 的变参入口、M8 过渡访问函数全部删除；`no_mangle` 为 0；C 变参定义为 0。
+- [x] **B12.T4 方法化与改名**（原则 16）：函数体波中把已取引用/ID 的对象函数移入对应 `impl` 并去掉类型前缀；
   在无并发编辑的窗口按类型族批量做 M13 类型改名（模型对象、队列/查找状态、mode 与 tree 数据、终端值类型等），
   映射表先审后改，旧名不留 `type` 别名。出口：应用代码无 `non_camel_case_types` 豁免（B13 删除的 libc 绑定除外），
   无以类型名为前缀、首参为该类型的自由函数。
@@ -1026,20 +1028,104 @@ Cargo 直接依赖只包含有真实用途的 typed crate。
 
 ### B14 治理收尾与最终验证
 
-- [ ] **B14.T1 lint**：删除 `lib.rs` 全局 allow 与各域 `#[warn(unused_must_use)]` 豁免；`Cargo.toml` 设 `unsafe_code = "deny"`；
+- [x] **B14.T1 lint**：删除 `lib.rs` 全局 allow 与各域 `#[warn(unused_must_use)]` 豁免；`Cargo.toml` 设 `unsafe_code = "deny"`；
   白名单模块局部 `allow` 并注明原因。
-- [ ] **B14.T2 特性与依赖**：删除 `c_variadic`、`extern_types`；`allocator_api` 按 D7；删除 `c2rust-bitfields`；
+- [x] **B14.T2 特性与依赖**：删除 `c_variadic`、`extern_types`；`allocator_api` 按 D7；删除 `c2rust-bitfields`；
   核对 `nix` 与 `rustix` 是否可合并为一个。
-- [ ] **B14.T3 格式与 Clippy**：全仓 `cargo fmt`、`clippy -D warnings`；纯格式改动与语义改动分开提交。
-- [ ] **B14.T4 crate 决策**：默认单 crate；只有 API 窄、无反向依赖、独立测试或依赖隔离收益明确的模块才考虑提取（D10）。
-- [ ] **B14.T5 文档**：`README.md`（含“来源”一节）、`AGENTS.md`、`docs/devguide.md`、`tests/README.md`
+- [x] **B14.T3 格式与 Clippy**：全仓 `cargo fmt`、`clippy -D warnings`；纯格式改动与语义改动分开提交。
+- [x] **B14.T4 crate 决策**：默认单 crate；只有 API 窄、无反向依赖、独立测试或依赖隔离收益明确的模块才考虑提取（D10）。
+  （维持单 crate：没有同时满足 API 窄、无反向依赖、独立测试收益的模块。）
+- [x] **B14.T5 文档**：`README.md`（含“来源”一节）、`AGENTS.md`、`docs/devguide.md`、`tests/README.md`
   与最终代码一致。
-- [ ] **F1 结构审计**：统计脚本全仓结果满足 §2.1；台账全部 `done` 或 `n/a`；适配器账本为空。
-- [ ] **F2 行为验证**：V5 debug/release/all-features；上游 151 项完整执行；CLI、PTY、control、process、linked-window、
+- [x] **F1 结构审计**：统计脚本全仓结果满足 §2.1；台账全部 `done` 或 `n/a`；适配器账本为空。
+- [x] **F2 行为验证**：V5 debug/release/all-features；上游 151 项完整执行；CLI、PTY、control、process、linked-window、
   多 client、异常输入、信号、FD/内存回收的真实运行。
-- [ ] **F3 治理验证**：V6 全仓通过；工具链、feature、依赖都有真实用途；README 来源说明准确。
-- [ ] **F4 独立门禁**：由未参与实现的只读 reviewer 核对目标、diff、台账与 F1–F3 证据；
+- [x] **F3 治理验证**：V6 全仓通过；工具链、feature、依赖都有真实用途；README 来源说明准确。
+  （F1–F3 证据：`_ref/progress/rust-idiom-migration/evidence/final/F1-F3.md`；release 上游 151 项按 R0 用户决定不重复。）
+- [x] **F4 独立门禁**：由未参与实现的只读 reviewer 核对目标、diff、台账与 F1–F3 证据；
   列明真实保留的 unsafe、OS 边界和 nightly 特性，不宣称“零 unsafe”。
+  （四轮只读复审，前三轮 REJECT 均修复，第四轮 APPROVE；保留边界见 F1-F3.md“F4 保留边界”。）
+
+### B15 C 常量族与标量残余（2026-10-03 追加，用户：“继续回到rust idiom的任务”）
+
+F4 之后按原则 11、15 与 DRY 复查，C2Rust 留下两类结构性残余，census 没有覆盖：
+
+- **同一 `#define` 每个文件一份**：82 个模块级常量名在 2–15 个文件中各自定义（271 处），部分副本类型不同
+  （`FORMAT_NONE` 15 份；`MOUSE_*` 8 份；`PROMPT_*` 7 份；`PANE_STATUS_*`、`SPAWN_*`、`CELL_*` 各 3–6 份；
+  `CELL_*` 在 `ui/screen_redraw.rs` 已是 `BorderCellType`，在另两处仍是 `i32`；`PATH_BSHELL` 一份 `&str` 一份 `&CStr`）。
+- **C 形态标量**：标志集合用 `i32`（`flags: i32`，59 处）、闭集用 `i32`（`pane_status: i32`、`tag: i32` 等 77 处）、
+  0/1 用 `i32`（`border_gc_set: i32` 等 12 处）、`-1` 哨兵（102 处）、`-> i32` 的 0/1/-1 状态码（18 处）。
+
+机械门禁（`tests/source/check.py`，名单在 `tests/source/known/`）：`dup-consts`（模块级同名常量多文件定义）与
+`c-scalars`（上述五类）；起点 271 / 268，棘轮只降不升。
+
+- [x] **B15.T1 常量族收口**：每个族在归属模块只留**一个**类型化定义——标志集合为 bitflags（`FormatFlags`、
+  `SpawnFlags`、`PromptFlags`、`MenuFlags`、`PopupFlags`、`CmdParseFlags`……），闭集为 enum（`FormatType`、
+  `PaneStatus`、`PaneScrollbars`、`BorderCell`……），数值上限保留单个 `const`；所有使用方改用该定义，删除副本与
+  承载它们的 `i32` 字段/参数。用户可见值（选项选值、格式输出、线协议）在边界一次转换。
+- [x] **B15.T2 标量残余**：0/1 改 `bool`；`-1` 哨兵改 `Option`；0/1/-1 状态码返回改 `bool`/`Option`/`Result`/enum；
+  闭集 `i32` 改 enum。真实的外部值保留并在 `known/c-scalars.txt` 写理由：进程退出码与 wait status、线协议字段、
+  USDT 探针参数、ncurses 语义、tmux 颜色编码中的 `-1`。
+- [x] **B15 出口**：`dup-consts` 名单为空（异名同形的不同概念须改名或写理由）；`c-scalars` 名单只剩带理由的条目；
+  `just verify --full` 分段运行 `--report` 退出 0，差分全部 SAME。（2026-10-04 达成：`dup-consts` 0、`c-scalars` 37 条
+  均带理由，快照 `b15d-green`，门禁 `_ref/tmp/verify-b15d`。）
+
+切片按“族的定义 + 全部使用文件”划分，同一轮内文件集合互不重叠；跨多族的集中文件（`app/server_client/types.rs`、
+`format/types.rs`）随所在轮次的族处理。第一轮（`agent/packs/b15a/`）：FORMAT 族；MENU/POPUP 族；CSI/DEC 参数哨兵；
+copy mode 与 `Pane` 布尔；TTY 能力数与 `tparm`；`format/draw.rs` 与 screen writer 局部哨兵。其余族
+（SPAWN/LAYOUT/PANE_*、PROMPT/MOUSE、CELL、CMD_PARSE/MONITOR/ALERT、`FindState.index`、mode tree 标签、
+`Sessions`/`Modes` 状态码、其余同概念常量）在后续轮次。
+
+### B16 公开字段的 C enum newtype（2026-10-04 追加，用户：“那你继续”；“对这里使用完整的rust newtype的idiom而不是pub”）
+
+B15 之后仍有一类 C2Rust 结构残余：C 的 `enum` 被翻成 `struct Kind(pub u32)` 加 `const KIND_VALUE: Self = Self(n)`
+（`TtyCode` 231 个、`MessageType` 41 个、`SortOrder`、`LayoutCellKind`、三个 Prompt 类型等 21 个类型）。字段公开，任何代码
+都能构造集合外的值或直接读数值（编译探针：域外 148 处 `.0`/`T(n)`，44 个文件）。
+
+机械门禁：`tests/source/check.py` 的 `c-enum-newtypes`（`pub` 字段的整数 tuple struct，且同文件有两个以上 `Self(..)`
+关联常量），名单 `tests/source/known/c-enum-newtypes.txt`，起点 21。
+
+- [x] **B16.T1 完整 newtype**：字段私有；值只来自关联常量；数值只在真实边界进出（线协议、终端字节、表索引、选项选值、
+  格式输出），用 `From`/`TryFrom` 或具名方法，并有测试；域外不再有 `.0`、`T(n)`。C 布局壳 `#[repr(transparent)]` 随之删除。
+  用户可见值与线协议值不变。常量名的 C 前缀（`TtyCode::TTYC_ACSC`）本批不改。
+- [x] **B16.T2 保留**：bison `YySymbolKind`（生成表存储并比较这些整数）在名单里写理由。
+- [x] **B16 出口**：`c-enum-newtypes` 名单只剩带理由的条目；`just verify --full` 分段运行 `--report` 退出 0，差分全部 SAME。
+  （2026-10-04 达成：名单 21→1（`YySymbolKind`），快照 `b16-green`，门禁 `_ref/tmp/verify-b16`。）
+
+### B17 libc 文本函数内化（2026-10-04 追加，用户：“这一类src/platform/libc_str.rs的c str的转换也应该清理了啊”；“之后你要将这个文件内化掉，不要使用这些函数了，rust native化”）
+
+`platform/libc_str.rs` 用 3 处 `unsafe` 包装 `strerror_r`、`strtod`、`strsignal`。删除该文件，调用方改 Rust 原生写法。
+
+- [x] **B17.T1 错误文本**：`ByteWriter::os_error(Errno)` 用 std `io::Error` 的 Display 去掉 ` (os error N)` 后缀；与 glibc
+  逐字节一致（errno 1..=133 摘要测试）。nix `Errno::desc()` 有 20 项与 glibc 不同，不采用。
+- [x] **B17.T2 浮点解析**：`platform::parse_c_float` 要求整个输入是一个 C 浮点常量（C locale，含十六进制、`inf`、`nan(…)`）；
+  `hex_float_magnitude` 从 `terminal/colour.rs` 移入 `platform` 共用。期望值取自 glibc。
+- [x] **B17.T3 信号名**：`-v` 日志改写 `Signal::as_str()`，差异登记 `DIFF.md`。
+- [x] **B17 出口**：生产 unsafe 26→23，`unsafe-allowlist` 无 stale；`just verify --full` 分段运行 `--report` 退出 0。
+  （2026-10-04 达成：快照 `libcstr-green`，门禁 `_ref/tmp/verify-libcstr`。）
+
+### B18 nix→rustix 与 Errno 收口（2026-10-04 追加，用户：“你先将能换的都给换了”；“这里除了边界意外全面清理Errno，使用Result来处理”）
+
+rustix 有对等 API 的系统调用全部换掉；rustix 明确不提供的进程控制族留在 nix（fork、daemon、setpgid、waitpid、kill/killpg/raise、
+`Signal`、`SigSet`/sigprocmask、sigaction，以及 `nix::libc` 的 execve/`_exit`/close_range/system/getpwuid_r），`Pid`/`Signal`
+随之只保留 nix 一套类型。领域错误统一为 `io::Result`，`Errno` 只出现在边界：调用处 `?` 转换、std 无 stable `ErrorKind` 的
+errno（EIO、ENOEXEC、ECHILD、ELOOP 等）按原始数值比较、私有文件协议里编解码的 errno 数值、测试断言。
+
+- [x] **B18.T0 基点**：rustix 补 `event`/`fs`/`pipe`/`pty`/`rand`/`stdio`/`system`/`thread`；`platform::pty::open_pty`（glibc
+  `openpty` 语义）；`ByteWriter::os_error(&io::Error)`，`fatal!` 接受 `impl Into<io::Error>`。
+- [x] **B18.T1 替换**：7 片按文件划分（tty/pty 与 termios、uid/server、client/runtime、log/ipc/control/osdep、file、exec、
+  jobs）；forkpty（pane 与 job）改为 `open_pty` + nix `fork` + `Pty::login`，删去 `PtyMaster::from_owned_fd` 的 unsafe。
+  唯一例外：`app/file/client_file.rs` 在 dup 成功后关闭继承的标准流仍用 nix 的 safe `close`（rustix/std 只有 unsafe 版本）。
+- [x] **B18 出口**：`nix` feature 收窄为 `process`、`signal`；生产代码 `rg -w Errno` 只剩边界；生产 unsafe 23→21；
+  `just verify --full` 分段运行 `--report` 退出 0。（2026-10-04 达成：快照 `b18-green`，门禁 `_ref/tmp/verify-b18`。）
+
+### B19 xerror 统一错误管理（2026-10-04 用户定方向：“这里引入我的https://github.com/JackDrogon/xerror-rs使用统一化的Error管理”；
+范围选“全仓统一（单独批次）”）
+
+B18 之后开始。全仓约 38 个错误类型（含 `CmdError` 259 处）按模块迁到 `#[xerror::code]` 错误域，`io::Error` 包进本地 inner
+枚举。约束：用户可见错误文本仍由 `ByteWriter` 按 typed code 渲染，与 tmux 逐字节一致，xerror 的 `Display` 与 backtrace 只进
+`-v` 日志；WouldBlock/EINTR/PTY EIO/搜索路径上的 ENOENT 等控制流错误不包装；fork 子进程内不构造。依赖用 git 固定 rev。
+细化方案在 B18 合并后编写。
 
 ## 8. 待决策事项
 

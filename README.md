@@ -1,6 +1,6 @@
 # Soma
 
-Soma 以固定 tmux 基线的 1:1 C2Rust 翻译为底座，其余生成模块仍保留 C 的结构、`unsafe` 与资源管理；不是 Rust 化重构，也不表示已完成 tmux 行为兼容性验收。
+Soma 以固定 tmux 基线的 1:1 C2Rust 翻译为起点，其后按 [Rust 惯用化计划](plans/rust-idiom-migration.md) 原地重构为惯用 Rust：按领域划分模块，使用拥有型类型、RAII、typed ID 与 registry，不再有 `no_mangle`、foreign 声明、`static mut`、`repr(C)`、`union`、`C2Rust_Unnamed` 或裸指针字段。`Cargo.toml` 设置 `unsafe_code = "deny"`，剩余的生产 `unsafe` 只在白名单内的 OS 边界（fork 子进程路径、信号注册、NSS 的 `getpwuid_r`、一处读缓冲 `set_len`），每处带 `// SAFETY:`；`just lint`（全 feature Clippy `-D warnings`）与 `just fmt-check` 均通过。这不表示已完成 tmux 行为兼容性验收。
 
 事件基础设施已完成第二阶段的定向替换：事件循环、缓冲与信号由项目自有的 Rust facade 加 Tokio 承载，`src/runtime/` 是唯一的产品后端。legacy libevent 后端、`tokio-backend` Cargo feature 和原生 libevent 链接均已删除，构建与运行不再有后端选择开关，也没有回退路径。本轮功能型迁移已通过独立门禁，适用范围及已知测试限制见下文；性能预算与原生 async/actor 最佳实践改造仍按授权延期，历史性能 FAIL 不改写为通过。其后的 Tokio native 化（单驱动角色循环、`JoinSet` 监督、热路径 I/O 由角色 core 直接服务）已通过功能与资源门，进度见 [计划](plans/tokio-native-architecture.md)；性能门暂停，现状见 [性能优化复盘](docs/perf-optimization-review.md)。
 
@@ -10,15 +10,15 @@ Soma 以固定 tmux 基线的 1:1 C2Rust 翻译为底座，其余生成模块仍
 Cargo.toml                 soma package，tmux binary
 Cargo.lock                 已锁定的生成代码依赖
 rust-toolchain.toml         nightly-2026-09-24，default profile 加 rust-analyzer、rust-src
-build.rs                   固定仍需使用的系统原生库链接
-src/lib.rs                 单库入口、生成模块清单及保留的 starter 测试
+build.rs                   仅声明 rustc-check-cfg 与 rerun-if-changed，不添加原生链接
+src/lib.rs                 单库入口：声明各领域模块并导出 run
 src/main.rs                tmux 薄入口
-src/*.rs                   tmux 翻译模块，含已授权的事件与进程边界接线
-src/compat/*.rs            当前 C 配置选中的 compat 翻译模块
-src/libc_bindings.rs       从生成模块中集中提取的 C-runtime-family 声明、类型与常量
-src/runtime/*.rs           唯一的事件后端：Tokio 资源表、流控、deadline、信号唤醒与缓冲
-src/terminfo.rs            client 侧 terminfo 数据库查找与 typed capability 查询
-src/terminfo/tparm.rs      保留固定 ncurses 展开语义的 Rust 参数解释器
+src/geometry.rs            共享几何类型
+src/{app,command,config,control,environment,events,format,ipc,mux,platform,process,terminal,ui}/
+                           领域模块，职责见 AGENTS.md 的代码定位表
+src/platform/compat/       当前 C 配置选中的 compat 能力的 Rust 实现
+src/runtime/               唯一的事件后端：Tokio 资源表、流控、deadline、信号唤醒与缓冲
+src/terminal/terminfo/     client 侧 terminfo 查找、typed capability 查询与 ncurses 语义的 tparm
 tests/                     Cargo、隔离 e2e 与固定上游回归入口
 scripts/perf/              PID-scoped 观测入口（USDT、PTY/BCC），不属于产品运行路径
 docs/devguide.md           开发方法、工程约定与性能分析流程
@@ -36,16 +36,19 @@ Soma 自身的整体许可证尚未选定。
 
 ## 构建
 
-固定输入为 tmux `e880cf63e0a9fe095d7c5d313761520fb1a8653c`（`next-3.9`），C2Rust `627cc9f96f8c8b1754acca77c43024497bd36e5a` 加已记录的 DFExpr 修复。当前验证平台为 Linux x86_64；生成代码使用 edition 2024 和固定 nightly，不承诺 stable MSRV。
+固定输入为 tmux `e880cf63e0a9fe095d7c5d313761520fb1a8653c`（`next-3.9`），C2Rust `627cc9f96f8c8b1754acca77c43024497bd36e5a` 加已记录的 DFExpr 修复。当前验证平台为 Linux x86_64；代码使用 edition 2024 和固定 nightly，不承诺 stable MSRV。源码不使用 nightly 语言特性（无 `#![feature]`），需要 nightly 只因 `Cargo.toml` 为 profiling profile 启用了 `cargo-features = ["profile-rustflags"]`。
 
 原生库仅保留系统 libc：原先的 libm（`fabs`/`fmod`/`round`）与 libresolv（base64）调用已改为 Rust 实现，`build.rs` 不再添加任何原生链接，也不添加 ncurses 或 libevent 的链接、搜索路径或 RUNPATH。产品不需要 ncurses 开发头文件或运行库，也不调用外部 `tput`/`infocmp` 代替库；固定 C 参考工具仍可使用原 ncurses `6.6` 与 libevent。链接与运行无需临时 `RUSTFLAGS` 或 `LD_LIBRARY_PATH`，不会编译或链接原 tmux C core。
 
-Cargo 直接依赖为 `nix`（仅 `fs`、`ioctl`、`term`）、
+Cargo 直接依赖为 `nix`、`rustix`（typed OS 调用，features 以 `Cargo.toml` 为准）、
 `signal-hook-registry`、`terminfokit`、Rust 惯用化迁移使用的 `bitflags`、`bstr`（仅 `std`）、
-`smallvec` 与 `tokio`（仅 `rt`、`net`、`time`、`sync`、`macros`；角色信号由
+`smallvec`、取代 libc 正则与时间的 `regex`（`regex::bytes`）、`jiff`（本地时间与时区）、`pure-rust-locales`
+（LC_TIME 名称与模板）、`unicode-width`，以及 `tokio`（仅 `rt`、`net`、`time`、`sync`、`macros`；角色信号由
 `signal-hook-registry` 计数并经一个共享 socket 唤醒，不使用 Tokio 的信号驱动），
-`Cargo.toml` 只写兼容版本下限（caret 语义，跟随最新兼容版本），实际解析版本由 `Cargo.lock` 锁定。process 域在父侧复用已准备的 null-terminated argv/envp 指针表，
-仅为 `ENOEXEC` shell fallback 可失败地预建候选参数；fork 后唯一新增 OS 调用边界是现有 `nix`
+`Cargo.toml` 只写兼容版本下限（caret 语义，跟随最新兼容版本），实际解析版本由 `Cargo.lock` 锁定。系统调用默认走 `rustix`（fd、文件、termios、PTY、socket/cmsg、
+uid/gid、`uname` 等）；`nix` 只保留 `rustix` 明确不提供的进程控制族（fork、daemon、setpgid、waitpid、kill/raise、
+signal mask 与 sigaction，`Pid`/`Signal` 因此只用 nix 一套类型），以及经其 `libc` 重导出的少数原始调用。process 域在父侧复用已准备的 null-terminated argv/envp 指针表，
+仅为 `ENOEXEC` shell fallback 预建候选参数；fork 后唯一新增 OS 调用边界是现有 `nix`
 公开重导出的 `libc::execve`，没有手写 `extern "C"` 声明或额外 exec 依赖。`terminfokit`
 关闭 default features，仅复用二进制解码和能力元数据，
 不采用其数据库搜索或参数解释器；该早期版本的 API 通过私有适配隔离。`default` feature 为空；
@@ -83,9 +86,8 @@ locked check、debug/release build，以及 `cargo test --workspace --locked --a
 首次移植验收时，156 个生成模块与归档逐字节一致；`tmux.rs` 仅修正生成入口对 Unix
 非 UTF-8 argv 的读取，保留原始字节，新增对应集成测试。后续授权的 libc 声明聚合
 会改变模块的声明区，因此该字节一致性结论仅描述首次验收的归档状态。
-根配置的
-`unused_must_use = "deny"` 保留，仅生成命名空间恢复为 `warn`，以保留 C2Rust
-的原始表达式及告警；没有全局关闭告警或运行自动修复。
+当时根配置的 `unused_must_use = "deny"` 保留，仅生成命名空间恢复为 `warn`；现行
+`[lints.rust]` 为 `unused_must_use = "deny"` 与 `unsafe_code = "deny"`，不再有 `warn` 例外命名空间。
 
 ## terminfo 数据与兼容边界
 
@@ -110,17 +112,12 @@ locked check、debug/release build，以及 `cargo test --workspace --locked --a
 
 ## 运行时测试
 
-当前 libc-family 整合将 system libc 和 `src/compat` 提供的 BSD
-libc-compatible 接口声明集中到 `src/libc_bindings.rs`，原模块显式导入或重导出；
-不以第三方 `libc` crate 替换这些定义；该直接依赖已移除。唯一经审计的例外是 process child
-trampoline 通过已有 `nix` 的公开重导出调用一次 `libc::execve`，不复制类型或声明。`client`、`proc`、`cmd_parse`
-中仅替换了绕过共享模块的绑定引用，不改变业务逻辑、C 资源管理或当时的 libevent/ncurses
-声明；这些原生声明此后已随各自迁移删除。`src/platform/libc_bindings.rs` 的 `mod tests` 使用 system `cc` 编译 C 头文件探针，
-对照共享类型的大小、对齐、关键字段偏移及 `intptr_t`/`SIG_IGN` 表示；
-源码文本审计不再作为 Cargo 测试。
-这些检查面向当前 Linux x86_64 GNU 基线。
+C2Rust 留下的集中 libc 声明文件 `libc_bindings.rs` 及其 ABI 探针测试已删除：应用代码不再手写
+`extern "C"` 声明或复制 C 类型布局。系统能力经 std、Tokio、`nix`/`rustix` 的 typed API；
+仍须直接调用的 C 函数（fork 后的 `execve`/`_exit`/`close_range`、锁屏的 `system` 等）经已有 `nix`
+的 `libc` 重导出调用，每处带 `// SAFETY:`。这些检查面向当前 Linux x86_64 GNU 基线。
 
-可重复的 CLI/server smoke、32-fact 真实 PTY 生命周期检查和参数化的固定 151 项上游
+可重复的 CLI/server smoke、真实 PTY 生命周期检查（当前 41 个 facts）和参数化的固定 151 项上游
 回归入口已整理到 [`tests/README.md`](tests/README.md)。它们只在 bwrap 私有环境运行，
 接受显式 binary/source 参数，日志与工作目录写入 `_ref/tmp`；sandbox 不可用时不会
 回退到宿主执行。日常统一入口为 `just verify`；完整 151 项必须显式使用
@@ -135,5 +132,5 @@ trampoline 通过已有 `nix` 的公开重导出调用一次 `libc::execve`，�
 - 以下两条是**第一阶段翻译验收**的历史记录，描述的是当时的 libevent 构建，不代表当前后端的验收状态：
   - 步骤四与步骤五均已完成，并已通过一次独立只读 gate 复核（verdict APPROVE，无 blocker），结论见 [gate 复核](_ref/progress/tmux-rust-port/evidence/20260912T182626Z/final/review.md)。C/Rust CLI 输出逐字节一致；三次相互独立的真实 PTY 检查各 32/32 项通过。上游 `pane-ops.sh` 暴露的非 UTF-8 argv panic 已最小修复。
   - 固定 151 项上游回归三边均已完整遍历：debug 151/151 首次 PASS；release 首次 150 PASS，`screen-redraw-menus` 失败一次，其后两次原样重跑 PASS；C 基准首次 150 PASS，`cursor-test2` 失败一次，其后三次原样重跑 PASS。两处首次失败原样保留，重跑通过不抵消；这不等于完整 tmux 兼容。
-- `justfile` 仅保留运行时测试入口并使用全局 Rust 工具链，CI 与格式/lint 配置保留；其中 stable/fmt/Clippy 门禁不是当前 C2Rust 验收标准。不要对生成代码自动运行格式化、`cargo fix` 或 Rust 化重构。
+- 构建、检查与测试统一经根 `justfile`（`just b`、`just typecheck`、`just test`、`just verify` 等）并使用全局 Rust 工具链；`just fmt-check` 与 `just lint`（Clippy `-D warnings`）是门禁。
 - 来源说明见上文“来源”一节；不据此替 Soma 选择项目整体许可证。
