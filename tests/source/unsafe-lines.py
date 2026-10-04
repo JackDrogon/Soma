@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Split `rg unsafe <src>` lines into production keyword, test-module, lint-attribute, comment and other lines.
+
+Usage: unsafe-lines.py [SRC_DIR] [--files N]
+Test modules follow the census rule: a top-level `#[cfg(test)] [pub(..)] mod x {` up to the next line starting `}`.
+"""
+import collections
+import os
+import re
+import sys
+
+TEST_MOD_OPEN = re.compile(r"^(pub(\([^)]*\))?\s+)?mod\s+\w+\s*\{")
+KEYWORD = re.compile(r"\bunsafe\b")
+
+
+def kind(stripped, code):
+    """Category of one line that contains `unsafe`; `code` names keyword lines (production or test)."""
+    if stripped.startswith("//"):
+        return "comment"
+    if "unsafe_code" in stripped and stripped.startswith("#"):
+        return "lint-attr"
+    return code if KEYWORD.search(stripped) else "other"
+
+
+def classify(path):
+    """Yields (category, line) for every line of `path` containing `unsafe`."""
+    in_test = pending = False
+    with open(path, encoding="utf-8", errors="replace") as source:
+        for line in source:
+            stripped = line.strip()
+            if in_test:
+                if line.startswith("}"):
+                    in_test = False
+                if "unsafe" in line:
+                    yield kind(stripped, "test"), line
+                continue
+            if pending and TEST_MOD_OPEN.match(line):
+                in_test, pending = True, False
+                continue
+            pending = stripped == "#[cfg(test)]" or (pending and stripped.startswith("#["))
+            if "unsafe" in line:
+                yield kind(stripped, "production"), line
+
+
+def main():
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    root = args[0] if args else "src"
+    top = int(sys.argv[sys.argv.index("--files") + 1]) if "--files" in sys.argv else 0
+    totals = collections.Counter()
+    by_file = {"production": collections.Counter(), "test": collections.Counter()}
+    for directory, _, names in os.walk(root):
+        for name in sorted(names):
+            if not name.endswith(".rs"):
+                continue
+            path = os.path.join(directory, name)
+            relative = os.path.relpath(path, root)
+            for category, _ in classify(path):
+                totals[category] += 1
+                if category in by_file:
+                    by_file[category][relative] += 1
+    for category in ("production", "test", "lint-attr", "comment", "other"):
+        print(f"{totals[category]:5d}  {category}")
+    print(f"{sum(totals.values()):5d}  total (= rg unsafe {root} | wc -l)")
+    for category, counter in by_file.items():
+        if top:
+            print(f"--- {category} lines by file (top {top})")
+            for relative, count in counter.most_common(top):
+                print(f"{count:5d}  {relative}")
+
+
+if __name__ == "__main__":
+    main()

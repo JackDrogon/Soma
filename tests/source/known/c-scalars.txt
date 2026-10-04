@@ -1,0 +1,60 @@
+# Seeded 2026-10-03 at b12-final-green, before batch B15 of plans/rust-idiom-migration.md removes the C-shaped
+# scalars (0/1 flags as integers, -1 sentinels, integer flag sets, integer status returns). After B15 every remaining
+# entry sits under a `#` reason (exit/wait status, wire or C ABI value, ncurses semantics, tmux colour encoding).
+# Process exit status handed back to `main`, as the C client returns it.
+src/app/client.rs	int-status client_main #1
+# Wire boundary: the file-open message's stream field uses -1 for "open by path"; `FileOpenTarget::from` decodes it
+# once into a typed target.
+src/app/file/client_file.rs	sentinel -1 => Self::Path, #1
+# Raw `waitpid` status of a reaped or stopped child, decoded where it is used.
+src/app/server.rs	int-enum status #1
+src/app/server.rs	int-enum status #2
+# Process exit status for `-h`/usage errors.
+src/app/tmux.rs	int-enum status #1
+# Private IPC wire field: the peer message type number exchanged with clients.
+src/ipc/owned.rs	int-enum message_type #1
+# Raw `waitpid` status of the editor pane's process.
+src/mux/spawn.rs	int-enum exit_status #1
+# Raw `waitpid` status of the pane's process (`#{pane_dead_status}`, remain-on-exit) and the OSC 133 command exit
+# byte reported by the program in the pane.
+src/mux/window/pane.rs	int-enum status #1
+src/mux/window/pane.rs	int-enum status #2
+src/mux/window/pane.rs	int-enum status #3
+# Raw `waitpid` status of a job's process.
+src/process/job.rs	int-enum status #1
+src/process/job.rs	int-enum status #2
+# Process exit status for `_exit` in a forked child; in tests, file permission bits for chmod and a raw `waitpid`
+# status decoded into an exit code.
+src/process/mod.rs	int-enum mode #1
+src/process/mod.rs	int-enum mode #2
+src/process/mod.rs	int-enum status #1
+src/process/mod.rs	int-enum status #2
+# USDT probe arguments: fixed-width values read by external tracing scripts (`scripts/perf/`).
+src/runtime/trace.rs	int-bool ready #1
+src/runtime/trace.rs	int-enum kind #1
+src/runtime/trace.rs	int-enum kind #2
+# tmux colour encoding: -1 is the user-visible "default" value stored in options and formats.
+src/terminal/colour.rs	sentinel const ENCODED_UNSET: i32 = -1; #1
+# OSC 133 command exit byte, as the terminal program reports it.
+src/terminal/grid.rs	int-enum exit_status #1
+src/terminal/grid.rs	int-enum status #1
+# ncurses `tparm` semantics: the popped value is a number, not a status code.
+src/terminal/terminfo/tparm.rs	int-status pop_number #1
+# Mode-tree `tag: u64` is an opaque per-mode row key (object id or hash), not a closed set.
+src/ui/mode_tree/items.rs	int-enum tag #1
+src/ui/mode_tree/items.rs	int-enum tag #2
+src/ui/mode_tree/items.rs	int-enum tag #3
+src/ui/mode_tree/state.rs	int-enum tag #1
+src/ui/mode_tree/tree.rs	int-enum tag #1
+src/ui/mode_tree/tree.rs	int-enum tag #2
+src/ui/mode_tree/tree.rs	int-enum tag #3
+src/ui/mode_tree/tree.rs	int-enum tag #4
+# Raw `waitpid` status of the popup's job.
+src/ui/popup.rs	int-enum status #1
+# Mode-tree `tag: u64` row keys in customize mode (option, key and environment rows).
+src/ui/window_customize/environment.rs	int-enum tag #1
+src/ui/window_customize/options.rs	int-enum tag #1
+src/ui/window_customize/options.rs	int-enum tag #2
+src/ui/window_customize/state.rs	int-enum tag #1
+# `visible` is the number of preview boxes shown, not a 0/1 flag.
+src/ui/window_tree.rs	int-bool visible #1

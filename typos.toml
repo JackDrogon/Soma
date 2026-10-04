@@ -3,6 +3,8 @@ extend-exclude = [
   ".git",
   "target",
   "Cargo.lock",
+  # Ratchet allowlists list the very words they accept.
+  "tests/source/known",
 ]
 
 [default]
@@ -11,6 +13,10 @@ extend-ignore-re = [
   "(?i)0x[0-9a-f]{40}",
   "(?i)0x[0-9a-f]{64}",
 ]
+
+[default.extend-identifiers]
+# POSIX open flag (`rustix::fs::OFlags::WRONLY`).
+WRONLY = "WRONLY"
 
 [default.extend-words]
 crate = "crate"

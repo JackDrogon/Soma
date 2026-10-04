@@ -1,0 +1,9 @@
+# Trait methods are called through their traits, not these names; probe tests are diagnostic-cfg-only.
+src/app/server_acl.rs	partial_cmp
+src/config/key_string.rs	bitor
+src/config/key_string.rs	bitor_assign
+src/runtime/probe.rs	control_pressure_evidence_requires_selected_pane_client_and_threshold_reason
+src/runtime/probe.rs	control_target_parser_requires_explicit_pane_and_positive_client_pid
+src/runtime/probe.rs	drained_queue_is_not_evidence_of_a_free_boundary
+src/runtime/probe.rs	request_matching_does_not_claim_ordinary_commands
+src/runtime/probe.rs	scenario_reset_clears_selected_control_observers

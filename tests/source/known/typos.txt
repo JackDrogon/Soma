@@ -1,0 +1,44 @@
+# Existing findings under typos.toml: source identifiers, byte/Unicode test data, terminal codes and fixtures.
+# The documentation misspelling is retained pending a separate fix; this runner never rewrites source.
+DIFF.md	envent
+src/app/client.rs	tio
+src/app/log.rs	caf
+src/app/tmux.rs	caf
+src/command/arguments.rs	caf
+src/command/cmd.rs	caf
+src/command/cmd_break_pane.rs	abd
+src/command/cmd_display_menu.rs	Ot
+src/command/cmd_find.rs	alph
+src/command/cmd_find.rs	ome
+src/command/cmd_new_window.rs	abd
+src/command/cmd_parse.rs	caf
+src/events/payload.rs	nam
+src/format/callbacks/mod.rs	caf
+src/format/expand.rs	caf
+src/mux/session/session.rs	tio
+src/mux/session/sessions.rs	tio
+src/mux/spawn.rs	tio
+src/platform/base64.rs	fo
+src/platform/bytes.rs	caf
+src/platform/fnmatch.rs	ba
+# Parser test input: a truncated `infinity` must not read as a number.
+src/platform/mod.rs	infinit
+src/process/pane.rs	tio
+src/terminal/terminfo/mod.rs	descriptio
+src/terminal/tty/code.rs	KEND
+src/terminal/tty/code.rs	RIN
+src/terminal/tty/commands.rs	RIN
+src/terminal/tty/lifecycle.rs	tio
+src/terminal/tty/tty.rs	tio
+src/terminal/tty_features.rs	Sxl
+src/terminal/tty_keys.rs	KEND
+src/terminal/tty_keys.rs	kend
+src/terminal/tty_term.rs	HOM
+src/terminal/tty_term.rs	Sxl
+src/terminal/tty_term.rs	kend
+src/terminal/tty_term.rs	rin
+src/ui/prompt.rs	ba
+tests/e2e/test_perf_tools.py	tio
+tests/fixtures/reactor-contracts.expected	BA
+tests/fixtures/reactor_contract.c	BA
+tests/fixtures/terminfo-quickdump.txt	Fo

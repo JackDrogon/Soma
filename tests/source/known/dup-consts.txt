@@ -1,0 +1,3 @@
+# Seeded 2026-10-03 at b12-final-green, before batch B15 of plans/rust-idiom-migration.md: C2Rust copied each C
+# `#define` into every file that used it. B15 kept one typed definition per concept (bitflags/enum/const at the owning
+# module) and emptied this list; a homonym naming a different concept may stay only under a `#` reason.

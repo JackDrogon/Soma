@@ -1,0 +1,2 @@
+# Known false positive: definition.kind is OptionDef's public field, not private layout state.
+src/mux/layout.rs	private: mod test_support: .kind | .kind
