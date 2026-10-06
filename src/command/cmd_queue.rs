@@ -1578,7 +1578,8 @@ mod tests {
     mod buffer_failures {
         use super::super::*;
         use crate::app::paste::paste_get;
-        use crate::command::arguments::ArgValue;
+        use crate::command::arguments::{ArgString, ArgValue};
+        use crate::command::cmd::test_support::parse_command;
 
         /// Queues real argv bytes, with a same-group command that must be pruned after failure.
         fn assert_failure(
@@ -1588,11 +1589,11 @@ mod tests {
             io: &mut IoContext<'_>,
         ) {
             let core = io.core();
-            let values: Vec<_> = words
+            let mut values: Vec<_> = words
                 .iter()
-                .map(|word| ArgValue::String(BString::from(*word)))
+                .map(|word| ArgValue::String(ArgString::from(*word)))
                 .collect();
-            let command = Command::parse(&values, None, 0, Default::default()).unwrap();
+            let command = parse_command(&mut values, None, 0, Default::default()).unwrap();
             let mut list = CmdList::new(core);
             list.append(command);
             let mut pruned = CmdList::parse(core, b"set-buffer -b pruned unreachable", None)
@@ -3320,7 +3321,7 @@ mod tests {
                             .io_context()
                             .core(),
                     );
-                    list.append(Command::new(&BOUND_ENTRY, Box::default(), None, 0, Default::default()));
+                    list.append(Command::new(&BOUND_ENTRY, Default::default(), None, 0, Default::default()));
                     let list = Rc::new(list);
                     let bound = Rc::downgrade(&list);
                     let io = driver.io_context();
@@ -3560,11 +3561,10 @@ mod tests {
         fn command_list(core: &CoreState, groups: &[&[&'static CommandEntry]]) -> Rc<CmdList> {
             let mut list = crate::command::cmd::CmdList::new(core);
             for group in groups {
-                let mut part = crate::command::cmd::CmdList::new(core);
+                list.start_group(core);
                 for &entry in *group {
-                    part.append(Command::new(entry, Box::default(), None, 0, Default::default()));
+                    list.append(Command::new(entry, Default::default(), None, 0, Default::default()));
                 }
-                list.move_from(core, &mut part);
             }
             Rc::new(list)
         }
@@ -3863,7 +3863,7 @@ mod tests {
             // The hook only reads the arguments; any real entry will do.
             let entry = &crate::command::cmd_new_session::CMD_NEW_SESSION_ENTRY;
             let mut list = CmdList::new(core);
-            list.append(Command::new(entry, Box::<Args>::default(), None, 0, Default::default()));
+            list.append(Command::new(entry, Args::default(), None, 0, Default::default()));
             let state = Rc::new(QueueState::new(core, None, None, flags));
             let item = cmdq_get_command(Rc::new(list), Some(state));
             CommandQueues::new(core).append(None, item)

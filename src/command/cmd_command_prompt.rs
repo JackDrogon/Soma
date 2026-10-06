@@ -122,7 +122,11 @@ pub static CMD_COMMAND_PROMPT_ENTRY: CommandEntry = CommandEntry {
     exec: cmd_command_prompt_exec,
 };
 
-fn cmd_command_prompt_args_parse(_args: &Args, _index: usize) -> crate::error::Result<ArgumentParseKind> {
+fn cmd_command_prompt_args_parse(
+    _args: &Args,
+    _index: usize,
+    _cursor: &mut usize,
+) -> crate::error::Result<ArgumentParseKind> {
     Ok(ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING)
 }
 fn cmd_command_prompt_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {

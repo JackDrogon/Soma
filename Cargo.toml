@@ -44,7 +44,7 @@ terminfokit = { version = "0.1.0", default-features = false }
 tokio = { version = "1.53.1", default-features = false, features = ["rt", "net", "time", "sync", "macros"] }
 usdt = { version = "0.6.0", default-features = false, optional = true }
 bstr = { version = "1.13.1", default-features = false, features = ["std"] }
-smallvec = { version = "1.16.2", default-features = false }
+smallvec = { version = "1.16.2", default-features = false, features = ["union"] }
 bitflags = { version = "2.13.2", default-features = false }
 regex = { version = "1.13.1", default-features = false, features = ["std", "perf", "unicode"] }
 jiff = { version = "0.2.37", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
@@ -55,3 +55,16 @@ xerror = { git = "https://github.com/JackDrogon/xerror-rs", rev = "82f176f55b002
 
 [dev-dependencies]
 tokio = { version = "1.53.1", default-features = false, features = ["test-util"] }
+criterion = { version = "=0.8.2", default-features = false, features = ["cargo_bench_support", "html_reports"] }
+
+[[bench]]
+name = "parser"
+path = "benches/parser.rs"
+harness = false
+test = false
+
+[profile.bench]
+inherits = "release"
+opt-level = 3
+lto = "thin"
+codegen-units = 1

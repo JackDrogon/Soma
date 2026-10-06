@@ -11,7 +11,8 @@ src/command/cmd_display_menu.rs	Ot
 src/command/cmd_find.rs	alph
 src/command/cmd_find.rs	ome
 src/command/cmd_new_window.rs	abd
-src/command/cmd_parse.rs	caf
+src/command/parser/lexer.rs	caf
+src/command/parser/mod.rs	caf
 src/events/payload.rs	nam
 src/format/callbacks/mod.rs	caf
 src/format/expand.rs	caf
@@ -37,6 +38,8 @@ src/terminal/tty_term.rs	HOM
 src/terminal/tty_term.rs	Sxl
 src/terminal/tty_term.rs	kend
 src/terminal/tty_term.rs	rin
+# UTF-8 escaping test data (`café`).
+src/terminal/utf8.rs	caf
 src/ui/prompt.rs	ba
 tests/e2e/test_perf_tools.py	tio
 tests/fixtures/reactor-contracts.expected	BA

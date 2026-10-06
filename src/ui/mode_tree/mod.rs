@@ -3,7 +3,6 @@ use crate::app::log::LogBytes;
 use crate::command::arguments::Args;
 use crate::command::cmd::{CmdFlow, CmdResult, template_replace};
 pub use crate::command::cmd_find::FindState;
-use crate::command::cmd_parse::cmd_parse_and_append;
 use crate::command::cmd_queue::{QueueItemBatch, QueueItemId, QueueState, QueueStateFlags};
 use crate::config::options::{OptionOwner, number as option_number};
 pub use crate::format::FormatTree;

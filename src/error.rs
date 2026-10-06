@@ -52,6 +52,16 @@ pub(crate) trait Message {
     fn message(&self) -> Vec<u8> {
         build_bytes(|out| self.write_message(out))
     }
+
+    /// The message as the status line shows a parse diagnostic: only its first ASCII byte capitalized, as
+    /// tmux did.
+    fn capitalized_message(&self) -> Vec<u8> {
+        let mut message = self.message();
+        if let Some(first) = message.first_mut() {
+            first.make_ascii_uppercase();
+        }
+        message
+    }
 }
 
 /// Only the code: the context messages are diagnostics, not part of the tmux text.

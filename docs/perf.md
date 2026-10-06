@@ -7,6 +7,9 @@
 按日期冻结的 Tokio 架构快照见 [tokio-architecture-performance.md](tokio-architecture-performance.md)，
 它不描述当前代码，也不替代本文。
 
+仓库内的纯 lexer + grammar + AST Criterion 基准见 [`benches/README.md`](../benches/README.md)：
+`just bench-parser` 对比冻结 OLD 与当前 parser，计时排除 CmdList 构建和返回 AST 的 Drop，保留普通日志检查。
+
 **验收**用无插桩 `[profile.release]`（`opt-level = 3`、thin LTO、`codegen-units = 1`）。
 **诊断**可用 `[profile.profiling]`（继承 release，强制 frame pointer 与 unwind tables，保留 DWARF）
 以及可选 `--features usdt-probes`。插桩或 profiling 构建不得冒充无插桩验收。

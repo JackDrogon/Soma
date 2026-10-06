@@ -97,20 +97,6 @@ impl ByteWriter {
         self.bytes(&[value as u8]);
     }
 
-    /// Whether the message so far would read as an empty C string, the old
-    /// `*buf == '\0'`.
-    ///
-    /// Builders that separate what they append only once something is already
-    /// there ask this. It applies [`c_string_bytes`]' rule rather than plain
-    /// emptiness, because the sink stops at the first NUL too.
-    pub(crate) fn is_c_string_empty(&self) -> bool {
-        matches!(
-            self.message
-                .first(),
-            None | Some(0)
-        )
-    }
-
     /// Formats literals and numbers. Raw bytes must use [`Self::bytes`],
     /// because `fmt::Arguments` can only carry UTF-8.
     ///

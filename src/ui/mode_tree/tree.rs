@@ -1,5 +1,5 @@
 use super::*;
-use crate::command::cmd_parse::capitalized_message;
+use crate::error::Message;
 
 #[path = "draw.rs"]
 mod draw;
@@ -914,10 +914,13 @@ impl ModeTree {
         let command = template_replace(c_string_bytes(template), c_string_bytes(name), 1);
         if !command.is_empty() {
             let state = Rc::new(QueueState::new(core, target, None, QueueStateFlags::empty()));
-            if let Err(error) = cmd_parse_and_append(core, &command, None, client, Some(state))
+            let queued = core
+                .command_queues()
+                .parse_and_append(&command, client, state);
+            if let Err(error) = queued
                 && client.is_some()
             {
-                let error = capitalized_message(&error);
+                let error = error.capitalized_message();
                 status_message_plain(core, client, |message| message.bytes(&error));
             }
         }

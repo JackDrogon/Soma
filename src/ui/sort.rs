@@ -608,7 +608,7 @@ mod tests {
         /// Given each command's sort flags, when parsed, then aliases, invalid names and reversal stay distinct.
         #[test]
         fn list_and_choose_commands_preserve_sort_options() {
-            use crate::command::arguments::ArgValue;
+            use crate::command::arguments::{ArgString, ArgValue};
             use crate::command::cmd_choose_tree::{
                 CMD_CHOOSE_BUFFER_ENTRY, CMD_CHOOSE_CLIENT_ENTRY, CMD_CHOOSE_TREE_ENTRY,
             };
@@ -651,13 +651,13 @@ mod tests {
                             values.push(ArgValue::from(c"-r"));
                         }
                         values.push(ArgValue::from(c"-O"));
-                        values.push(ArgValue::String(BString::from(name)));
+                        values.push(ArgValue::String(ArgString::from(name)));
 
                         // When
                         let args = entry
                             .args
                             .parse(
-                                &values,
+                                &mut values,
                                 entry
                                     .name
                                     .to_bytes(),
@@ -686,7 +686,7 @@ mod tests {
                 let args = entry
                     .args
                     .parse(
-                        &[ArgValue::from(entry.name)],
+                        &mut [ArgValue::from(entry.name)],
                         entry
                             .name
                             .to_bytes(),

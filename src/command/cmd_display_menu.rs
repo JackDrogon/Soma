@@ -66,35 +66,23 @@ pub static CMD_DISPLAY_POPUP_ENTRY: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK.union(CmdEntryFlags::CLIENT_C_FLAG),
     exec: cmd_display_popup_exec,
 };
-fn cmd_display_menu_args_parse(arguments: &Args, index: usize) -> crate::error::Result<ArgumentParseKind> {
-    let mut argument_index = 0;
-    let mut r#type;
-    loop {
-        r#type = ArgumentParseKind::ARGS_PARSE_STRING;
-        if argument_index == index {
-            break;
-        }
+fn cmd_display_menu_args_parse(
+    arguments: &Args,
+    index: usize,
+    next_item: &mut usize,
+) -> crate::error::Result<ArgumentParseKind> {
+    // The name is available on the next call: separators take one slot, other items three.
+    if index > *next_item {
         let value = arguments
-            .string(argument_index)
+            .string(*next_item)
             .expect("argument index is in range");
-        argument_index += 1;
-        if value.is_empty() {
-            continue;
-        }
-        r#type = ArgumentParseKind::ARGS_PARSE_STRING;
-        let key_index = argument_index;
-        argument_index += 1;
-        if key_index == index {
-            break;
-        }
-        r#type = ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING;
-        let command_index = argument_index;
-        argument_index += 1;
-        if command_index == index {
-            break;
-        }
+        *next_item += if value.is_empty() { 1 } else { 3 };
     }
-    Ok(r#type)
+    if index + 1 == *next_item {
+        Ok(ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING)
+    } else {
+        Ok(ArgumentParseKind::ARGS_PARSE_STRING)
+    }
 }
 fn popup_clamp_position(position: i64, size: u32, client_size: u32) -> u32 {
     let last = client_size.saturating_sub(size);

@@ -2,10 +2,9 @@ use crate::app::server_client::{ClientView, server_client_get_cwd};
 use crate::command::arguments::Args;
 use crate::command::arguments::{args_make_commands_now, args_make_commands_prepare};
 use crate::command::cmd::{CmdFlow, CmdResult, Command};
-use crate::command::cmd_parse::capitalized_message;
 use crate::command::cmd_queue::{QueueItemId, cmdq_get_command};
 use crate::command::command_queues::CommandQueues;
-use crate::error::{Error, ProcessError};
+use crate::error::{Error, Message, ProcessError};
 use crate::format::format_single_from_target;
 use crate::mux::model::ClientKey;
 use crate::ui::status::status_message_plain;
@@ -67,7 +66,11 @@ pub static CMD_IF_SHELL_ENTRY: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_if_shell_exec,
 };
-fn cmd_if_shell_args_parse(_args: &Args, index: usize) -> crate::error::Result<ArgumentParseKind> {
+fn cmd_if_shell_args_parse(
+    _args: &Args,
+    index: usize,
+    _cursor: &mut usize,
+) -> crate::error::Result<ArgumentParseKind> {
     if index == 1 || index == 2 {
         return Ok(ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING);
     }
@@ -192,7 +195,7 @@ fn cmd_if_shell_callback(
                         .item(item)
                         .report(&error);
                 } else {
-                    let error = capitalized_message(&error);
+                    let error = error.capitalized_message();
                     status_message_plain(core, client, |message| message.bytes(&error));
                 }
             }

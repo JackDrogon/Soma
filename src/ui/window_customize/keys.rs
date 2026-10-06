@@ -1,5 +1,4 @@
 use super::*;
-use crate::command::cmd_parse::capitalized_message;
 use crate::error::{Error, KernelError, Message, UiError};
 use crate::format::{FormatFlags, FormatTag};
 
@@ -412,7 +411,7 @@ pub(super) fn window_customize_set_command_callback(
         .callback_snapshot();
     match CmdList::parse(core, input, None) {
         Err(error) => {
-            let error = capitalized_message(&error);
+            let error = error.capitalized_message();
             status_message_plain(core, client, |message| message.bytes(&error));
             PromptResult::PROMPT_CLOSE
         }
@@ -602,13 +601,13 @@ pub(super) fn window_customize_add_key_callback(
         let error = Error::from(KernelError::KeyUnknown {
             name: BString::from(key_name),
         });
-        let message = capitalized_message(&error);
+        let message = error.capitalized_message();
         status_message_plain(core, client, |output| output.bytes(&message));
         return PromptResult::PROMPT_CLOSE;
     }
     match CmdList::parse(core, command, None) {
         Err(error) => {
-            let error = capitalized_message(&error);
+            let error = error.capitalized_message();
             status_message_plain(core, client, |message| message.bytes(&error));
             PromptResult::PROMPT_CLOSE
         }

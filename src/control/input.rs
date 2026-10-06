@@ -3,7 +3,6 @@ use std::rc::Rc;
 use crate::app::driver::IoContext;
 use crate::app::log::LogBytes;
 use crate::command::cmd::{CmdFlow, CmdResult};
-use crate::command::cmd_parse::cmd_parse_and_append;
 use crate::command::cmd_queue::{QueueItemBatch, QueueItemId, QueueState, QueueStateFlags};
 use crate::error::{Error, Message};
 use crate::mux::model::ClientKey;
@@ -102,7 +101,11 @@ pub(super) fn control_read_lines(io: &mut IoContext<'_>, client_key: ClientKey) 
             continue;
         }
         let queue_state = Rc::new(QueueState::new(io.core(), None, None, QueueStateFlags::CONTROL));
-        if let Err(error) = cmd_parse_and_append(io.core(), text, None, Some(client_key), Some(queue_state)) {
+        let queued = io
+            .core()
+            .command_queues()
+            .parse_and_append(text, Some(client_key), queue_state);
+        if let Err(error) = queued {
             let item =
                 QueueItemBatch::callback(b"control_error", move |item, io| control_error(item, &error, io));
             if io

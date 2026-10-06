@@ -124,13 +124,13 @@ mod tests {
     use crate::app::core::CoreState;
     use crate::app::driver::{RoleDriver, run_role};
     use crate::app::server_actions::ServerActions;
-    use crate::command::arguments::ArgValue;
+    use crate::command::arguments::{ArgString, ArgValue};
     use crate::command::cmd::CmdList;
-    use crate::command::cmd_parse::CmdParseFlags;
+    use crate::command::cmd::test_support::parse_command;
     use crate::command::cmd_queue::{cmdq_get_command, cmdq_next};
     use crate::command::command_queues::CommandQueues;
+    use crate::command::parser::CmdParseFlags;
     use crate::config::options::{OPTIONS_TABLE, OptionScope};
-    use bstr::BString;
     use std::rc::Rc;
 
     type RefusalCase<'a> = (&'a [&'a [u8]], Option<&'a [u8]>);
@@ -166,18 +166,18 @@ mod tests {
             crate::config::cfg::test_support::finish_loading(&mut driver.io_context());
             let status_client = setup(core, &mut driver);
             for &(words, diagnostic) in cases {
-                let values: Vec<_> = words
+                let mut values: Vec<_> = words
                     .iter()
-                    .map(|word| ArgValue::String(BString::from(*word)))
+                    .map(|word| ArgValue::String(ArgString::from(*word)))
                     .collect();
                 let mut list = CmdList::new(core);
-                list.append(Command::parse(&values, None, 0, CmdParseFlags::empty()).unwrap());
+                list.append(parse_command(&mut values, None, 0, CmdParseFlags::empty()).unwrap());
                 let marker = [b"set-environment".as_slice(), b"-g", b"REFUSAL_REACHED", b"yes"];
-                let marker: Vec<_> = marker
+                let mut marker: Vec<_> = marker
                     .iter()
-                    .map(|word| ArgValue::String(BString::from(*word)))
+                    .map(|word| ArgValue::String(ArgString::from(*word)))
                     .collect();
-                list.append(Command::parse(&marker, None, 0, CmdParseFlags::empty()).unwrap());
+                list.append(parse_command(&mut marker, None, 0, CmdParseFlags::empty()).unwrap());
                 CommandQueues::new(core).append(None, cmdq_get_command(Rc::new(list), None));
                 let before = ServerActions::new(core)
                     .messages_newest_first()

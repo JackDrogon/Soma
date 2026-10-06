@@ -1,8 +1,8 @@
 use crate::app::core::CoreState;
 use crate::command::cmd::template_replace;
 pub use crate::command::cmd_find::FindState;
-use crate::command::cmd_parse::{capitalized_message, cmd_parse_and_append};
 use crate::command::cmd_queue::{QueueState, QueueStateFlags};
+use crate::error::Message;
 pub use crate::format::FormatTree;
 use crate::format::draw::format_draw;
 use crate::format::fuzzy::fuzzy_match;
@@ -598,10 +598,14 @@ fn window_switch_run_command(context: &mut ModeCtx<'_>, client: Option<ClientKey
     if !command.is_empty() {
         let state =
             Rc::new(QueueState::new(context.core(), Some(&state_target), None, QueueStateFlags::empty()));
-        if let Err(error) = cmd_parse_and_append(context.core(), &command, None, client, Some(state))
+        let queued = context
+            .core()
+            .command_queues()
+            .parse_and_append(&command, client, state);
+        if let Err(error) = queued
             && client.is_some()
         {
-            let error = capitalized_message(&error);
+            let error = error.capitalized_message();
             status_message_plain(context.core(), client, |message| message.bytes(&error));
         }
     }

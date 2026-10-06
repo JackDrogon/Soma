@@ -1,14 +1,21 @@
+use std::cell::OnceCell;
+use std::collections::HashMap;
 use std::ffi::CStr;
+use std::hash::{BuildHasherDefault, Hasher};
+use std::mem;
 use std::rc::Rc;
+use std::slice;
+use std::sync::LazyLock;
 
 use bstr::{BStr, BString};
+use smallvec::SmallVec;
 
 use crate::app::core::CoreState;
-use crate::command::arguments::Args;
 pub use crate::command::arguments::{ArgValue, ArgumentParseSpec};
+use crate::command::arguments::{Args, ArgsCopyFrame, CommandPrinter, FlagRules};
 pub use crate::command::cmd_find::{FindFlags, TargetKind};
-use crate::command::cmd_parse::CmdParseFlags;
 use crate::command::cmd_queue::CmdCtx;
+use crate::command::parser::CmdParseFlags;
 use crate::error::IpcError;
 pub use crate::mux::window::Pane;
 use crate::terminal::tty_keys::MouseEvent;
@@ -87,7 +94,6 @@ use crate::command::cmd_switch_client::CMD_SWITCH_CLIENT_ENTRY;
 use crate::command::cmd_unbind_key::CMD_UNBIND_KEY_ENTRY;
 use crate::command::cmd_wait_for::CMD_WAIT_FOR_ENTRY;
 use crate::error::{Code, CommandError, Error};
-use crate::platform::bytes::c_string_bytes;
 
 /// One parsed command: its table entry, its arguments and where it was read.
 ///
@@ -95,10 +101,11 @@ use crate::platform::bytes::c_string_bytes;
 /// a shared list is never changed (see [`CmdList`]).
 pub struct Command {
     entry: &'static CommandEntry,
-    args: Box<Args>,
+    args: Args,
     /// The group of the list the command was appended to.
     group: u32,
-    file: Option<BString>,
+    /// Shared by the commands read from one source and by their copies.
+    file: Option<Rc<[u8]>>,
     line: u32,
     parse_flags: CmdParseFlags,
 }
@@ -107,8 +114,8 @@ impl Command {
     /// A command that is in no list yet.
     pub(crate) fn new(
         entry: &'static CommandEntry,
-        args: Box<Args>,
-        file: Option<BString>,
+        args: Args,
+        file: Option<Rc<[u8]>>,
         line: u32,
         parse_flags: CmdParseFlags,
     ) -> Self {
@@ -120,23 +127,6 @@ impl Command {
             line,
             parse_flags,
         }
-    }
-
-    /// A copy with `%1`, `%2`… in its arguments replaced by `words`. As in
-    /// C, the copy keeps the source position but not the parse flags.
-    fn copy_with_template(&self, core: &CoreState, words: &[BString]) -> Self {
-        let args = Box::new(
-            self.args
-                .copy_with_template(core, words),
-        );
-        Command::new(
-            self.entry,
-            args,
-            self.file
-                .clone(),
-            self.line,
-            CmdParseFlags::empty(),
-        )
     }
 
     #[inline]
@@ -162,8 +152,8 @@ impl Command {
     #[must_use]
     pub(crate) fn file(&self) -> Option<&BStr> {
         self.file
-            .as_ref()
-            .map(|file| BStr::new(file.as_slice()))
+            .as_deref()
+            .map(BStr::new)
     }
 
     /// The line the command was read from.
@@ -175,19 +165,7 @@ impl Command {
 
     /// The command as it is typed: the name, then the arguments if any.
     pub(crate) fn print(&self, utf8: &Utf8State) -> Vec<u8> {
-        let mut printed = self
-            .entry
-            .name
-            .to_bytes()
-            .to_vec();
-        let arguments = self
-            .args
-            .print(utf8);
-        if !arguments.is_empty() {
-            printed.push(b' ');
-            printed.extend_from_slice(&arguments);
-        }
-        printed
+        CommandPrinter::command(self, utf8)
     }
 }
 
@@ -199,8 +177,10 @@ impl Command {
 /// only changed while it is being built, before anything else holds it.
 pub struct CmdList {
     group: u32,
-    commands: Vec<Command>,
+    commands: SmallVec<[Command; 1]>,
     utf8: Rc<Utf8State>,
+    /// Unflagged text shared by argument readers; exclusive mutators clear it whenever commands change.
+    printed: OnceCell<BString>,
 }
 
 impl CmdList {
@@ -211,8 +191,9 @@ impl CmdList {
             group: core
                 .command_state()
                 .take_list_group(),
-            commands: Vec::new(),
+            commands: SmallVec::new(),
             utf8: Rc::clone(core.utf8()),
+            printed: OnceCell::new(),
         }
     }
 
@@ -222,11 +203,56 @@ impl CmdList {
         &self.commands
     }
 
+    pub(super) fn utf8(&self) -> &Utf8State {
+        &self.utf8
+    }
+
+    /// Starts a fresh group for future appends without changing any existing command's group.
+    pub(crate) fn start_group(&mut self, core: &CoreState) {
+        self.group = core
+            .command_state()
+            .take_list_group();
+    }
+
     /// Adds `command` to the end, in this list's group.
     pub fn append(&mut self, mut command: Command) {
+        self.printed = OnceCell::new();
         command.group = self.group;
         self.commands
             .push(command);
+    }
+
+    /// Parses into the final command slot, publishing it and clearing cached text only on success.
+    /// A refusal removes the unfinished slot without changing existing commands or their group;
+    /// refusals keep the command and argument error kinds.
+    ///
+    /// `file` is shared by all the commands read from one source and is already
+    /// cut at its first NUL, as the parse input defines it.
+    /// Argument parsing moves accepted values out of `values`; the name and flag words stay borrowed.
+    // Keep the command transaction out of the tree walk's hot loop.
+    #[inline(never)]
+    pub(crate) fn parse_append(
+        &mut self,
+        values: &mut [ArgValue],
+        file: Option<Rc<[u8]>>,
+        line: u32,
+        parse_flags: CmdParseFlags,
+    ) -> crate::error::Result<()> {
+        let (entry, rules) = Command::parse_entry(values)?;
+        let index = self
+            .commands
+            .len();
+        self.commands
+            .push(Command::new(entry, Args::default(), file, line, parse_flags));
+        let command = &mut self.commands[index];
+        command.group = self.group;
+        if let Err(cause) = command.parse_arguments(values, rules) {
+            self.commands
+                .truncate(index);
+            return Err(cause);
+        }
+        self.printed = OnceCell::new();
+        Ok(())
     }
 
     /// Moves every command of `from` to the end, into this list's group.
@@ -234,66 +260,45 @@ impl CmdList {
         for command in &mut from.commands {
             command.group = self.group;
         }
-        self.commands
-            .append(&mut from.commands);
+        self.take_commands(from);
     }
 
-    /// Moves every command of `from` to the end, keeping their groups; this
-    /// list then starts a new group for whatever is appended next.
-    pub fn move_from(&mut self, core: &CoreState, from: &mut CmdList) {
-        self.commands
-            .append(&mut from.commands);
-        self.group = core
-            .command_state()
-            .take_list_group();
+    /// Moves `from`'s commands to the end. A list that is still empty takes
+    /// over `from`'s buffer instead of copying into its own.
+    fn take_commands(&mut self, from: &mut CmdList) {
+        self.printed = OnceCell::new();
+        from.printed = OnceCell::new();
+        if self
+            .commands
+            .is_empty()
+        {
+            mem::swap(&mut self.commands, &mut from.commands);
+        } else {
+            self.commands
+                .append(&mut from.commands);
+        }
     }
 
     /// A copy with `%1`, `%2`… replaced by `words`. The copy's groups are new
     /// but split the commands where the original's did.
     pub(crate) fn copy_with_template(&self, core: &CoreState, words: &[BString]) -> CmdList {
-        crate::log_debug!("cmd_list_copy: {}", LogBytes(&self.print(CmdListPrint::empty())));
-        let mut copy = CmdList::new(core);
-        let mut group = self.group;
-        for command in &self.commands {
-            if command.group != group {
-                copy.group = core
-                    .command_state()
-                    .take_list_group();
-                group = command.group;
-            }
-            copy.append(command.copy_with_template(core, words));
-        }
-        crate::log_debug!("cmd_list_copy: {}", LogBytes(&copy.print(CmdListPrint::empty())));
-        copy
+        TemplateCopier::new(core, words).copy(self)
     }
 
     /// The commands joined by ` ; `, or by ` ;; ` where the group changes
     /// unless [`CmdListPrint::NO_GROUPS`] is given;
     /// [`CmdListPrint::ESCAPED`] escapes the semicolons.
     pub fn print(&self, flags: CmdListPrint) -> Vec<u8> {
-        let escaped = flags.contains(CmdListPrint::ESCAPED);
-        let no_groups = flags.contains(CmdListPrint::NO_GROUPS);
-        let (single_separator, double_separator): (&[u8], &[u8]) = if escaped {
-            (b" \\; ", b" \\;\\; ")
-        } else {
-            (b" ; ", b" ;; ")
-        };
-        let mut printed = Vec::new();
-        let mut commands = self
-            .commands
-            .iter()
-            .peekable();
-        while let Some(command) = commands.next() {
-            printed.extend_from_slice(&command.print(&self.utf8));
-            if let Some(next) = commands.peek() {
-                printed.extend_from_slice(if !no_groups && command.group != next.group {
-                    double_separator
-                } else {
-                    single_separator
-                });
-            }
-        }
-        printed
+        CommandPrinter::list(self, flags)
+    }
+
+    /// The unflagged printed bytes, retained so argument values can borrow the same text.
+    pub(crate) fn printed_text(&self) -> &BStr {
+        BStr::new(
+            self.printed
+                .get_or_init(|| BString::from(self.print(CmdListPrint::empty())))
+                .as_slice(),
+        )
     }
 
     /// Whether every command's entry has all of `flag`; true for an empty list.
@@ -320,6 +325,204 @@ impl CmdList {
                     .flags
                     .intersects(flag)
             })
+    }
+
+    fn drain_commands(&mut self, pending: &mut Vec<Rc<CmdList>>) {
+        self.printed = OnceCell::new();
+        // Step 1: detach child lists without moving the commands themselves.
+        for command in self
+            .commands
+            .iter_mut()
+        {
+            command
+                .args
+                .drain_command_lists(pending);
+        }
+        // Step 2: all list edges are pending now, so clearing commands cannot recurse.
+        self.commands
+            .clear();
+    }
+}
+
+impl Drop for CmdList {
+    fn drop(&mut self) {
+        let mut pending = Vec::new();
+        self.drain_commands(&mut pending);
+        while let Some(mut list) = pending.pop() {
+            if let Some(list) = Rc::get_mut(&mut list) {
+                list.drain_commands(&mut pending);
+            } else if Rc::strong_count(&list) == 1 {
+                // Weak observers forbid in-place access but do not prevent extraction.
+                let mut list = Rc::try_unwrap(list)
+                    .ok()
+                    .expect("the pending list has one strong owner");
+                list.drain_commands(&mut pending);
+            }
+            // Empty shells cannot descend; shared edges only lose this strong reference.
+        }
+    }
+}
+
+/// A list being copied: how far its source has been read, and the copy so far.
+struct ListCopy<'a> {
+    commands: slice::Iter<'a, Command>,
+    previous_group: u32,
+    copy: Rc<CmdList>,
+}
+
+impl<'a> ListCopy<'a> {
+    fn new(core: &CoreState, source: &'a CmdList) -> Self {
+        crate::log_debug!("cmd_list_copy: {}", LogBytes(&source.print(CmdListPrint::empty())));
+        let mut copy = Rc::new(CmdList::new(core));
+        let destination = Rc::get_mut(&mut copy).expect("a new list copy has one owner");
+        destination
+            .commands
+            .reserve(
+                source
+                    .commands
+                    .len(),
+            );
+        Self {
+            commands: source
+                .commands
+                .iter(),
+            previous_group: source.group,
+            copy,
+        }
+    }
+
+    /// The active command was appended before copying its arguments or descending into a child.
+    fn args_mut(&mut self) -> &mut Args {
+        let copy = Rc::get_mut(&mut self.copy).expect("a list copy is unique until handed to its parent");
+        let command = copy
+            .commands
+            .last_mut()
+            .expect("the active command is the list copy's last command");
+        &mut command.args
+    }
+}
+
+/// A command whose arguments are being copied, suspended at each `{ }` block.
+struct CommandCopy<'a> {
+    args: ArgsCopyFrame<'a>,
+}
+
+/// DFS preorder allocates groups; a suspended Args copy receives each finished child.
+///
+/// Every list but the innermost waits on exactly one command, so `commands` is as long as
+/// `lists` while the innermost list has a command in progress and one shorter otherwise.
+/// Command frame `i` belongs to list frame `i` and writes to its last command's arguments.
+/// Each list copy has one owner until it is finished and handed to its parent command.
+/// Two small stacks keep each level's push and pop to the state it needs.
+struct TemplateCopier<'a> {
+    core: &'a CoreState,
+    words: &'a [BString],
+    lists: Vec<ListCopy<'a>>,
+    commands: Vec<CommandCopy<'a>>,
+}
+
+impl<'a> TemplateCopier<'a> {
+    fn new(core: &'a CoreState, words: &'a [BString]) -> Self {
+        Self {
+            core,
+            words,
+            lists: Vec::new(),
+            commands: Vec::new(),
+        }
+    }
+
+    fn copy(mut self, source: &'a CmdList) -> CmdList {
+        self.lists
+            .push(ListCopy::new(self.core, source));
+        loop {
+            // Step 1: the innermost command goes on to its next block, or is complete.
+            if self
+                .commands
+                .len()
+                == self
+                    .lists
+                    .len()
+            {
+                let command = self
+                    .commands
+                    .last_mut()
+                    .expect("the innermost list has a command in progress");
+                let list = self
+                    .lists
+                    .last_mut()
+                    .expect("the command's list is active");
+                if let Some(child) = command
+                    .args
+                    .next_child(list.args_mut(), self.words)
+                {
+                    self.lists
+                        .push(ListCopy::new(self.core, child));
+                    continue;
+                }
+                self.commands
+                    .pop()
+                    .expect("active command just finished");
+                continue;
+            }
+
+            // Step 2: the innermost list starts its next command, in a new group where the source's changes.
+            let list = self
+                .lists
+                .last_mut()
+                .expect("copy has an active list");
+            if let Some(command) = list
+                .commands
+                .next()
+            {
+                let copy =
+                    Rc::get_mut(&mut list.copy).expect("a list copy is unique until handed to its parent");
+                if command.group != list.previous_group {
+                    copy.group = self
+                        .core
+                        .command_state()
+                        .take_list_group();
+                    list.previous_group = command.group;
+                }
+                // As in C, the copy keeps the source position but not the parse flags.
+                copy.append(Command::new(
+                    command.entry,
+                    Args::default(),
+                    command
+                        .file
+                        .clone(),
+                    command.line,
+                    CmdParseFlags::empty(),
+                ));
+                self.commands
+                    .push(CommandCopy {
+                        args: ArgsCopyFrame::new(&command.args, list.args_mut(), self.words),
+                    });
+                continue;
+            }
+
+            // Step 3: the finished list returns to the command waiting on it, if any.
+            let finished = self
+                .lists
+                .pop()
+                .expect("active list just finished")
+                .copy;
+            crate::log_debug!("cmd_list_copy: {}", LogBytes(&finished.print(CmdListPrint::empty())));
+            let Some(parent) = self
+                .commands
+                .last_mut()
+            else {
+                return Rc::try_unwrap(finished)
+                    .ok()
+                    .expect("the root list copy was never shared");
+            };
+            let list = self
+                .lists
+                .last_mut()
+                .expect("the parent command's list is active");
+            parent
+                .args
+                .accept(list.args_mut(), ArgValue::from(finished));
+        }
     }
 }
 /// One command in the registry: how it is spelled and parsed, how its source
@@ -505,6 +708,98 @@ pub static CMD_TABLE: [&CommandEntry; 92] = [
     &CMD_UNLINK_WINDOW_ENTRY,
     &CMD_WAIT_FOR_ENTRY,
 ];
+
+/// The registry's derived parse rules stay beside the entry, not in each parsed command.
+#[derive(Clone, Copy)]
+struct RegisteredCommand {
+    entry: &'static CommandEntry,
+    flag_rules: FlagRules,
+}
+
+impl RegisteredCommand {
+    const fn new(entry: &'static CommandEntry) -> Self {
+        Self {
+            entry,
+            flag_rules: FlagRules::new(
+                entry
+                    .args
+                    .template,
+            ),
+        }
+    }
+}
+
+// Const construction keeps every command literal and its template as the only source of rules.
+static REGISTERED_COMMANDS: [RegisteredCommand; CMD_TABLE.len()] = {
+    let mut commands = [RegisteredCommand::new(CMD_TABLE[0]); CMD_TABLE.len()];
+    let mut index = 1;
+    while index < commands.len() {
+        commands[index] = RegisteredCommand::new(CMD_TABLE[index]);
+        index += 1;
+    }
+    commands
+};
+
+/// Every full name and alias that resolves, with the entry [`scan_table`] finds for it.
+///
+/// Configurations spell commands out or use an alias, so nearly every lookup is one probe here;
+/// only abbreviations and refusals walk the table.
+static SPELLINGS: LazyLock<
+    HashMap<&'static [u8], &'static RegisteredCommand, BuildHasherDefault<SpellingHasher>>,
+> = LazyLock::new(|| {
+    let mut spellings = HashMap::default();
+    for entry in CMD_TABLE {
+        for spelling in [Some(entry.name), entry.alias]
+            .into_iter()
+            .flatten()
+        {
+            let spelling = spelling.to_bytes();
+            if let Ok(found) = scan_table(spelling) {
+                spellings.insert(spelling, found);
+            }
+        }
+    }
+    spellings
+});
+
+/// FxHash-style word-at-a-time hashing for [`SPELLINGS`]. Its keys are fixed, so an
+/// untrusted name can only probe them, and SipHash's flooding resistance would only cost time.
+#[derive(Default)]
+struct SpellingHasher(u64);
+
+impl SpellingHasher {
+    fn mix_word(&mut self, word: u64) {
+        self.0 = (self
+            .0
+            .rotate_left(5)
+            ^ word)
+            .wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+impl Hasher for SpellingHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        let (words, tail) = bytes.as_chunks::<8>();
+        for &word in words {
+            self.mix_word(u64::from_le_bytes(word));
+        }
+        if !tail.is_empty() {
+            let mut word = 0;
+            for (index, byte) in tail
+                .iter()
+                .enumerate()
+            {
+                word |= u64::from(*byte) << (index * 8);
+            }
+            self.mix_word(word);
+        }
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
 pub(crate) fn log_argv_bytes<'a>(words: impl IntoIterator<Item = &'a [u8]>, prefix: &CStr) {
     for (index, word) in words
         .into_iter()
@@ -613,6 +908,18 @@ pub fn cmd_get_alias(core: &crate::app::core::CoreState, name: &[u8]) -> Option<
 /// The registry entry `name` names: an alias, an exact name, or a prefix of
 /// only one name. Refusals retain the raw name and ordered candidates.
 pub(crate) fn cmd_find(name: &[u8]) -> crate::error::Result<&'static CommandEntry> {
+    registered_command(name).map(|registered| registered.entry)
+}
+
+fn registered_command(name: &[u8]) -> crate::error::Result<&'static RegisteredCommand> {
+    match SPELLINGS.get(name) {
+        Some(&found) => Ok(found),
+        None => scan_table(name),
+    }
+}
+
+/// [`cmd_find`] as C wrote it: one walk of the table in listing order.
+fn scan_table(name: &[u8]) -> crate::error::Result<&'static RegisteredCommand> {
     let is_prefix = |entry: &CommandEntry| {
         entry
             .name
@@ -624,18 +931,19 @@ pub(crate) fn cmd_find(name: &[u8]) -> crate::error::Result<&'static CommandEntr
     // other prefix match after the first makes the name ambiguous.
     let mut found = None;
     let mut ambiguous = false;
-    for entry in CMD_TABLE {
+    for registered in &REGISTERED_COMMANDS {
+        let entry = registered.entry;
         if entry
             .alias
             .is_some_and(|alias| alias.to_bytes() == name)
         {
             ambiguous = false;
-            found = Some(entry);
+            found = Some(registered);
             break;
         }
         if is_prefix(entry) {
             ambiguous |= found.is_some();
-            found = Some(entry);
+            found = Some(registered);
             if entry
                 .name
                 .to_bytes()
@@ -673,24 +981,23 @@ pub(crate) fn cmd_find(name: &[u8]) -> crate::error::Result<&'static CommandEntr
     })
 }
 impl Command {
-    /// The command `values` spell; refusals keep the command and argument error kinds.
-    /// Source filenames stop at the first NUL, as the legacy C input did.
-    pub(crate) fn parse(
-        values: &[ArgValue],
-        file: Option<&[u8]>,
-        line: u32,
-        parse_flags: CmdParseFlags,
-    ) -> crate::error::Result<Command> {
+    fn parse_entry(values: &[ArgValue]) -> crate::error::Result<(&'static CommandEntry, &'static FlagRules)> {
         let Some(ArgValue::String(name)) = values.first() else {
             return Err(CommandError::SyntaxCommandMissing.into());
         };
-        let entry = cmd_find(name.as_slice())?;
+        registered_command(name.as_slice()).map(|registered| (registered.entry, &registered.flag_rules))
+    }
+
+    fn parse_arguments(&mut self, values: &mut [ArgValue], rules: &FlagRules) -> crate::error::Result<()> {
+        let entry = self.entry;
         let name = entry
             .name
             .to_bytes();
-        let args = entry
+        entry
             .args
-            .parse(
+            .parse_into(
+                rules,
+                &mut self.args,
                 values,
                 name,
                 entry
@@ -706,9 +1013,7 @@ impl Command {
                         cause: Box::new(cause),
                     })
                 }
-            })?;
-        let file = file.map(|file| BString::from(c_string_bytes(file)));
-        Ok(Command::new(entry, args, file, line, parse_flags))
+            })
     }
 }
 impl Pane {
@@ -816,6 +1121,25 @@ pub(crate) fn template_replace(template: &[u8], replacement: &[u8], index: i32) 
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    /// A command parsed outside any list, with [`CmdList::parse_append`]'s rules, for tests and
+    /// benchmarks that assemble lists bottom-up.
+    pub(crate) fn parse_command(
+        values: &mut [ArgValue],
+        file: Option<Rc<[u8]>>,
+        line: u32,
+        parse_flags: CmdParseFlags,
+    ) -> crate::error::Result<Command> {
+        let (entry, rules) = Command::parse_entry(values)?;
+        let mut command = Command::new(entry, Args::default(), file, line, parse_flags);
+        command.parse_arguments(values, rules)?;
+        Ok(command)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     //! Captured `cmd_log_argv` lines: prefix, indices, and raw argv bytes.
     //!
@@ -827,17 +1151,584 @@ mod tests {
     use std::process::Command as ProcessCommand;
 
     use crate::app::log::{log_add_level, log_open};
-    use crate::command::cmd_parse::CmdParseFlags;
+    use crate::command::parser::CmdParseFlags;
     use crate::error::Message;
     use crate::platform::compat::vis::{VisFlags, strvisx_into};
 
     use bstr::{BStr, BString};
 
+    use super::test_support::parse_command;
     use super::{CMD_TABLE, Command, cmd_log_argv};
 
     const CHILD_ENV: &str = "SOMA_CMD_LOG_ARGV_CHILD";
     const CHILD_TEST: &str = "command::cmd::tests::capture_child";
     const LOG_PREFIX: &str = "tmux-cmd-log-argv-";
+
+    /// Given cached target lists, when parsing fails at any stage, then commands, groups and cache stay intact.
+    #[test]
+    fn parse_errors() {
+        use super::{ArgValue, CmdList, Code, CommandError, Rc};
+
+        let core = crate::app::core::test_support::test_core();
+        let block = Rc::new(CmdList::new(&core));
+        let cases: Vec<(Vec<ArgValue>, Vec<u8>)> = vec![
+            (vec![], b"no command".to_vec()),
+            (
+                vec![ArgValue::from(c"missing-command"), ArgValue::from(c"-!")],
+                b"unknown command: missing-command".to_vec(),
+            ),
+            (
+                vec![ArgValue::from(c"kill-server"), ArgValue::from(c"-!")],
+                b"command kill-server: invalid flag -!".to_vec(),
+            ),
+            (
+                vec![ArgValue::from(c"kill-server"), ArgValue::from(c"-z")],
+                b"command kill-server: unknown flag -z".to_vec(),
+            ),
+            (
+                vec![ArgValue::from(c"list-keys"), ArgValue::from(c"-T")],
+                b"command list-keys: -T expects an argument".to_vec(),
+            ),
+            (
+                vec![ArgValue::from(c"list-keys"), ArgValue::from(c"-T"), ArgValue::from(Rc::clone(&block))],
+                b"command list-keys: -T argument must be a string".to_vec(),
+            ),
+            (
+                vec![ArgValue::from(c"if-shell"), ArgValue::from(Rc::clone(&block))],
+                b"command if-shell: argument 1 must be \"string\"".to_vec(),
+            ),
+            (
+                vec![ArgValue::from(c"if-shell")],
+                b"command if-shell: too few arguments (need at least 2)".to_vec(),
+            ),
+            (
+                vec![ArgValue::from(c"kill-server"), ArgValue::from(c"extra")],
+                b"command kill-server: too many arguments (need at most 0)".to_vec(),
+            ),
+            (
+                vec![ArgValue::from(c"kill-server"), ArgValue::from(Rc::clone(&block))],
+                b"command kill-server: argument 1 must be \"string\"".to_vec(),
+            ),
+            (
+                vec![ArgValue::from(c"if"), ArgValue::from(c"-?")],
+                b"usage: if-shell [-bF] [-t target-pane] shell-command command [command]".to_vec(),
+            ),
+        ];
+        for count in [0, 1, 2] {
+            let mut list = CmdList::new(&core);
+            for _ in 0..count {
+                list.append(
+                    parse_command(&mut [ArgValue::from(c"kill-server")], None, 7, Default::default()).unwrap(),
+                );
+            }
+            let printed = list
+                .printed_text()
+                .to_vec();
+            let cache = list
+                .printed
+                .get()
+                .unwrap()
+                .as_ptr();
+            let group = list.group;
+            for (values, expected) in &cases {
+                let mut values = values.clone();
+                let result = list.parse_append(&mut values, None, 11, Default::default());
+                let error = result.unwrap_err();
+                assert_eq!(error.message(), *expected);
+                if expected.starts_with(b"usage:") {
+                    assert!(matches!(error.code(), Code::Command(CommandError::ArgumentsUsage { .. })));
+                } else if expected.starts_with(b"command ") {
+                    assert!(matches!(error.code(), Code::Command(CommandError::ArgumentsCommand { .. })));
+                }
+                assert_eq!(
+                    list.commands()
+                        .len(),
+                    count
+                );
+                assert_eq!(list.group, group);
+                assert!(
+                    list.commands()
+                        .iter()
+                        .all(|command| command.group() == group && command.line() == 7)
+                );
+                assert_eq!(
+                    list.printed
+                        .get()
+                        .unwrap()
+                        .as_ptr(),
+                    cache
+                );
+                assert_eq!(list.printed_text(), printed);
+            }
+            list.start_group(&core);
+            assert_eq!(
+                list.printed
+                    .get()
+                    .unwrap()
+                    .as_ptr(),
+                cache
+            );
+            list.parse_append(
+                &mut [ArgValue::from(c"send-keys"), ArgValue::from(c"tail")],
+                Some(Rc::from(b"origin.conf".as_slice())),
+                13,
+                CmdParseFlags::NO_ALIAS,
+            )
+            .unwrap();
+            assert!(
+                list.printed
+                    .get()
+                    .is_none()
+            );
+            let command = &list.commands()[count];
+            assert_eq!(command.group(), list.group);
+            assert_ne!(command.group(), group);
+            assert_eq!(command.file(), Some(BStr::new(b"origin.conf")));
+            assert_eq!(command.line(), 13);
+            assert_eq!(command.parse_flags(), CmdParseFlags::NO_ALIAS);
+            let expected = if count == 0 {
+                b"send-keys tail".to_vec()
+            } else {
+                [printed.as_slice(), b" ;; send-keys tail"].concat()
+            };
+            assert_eq!(list.printed_text(), expected);
+        }
+    }
+
+    /// Given raw keys across word boundaries and prior state, when hashed, then the zero-padded values match.
+    #[test]
+    fn spelling_hash() {
+        use std::hash::Hasher;
+
+        use super::SpellingHasher;
+
+        let bytes = b"\0\xff\x80abcdefghijklmnopqrstuv";
+        for length in 0..=bytes.len() {
+            for seed in [0, u64::MAX] {
+                let key = &bytes[..length];
+                let mut expected = seed;
+                for chunk in key.chunks(8) {
+                    let mut word = [0; 8];
+                    word[..chunk.len()].copy_from_slice(chunk);
+                    expected =
+                        (expected.rotate_left(5) ^ u64::from_le_bytes(word)).wrapping_mul(0x517c_c1b7_2722_0a95);
+                }
+                let mut hasher = SpellingHasher(seed);
+                hasher.write(key);
+                assert_eq!(hasher.finish(), expected, "length {length}, seed {seed}");
+            }
+        }
+    }
+
+    /// Given cached lists, when appending or moving all commands, then both caches refresh on either Vec path.
+    #[test]
+    fn cache_transfers() {
+        use super::{ArgValue, CmdList};
+        let core = crate::app::core::test_support::test_core();
+        for new_group in [false, true] {
+            for empty in [false, true] {
+                let mut target = CmdList::new(&core);
+                if !empty {
+                    target.append(
+                        parse_command(&mut [ArgValue::from(c"kill-server")], None, 0, Default::default())
+                            .unwrap(),
+                    );
+                }
+                let mut source = CmdList::new(&core);
+                source.append(
+                    parse_command(&mut [ArgValue::from(c"list-sessions")], None, 0, Default::default()).unwrap(),
+                );
+                assert_eq!(target.printed_text(), if empty { b"".as_slice() } else { b"kill-server" });
+                assert_eq!(source.printed_text(), b"list-sessions");
+                if new_group {
+                    target.start_group(&core);
+                }
+                target.append_all(&mut source);
+                let expected: &[u8] = match (empty, new_group) {
+                    (true, _) => b"list-sessions",
+                    (false, false) => b"kill-server ; list-sessions",
+                    (false, true) => b"kill-server ;; list-sessions",
+                };
+                assert_eq!(target.printed_text(), expected);
+                assert_eq!(source.printed_text(), b"");
+            }
+        }
+    }
+
+    /// Given empty, singleton and larger lists, when appended with or without a new group, then command order
+    /// and groups survive.
+    #[test]
+    fn list_sizes() {
+        use super::{CMD_SEND_KEYS_ENTRY, CmdList};
+        let core = crate::app::core::test_support::test_core();
+        let command =
+            |line| Command::new(&CMD_SEND_KEYS_ENTRY, Default::default(), None, line, Default::default());
+        for target_count in [0, 1, 2, 32] {
+            for source_count in [0, 1, 2, 32] {
+                for new_group in [false, true] {
+                    let mut target = CmdList::new(&core);
+                    let mut source = CmdList::new(&core);
+                    let target_group = target.group;
+                    let source_group = source.group;
+                    for line in 0..target_count {
+                        target.append(command(line));
+                    }
+                    for line in 100..100 + source_count {
+                        source.append(command(line));
+                    }
+
+                    if new_group {
+                        target.start_group(&core);
+                        assert_ne!(target.group, target_group);
+                        assert_ne!(target.group, source_group);
+                    }
+                    let appended_group = target.group;
+                    target.append_all(&mut source);
+                    assert!(
+                        source
+                            .commands()
+                            .is_empty()
+                    );
+                    for moved in target.commands() {
+                        let expected = if moved.line() < 100 {
+                            target_group
+                        } else {
+                            appended_group
+                        };
+                        assert_eq!(moved.group(), expected);
+                    }
+                    let next_group = target.group;
+                    target.append(command(999));
+                    let commands = target.commands();
+                    let lines: Vec<_> = commands
+                        .iter()
+                        .map(Command::line)
+                        .collect();
+                    let expected: Vec<_> = (0..target_count)
+                        .chain(100..100 + source_count)
+                        .chain([999])
+                        .collect();
+                    assert_eq!(lines, expected);
+                    let tail = commands
+                        .last()
+                        .unwrap();
+                    assert_eq!(tail.group(), next_group);
+                    source.append(command(1000));
+                    assert_eq!(source.commands()[0].group(), source_group);
+                }
+            }
+        }
+    }
+
+    mod deep_stack {
+        use super::super::test_support::parse_command;
+        use super::super::*;
+        use crate::command::arguments::ArgString;
+        use crate::error::Message;
+
+        include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/command/deep_process_tests.rs"));
+
+        const DEPTH: usize = 10_000;
+        const PREFIX: &[u8] = b"bind-key x { ";
+        const SUFFIX: &[u8] = b" }";
+        const SOURCE: &[u8] = b"deep-\xfe.conf";
+        const FLAGS: CmdParseFlags = CmdParseFlags::PARSE_ONLY.union(CmdParseFlags::NO_ALIAS);
+
+        fn singleton(core: &CoreState, values: &mut [ArgValue], line: u32) -> CmdList {
+            let command = parse_command(values, Some(Rc::from(SOURCE)), line, FLAGS)
+                .unwrap_or_else(|error| panic!("{:?}", error.message()));
+            let mut list = CmdList::new(core);
+            list.append(command);
+            list
+        }
+
+        fn wrap(core: &CoreState, child: Rc<CmdList>) -> Rc<CmdList> {
+            Rc::new(singleton(
+                core,
+                &mut [ArgValue::from(c"bind-key"), ArgValue::from(c"x"), ArgValue::from(child)],
+                17,
+            ))
+        }
+
+        // Bottom-up construction keeps parser building out of print/copy/drop failures.
+        fn chain(core: &CoreState, depth: usize, leaf: &[u8]) -> Rc<CmdList> {
+            let mut list = Rc::new(singleton(
+                core,
+                &mut [ArgValue::from(c"send-keys"), ArgValue::String(ArgString::from(leaf))],
+                23,
+            ));
+            for _ in 0..depth {
+                list = wrap(core, list);
+            }
+            list
+        }
+
+        fn owned(list: Rc<CmdList>) -> CmdList {
+            match Rc::try_unwrap(list) {
+                Ok(list) => list,
+                Err(_) => panic!("fixture list has one owner"),
+            }
+        }
+
+        fn child(list: &CmdList) -> &CmdList {
+            let Some(ArgValue::Commands(list)) = list.commands()[0]
+                .args()
+                .value(1)
+            else {
+                panic!("nested command argument retained");
+            };
+            list
+        }
+
+        /// Given moderately nested commands and groups, when printing all flags, then byte shape is unchanged.
+        #[test]
+        fn nested_print_shape() {
+            run(concat!(module_path!(), "::nested_print_shape"), || {
+                let core = crate::app::core::test_support::test_core();
+                let mut list = owned(chain(&core, 64, b"leaf"));
+                let mut same =
+                    singleton(&core, &mut [ArgValue::from(c"send-keys"), ArgValue::from(c"same")], 24);
+                list.append_all(&mut same);
+                let mut other =
+                    singleton(&core, &mut [ArgValue::from(c"send-keys"), ArgValue::from(c"other")], 25);
+                list.start_group(&core);
+                list.append_all(&mut other);
+                let nested = [PREFIX.repeat(64), b"send-keys leaf".to_vec(), SUFFIX.repeat(64)].concat();
+                for (flags, single, boundary) in [
+                    (CmdListPrint::empty(), b" ; ".as_slice(), b" ;; ".as_slice()),
+                    (CmdListPrint::ESCAPED, b" \\; ", b" \\;\\; "),
+                    (CmdListPrint::NO_GROUPS, b" ; ", b" ; "),
+                    (CmdListPrint::ESCAPED | CmdListPrint::NO_GROUPS, b" \\; ", b" \\; "),
+                ] {
+                    eprintln!("TRACE moderate print before flags={flags:?}");
+                    let printed = list.print(flags);
+                    eprintln!("TRACE moderate print after bytes={}", printed.len());
+                    let expected =
+                        [nested.as_slice(), single, b"send-keys same", boundary, b"send-keys other"].concat();
+                    assert!(printed == expected, "moderate byte shape flags={flags:?}");
+                }
+            });
+        }
+
+        fn print_deep(flags: CmdListPrint) {
+            let core = crate::app::core::test_support::test_core();
+            eprintln!("TRACE list construct before depth={DEPTH}");
+            let list = chain(&core, DEPTH, b"leaf");
+            eprintln!("TRACE list construct after");
+            eprintln!("TRACE deep print before flags={flags:?}");
+            let printed = list.print(flags);
+            eprintln!("TRACE deep print after bytes={}", printed.len());
+            let leaf = b"send-keys leaf";
+            assert_eq!(printed.len(), DEPTH * (PREFIX.len() + SUFFIX.len()) + leaf.len());
+            assert!(printed.starts_with(&PREFIX.repeat(3)), "deep output prefix");
+            assert!(printed.ends_with(&SUFFIX.repeat(3)), "deep output suffix");
+            assert!(
+                &printed[DEPTH * PREFIX.len()..DEPTH * PREFIX.len() + leaf.len()] == leaf,
+                "deep output leaf"
+            );
+            eprintln!("TRACE printed list drop before");
+            drop(list);
+            eprintln!("TRACE printed list drop after");
+        }
+
+        /// Given a bottom-up deep list, when printing plainly, then output and cleanup fit the worker stack.
+        #[test]
+        fn deep_print_plain() {
+            run(concat!(module_path!(), "::deep_print_plain"), || print_deep(CmdListPrint::empty()));
+        }
+
+        /// Given a bottom-up deep list, when printing escaped, then nested braces retain their byte shape.
+        #[test]
+        fn deep_print_escaped() {
+            run(concat!(module_path!(), "::deep_print_escaped"), || print_deep(CmdListPrint::ESCAPED));
+        }
+
+        /// Given a bottom-up deep list, when ignoring groups, then the entire tree prints without recursion failure.
+        #[test]
+        fn deep_print_no_groups() {
+            run(concat!(module_path!(), "::deep_print_no_groups"), || print_deep(CmdListPrint::NO_GROUPS));
+        }
+
+        /// Given a deep template tree, when copying, then substitutions, source metadata and group splits survive.
+        #[test]
+        fn deep_template_copy() {
+            run(concat!(module_path!(), "::deep_template_copy"), || {
+                let core = crate::app::core::test_support::test_core();
+                eprintln!("TRACE copy construct before depth={DEPTH}");
+                let mut original = owned(chain(&core, DEPTH, b"%1"));
+                let mut same = singleton(&core, &mut [ArgValue::from(c"send-keys"), ArgValue::from(c"%1")], 24);
+                original.append_all(&mut same);
+                let mut other =
+                    singleton(&core, &mut [ArgValue::from(c"send-keys"), ArgValue::from(c"tail")], 25);
+                original.start_group(&core);
+                original.append_all(&mut other);
+                eprintln!("TRACE copy construct after");
+                eprintln!("TRACE template copy before");
+                let copy = original.copy_with_template(&core, &[BString::from(b"changed")]);
+                eprintln!("TRACE template copy after");
+                assert_eq!(
+                    copy.commands()
+                        .len(),
+                    3
+                );
+                assert_eq!(copy.commands()[0].group(), copy.commands()[1].group());
+                assert_ne!(copy.commands()[1].group(), copy.commands()[2].group());
+                for (before, after) in original
+                    .commands()
+                    .iter()
+                    .zip(copy.commands())
+                {
+                    assert_ne!(before.group(), after.group());
+                    assert_eq!(before.file(), after.file());
+                    assert_eq!(before.line(), after.line());
+                    assert_eq!(after.parse_flags(), CmdParseFlags::empty());
+                }
+                let (mut before, mut after) = (&original, &copy);
+                for _ in 0..DEPTH {
+                    let (source, copied) = (&before.commands()[0], &after.commands()[0]);
+                    assert_eq!(source.parse_flags(), FLAGS);
+                    assert_eq!(copied.parse_flags(), CmdParseFlags::empty());
+                    assert_eq!(copied.file(), Some(BStr::new(SOURCE)));
+                    assert_eq!(copied.line(), 17);
+                    assert_ne!(source.group(), copied.group());
+                    assert_eq!(
+                        source
+                            .entry()
+                            .name,
+                        copied
+                            .entry()
+                            .name
+                    );
+                    (before, after) = (child(before), child(after));
+                }
+                assert_eq!(
+                    before.commands()[0]
+                        .args()
+                        .string(0),
+                    Some(BStr::new(b"%1"))
+                );
+                assert_eq!(
+                    after.commands()[0]
+                        .args()
+                        .string(0),
+                    Some(BStr::new(b"changed"))
+                );
+                assert_eq!(after.commands()[0].file(), Some(BStr::new(SOURCE)));
+                assert_eq!(after.commands()[0].line(), 23);
+                assert_eq!(after.commands()[0].parse_flags(), CmdParseFlags::empty());
+                assert_eq!(
+                    copy.commands()[1]
+                        .args()
+                        .string(0),
+                    Some(BStr::new(b"changed"))
+                );
+                eprintln!("TRACE copied list drop before");
+                drop(copy);
+                drop(original);
+                eprintln!("TRACE copied list drop after");
+            });
+        }
+
+        /// Given an owned deep list, when dropping outside Rc, then nested argument destruction is stack safe.
+        #[test]
+        fn deep_owned_drop() {
+            run(concat!(module_path!(), "::deep_owned_drop"), || {
+                let core = crate::app::core::test_support::test_core();
+                let list = owned(chain(&core, DEPTH, b"leaf"));
+                eprintln!("TRACE owned drop before depth={DEPTH}");
+                drop(list);
+                eprintln!("TRACE owned drop after");
+            });
+        }
+
+        /// Given a shared deep root and a Weak observer, when the final Rc drops, then the Weak is invalidated.
+        #[test]
+        fn deep_final_rc_drop() {
+            run(concat!(module_path!(), "::deep_final_rc_drop"), || {
+                let core = crate::app::core::test_support::test_core();
+                let list = chain(&core, DEPTH, b"leaf");
+                let weak = Rc::downgrade(&list);
+                let other = Rc::clone(&list);
+                eprintln!("TRACE nonfinal rc drop before depth={DEPTH}");
+                drop(other);
+                eprintln!("TRACE nonfinal rc drop after");
+                assert!(
+                    weak.upgrade()
+                        .is_some()
+                );
+                assert_eq!(Rc::strong_count(&list), 1);
+                eprintln!("TRACE final rc drop before");
+                drop(list);
+                eprintln!("TRACE final rc drop after");
+                assert!(
+                    weak.upgrade()
+                        .is_none()
+                );
+            });
+        }
+
+        /// Given diamond branches sharing an externally retained subtree, when roots drop, then only the last owner frees it.
+        #[test]
+        fn deep_shared_drop() {
+            run(concat!(module_path!(), "::deep_shared_drop"), || {
+                let core = crate::app::core::test_support::test_core();
+                let retained = chain(&core, DEPTH, b"leaf");
+                let weak = Rc::downgrade(&retained);
+                let left = wrap(&core, Rc::clone(&retained));
+                let right = wrap(&core, Rc::clone(&retained));
+                let left_weak = Rc::downgrade(&left);
+                let right_weak = Rc::downgrade(&right);
+                let diamond = Rc::new(singleton(
+                    &core,
+                    &mut [
+                        ArgValue::from(c"if-shell"),
+                        ArgValue::from(c"-F"),
+                        ArgValue::from(c"1"),
+                        ArgValue::from(left),
+                        ArgValue::from(right),
+                    ],
+                    29,
+                ));
+                eprintln!("TRACE diamond root drop before depth={DEPTH}");
+                drop(diamond);
+                eprintln!("TRACE diamond root drop after");
+                assert!(
+                    left_weak
+                        .upgrade()
+                        .is_none()
+                );
+                assert!(
+                    right_weak
+                        .upgrade()
+                        .is_none()
+                );
+                assert!(
+                    weak.upgrade()
+                        .is_some()
+                );
+                assert_eq!(Rc::strong_count(&retained), 1);
+                let mut node = retained.as_ref();
+                for _ in 0..DEPTH {
+                    assert_eq!(
+                        node.commands()[0]
+                            .entry()
+                            .name,
+                        c"bind-key"
+                    );
+                    node = child(node);
+                }
+                assert_eq!(node.print(CmdListPrint::empty()), b"send-keys leaf");
+                eprintln!("TRACE retained subtree usable");
+                eprintln!("TRACE retained final drop before");
+                drop(retained);
+                eprintln!("TRACE retained final drop after");
+                assert!(
+                    weak.upgrade()
+                        .is_none()
+                );
+            });
+        }
+    }
 
     mod registered_commands {
         use super::super::{CMD_TABLE, cmd_find};
@@ -999,29 +1890,40 @@ mod tests {
         let source = CStr::from_bytes_until_nul(b"file-\xff\0ignored").expect("fixture has a NUL");
         let command = Command::new(
             CMD_TABLE[0],
-            Box::default(),
-            Some(BString::from(source.to_bytes())),
+            Default::default(),
+            Some(std::rc::Rc::from(source.to_bytes())),
             17,
             CmdParseFlags::empty(),
         );
         assert_eq!(command.file(), Some(BStr::new(b"file-\xff")));
         assert_eq!(command.line(), 17);
 
-        let empty =
-            Command::new(CMD_TABLE[0], Box::default(), Some(BString::default()), 0, CmdParseFlags::empty());
+        let empty = Command::new(
+            CMD_TABLE[0],
+            Default::default(),
+            Some(std::rc::Rc::from([])),
+            0,
+            CmdParseFlags::empty(),
+        );
         assert_eq!(empty.file(), Some(BStr::new(b"")));
         assert_eq!(empty.line(), 0);
 
-        let unknown = Command::new(CMD_TABLE[0], Box::default(), None, 9, CmdParseFlags::empty());
+        let unknown = Command::new(CMD_TABLE[0], Default::default(), None, 9, CmdParseFlags::empty());
         assert_eq!(unknown.file(), None);
         assert_eq!(unknown.line(), 9);
     }
 
+    /// Given a raw source name with a NUL, when its text is parsed, then each command keeps the name up to the NUL.
     #[test]
     fn raw_source_and_nul_cut() {
-        let values = [crate::command::arguments::ArgValue::String(BString::from(b"list-keys"))];
-        let command = Command::parse(&values, Some(b"file-\xff\0ignored"), 17, CmdParseFlags::empty())
-            .unwrap_or_else(|cause| {
+        let core = crate::app::core::test_support::test_core();
+        let mut input = crate::command::parser::CommandParseInput {
+            file: Some(BString::from(b"file-\xff\0ignored")),
+            line: 17,
+            ..Default::default()
+        };
+        let list =
+            super::CmdList::parse_config(&core, b"list-keys ; list-keys", &mut input).unwrap_or_else(|cause| {
                 panic!(
                     "command was rejected: {}",
                     cause
@@ -1029,8 +1931,10 @@ mod tests {
                         .escape_ascii()
                 )
             });
-        assert_eq!(command.file(), Some(BStr::new(b"file-\xff")));
-        assert_eq!(command.line(), 17);
+        for command in list.commands() {
+            assert_eq!(command.file(), Some(BStr::new(b"file-\xff")));
+            assert_eq!(command.line(), 17);
+        }
     }
 
     #[test]
@@ -1216,6 +2120,55 @@ mod tests {
             assert!(everything.starts_with(b"ambiguous command: , could be: attach-session, "));
             assert!(everything.ends_with(b", wait-for"));
         }
+
+        /// Given registry spellings and byte variants, when looking them up,
+        /// then the spelling index answers exactly as the table-order scan.
+        #[test]
+        fn lookup_matches_scan() {
+            let mut inputs = vec![b"zzz".to_vec(), b"-".to_vec(), b"\xff".to_vec()];
+            for entry in CMD_TABLE {
+                for spelling in [Some(entry.name), entry.alias]
+                    .into_iter()
+                    .flatten()
+                {
+                    let spelling = spelling.to_bytes();
+                    for length in 0..=spelling.len() {
+                        let prefix = &spelling[..length];
+                        inputs.push(prefix.to_vec());
+                        let mut extended = prefix.to_vec();
+                        extended.push(b'x');
+                        inputs.push(extended);
+                        let mut replaced = prefix.to_vec();
+                        if let Some(last) = replaced.last_mut() {
+                            *last = 0xff;
+                            inputs.push(replaced);
+                        }
+                    }
+                }
+            }
+
+            for name in inputs {
+                match (cmd_find(&name), scan_table(&name)) {
+                    (Ok(actual), Ok(expected)) => {
+                        assert!(
+                            std::ptr::eq(actual, expected.entry),
+                            "entry differs for {}",
+                            name.escape_ascii()
+                        );
+                    }
+                    (Err(actual), Err(expected)) => {
+                        assert_eq!(
+                            actual.message(),
+                            expected.message(),
+                            "error differs for {}",
+                            name.escape_ascii()
+                        );
+                    }
+                    _ => panic!("result differs for {}", name.escape_ascii()),
+                }
+            }
+        }
+
         fn round_trip(words: &[&CStr], asked: i32) -> crate::error::Result<Vec<BString>> {
             let words: Vec<BString> = words
                 .iter()
@@ -1274,7 +2227,7 @@ mod tests {
     /// newlines, nested `{ }` blocks, argv `\;`), and every result is written
     /// down: each print form, every command's name, group, source, parse flags
     /// and printed text, the flag queries, and a template copy. Direct
-    /// `cmd_parse` errors and the append / append-all / move operations follow.
+    /// parser errors and the append / append-all / move operations follow.
     /// Group numbers come from a process-wide counter, so they are recorded as
     /// the order in which each group was first seen. The transcript is long, so
     /// only its hash is kept; a mismatch prints it.
@@ -1284,9 +2237,11 @@ mod tests {
         use std::fmt::Write as _;
         use std::rc::Rc;
 
+        use super::super::test_support::parse_command;
         use super::super::*;
         use crate::app::server::tests::message::global_options_guard;
-        use crate::command::cmd_parse::{CommandParseInput, cmd_parse_from_arguments};
+        use crate::command::arguments::ArgString;
+        use crate::command::parser::CommandParseInput;
         use crate::config::options::{OPTIONS_TABLE, OptionStore};
         use crate::error::Message;
 
@@ -1402,11 +2357,12 @@ mod tests {
 
         /// A single parsed command, or the parse error.
         fn parse_one(words: &[&CStr]) -> Result<Command, String> {
-            let values: Vec<ArgValue> = words
+            let mut values: Vec<ArgValue> = words
                 .iter()
                 .map(|word| ArgValue::from(*word))
                 .collect();
-            Command::parse(&values, Some(b"one.conf"), 11, CmdParseFlags::empty()).map_err(|cause| {
+            let file = Some(Rc::from(b"one.conf".as_slice()));
+            parse_command(&mut values, file, 11, CmdParseFlags::empty()).map_err(|cause| {
                 cause
                     .message()
                     .escape_ascii()
@@ -1515,7 +2471,7 @@ mod tests {
                                     .escape_ascii()
                                     .to_string(),
                             );
-                            values.push(ArgValue::String(BString::from(*bytes)));
+                            values.push(ArgValue::String(ArgString::from(*bytes)));
                         }
                         Commands(source) => {
                             shown.push(format!(
@@ -1529,7 +2485,7 @@ mod tests {
                     }
                 }
                 writeln!(out, "argv {shown:?}:").unwrap();
-                let result = cmd_parse_from_arguments(core, &values, None);
+                let result = CmdList::from_arguments(core, &values, None);
                 drop(values);
                 record_result(core, out, result);
             }
@@ -1585,9 +2541,12 @@ mod tests {
             writeln!(out, "append-all source:").unwrap();
             describe(out, &from, &mut groups);
 
-            // move keeps the moved groups, then gives the target a new one.
+            // A move of a one-group list: its commands get a group of their own, then
+            // the target starts another for whatever is appended next.
             let mut moved = parsed_owned(core, c"display-message m1\ndisplay-message m2");
-            target.move_from(core, &mut moved);
+            target.start_group(core);
+            target.append_all(&mut moved);
+            target.start_group(core);
             target.append(parse_one(&[c"list-buffers"]).unwrap());
             writeln!(out, "move target:").unwrap();
             describe(out, &target, &mut groups);
@@ -1596,7 +2555,9 @@ mod tests {
 
             // Appending to an emptied source uses the source's own group.
             let mut emptied = parsed_owned(core, c"display-message e");
-            target.move_from(core, &mut emptied);
+            target.start_group(core);
+            target.append_all(&mut emptied);
+            target.start_group(core);
             emptied.append(parse_one(&[c"list-sessions"]).unwrap());
             emptied.append(parse_one(&[c"list-windows"]).unwrap());
             writeln!(out, "emptied source:").unwrap();
@@ -1736,6 +2697,115 @@ mod tests {
             let transcript = transcript();
             let hash = digest(transcript.as_bytes());
             assert_eq!(hash, REGISTRY_HASH, "registry changed ({hash}):\n{transcript}");
+        }
+    }
+
+    mod copy_edges {
+        use super::super::{ArgValue, CmdList, CmdListPrint};
+        use super::*;
+        use std::rc::Rc;
+
+        fn singleton(core: &crate::app::core::CoreState, values: &mut [ArgValue]) -> CmdList {
+            let mut list = CmdList::new(core);
+            list.append(parse_command(values, None, 0, CmdParseFlags::empty()).unwrap());
+            list
+        }
+
+        /// Given two groups and a child block, when copied, then group allocation retains DFS preorder.
+        #[test]
+        fn group_order() {
+            let core = crate::app::core::test_support::test_core();
+            let child = Rc::new(singleton(&core, &mut [ArgValue::from(c"send-keys"), ArgValue::from(c"%1")]));
+            let mut source = singleton(
+                &core,
+                &mut [ArgValue::from(c"bind-key"), ArgValue::from(c"x"), ArgValue::from(child)],
+            );
+            source.start_group(&core);
+            source.append(
+                parse_command(&mut [ArgValue::from(c"kill-server")], None, 0, CmdParseFlags::empty()).unwrap(),
+            );
+            let before = core
+                .command_state()
+                .take_list_group();
+            let copy = source.copy_with_template(&core, &[BString::from(b"changed")]);
+            // The list's initial id precedes the first command's differing group.
+            assert_eq!(copy.commands()[0].group(), before + 2);
+            let Some(ArgValue::Commands(child)) = copy.commands()[0]
+                .args()
+                .value(1)
+            else {
+                panic!("copied child block")
+            };
+            assert_eq!(child.commands()[0].group(), before + 3);
+            assert_eq!(copy.commands()[1].group(), before + 4);
+            assert_eq!(
+                core.command_state()
+                    .take_list_group(),
+                before + 5
+            );
+            assert_eq!(copy.print(CmdListPrint::empty()), b"bind-key x { send-keys changed } ;; kill-server");
+        }
+
+        /// Given enabled logging, when nested templates copy, then list entry and exit logs bracket Args logs.
+        #[test]
+        fn log_order() {
+            let run_root = new_run_root();
+            let output = ProcessCommand::new("/usr/bin/timeout")
+                .args(["--signal=TERM", "--kill-after=1s", "5s"])
+                .arg(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "command::cmd::tests::copy_edges::log_child",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env("SOMA_CMD_COPY_LOG_CHILD", "1")
+                .env("LC_ALL", "C")
+                .current_dir(&run_root)
+                .output()
+                .unwrap();
+            assert!(
+                output
+                    .status
+                    .success(),
+                "copy log child failed: {output:?}"
+            );
+            let log = child_log_bytes(&run_root);
+            let expected: &[&[u8]] = &[
+                b"cmd_list_copy: bind-key x { display-message \"%1\" ; kill-server }",
+                b"args_copy: argv[0]=changed",
+                b"cmd_list_copy: display-message \"%1\" ; kill-server",
+                b"args_copy: argv[0]=changed",
+                b"cmd_template_replace: %1 -> changed",
+                b"args_copy: argv[0]=changed",
+                b"cmd_list_copy: display-message changed ; kill-server",
+                b"cmd_list_copy: bind-key x { display-message changed ; kill-server }",
+            ];
+            let expected: Vec<_> = expected
+                .iter()
+                .map(|line| vis_bytes(line))
+                .collect();
+            assert_eq!(log_messages(&log), expected);
+            std::fs::remove_dir_all(run_root).unwrap();
+        }
+
+        /// Given the isolated logging child, when invoked, then only template-copy logs are captured.
+        #[test]
+        fn log_child() {
+            if std::env::var_os("SOMA_CMD_COPY_LOG_CHILD").is_none() {
+                return;
+            }
+            let core = crate::app::core::test_support::test_core();
+            let source =
+                CmdList::parse(&core, b"bind-key x { display-message '%1' ; kill-server }", None).unwrap();
+            log_add_level();
+            log_open(b"cmd-log-argv");
+            let copy = source.copy_with_template(&core, &[BString::from(b"changed")]);
+            crate::app::log::log_close();
+            assert_eq!(
+                copy.print(CmdListPrint::empty()),
+                b"bind-key x { display-message changed ; kill-server }"
+            );
         }
     }
 }

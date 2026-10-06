@@ -1,4 +1,5 @@
 use super::*;
+use crate::command::arguments::ArgString;
 
 fn server_client_read_only(item: QueueItemId, io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
     let error = Error::from(ClientError::ConnectionReadOnly);
@@ -108,10 +109,9 @@ pub(super) fn server_client_dispatch_command(
         let values: Vec<ArgValue> = command
             .arguments()
             .iter()
-            .cloned()
-            .map(ArgValue::String)
+            .map(|word| ArgValue::String(ArgString::from(word.as_slice())))
             .collect();
-        let list = match cmd_parse_from_arguments(core, &values, None) {
+        let list = match CmdList::from_arguments(core, &values, None) {
             Ok(list) => list,
             Err(error) => {
                 ClientView::new(core, client).queue_command_error(error);

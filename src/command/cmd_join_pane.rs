@@ -854,10 +854,11 @@ mod tests {
         use crate::app::driver::{RoleDriver, run_role};
         use crate::app::server_actions::ServerActions;
         use crate::command::arguments::ArgValue;
-        use crate::command::cmd::{CmdList, Command};
-        use crate::command::cmd_parse::CmdParseFlags;
+        use crate::command::cmd::CmdList;
+        use crate::command::cmd::test_support::parse_command;
         use crate::command::cmd_queue::{cmdq_get_command, cmdq_next};
         use crate::command::command_queues::CommandQueues;
+        use crate::command::parser::CmdParseFlags;
         use crate::geometry::Size;
         use crate::mux::model::{PaneKey, WindowKey};
         use crate::mux::spawn::SpawnFlags;
@@ -904,15 +905,15 @@ mod tests {
                 for &(words, expected) in cases {
                     let mut values = vec![
                         ArgValue::String(words[0].into()),
-                        ArgValue::String("-t".into()),
-                        ArgValue::String("panes:0".into()),
+                        ArgValue::String(b"-t".into()),
+                        ArgValue::String(b"panes:0".into()),
                     ];
                     values.extend(
                         words[1..]
                             .iter()
                             .map(|word| ArgValue::String((*word).into())),
                     );
-                    let command = Command::parse(&values, None, 0, CmdParseFlags::empty())
+                    let command = parse_command(&mut values, None, 0, CmdParseFlags::empty())
                         .unwrap_or_else(|_| panic!("invalid command fixture: {words:?}"));
                     let mut list = CmdList::new(&core);
                     list.append(command);

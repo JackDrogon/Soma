@@ -3,9 +3,9 @@ use crate::app::file::{ClientFileEvent, ClientFiles};
 use crate::app::log::LogBytes;
 use crate::app::server_client::{ClientFlags, ClientView, server_client_get_cwd};
 use crate::command::cmd::Command;
-use crate::command::cmd_parse::CmdParseFlags;
 use crate::command::cmd_queue::{QueueItemBatch, QueueItemId, RetainedClient};
 use crate::command::command_queues::CommandQueues;
+use crate::command::parser::CmdParseFlags;
 use crate::config::cfg::{ConfigState, cfg_print_causes_by_id, load_cfg_from_buffer};
 use crate::error::{ClientError, ConfigError, Error};
 use crate::format::format_single_from_target;
@@ -413,7 +413,7 @@ mod tests {
                         .set(b"SOURCE_PIN", b"original", false);
                     let source =
                         format!("source-file -n{} '{}'", if verbose { "v" } else { "" }, path.display());
-                    let mut input = crate::command::cmd_parse::CommandParseInput {
+                    let mut input = crate::command::parser::CommandParseInput {
                         flags: if inherited_verbose {
                             CmdParseFlags::VERBOSE
                         } else {

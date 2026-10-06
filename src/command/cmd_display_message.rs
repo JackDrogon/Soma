@@ -203,7 +203,9 @@ mod tests {
         use super::*;
         use crate::app::driver::{RoleDriver, run_role};
         use crate::app::server_client::{ClientFlags, test_support};
+        use crate::command::arguments::{ArgString, ArgValue};
         use crate::command::cmd::CmdList;
+        use crate::command::cmd::test_support::parse_command;
         use crate::command::cmd_queue::{QueueState, QueueStateFlags, cmdq_get_command, cmdq_next};
         use crate::command::command_queues::CommandQueues;
         use crate::config::options::{OPTIONS_TABLE, OptionScope};
@@ -283,11 +285,11 @@ mod tests {
                 let mut target = crate::command::cmd_find::FindState::default();
                 target.fill_from_winlink(core, link, FindFlags::empty());
                 let execute = |text: &[u8], driver: &mut RoleDriver| {
-                    let values: Vec<_> = text
+                    let mut values: Vec<_> = text
                         .split(|byte| *byte == b' ')
-                        .map(|word| crate::command::arguments::ArgValue::String(BString::from(word)))
+                        .map(|word| ArgValue::String(ArgString::from(word)))
                         .collect();
-                    let command = Command::parse(&values, None, 0, Default::default())
+                    let command = parse_command(&mut values, None, 0, Default::default())
                         .unwrap_or_else(|error| panic!("display fixture: {error:?}"));
                     let mut list = CmdList::new(core);
                     list.append(command);

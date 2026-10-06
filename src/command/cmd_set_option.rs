@@ -81,7 +81,11 @@ pub static CMD_SET_HOOK_ENTRY: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_set_option_exec,
 };
-fn cmd_set_option_args_parse(arguments: &Args, index: usize) -> crate::error::Result<ArgumentParseKind> {
+fn cmd_set_option_args_parse(
+    arguments: &Args,
+    index: usize,
+    _cursor: &mut usize,
+) -> crate::error::Result<ArgumentParseKind> {
     if arguments.flag_count(b'B') != 0 || index == 1 {
         Ok(ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING)
     } else {

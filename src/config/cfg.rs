@@ -12,10 +12,9 @@ use crate::app::core::CoreState;
 use crate::app::log::LogBytes;
 use crate::command::cmd::{CmdFlow, CmdList, CmdResult};
 pub use crate::command::cmd_find::FindState;
-use crate::command::cmd_parse::CmdParseFlags;
-use crate::command::cmd_parse::{CommandParseInput, cmd_parse_from_buffer, cmd_parse_from_file};
 use crate::command::cmd_queue::QueueItemBatch;
 use crate::command::cmd_queue::{QueueItemId, QueueState, QueueStateFlags, cmdq_get_command};
+use crate::command::parser::{CmdParseFlags, CommandParseInput};
 use crate::error::{ConfigError, Error, Message};
 use crate::mux::model::{ClientKey, SessionKey};
 
@@ -189,8 +188,8 @@ fn load_cfg(
         }
     };
 
-    let mut input = config_parse_input(core, path, client, None, flags);
-    let result = cmd_parse_from_file(core, file, &mut input);
+    let mut input = config_parse_input(path, client, None, flags);
+    let result = CmdList::parse_config_file(core, file, &mut input);
     queue_config_commands(core, result, &input, None, None).map(|_| ())
 }
 
@@ -209,27 +208,25 @@ pub(crate) fn load_cfg_from_buffer(
     flags: CmdParseFlags,
 ) -> crate::error::Result<Option<QueueItemId>> {
     crate::log_debug!("loading {}", LogBytes(c_string_bytes(path)));
-    let mut input = config_parse_input(core, path, client, Some(item), flags);
-    let result = cmd_parse_from_buffer(core, contents, &mut input);
+    let mut input = config_parse_input(path, client, Some(item), flags);
+    let result = CmdList::parse_config(core, contents, &mut input);
     queue_config_commands(core, result, &input, Some(item), Some(current))
 }
 
 /// Parser input for config text: its name for error locations and
 /// `current_file`, lines counted from 1, and the client and item it runs for.
 fn config_parse_input(
-    core: &CoreState,
     path: &[u8],
     client: Option<ClientKey>,
-    queue_item: Option<QueueItemId>,
+    item: Option<QueueItemId>,
     flags: CmdParseFlags,
 ) -> CommandParseInput {
     CommandParseInput {
         flags,
         file: Some(BString::from(c_string_bytes(path))),
         line: 1,
-        queue_item: queue_item.map(|item| (core.handle(), item)),
+        item,
         client,
-        core: Some(core.handle()),
         ..Default::default()
     }
 }

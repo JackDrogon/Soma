@@ -470,6 +470,12 @@ impl Utf8State {
             .strvis(flags)
     }
 
+    /// Appends escaped terminal text, leaving complete UTF-8 characters unchanged.
+    pub(crate) fn strvis_into(&self, out: &mut Vec<u8>, text: &[u8], flags: VisFlags) {
+        self.text_pieces(text)
+            .strvis_into(out, flags);
+    }
+
     fn padding_to(&self, text: &[u8], width: u32) -> usize {
         width.saturating_sub(self.width(text)) as usize
     }
@@ -922,7 +928,7 @@ pub(crate) fn until_nul(bytes: &[u8]) -> &[u8] {
 }
 
 impl TextPieces<'_> {
-    fn strvis(mut self, flags: VisFlags) -> Vec<u8> {
+    fn strvis(self, flags: VisFlags) -> Vec<u8> {
         // No byte encodes to more than four, the room tmux reserved.
         let mut out = Vec::with_capacity(
             (self
@@ -930,6 +936,15 @@ impl TextPieces<'_> {
                 .len()
                 + 1)
                 * 4,
+        );
+        self.strvis_into(&mut out, flags);
+        out
+    }
+
+    fn strvis_into(mut self, out: &mut Vec<u8>, flags: VisFlags) {
+        out.reserve(
+            self.rest
+                .len(),
         );
         while let Some(piece) = self.next() {
             match piece {
@@ -946,11 +961,10 @@ impl TextPieces<'_> {
                         }
                         out.push(b'$');
                     }
-                    next => vis_into(&mut out, byte, flags, next.unwrap_or(0)),
+                    next => vis_into(out, byte, flags, next.unwrap_or(0)),
                 },
             }
         }
-        out
     }
 }
 
@@ -1628,6 +1642,47 @@ pub(crate) mod tests {
         let text = b"$HOME ${x} $_ $1 $";
         assert_eq!(utf8.strvis(text, log), text);
         assert_eq!(utf8.strvis(text, log | VisFlags::DQ), b"\\$HOME \\${x} \\$_ $1 $");
+    }
+
+    /// Given terminal bytes and existing output, when strvis appends, then flags and lookahead stay identical.
+    #[test]
+    fn strvis_append() {
+        let fixture = utf8_fixture();
+        let flags = VisFlags::OCTAL | VisFlags::CSTYLE | VisFlags::TAB | VisFlags::NL;
+        for flags in [
+            VisFlags::empty(),
+            flags,
+            flags | VisFlags::DQ,
+            flags | VisFlags::NOSLASH,
+            VisFlags::ALL | VisFlags::GLOB | VisFlags::SP,
+        ] {
+            for text in [
+                b"".as_slice(),
+                b"plain \\\"",
+                b"$HOME $_ ${x} $1 $",
+                b"\x001\x008\t\n\r\x1b\x7f",
+                "caf\u{e9} \u{4e16} \u{1f600} e\u{301}".as_bytes(),
+                b"\xff\xc2\xe4\xb8",
+                b"\xed\xa0\x80\xc0\x80",
+            ] {
+                let prefix = b"existing\0$";
+                let mut out = prefix.to_vec();
+                let expected = fixture
+                    .utf8()
+                    .strvis(text, flags);
+                fixture
+                    .utf8()
+                    .strvis_into(&mut out, text, flags);
+                assert_eq!(&out[..prefix.len()], prefix);
+                assert_eq!(
+                    &out[prefix.len()..],
+                    expected,
+                    "{} with flags {}",
+                    text.escape_ascii(),
+                    flags.bits()
+                );
+            }
+        }
     }
 
     /// Given width overrides, escaping preserves valid UTF-8 bytes and still escapes malformed bytes.

@@ -4,7 +4,7 @@ use crate::app::file::FileOutput;
 use crate::app::log::LogBytes;
 use crate::app::server_actions::ServerActions;
 use crate::app::server_client::{ClientFlags, ClientView};
-use crate::command::cmd::{CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdList, CmdResult, Command};
 use crate::config::cfg::ConfigState;
 use crate::config::key_string::Key;
 use crate::mux::model::ClientKey;
@@ -14,9 +14,11 @@ use crate::ui::status::status_message_plain;
 use bstr::BString;
 use rustix::process::{Uid, getuid};
 use std::ffi::CString;
+use std::rc::Rc;
 
 use super::cmd_queue::{
-    QueueItem, QueueItemBatch, QueueItemHandle, QueueItemId, QueueOwner, cmdq_name, cmdq_next,
+    QueueItem, QueueItemBatch, QueueItemHandle, QueueItemId, QueueOwner, QueueState, cmdq_get_command,
+    cmdq_name, cmdq_next,
 };
 
 /// Queue orchestration over a role root, with storage borrows released before command effects.
@@ -248,6 +250,19 @@ impl<'a> CommandQueues<'a> {
         last.expect("queue item batch is empty")
     }
 
+    /// Parses command text as one group and appends its commands, run with `state`, to the named client's
+    /// queue; nothing is queued when the text does not parse.
+    pub(crate) fn parse_and_append(
+        &self,
+        text: &[u8],
+        client: Option<ClientKey>,
+        state: Rc<QueueState>,
+    ) -> crate::error::Result<()> {
+        let list = CmdList::parse(self.core, text, None)?;
+        self.append(client, cmdq_get_command(list, Some(state)));
+        Ok(())
+    }
+
     /// Inserts a batch after `after` without reversing its items; returns its last item.
     pub(crate) fn insert_after(&self, after: QueueItemId, batch: QueueItemBatch) -> QueueItemId {
         let core = self.core;
@@ -367,8 +382,8 @@ mod tests {
                     .set_default(core, crate::config::options::OptionDef::find(b"message-limit").unwrap());
                 let command = Command::new(
                     &crate::command::cmd_display_message::CMD_DISPLAY_MESSAGE_ENTRY,
-                    Box::default(),
-                    Some(BString::from(b"source-\xff.conf")),
+                    Default::default(),
+                    Some(Rc::from(b"source-\xff.conf".as_slice())),
                     17,
                     Default::default(),
                 );

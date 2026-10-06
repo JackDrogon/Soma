@@ -268,13 +268,13 @@ mod tests {
         use crate::app::driver::{RoleDriver, run_role};
         use crate::app::server_actions::ServerActions;
         use crate::app::server_client::test_support;
-        use crate::command::arguments::ArgValue;
-        use crate::command::cmd::{CmdList, Command, FindFlags};
+        use crate::command::arguments::{ArgString, ArgValue};
+        use crate::command::cmd::test_support::parse_command;
+        use crate::command::cmd::{CmdList, FindFlags};
         use crate::command::cmd_find::FindState;
         use crate::command::cmd_queue::{QueueState, QueueStateFlags, cmdq_get_command, cmdq_next};
         use crate::command::command_queues::CommandQueues;
         use crate::geometry::Size;
-        use bstr::BString;
         use std::rc::Rc;
 
         /// An attached client and three equally named windows, reached through production operations.
@@ -336,11 +336,11 @@ mod tests {
                 });
                 for &(argv, expected) in cases {
                     // Given
-                    let values: Vec<_> = argv
+                    let mut values: Vec<_> = argv
                         .iter()
-                        .map(|word| ArgValue::String(BString::from(*word)))
+                        .map(|word| ArgValue::String(ArgString::from(*word)))
                         .collect();
-                    let command = Command::parse(&values, None, 0, Default::default()).unwrap();
+                    let command = parse_command(&mut values, None, 0, Default::default()).unwrap();
                     let mut list = CmdList::new(core);
                     list.append(command);
                     let state = Rc::new(QueueState::new(core, Some(&target), None, QueueStateFlags::NO_HOOKS));

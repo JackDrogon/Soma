@@ -3,7 +3,6 @@ use crate::app::server_actions::ServerActions;
 pub use crate::app::server_client::KeyEvent;
 use crate::command::cmd_find::FindFlags;
 pub use crate::command::cmd_find::FindState;
-use crate::command::cmd_parse::cmd_parse_and_append;
 use crate::command::cmd_queue::cmdq_get_error;
 use crate::command::cmd_queue::{QueueItemId, QueueState, QueueStateFlags};
 use crate::config::options::number as option_number;
@@ -482,10 +481,9 @@ pub(crate) fn menu_key(core: &CoreState, client: ClientKey, window: WindowKey, e
     }
     let state = Rc::new(QueueState::new(core, Some(&target), saved_event.as_ref(), QueueStateFlags::empty()));
     let command = command.expect("selected menu item has a command");
-    if let Err(error) = cmd_parse_and_append(core, &command, None, Some(client), Some(state)) {
-        let item = cmdq_get_error(error);
-        core.command_queues()
-            .append(Some(client), item);
+    let queues = core.command_queues();
+    if let Err(error) = queues.parse_and_append(&command, Some(client), state) {
+        queues.append(Some(client), cmdq_get_error(error));
     }
     true
 }

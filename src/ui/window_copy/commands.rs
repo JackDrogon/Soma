@@ -16,7 +16,7 @@ impl CopyCommandClear {
 }
 pub(super) struct CopyCommandContext<'a> {
     args: &'a Args,
-    pub(super) wargs: Box<Args>,
+    pub(super) wargs: Args,
     pub(super) mouse: Option<&'a mut MouseEvent>,
     pub(super) client: Option<crate::mux::model::ClientKey>,
     pub(super) session: Option<SessionKey>,
@@ -1575,9 +1575,13 @@ pub(super) fn window_copy_mode_command(context: &mut ModeCtx<'_>, arguments: Mod
             status_message_plain(context.core(), arguments.client, |message| message.bytes(&error.message()));
             return;
         }
+        // Mode commands borrow the binding's original Args; handlers still read its flags.
+        let mut values = original_arguments
+            .values()
+            .to_vec();
         let parsed = match entry
             .args
-            .parse(original_arguments.values(), command, b"")
+            .parse(&mut values, command, b"")
         {
             Ok(parsed) => parsed,
             Err(_) => break,
@@ -1700,6 +1704,7 @@ mod tests {
 
     mod handlers {
         use super::*;
+        use crate::command::arguments::{ArgString, ArgValue};
         use crate::config::options::{OPTIONS_TABLE, OptionKind, OptionScope};
 
         /// A registered copy pane with real mode dispatch, but no terminal client or PTY.
@@ -1773,7 +1778,7 @@ mod tests {
             window_copy_with_current_mode(&core, pane_key, |context| {
                 let mut command = CopyCommandContext {
                     args: &arguments,
-                    wargs: Box::default(),
+                    wargs: Args::default(),
                     mouse: None,
                     client: None,
                     session: None,
@@ -2046,16 +2051,16 @@ mod tests {
                     if expand {
                         arguments.set(b'F', None, false);
                     }
-                    let values = [
-                        crate::command::arguments::ArgValue::String(BString::from("search-forward")),
-                        crate::command::arguments::ArgValue::String(BString::from(text)),
+                    let mut values = [
+                        ArgValue::String(ArgString::from(b"search-forward")),
+                        ArgValue::String(ArgString::from(text)),
                     ];
                     let expanded_command = CopyCommandContext {
                         args: &arguments,
                         wargs: entry
                             .args
                             .parse(
-                                &values,
+                                &mut values,
                                 entry
                                     .name
                                     .to_bytes(),

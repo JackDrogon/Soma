@@ -4,6 +4,7 @@ pub(crate) fn assign_i32(value: i64) -> i32 {
     value as i32
 }
 
+mod arg_string;
 pub mod arguments;
 pub mod cmd;
 pub mod cmd_attach_session;
@@ -37,7 +38,6 @@ pub mod cmd_lock_server;
 pub mod cmd_move_window;
 pub mod cmd_new_session;
 pub mod cmd_new_window;
-pub mod cmd_parse;
 pub mod cmd_paste_buffer;
 pub mod cmd_pipe_pane;
 pub mod cmd_queue;
@@ -72,6 +72,7 @@ pub mod cmd_unbind_key;
 pub mod cmd_wait_for;
 pub(crate) mod command_queues;
 pub mod option_target;
+pub(crate) mod parser;
 pub(crate) mod target_finder;
 pub(crate) mod wait_channels;
 

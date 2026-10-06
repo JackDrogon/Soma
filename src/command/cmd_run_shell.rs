@@ -16,7 +16,6 @@ use tokio::time::Instant;
 use crate::command::arguments::Args;
 use crate::command::arguments::args_make_commands_prepare;
 use crate::command::cmd::{CmdFlow, CmdResult, Command};
-use crate::command::cmd_parse::capitalized_message;
 use crate::command::cmd_queue::{QueueItemId, cmdq_get_command};
 use crate::error::{CommandError, Error, Message, ProcessError};
 pub use crate::format::FormatTree;
@@ -65,7 +64,11 @@ pub static CMD_RUN_SHELL_ENTRY: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_run_shell_exec,
 };
-fn cmd_run_shell_args_parse(args: &Args, _index: usize) -> crate::error::Result<ArgumentParseKind> {
+fn cmd_run_shell_args_parse(
+    args: &Args,
+    _index: usize,
+    _cursor: &mut usize,
+) -> crate::error::Result<ArgumentParseKind> {
     if args.flag_count(b'C') != 0 {
         return Ok(ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING);
     }
@@ -304,7 +307,7 @@ fn cmd_run_shell_start(key: RunShellKey, io: &mut crate::app::driver::IoContext<
                     .item(item)
                     .report(&error);
             } else {
-                let error = capitalized_message(&error);
+                let error = error.capitalized_message();
                 status_message_plain(core, client, |message| message.bytes(&error));
             }
         }

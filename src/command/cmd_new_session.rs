@@ -517,6 +517,8 @@ mod tests {
 
     mod command_errors {
         use super::*;
+        use crate::command::arguments::ArgString;
+        use crate::command::cmd::test_support::parse_command;
         use crate::command::cmd::{ArgValue, CmdList};
         use crate::command::cmd_queue::{QueueState, cmdq_get_command, cmdq_next};
         use std::rc::Rc;
@@ -560,11 +562,11 @@ mod tests {
                 let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
                 for (argv, expected) in cases {
                     let before = crate::control::test_support::replies(&core, client).len();
-                    let values: Vec<_> = argv
+                    let mut values: Vec<_> = argv
                         .iter()
-                        .map(|word| ArgValue::String(BString::from(*word)))
+                        .map(|word| ArgValue::String(ArgString::from(*word)))
                         .collect();
-                    let command = Command::parse(&values, None, 0, Default::default()).unwrap();
+                    let command = parse_command(&mut values, None, 0, Default::default()).unwrap();
                     let mut list = CmdList::new(&core);
                     list.append(command);
                     let state = Rc::new(QueueState::new(&core, Some(&target), None, QueueStateFlags::NO_HOOKS));

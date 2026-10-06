@@ -8,8 +8,7 @@ use crate::app::file::{
 };
 use crate::app::server_client::ClientFlags;
 use crate::command::arguments::ArgValue;
-use crate::command::cmd::CmdEntryFlags;
-use crate::command::cmd_parse::cmd_parse_from_arguments;
+use crate::command::cmd::{CmdEntryFlags, CmdList};
 use crate::ipc::messages::CommandMessage;
 use crate::ipc::owned::PeerMessage;
 use crate::mux::model::FileScope;
@@ -455,7 +454,7 @@ pub fn client_main(
             .copied()
             .map(ArgValue::from)
             .collect();
-        let parsed = cmd_parse_from_arguments(&core, &values, None);
+        let parsed = CmdList::from_arguments(&core, &values, None);
         if let Ok(list) = parsed
             && list.any_have(CmdEntryFlags::START_SERVER)
         {

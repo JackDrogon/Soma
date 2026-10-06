@@ -9,7 +9,6 @@ pub use crate::command::cmd::CommandTargetSpec;
 
 use crate::command::arguments::ArgValue;
 use crate::command::cmd::CmdEntryFlags;
-use crate::command::cmd_parse::cmd_parse_from_arguments;
 pub use crate::config::key_string::Key;
 pub static CMD_BIND_KEY_ENTRY: CommandEntry = CommandEntry {
     name: c"bind-key",
@@ -26,7 +25,11 @@ pub static CMD_BIND_KEY_ENTRY: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_bind_key_exec,
 };
-fn cmd_bind_key_args_parse(_args: &Args, _index: usize) -> crate::error::Result<ArgumentParseKind> {
+fn cmd_bind_key_args_parse(
+    _args: &Args,
+    _index: usize,
+    _cursor: &mut usize,
+) -> crate::error::Result<ArgumentParseKind> {
     Ok(ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING)
 }
 fn cmd_bind_key_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
@@ -60,10 +63,7 @@ fn cmd_bind_key_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cmd
     let command_list = if count == 1 {
         None
     } else if count == 2
-        && let Some(ArgValue::Commands {
-            list,
-            ..
-        }) = arguments.value(1)
+        && let Some(ArgValue::Commands(list)) = arguments.value(1)
     {
         // The binding shares the block's list with this command.
         Some(std::rc::Rc::clone(list))
@@ -74,7 +74,7 @@ fn cmd_bind_key_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cmd
                 .expect("second argument exists");
             CmdList::parse(ctx.core(), command, None)
         } else {
-            cmd_parse_from_arguments(ctx.core(), &arguments.values()[1..], None)
+            CmdList::from_arguments(ctx.core(), &arguments.values()[1..], None)
         };
         match parsed {
             Ok(list) => Some(list),

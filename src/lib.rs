@@ -1,3 +1,5 @@
+#![feature(portable_simd)]
+
 mod error;
 mod geometry;
 mod runtime;

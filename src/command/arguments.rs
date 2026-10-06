@@ -1,48 +1,40 @@
 use crate::app::core::CoreState;
 use crate::app::log::LogBytes;
 use crate::command::cmd::{CmdList, CmdListPrint, Command, log_argv_bytes, template_replace};
-use crate::command::cmd_parse::CommandParseInput;
 use crate::command::cmd_queue::{QueueItemHandle, QueueItemId, RetainedClient};
 use crate::command::command_queues::CommandQueues;
+use crate::command::parser::CommandParseInput;
 use crate::error::{CommandError, NumberRefusal};
 
-use crate::platform::bytes::{ByteWriter, build_bytes, c_string_bytes};
+use crate::platform::bytes::c_string_bytes;
 use crate::platform::compat::strtonum::{StrtonumError, strtonum};
 use crate::terminal::utf8::Utf8State;
 use bstr::{BStr, BString};
-use std::cell::OnceCell;
-use std::collections::BTreeMap;
+use smallvec::SmallVec;
 use std::ffi::CStr;
+use std::mem;
 use std::rc::Rc;
+use std::slice;
+
+pub(crate) use super::arg_string::ArgString;
 
 /// One argument value: a word, or a `{ }` block the command parser has
-/// already turned into a command list.
-///
-/// Text borrowed from a value lives in a heap buffer of its own, so it stays
-/// valid while the value moves (for instance when the vector holding it
-/// grows) and ends when the value is dropped.
-#[derive(Default)]
+/// already turned into a command list. Text borrows last as long as the value is borrowed.
+#[derive(Clone, Default)]
 pub enum ArgValue {
     /// A value of no kind, which C left in zeroed slots; it prints as nothing.
     #[default]
     None,
-    String(BString),
+    String(ArgString),
     /// A block shares its list with whatever else holds it, such as the key
-    /// binding `bind-key` makes from it. `printed` caches the list's text for
-    /// callers that read the value as a string.
-    Commands {
-        list: Rc<CmdList>,
-        printed: OnceCell<BString>,
-    },
+    /// binding `bind-key` makes from it. The list caches its text for string readers.
+    Commands(Rc<CmdList>),
 }
 
 impl From<Rc<CmdList>> for ArgValue {
     #[inline]
     fn from(list: Rc<CmdList>) -> Self {
-        Self::Commands {
-            list,
-            printed: OnceCell::new(),
-        }
+        Self::Commands(list)
     }
 }
 
@@ -63,14 +55,7 @@ impl ArgValue {
         match self {
             Self::None => BStr::new(b""),
             Self::String(string) => BStr::new(string.as_slice()),
-            Self::Commands {
-                list,
-                printed,
-            } => BStr::new(
-                printed
-                    .get_or_init(|| BString::from(list.print(CmdListPrint::empty())))
-                    .as_slice(),
-            ),
+            Self::Commands(list) => list.printed_text(),
         }
     }
 
@@ -80,14 +65,14 @@ impl ArgValue {
         match self {
             Self::None => "NONE",
             Self::String(_) => "STRING",
-            Self::Commands {
-                ..
-            } => "COMMANDS",
+            Self::Commands(_) => "COMMANDS",
         }
     }
 
-    /// Checks the command's positional kind before copying the parser-owned value.
-    fn parsed_as(&self, kind: ArgumentParseKind, number: usize) -> crate::error::Result<Self> {
+    /// Checks the command's positional kind before transferring the parser-owned value.
+    // Keep conversion separate so the caller moves the whole value instead of rebuilding its fields.
+    #[inline(never)]
+    fn parsed_as(self, kind: ArgumentParseKind, number: usize) -> crate::error::Result<Self> {
         match kind {
             ArgumentParseKind::ARGS_PARSE_INVALID => crate::fatalx!("unexpected argument type"),
             ArgumentParseKind::ARGS_PARSE_STRING if !matches!(self, Self::String(_)) => {
@@ -96,7 +81,7 @@ impl ArgValue {
                 }
                 .into())
             }
-            ArgumentParseKind::ARGS_PARSE_COMMANDS if !matches!(self, Self::Commands { .. }) => {
+            ArgumentParseKind::ARGS_PARSE_COMMANDS if !matches!(self, Self::Commands(_)) => {
                 Err(CommandError::ArgumentsCommandsRequired {
                     position: number,
                 }
@@ -104,7 +89,7 @@ impl ArgValue {
             }
             ArgumentParseKind::ARGS_PARSE_STRING
             | ArgumentParseKind::ARGS_PARSE_COMMANDS
-            | ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING => Ok(self.clone()),
+            | ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING => Ok(self),
             _ => Ok(Self::None),
         }
     }
@@ -112,45 +97,31 @@ impl ArgValue {
 
 impl From<&CStr> for ArgValue {
     fn from(string: &CStr) -> Self {
-        Self::String(BString::from(string.to_bytes()))
-    }
-}
-
-/// A clone shares the command list and starts without the printed text, as
-/// C's value copy did.
-impl Clone for ArgValue {
-    fn clone(&self) -> Self {
-        match self {
-            Self::None => Self::None,
-            Self::String(string) => Self::String(string.clone()),
-            Self::Commands {
-                list,
-                ..
-            } => Self::from(Rc::clone(list)),
-        }
+        Self::String(ArgString::from(string.to_bytes()))
     }
 }
 
 /// One flag as it was given: how many times, and with which values.
 struct ArgEntry {
+    flag: u8,
+    /// Whether the occurrence that created the entry left out an optional
+    /// value; later occurrences do not change it.
+    optional_value: bool,
     /// Times the flag appeared. A flag given without a value counts here
     /// without adding a value, so this can exceed `values.len()`.
     count: u32,
     /// Values in the order they were given.
-    values: Vec<ArgValue>,
-    /// Whether the occurrence that created the entry left out an optional
-    /// value; later occurrences do not change it.
-    optional_value: bool,
+    values: SmallVec<[ArgValue; 1]>,
 }
 
 /// A command's parsed arguments: its flags and the positional values after
 /// them.
 #[derive(Default)]
 pub struct Args {
-    /// Keyed by flag byte: printing and the hook payload walk flags in byte
+    /// Sorted by flag byte: printing and the hook payload walk flags in byte
     /// order, as the C tree did.
-    flags: BTreeMap<u8, ArgEntry>,
-    values: Vec<ArgValue>,
+    flags: SmallVec<[ArgEntry; 2]>,
+    values: SmallVec<[ArgValue; 2]>,
 }
 
 impl Args {
@@ -158,14 +129,26 @@ impl Args {
     /// or of no kind. `optional_value` only takes effect when this is the
     /// flag's first occurrence.
     pub fn set(&mut self, flag: u8, value: Option<ArgValue>, optional_value: bool) {
-        let entry = self
+        let index = match self
             .flags
-            .entry(flag)
-            .or_insert_with(|| ArgEntry {
-                count: 0,
-                values: Vec::new(),
-                optional_value,
-            });
+            .binary_search_by_key(&flag, |entry| entry.flag)
+        {
+            Ok(index) => index,
+            Err(index) => {
+                self.flags
+                    .insert(
+                        index,
+                        ArgEntry {
+                            flag,
+                            optional_value,
+                            count: 0,
+                            values: SmallVec::new(),
+                        },
+                    );
+                index
+            }
+        };
+        let entry = &mut self.flags[index];
         entry.count += 1;
         if let Some(value) = value
             && !matches!(value, ArgValue::None)
@@ -176,12 +159,20 @@ impl Args {
         }
     }
 
+    /// Finds the entry without changing the byte order shared by all flag walks.
+    fn flag_entry(&self, flag: u8) -> Option<&ArgEntry> {
+        let index = self
+            .flags
+            .binary_search_by_key(&flag, |entry| entry.flag)
+            .ok()?;
+        Some(&self.flags[index])
+    }
+
     /// The last value given for `flag`, which is what a single-valued flag
     /// means.
     #[inline]
     fn last_value(&self, flag: u8) -> Option<&ArgValue> {
-        self.flags
-            .get(&flag)?
+        self.flag_entry(flag)?
             .values
             .last()
     }
@@ -190,8 +181,7 @@ impl Args {
     #[inline]
     #[must_use]
     pub(crate) fn flag_count(&self, flag: u8) -> u32 {
-        self.flags
-            .get(&flag)
+        self.flag_entry(flag)
             .map_or(0, |entry| entry.count)
     }
 
@@ -207,16 +197,15 @@ impl Args {
     #[inline]
     pub(crate) fn flags(&self) -> impl Iterator<Item = u8> + '_ {
         self.flags
-            .keys()
-            .copied()
+            .iter()
+            .map(|entry| entry.flag)
     }
 
     /// The values given for `flag`, in occurrence order.
     #[inline]
     #[must_use]
     pub(crate) fn flag_values(&self, flag: u8) -> &[ArgValue] {
-        self.flags
-            .get(&flag)
+        self.flag_entry(flag)
             .map_or(&[], |entry| {
                 entry
                     .values
@@ -292,7 +281,10 @@ impl ArgumentParseKind {
     pub const ARGS_PARSE_COMMANDS_OR_STRING: Self = Self(2);
     pub const ARGS_PARSE_COMMANDS: Self = Self(3);
 }
-pub(crate) type ArgumentParseCallback = Option<fn(&Args, usize) -> crate::error::Result<ArgumentParseKind>>;
+/// Called once per increasing position with the accepted prefix and a callback-owned cursor.
+/// The cursor starts at zero for each command and never survives argument parsing.
+pub(crate) type ArgumentParseCallback =
+    Option<fn(&Args, usize, &mut usize) -> crate::error::Result<ArgumentParseKind>>;
 #[derive(Copy, Clone)]
 pub struct ArgumentParseSpec {
     pub template: &'static CStr,
@@ -303,10 +295,67 @@ pub struct ArgumentParseSpec {
     pub cb: ArgumentParseCallback,
 }
 
+const ALPHANUMERIC_FLAGS: u128 = {
+    let mut mask = 0;
+    let mut byte = 0u8;
+    while byte < 128 {
+        if byte.is_ascii_alphanumeric() {
+            mask |= 1 << byte;
+        }
+        byte += 1;
+    }
+    mask
+};
+
+/// Compiled from the template; only ASCII alphanumeric flags can reach its value rules.
+#[derive(Clone, Copy)]
+pub(super) struct FlagRules {
+    known: u128,
+    takes_value: u128,
+    optional_value: u128,
+}
+
+impl FlagRules {
+    pub(super) const fn new(template: &CStr) -> Self {
+        let template = template.to_bytes();
+        let mut rules = Self {
+            known: 0,
+            takes_value: 0,
+            optional_value: 0,
+        };
+        let mut index = 0;
+        while index < template.len() {
+            let flag = template[index];
+            if flag.is_ascii_alphanumeric() {
+                let bit = 1 << flag;
+                // Linear lookup used the first occurrence, even if a later one has different colons.
+                if rules.known & bit == 0 {
+                    rules.known |= bit;
+                    if index + 1 < template.len() && template[index + 1] == b':' {
+                        rules.takes_value |= bit;
+                        if index + 2 < template.len() && template[index + 2] == b':' {
+                            rules.optional_value |= bit;
+                        }
+                    }
+                }
+            }
+            index += 1;
+        }
+        rules
+    }
+}
+
 impl ArgumentParseSpec {
     /// Reads the flag group at `*index`, if present, and advances past its value.
-    fn flags(&self, values: &[ArgValue], args: &mut Args, index: &mut usize) -> crate::error::Result<FlagWord> {
-        let ArgValue::String(word) = &values[*index] else {
+    fn flags(
+        rules: &FlagRules,
+        values: &mut [ArgValue],
+        args: &mut Args,
+        index: &mut usize,
+    ) -> crate::error::Result<FlagWord> {
+        // Keep the flag word borrowed while a separate-word value moves out of the disjoint suffix.
+        let (head, following) = values.split_at_mut(*index + 1);
+        let ArgValue::String(word) = &head[*index] else {
             return Ok(FlagWord::End);
         };
         crate::log_debug!("args_parse_flags: next {}", LogBytes(word));
@@ -319,9 +368,6 @@ impl ArgumentParseSpec {
             return Ok(FlagWord::End);
         }
 
-        let template = self
-            .template
-            .to_bytes();
         for (position, &flag) in bytes
             .iter()
             .enumerate()
@@ -330,42 +376,45 @@ impl ArgumentParseSpec {
             if flag == b'?' {
                 return Ok(FlagWord::Usage);
             }
+            // Bound the shift before rejecting non-ASCII bytes, so they cannot alias valid flags.
+            let bit = 1u128 << (flag & 0x7f);
             // C asked `isalnum`; see `looks_like_flag` for why ASCII is the same.
-            if !flag.is_ascii_alphanumeric() {
+            if flag >= 128 || ALPHANUMERIC_FLAGS & bit == 0 {
                 return Err(CommandError::ArgumentsFlagInvalid {
                     flag,
                 }
                 .into());
             }
-            let Some(found) = template
-                .iter()
-                .position(|&candidate| candidate == flag)
-            else {
+            if rules.known & bit == 0 {
                 return Err(CommandError::ArgumentsFlagUnknown {
                     flag,
                 }
                 .into());
-            };
-            // In the template, `x:` takes a value and `x::` takes an optional one.
-            if template.get(found + 1) != Some(&b':') {
+            }
+            if rules.takes_value & bit == 0 {
                 crate::log_debug!("args_parse_flags: -{}", LogBytes(&[flag]));
                 args.set(flag, None, false);
                 continue;
             }
-            let optional_argument = template.get(found + 2) == Some(&b':');
+            let optional_argument = rules.optional_value & bit != 0;
             let rest = &word[position + 1..];
-            args.parse_flag_argument(values, index, rest, flag, optional_argument)?;
+            args.parse_flag_argument(following, index, rest, flag, optional_argument)?;
             return Ok(FlagWord::Parsed);
         }
         Ok(FlagWord::Parsed)
     }
 
     /// Returns the kind accepted at positional `index`, preserving the callback's refusal reason.
-    fn callback_type(&self, args: &Args, index: usize) -> crate::error::Result<ArgumentParseKind> {
+    fn callback_type(
+        &self,
+        args: &Args,
+        index: usize,
+        cursor: &mut usize,
+    ) -> crate::error::Result<ArgumentParseKind> {
         let Some(callback) = self.cb else {
             return Ok(ArgumentParseKind::ARGS_PARSE_STRING);
         };
-        callback(args, index)
+        callback(args, index, cursor)
     }
 }
 use crate::platform::compat::vis::VisFlags;
@@ -400,19 +449,19 @@ impl Args {
     /// like a flag; the flag is then recorded without a value.
     fn parse_flag_argument(
         &mut self,
-        values: &[ArgValue],
+        following: &mut [ArgValue],
         i: &mut usize,
         rest: &[u8],
         flag: u8,
         optional_argument: bool,
     ) -> crate::error::Result<()> {
         let value = if !rest.is_empty() {
-            ArgValue::String(BString::from(rest))
+            ArgValue::String(ArgString::from(rest))
         } else {
-            match values.get(*i) {
-                Some(ArgValue::String(word)) if !(optional_argument && looks_like_flag(word)) => {
+            match following.first_mut() {
+                Some(value @ ArgValue::String(_)) if !(optional_argument && looks_like_flag(value.text())) => {
                     *i += 1;
-                    ArgValue::String(word.clone())
+                    mem::take(value)
                 }
                 // Nothing follows, or an optional value would take the next flag.
                 Some(ArgValue::String(_)) | None => {
@@ -442,21 +491,36 @@ impl Args {
 
 impl ArgumentParseSpec {
     /// Parses command-name-first values against this command's flag and positional rules.
+    /// Accepted positional and separate-word flag values are moved out, leaving `ArgValue::None` slots.
     pub(crate) fn parse(
         &self,
-        values: &[ArgValue],
+        values: &mut [ArgValue],
         name: &[u8],
         usage: &[u8],
-    ) -> crate::error::Result<Box<Args>> {
-        let mut args = Box::<Args>::default();
+    ) -> crate::error::Result<Args> {
+        let mut args = Args::default();
+        let rules = FlagRules::new(self.template);
+        self.parse_into(&rules, &mut args, values, name, usage)?;
+        Ok(args)
+    }
+
+    /// Fills an empty destination in its owning command; on refusal the caller discards that command.
+    pub(super) fn parse_into(
+        &self,
+        rules: &FlagRules,
+        args: &mut Args,
+        values: &mut [ArgValue],
+        name: &[u8],
+        usage: &[u8],
+    ) -> crate::error::Result<()> {
         if values.is_empty() {
-            return Ok(args);
+            return Ok(());
         }
 
         // Flag scanning ends at the first positional word or explicit --.
         let mut cursor = 1;
         while cursor < values.len() {
-            match self.flags(values, &mut args, &mut cursor)? {
+            match Self::flags(rules, values, args, &mut cursor)? {
                 FlagWord::Parsed => {}
                 FlagWord::End => break,
                 FlagWord::Usage => {
@@ -471,8 +535,9 @@ impl ArgumentParseSpec {
         crate::log_debug!("args_parse: flags end at {} of {}", cursor, values.len());
 
         // Positional callbacks see accepted arguments only; diagnostics number them from one.
+        let mut callback_cursor = 0;
         for (index, value) in values
-            .iter()
+            .iter_mut()
             .enumerate()
             .skip(cursor)
         {
@@ -480,8 +545,8 @@ impl ArgumentParseSpec {
             let position = args
                 .values
                 .len();
-            let kind = self.callback_type(&args, position)?;
-            let accepted = value.parsed_as(kind, position + 1)?;
+            let kind = self.callback_type(args, position, &mut callback_cursor)?;
+            let accepted = mem::take(value).parsed_as(kind, position + 1)?;
             args.values
                 .push(accepted);
         }
@@ -501,28 +566,7 @@ impl ArgumentParseSpec {
             }
             .into());
         }
-        Ok(args)
-    }
-}
-
-/// A copy of `value` with `%1`, `%2`… replaced by `words`; a command block is
-/// copied the same way, command by command.
-impl ArgValue {
-    fn copy_with_template(&self, core: &crate::app::core::CoreState, words: &[BString]) -> Self {
-        match self {
-            ArgValue::None => ArgValue::None,
-            ArgValue::String(string) => {
-                let mut expanded = string.to_vec();
-                for (index, word) in (1..).zip(words) {
-                    expanded = template_replace(&expanded, word, index);
-                }
-                ArgValue::String(BString::from(expanded))
-            }
-            ArgValue::Commands {
-                list,
-                ..
-            } => ArgValue::from(Rc::new(list.copy_with_template(core, words))),
-        }
+        Ok(())
     }
 }
 
@@ -533,82 +577,193 @@ impl Args {
     /// mark is not carried over and a flag with values counts only those
     /// values.
     pub(crate) fn copy_with_template(&self, core: &crate::app::core::CoreState, words: &[BString]) -> Args {
+        // Step 1: keep the destination outside the frame, just as the list copier does.
+        let mut copy = Args::default();
+        let mut frame = ArgsCopyFrame::new(self, &mut copy, words);
+        // Step 2: fill values in order, letting the list copier handle each block's descendants.
+        while let Some(list) = frame.next_child(&mut copy, words) {
+            frame.accept(&mut copy, ArgValue::from(Rc::new(list.copy_with_template(core, words))));
+        }
+        copy
+    }
+
+    /// Removes both kinds of block edges before the command's fields are dropped.
+    pub(super) fn drain_command_lists(&mut self, pending: &mut Vec<Rc<CmdList>>) {
+        let flag_values = self
+            .flags
+            .iter_mut()
+            .flat_map(|entry| {
+                entry
+                    .values
+                    .iter_mut()
+            });
+        for value in self
+            .values
+            .iter_mut()
+            .chain(flag_values)
+        {
+            if let ArgValue::Commands(list) = mem::take(value) {
+                pending.push(list);
+            }
+        }
+    }
+
+    /// The arguments the way the parser would accept them back.
+    pub(crate) fn print(&self, utf8: &Utf8State) -> Vec<u8> {
+        CommandPrinter::arguments(self, utf8)
+    }
+}
+
+/// Where an Args copy has got to: each flag's values in byte order, then the positional values.
+enum CopyCursor<'a> {
+    Flag {
+        index: usize,
+        entry: &'a ArgEntry,
+        next: usize,
+    },
+    Value(usize),
+}
+
+/// Suspends an Args copy at a block edge; the list copier supplies that child's copy.
+///
+/// The list copier pushes and pops one of these for every nested block, so it
+/// holds only its source and cursor; the destination Args stays in its command.
+pub(super) struct ArgsCopyFrame<'a> {
+    source: &'a Args,
+    cursor: CopyCursor<'a>,
+}
+
+impl<'a> ArgsCopyFrame<'a> {
+    /// Starts copying into an empty destination, reserving its positional storage once.
+    pub(super) fn new(args: &'a Args, copy: &mut Args, words: &[BString]) -> Self {
         log_argv_bytes(
             words
                 .iter()
                 .map(|word| word.as_slice()),
             c"args_copy",
         );
-        let mut copy = Args::default();
-        for (&flag, entry) in &self.flags {
-            if entry
-                .values
-                .is_empty()
-            {
-                for _ in 0..entry.count {
-                    copy.set(flag, None, false);
-                }
-            } else {
-                for value in &entry.values {
-                    let value = value.copy_with_template(core, words);
-                    copy.set(flag, Some(value), false);
-                }
-            }
-        }
-        copy.values = self
+        copy.values
+            .reserve(
+                args.values
+                    .len(),
+            );
+        let mut frame = Self {
+            source: args,
+            cursor: CopyCursor::Value(0),
+        };
+        frame.enter_flag(copy, 0);
+        frame
+    }
+
+    /// Moves on to `next`, rebuilding a valueless flag's count at once, or to
+    /// the positional values once no flag is left.
+    fn enter_flag(&mut self, copy: &mut Args, index: usize) {
+        let Some(entry) = self
+            .source
+            .flags
+            .get(index)
+        else {
+            self.cursor = CopyCursor::Value(0);
+            return;
+        };
+        if entry
             .values
-            .iter()
-            .map(|value| value.copy_with_template(core, words))
-            .collect();
-        copy
-    }
-}
-
-/// Appends `-x`, separated from whatever the message already holds.
-///
-/// C spelled the separator into the format string and picked between two
-/// `args_print_add` calls; the choice is the same one every appended piece
-/// makes, so it is written once here.
-fn print_flag(out: &mut ByteWriter, flag: u8) {
-    if !out.is_c_string_empty() {
-        out.bytes(b" ");
-    }
-    out.bytes(&[b'-', flag]);
-}
-
-impl ArgValue {
-    /// Appends one argument value: a nested command list in braces, or an escaped
-    /// word.
-    fn print_to(&self, utf8: &Utf8State, out: &mut ByteWriter) {
-        // C separated before it looked at the type, so a value with nothing to
-        // print still spaces the next one away.
-        if !out.is_c_string_empty() {
-            out.bytes(b" ");
-        }
-
-        match self {
-            ArgValue::Commands {
-                list,
-                ..
-            } => {
-                out.bytes(b"{ ");
-                out.bytes(&list.print(CmdListPrint::empty()));
-                out.bytes(b" }");
+            .is_empty()
+        {
+            for _ in 0..entry.count {
+                copy.set(entry.flag, None, false);
             }
-            ArgValue::String(string) => out.bytes(&args_escape(utf8, string)),
-            ArgValue::None => {}
+        }
+        self.cursor = CopyCursor::Flag {
+            index,
+            entry,
+            next: 0,
+        };
+    }
+
+    fn next_value(&mut self, copy: &mut Args) -> Option<&'a ArgValue> {
+        loop {
+            match self.cursor {
+                CopyCursor::Flag {
+                    index,
+                    entry,
+                    ref mut next,
+                } => {
+                    if let Some(value) = entry
+                        .values
+                        .get(*next)
+                    {
+                        *next += 1;
+                        return Some(value);
+                    }
+                    self.enter_flag(copy, index + 1);
+                }
+                CopyCursor::Value(ref mut next) => {
+                    let value = self
+                        .source
+                        .values
+                        .get(*next)?;
+                    *next += 1;
+                    return Some(value);
+                }
+            }
+        }
+    }
+
+    pub(super) fn next_child(&mut self, copy: &mut Args, words: &[BString]) -> Option<&'a CmdList> {
+        while let Some(value) = self.next_value(copy) {
+            let copied = match value {
+                ArgValue::None => ArgValue::None,
+                ArgValue::String(string) => {
+                    let mut expanded = string.clone();
+                    // A replaced word may bring a `%` for the next one, so check before each
+                    // word; without one, template_replace would only copy the text again.
+                    for (index, word) in (1..).zip(words) {
+                        if expanded.contains(&b'%') {
+                            expanded = ArgString::from(template_replace(&expanded, word, index));
+                        }
+                    }
+                    ArgValue::String(expanded)
+                }
+                ArgValue::Commands(list) => return Some(list),
+            };
+            self.accept(copy, copied);
+        }
+        None
+    }
+
+    /// Stores the copy of the value `next_value` last returned.
+    pub(super) fn accept(&mut self, copy: &mut Args, value: ArgValue) {
+        match self.cursor {
+            CopyCursor::Flag {
+                entry,
+                ..
+            } => copy.set(entry.flag, Some(value), false),
+            CopyCursor::Value(_) => copy
+                .values
+                .push(value),
         }
     }
 }
 
-impl Args {
-    /// Appends the flags that carry no value at all, as one `-abc` group.
-    ///
-    /// The leading `-` is written by whichever flag comes first. A flag repeated
-    /// `count` times is printed that many times, which is how `-vvv` survives a
-    /// round trip.
-    fn print_bare_flags(&self, out: &mut ByteWriter) {
-        for (&flag, entry) in &self.flags {
+/// One Args scope owns its C-string boundary, never the bytes of a nested list.
+struct ArgsPrintFrame<'a> {
+    utf8: &'a Utf8State,
+    start: usize,
+    first_nul: Option<usize>,
+    command_space: bool,
+    flags: slice::Iter<'a, ArgEntry>,
+    flag_values: slice::Iter<'a, ArgValue>,
+    flag: u8,
+    last_optional: bool,
+    flags_done: bool,
+    values: slice::Iter<'a, ArgValue>,
+}
+
+impl<'a> ArgsPrintFrame<'a> {
+    fn bare_flags(&mut self, args: &Args, out: &mut Vec<u8>) {
+        // The bare group precedes valued flags, regardless of byte order.
+        for entry in &args.flags {
             if entry.optional_value
                 || !entry
                     .values
@@ -616,90 +771,308 @@ impl Args {
             {
                 continue;
             }
-            if out.is_c_string_empty() {
-                out.bytes(b"-");
+            if self.is_empty(out) {
+                out.push(b'-');
             }
             for _ in 0..entry.count {
-                out.narrow_char(flag as i32);
+                self.bytes(out, &[entry.flag]);
             }
         }
     }
 
-    /// Appends the flags that take a value, and reports the last entry printed.
-    ///
-    /// A flag with an optional value prints bare here rather than in the group
-    /// above, because it has to stay separate from it; `args_print` needs the last
-    /// entry to decide whether that leaves a trailing optional value to close.
-    fn print_valued_flags(&self, utf8: &Utf8State, out: &mut ByteWriter) -> Option<&ArgEntry> {
-        let mut last = None;
-        for (&flag, entry) in &self.flags {
-            if entry.optional_value {
-                print_flag(out, flag);
-                last = Some(entry);
-            } else if !entry
-                .values
-                .is_empty()
+    fn is_empty(&self, out: &[u8]) -> bool {
+        matches!(out.get(self.start), None | Some(0))
+    }
+
+    fn separate(&self, out: &mut Vec<u8>) {
+        if !self.is_empty(out) {
+            out.push(b' ');
+        }
+    }
+
+    fn bytes(&mut self, out: &mut Vec<u8>, bytes: &[u8]) {
+        if self
+            .first_nul
+            .is_none()
+            && let Some(index) = bytes
+                .iter()
+                .position(|&byte| byte == 0)
+        {
+            self.first_nul = Some(out.len() + index);
+        }
+        out.extend_from_slice(bytes);
+    }
+
+    fn print_flag(&mut self, out: &mut Vec<u8>, flag: u8) {
+        self.separate(out);
+        self.bytes(out, &[b'-', flag]);
+    }
+
+    fn next_value(&mut self, out: &mut Vec<u8>) -> Option<&'a ArgValue> {
+        while !self.flags_done {
+            if let Some(value) = self
+                .flag_values
+                .next()
             {
-                // The flag is repeated before each of its values, so `-t a -t b`
-                // comes back as it was given.
-                for value in &entry.values {
-                    print_flag(out, flag);
-                    value.print_to(utf8, out);
+                self.print_flag(out, self.flag);
+                return Some(value);
+            }
+            match self
+                .flags
+                .next()
+            {
+                Some(entry) if entry.optional_value => {
+                    self.print_flag(out, entry.flag);
+                    self.last_optional = true;
                 }
-                last = Some(entry);
+                Some(entry)
+                    if !entry
+                        .values
+                        .is_empty() =>
+                {
+                    self.flag = entry.flag;
+                    self.flag_values = entry
+                        .values
+                        .iter();
+                    self.last_optional = false;
+                }
+                Some(_) => {}
+                None => {
+                    self.flags_done = true;
+                    if self.last_optional {
+                        out.extend_from_slice(b" --");
+                    }
+                }
             }
         }
-        last
+        self.values
+            .next()
     }
 
-    /// The arguments the way the parser would accept them back.
-    pub(crate) fn print(&self, utf8: &Utf8State) -> Vec<u8> {
-        let mut printed = build_bytes(|out| {
-            // Step 1: the valueless flags, then the ones that take a value.
-            self.print_bare_flags(out);
-            let last = self.print_valued_flags(utf8, out);
-
-            // Step 2: an optional value left open at the end would swallow
-            // the first argument, so `--` closes it.
-            if last.is_some_and(|entry| entry.optional_value) {
-                out.bytes(b" --");
-            }
-
-            // Step 3: the argument vector.
-            for value in &self.values {
-                value.print_to(utf8, out);
-            }
-        });
-        // Callers read the result as a C string, as `strlcat` made it.
-        printed.truncate(c_string_bytes(&printed).len());
-        printed
+    fn finish(&self, out: &mut Vec<u8>) {
+        if let Some(end) = self.first_nul {
+            out.truncate(end);
+        }
+        if self.command_space && out.len() == self.start {
+            out.pop();
+        }
     }
 }
 
-/// Bytes that make a word double-quoted when it is printed back.
-const DOUBLE_QUOTED_BYTES: &[u8] = b" #';${}%";
-/// Bytes that make a word single-quoted when none of the double-quoted ones
-/// is present.
-const SINGLE_QUOTED_BYTES: &[u8] = b" \"";
+enum PrintFrame<'a> {
+    List {
+        list: &'a CmdList,
+        flags: CmdListPrint,
+        index: usize,
+    },
+    Args(ArgsPrintFrame<'a>),
+    CloseBlock,
+}
+
+/// All three print entry points share one buffer and a heap-backed path stack.
+#[derive(Default)]
+pub(super) struct CommandPrinter<'a> {
+    out: Vec<u8>,
+    frames: Vec<PrintFrame<'a>>,
+}
+
+impl<'a> CommandPrinter<'a> {
+    pub(super) fn list(list: &'a CmdList, flags: CmdListPrint) -> Vec<u8> {
+        let mut printer = Self::default();
+        printer
+            .frames
+            .push(PrintFrame::List {
+                list,
+                flags,
+                index: 0,
+            });
+        printer.finish()
+    }
+
+    pub(super) fn command(command: &'a Command, utf8: &'a Utf8State) -> Vec<u8> {
+        let mut printer = Self::default();
+        printer.start_command(command, utf8);
+        printer.finish()
+    }
+
+    fn arguments(args: &'a Args, utf8: &'a Utf8State) -> Vec<u8> {
+        let mut printer = Self::default();
+        printer.start_args(args, utf8, false);
+        printer.finish()
+    }
+
+    fn start_args(&mut self, args: &'a Args, utf8: &'a Utf8State, command_space: bool) {
+        // Establish the frame in its slot before output mutates its scope state.
+        self.frames
+            .push(PrintFrame::Args(ArgsPrintFrame {
+                utf8,
+                start: self
+                    .out
+                    .len(),
+                first_nul: None,
+                command_space,
+                flags: args
+                    .flags
+                    .iter(),
+                flag_values: [].iter(),
+                flag: 0,
+                last_optional: false,
+                flags_done: false,
+                values: args
+                    .values
+                    .iter(),
+            }));
+        let PrintFrame::Args(scope) = self
+            .frames
+            .last_mut()
+            .unwrap()
+        else {
+            unreachable!("the newly pushed frame is an Args scope");
+        };
+        scope.bare_flags(args, &mut self.out);
+    }
+
+    fn start_command(&mut self, command: &'a Command, utf8: &'a Utf8State) {
+        self.out
+            .extend_from_slice(
+                command
+                    .entry()
+                    .name
+                    .to_bytes(),
+            );
+        self.out
+            .push(b' ');
+        self.start_args(command.args(), utf8, true);
+    }
+
+    fn separator(&mut self, flags: CmdListPrint, group_changes: bool) {
+        let double = group_changes && !flags.contains(CmdListPrint::NO_GROUPS);
+        let separator: &[u8] = match (flags.contains(CmdListPrint::ESCAPED), double) {
+            (false, false) => b" ; ",
+            (false, true) => b" ;; ",
+            (true, false) => b" \\; ",
+            (true, true) => b" \\;\\; ",
+        };
+        self.out
+            .extend_from_slice(separator);
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        while let Some(frame) = self
+            .frames
+            .last_mut()
+        {
+            match frame {
+                PrintFrame::List {
+                    list,
+                    flags,
+                    index,
+                } => {
+                    let commands = list.commands();
+                    let Some(command) = commands.get(*index) else {
+                        self.frames
+                            .pop();
+                        continue;
+                    };
+                    let previous = *index;
+                    *index += 1;
+                    let (flags, utf8) = (*flags, list.utf8());
+                    if previous != 0 {
+                        self.separator(flags, commands[previous - 1].group() != command.group());
+                    }
+                    self.start_command(command, utf8);
+                }
+                PrintFrame::Args(scope) => {
+                    let Some(value) = scope.next_value(&mut self.out) else {
+                        scope.finish(&mut self.out);
+                        self.frames
+                            .pop();
+                        continue;
+                    };
+                    // Even None receives its separator before its kind is inspected.
+                    scope.separate(&mut self.out);
+                    match value {
+                        ArgValue::String(string) => {
+                            // Escaping encodes NUL; quoting and complete UTF-8 characters cannot introduce it.
+                            args_escape_into(scope.utf8, string, &mut self.out);
+                        }
+                        ArgValue::None => {}
+                        ArgValue::Commands(list) => {
+                            self.out
+                                .extend_from_slice(b"{ ");
+                            self.frames
+                                .push(PrintFrame::CloseBlock);
+                            // Child Args truncate their own NULs; names and separators are
+                            // NUL-free. Never scan or recopy the completed child output.
+                            self.frames
+                                .push(PrintFrame::List {
+                                    list,
+                                    flags: CmdListPrint::empty(),
+                                    index: 0,
+                                });
+                        }
+                    }
+                }
+                PrintFrame::CloseBlock => {
+                    self.out
+                        .extend_from_slice(b" }");
+                    self.frames
+                        .pop();
+                }
+            }
+        }
+        self.out
+    }
+}
+
+const ESCAPE_DOUBLE: u8 = 1;
+const ESCAPE_SINGLE: u8 = 2;
+const ESCAPE_VIS: u8 = 4;
+
+/// Quoting and vis requirements share one byte walk, but remain independent decisions.
+const ESCAPE_CLASSES: [u8; 256] = {
+    let mut classes = [0; 256];
+    let mut index = 0;
+    while index < classes.len() {
+        let byte = index as u8;
+        if matches!(byte, b' ' | b'#' | b'\'' | b';' | b'$' | b'{' | b'}' | b'%') {
+            classes[index] |= ESCAPE_DOUBLE;
+        }
+        if matches!(byte, b' ' | b'"') {
+            classes[index] |= ESCAPE_SINGLE;
+        }
+        if !matches!(byte, 0x20..=0x7e) || matches!(byte, b'\\' | b'"' | b'$') {
+            classes[index] |= ESCAPE_VIS;
+        }
+        index += 1;
+    }
+    classes
+};
 
 /// `word` quoted and escaped so the command parser reads it back unchanged.
 pub(crate) fn args_escape(utf8: &Utf8State, word: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    args_escape_into(utf8, word, &mut out);
+    out
+}
+
+/// Appends a quoted and escaped word without replacing existing output bytes.
+pub(crate) fn args_escape_into(utf8: &Utf8State, word: &[u8], out: &mut Vec<u8>) {
     // Step 1: an empty word would vanish without quotes.
     if word.is_empty() {
-        return b"''".to_vec();
+        out.extend_from_slice(b"''");
+        return;
     }
 
     // Step 2: the quotes the word needs; a lone quotable byte or `~` is
     // backslashed instead.
-    let quote = if word
-        .iter()
-        .any(|byte| DOUBLE_QUOTED_BYTES.contains(byte))
-    {
+    let mut classes = 0;
+    for &byte in word {
+        classes |= ESCAPE_CLASSES[usize::from(byte)];
+    }
+    let quote = if classes & ESCAPE_DOUBLE != 0 {
         Some(b'"')
-    } else if word
-        .iter()
-        .any(|byte| SINGLE_QUOTED_BYTES.contains(byte))
-    {
+    } else if classes & ESCAPE_SINGLE != 0 {
         Some(b'\'')
     } else {
         None
@@ -708,22 +1081,30 @@ pub(crate) fn args_escape(utf8: &Utf8State, word: &[u8]) -> Vec<u8> {
         && only != b' '
         && (quote.is_some() || only == b'~')
     {
-        return vec![b'\\', only];
+        out.extend_from_slice(&[b'\\', only]);
+        return;
     }
 
-    // Step 3: the escaped text inside its quotes; a leading `~` would be a
-    // home directory to the parser.
-    let mut flags = VisFlags::OCTAL | VisFlags::CSTYLE | VisFlags::TAB | VisFlags::NL;
-    if quote == Some(b'"') {
-        flags |= VisFlags::DQ;
+    // Step 3: a leading `~` needs protection except inside single quotes.
+    if let Some(quote) = quote {
+        out.push(quote);
     }
-    let escaped = utf8.strvis(word, flags);
-    let home: &[u8] = if escaped.first() == Some(&b'~') { b"\\" } else { b"" };
-    match quote {
-        Some(b'\'') => [b"'", escaped.as_slice(), b"'"].concat(),
-        Some(_) => [b"\"", home, escaped.as_slice(), b"\""].concat(),
-        None if home.is_empty() => escaped,
-        None => [home, escaped.as_slice()].concat(),
+    if quote != Some(b'\'') && word.first() == Some(&b'~') {
+        out.push(b'\\');
+    }
+
+    // Step 4: vis is the identity for printable ASCII without its escape-sensitive bytes.
+    if classes & ESCAPE_VIS == 0 {
+        out.extend_from_slice(word);
+    } else {
+        let mut flags = VisFlags::OCTAL | VisFlags::CSTYLE | VisFlags::TAB | VisFlags::NL;
+        if quote == Some(b'"') {
+            flags |= VisFlags::DQ;
+        }
+        utf8.strvis_into(out, word, flags);
+    }
+    if let Some(quote) = quote {
+        out.push(quote);
     }
 }
 
@@ -747,10 +1128,7 @@ impl PreparedCommandState {
         let mut state = Box::<PreparedCommandState>::default();
         let arguments = command.args();
         let text = match arguments.value(index) {
-            Some(ArgValue::Commands {
-                list,
-                ..
-            }) => {
+            Some(ArgValue::Commands(list)) => {
                 state.commands = Some(Rc::clone(list));
                 return state;
             }
@@ -771,7 +1149,7 @@ impl PreparedCommandState {
         if wait {
             state
                 .input
-                .queue_item = Some((core.handle(), item));
+                .item = Some(item);
         }
         state
             .input
@@ -785,15 +1163,12 @@ impl PreparedCommandState {
         state
             .input
             .client = target_client;
-        state
-            .input
-            .core = Some(core.handle());
         core.command_queues()
             .retain_client(target_client, 1);
         state.retained_client = target_client.map(|client| RetainedClient::from_retained(core, client));
         state
             .input
-            .fs
+            .target
             .copy_from(&target);
         state
     }
@@ -823,7 +1198,10 @@ impl PreparedCommandState {
             .command
             .to_vec();
         for (index, word) in (1..).zip(words) {
-            text = template_replace(&text, word, index);
+            // Text without a `%` would only be copied again.
+            if text.contains(&b'%') {
+                text = template_replace(&text, word, index);
+            }
             crate::log_debug!("args_make_commands: %{} {}: {}", index, LogBytes(word), LogBytes(&text));
         }
         crate::log_debug!("args_make_commands: {}", LogBytes(&text));
@@ -895,8 +1273,7 @@ impl Args {
     /// there is "missing"; one given without a value is `valueless`.
     fn number_text(&self, flag: u8, valueless: NumberRefusal) -> Result<&BStr, NumberRefusal> {
         let entry = self
-            .flags
-            .get(&flag)
+            .flag_entry(flag)
             .ok_or(NumberRefusal::Missing)?;
         let value = entry
             .values
@@ -1018,13 +1395,528 @@ mod tests {
     //! printed depends on the flag order and on the value list the parser would
     //! have produced.
 
+    use smallvec::smallvec;
     use std::ffi::{CStr, CString};
 
     use super::*;
+    use crate::command::cmd::test_support::parse_command;
     use crate::error::Message;
 
     fn number_message(result: Result<i64, NumberRefusal>) -> Result<i64, Vec<u8>> {
         result.map_err(|refusal| refusal.message())
+    }
+
+    mod flag_rules {
+        use super::*;
+        use crate::error::Code;
+
+        fn spec(template: &'static CStr) -> ArgumentParseSpec {
+            ArgumentParseSpec {
+                template,
+                lower: 0,
+                upper: u32::MAX,
+                cb: None,
+            }
+        }
+
+        fn parse(spec: &ArgumentParseSpec, words: &[&[u8]]) -> crate::error::Result<Args> {
+            let mut values = vec![ArgValue::from(c"cmd")];
+            values.extend(
+                words
+                    .iter()
+                    .map(|word| ArgValue::String(ArgString::from(*word))),
+            );
+            spec.parse(&mut values, b"cmd", b"[flags]")
+        }
+
+        /// Given empty and unusual templates, when every byte is a flag, then usage, validity and lookup agree.
+        #[test]
+        fn bytes() {
+            for template in [c"", c"09AZaz?_:!\x7f\x80\xff"] {
+                let spec = spec(template);
+                for flag in 0..=u8::MAX {
+                    let result = parse(&spec, &[&[b'-', flag]]);
+                    if flag == b'-'
+                        || (flag.is_ascii_alphanumeric()
+                            && template
+                                .to_bytes()
+                                .contains(&flag))
+                    {
+                        let args = result.unwrap();
+                        assert_eq!(args.flag_count(flag), u32::from(flag != b'-'));
+                        continue;
+                    }
+                    let error = result
+                        .err()
+                        .expect("flag must be refused");
+                    match error.code() {
+                        Code::Command(CommandError::ArgumentsUsage {
+                            ..
+                        }) => assert_eq!(flag, b'?'),
+                        Code::Command(CommandError::ArgumentsFlagInvalid {
+                            flag: actual,
+                        }) => {
+                            assert_eq!(*actual, flag);
+                            assert!(!flag.is_ascii_alphanumeric() && flag != b'?');
+                        }
+                        Code::Command(CommandError::ArgumentsFlagUnknown {
+                            flag: actual,
+                        }) => {
+                            assert_eq!(*actual, flag);
+                            assert!(flag.is_ascii_alphanumeric());
+                        }
+                        other => panic!("unexpected refusal for byte {flag}: {other:?}"),
+                    }
+                }
+            }
+        }
+
+        /// Given mixed flag groups, when scanned, then the earliest refusal wins and value tails are not flags.
+        #[test]
+        fn order() {
+            let spec = spec(c"at:o::");
+            for word in [b"-?!".as_slice(), b"-a?z"] {
+                let error = parse(&spec, &[word])
+                    .err()
+                    .unwrap();
+                assert!(matches!(error.code(), Code::Command(CommandError::ArgumentsUsage { .. })));
+                assert_eq!(error.message(), b"usage: cmd [flags]");
+            }
+            for (word, invalid) in [(b"-!?".as_slice(), b'!'), (b"-a:?", b':'), (b"-a\x80?", 0x80)] {
+                let error = parse(&spec, &[word])
+                    .err()
+                    .unwrap();
+                assert!(
+                    matches!(error.code(), Code::Command(CommandError::ArgumentsFlagInvalid { flag }) if *flag == invalid)
+                );
+            }
+            let error = parse(&spec, &[b"-az?"])
+                .err()
+                .unwrap();
+            assert!(matches!(
+                error.code(),
+                Code::Command(CommandError::ArgumentsFlagUnknown {
+                    flag: b'z'
+                })
+            ));
+            for flag in *b"to" {
+                let word = [b'-', b'a', flag, b'?', b':', 0xff];
+                let args = parse(&spec, &[&word]).unwrap();
+                assert_eq!(args.flag_count(b'a'), 1);
+                assert_eq!(args.get(flag), Some(BStr::new(&word[3..])));
+            }
+        }
+
+        /// Given repeated template flags, when parsed, then only their first occurrence defines value rules.
+        #[test]
+        fn first() {
+            let args = parse(&spec(c"xx:y:y::"), &[b"-xx", b"-y", b"value"]).unwrap();
+            assert_eq!(args.flag_count(b'x'), 2);
+            assert_eq!(args.get(b'x'), None);
+            assert_eq!(args.get(b'y'), Some(BStr::new(b"value")));
+            let error = parse(&spec(c"xx:y:y::"), &[b"-y"])
+                .err()
+                .unwrap();
+            assert!(matches!(
+                error.code(),
+                Code::Command(CommandError::ArgumentsFlagArgumentMissing {
+                    flag: b'y'
+                })
+            ));
+            let args = parse(&spec(c"x::xy:y"), &[b"-x"]).unwrap();
+            assert!(
+                args.flag_entry(b'x')
+                    .unwrap()
+                    .optional_value
+            );
+            let args = parse(&spec(c"x:xx::"), &[b"-x", b"-?"]).unwrap();
+            assert_eq!(args.get(b'x'), Some(BStr::new(b"-?")));
+        }
+
+        /// Given required and optional values, when absent, separated or non-string, then consumption stays exact.
+        #[test]
+        fn values() {
+            let spec = spec(c"at:o::");
+            let args = parse(&spec, &[b"-o", b"-a", b"--", b"-?"]).unwrap();
+            assert!(
+                args.flag_entry(b'o')
+                    .unwrap()
+                    .optional_value
+            );
+            assert_eq!(args.flag_count(b'a'), 1);
+            assert_eq!(args.string(0), Some(BStr::new(b"-?")));
+            for word in [b"-1".as_slice(), b"-?", b"-\xff", b""] {
+                let args = parse(&spec, &[b"-o", word]).unwrap();
+                assert_eq!(args.get(b'o'), Some(BStr::new(word)));
+                assert_eq!(args.count(), 0);
+            }
+            let core = crate::app::core::test_support::test_core();
+            for flag in *b"to" {
+                let mut values = [
+                    ArgValue::from(c"cmd"),
+                    ArgValue::String(ArgString::from([b'-', flag].as_slice())),
+                    ArgValue::Commands(Rc::new(CmdList::new(&core))),
+                ];
+                let error = spec
+                    .parse(&mut values, b"cmd", b"")
+                    .err()
+                    .unwrap();
+                assert!(
+                    matches!(error.code(), Code::Command(CommandError::ArgumentsFlagArgumentNotString { flag: actual }) if *actual == flag)
+                );
+                assert!(matches!(values[2], ArgValue::Commands(_)));
+            }
+        }
+
+        /// Given every registered command and flag byte, when parsed through either entry, then results agree.
+        #[test]
+        fn registry() {
+            let core = crate::app::core::test_support::test_core();
+            for entry in crate::command::cmd::CMD_TABLE {
+                for flag in 0..=u8::MAX {
+                    let mut values = [
+                        ArgValue::from(entry.name),
+                        ArgValue::String(ArgString::from([b'-', flag].as_slice())),
+                        ArgValue::from(c"value"),
+                    ];
+                    let direct = entry
+                        .args
+                        .parse(
+                            &mut values.clone(),
+                            entry
+                                .name
+                                .to_bytes(),
+                            entry
+                                .usage
+                                .to_bytes(),
+                        );
+                    let registered = parse_command(&mut values, None, 0, Default::default());
+                    match (direct, registered) {
+                        (Ok(args), Ok(command)) => assert_eq!(
+                            args.print(core.utf8()),
+                            command
+                                .args()
+                                .print(core.utf8())
+                        ),
+                        (Err(expected), Err(actual)) => {
+                            let cause = match actual.code() {
+                                Code::Command(CommandError::ArgumentsCommand {
+                                    cause,
+                                    ..
+                                }) => cause.as_ref(),
+                                Code::Command(CommandError::ArgumentsUsage {
+                                    ..
+                                }) => &actual,
+                                other => panic!("unexpected command refusal: {other:?}"),
+                            };
+                            assert_eq!(format!("{:?}", expected.code()), format!("{:?}", cause.code()));
+                            assert_eq!(expected.message(), cause.message());
+                        }
+                        _ => panic!("parse results differ for {:?}, byte {flag}", entry.name),
+                    }
+                }
+            }
+        }
+    }
+
+    /// Given generated menu prefixes and partial items, when choosing each kind, then the original walk agrees.
+    #[test]
+    fn menu_kinds() {
+        fn walk(arguments: &Args, index: usize) -> ArgumentParseKind {
+            let mut position = 0;
+            loop {
+                if position == index {
+                    return ArgumentParseKind::ARGS_PARSE_STRING;
+                }
+                let name = arguments
+                    .string(position)
+                    .unwrap();
+                position += 1;
+                if name.is_empty() {
+                    continue;
+                }
+                if position == index {
+                    return ArgumentParseKind::ARGS_PARSE_STRING;
+                }
+                position += 1;
+                if position == index {
+                    return ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING;
+                }
+                position += 1;
+            }
+        }
+
+        let core = crate::app::core::test_support::test_core();
+        let block = Rc::new(CmdList::new(&core));
+        let callback = crate::command::cmd_display_menu::CMD_DISPLAY_MENU_ENTRY
+            .args
+            .cb
+            .unwrap();
+        for seed in 0..512 {
+            let mut args = Args::default();
+            let mut cursor = 0;
+            for index in 0..=60 {
+                let expected = walk(&args, index);
+                let actual = callback(&args, index, &mut cursor).unwrap();
+                assert!(actual == expected, "seed {seed}, position {index}");
+                let value = if (seed >> (index % 9)) & 1 == 0 {
+                    ArgValue::from(c"")
+                } else {
+                    match (seed + index) % 3 {
+                        0 => ArgValue::from(c"name-\xff"),
+                        1 => ArgValue::Commands(Rc::clone(&block)),
+                        _ => ArgValue::None,
+                    }
+                };
+                args.values
+                    .push(value);
+            }
+        }
+    }
+
+    /// Given raw words around the inline limit, when parsed and copied, then bytes and long storage are shared.
+    #[test]
+    fn word_storage() {
+        let core = crate::app::core::test_support::test_core();
+        let spec = ArgumentParseSpec {
+            template: c"t:",
+            lower: 1,
+            upper: 1,
+            cb: None,
+        };
+        for length in [0, 1, 23, 24, 4096] {
+            let mut bytes = vec![0xff; length];
+            if length > 1 {
+                bytes[1] = 0;
+            }
+            for word in [
+                ArgString::from(bytes.as_slice()),
+                ArgString::from(bytes.clone()),
+                ArgString::from(BString::from(bytes.as_slice())),
+            ] {
+                let value = ArgValue::String(word);
+                let mut values = [ArgValue::from(c"cmd"), ArgValue::from(c"-t"), value.clone(), value.clone()];
+                let args = spec
+                    .parse(&mut values, b"cmd", b"")
+                    .unwrap();
+                let copy = args.copy_with_template(&core, &[BString::from(b"unused")]);
+                for text in [args.get(b't'), args.string(0), copy.get(b't'), copy.string(0)] {
+                    let text = text.unwrap();
+                    assert_eq!(text, BStr::new(&bytes));
+                    if length > 23 {
+                        assert_eq!(
+                            text.as_ptr(),
+                            value
+                                .text()
+                                .as_ptr()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Given owned words and a block, when parsed, then consumed slots empty without cloning their storage.
+    #[test]
+    fn moves() {
+        let core = crate::app::core::test_support::test_core();
+        let block = Rc::new(CmdList::new(&core));
+        let mut values = [
+            ArgValue::from(c"cmd"),
+            ArgValue::from(c"-a"),
+            ArgValue::from(c"-t"),
+            ArgValue::String(ArgString::from(vec![0xff; 24])),
+            ArgValue::from(c"-tfused"),
+            ArgValue::String(ArgString::from(vec![b'x'; 24])),
+            ArgValue::Commands(Rc::clone(&block)),
+        ];
+        let flag_storage = values[3]
+            .text()
+            .as_ptr();
+        let positional_storage = values[5]
+            .text()
+            .as_ptr();
+        let spec = ArgumentParseSpec {
+            template: c"a::t:",
+            lower: 2,
+            upper: 2,
+            cb: Some(|_, _, _| Ok(ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING)),
+        };
+
+        let args = spec
+            .parse(&mut values, b"cmd", b"")
+            .unwrap();
+
+        for index in [3, 5, 6] {
+            assert!(matches!(values[index], ArgValue::None));
+        }
+        for index in [0, 1, 2, 4] {
+            assert!(matches!(values[index], ArgValue::String(_)));
+        }
+        assert_eq!(args.flag_count(b'a'), 1);
+        assert!(
+            args.flag_entry(b'a')
+                .unwrap()
+                .optional_value
+        );
+        assert_eq!(args.flag_count(b't'), 2);
+        assert_eq!(
+            args.flag_values(b't')[0]
+                .text()
+                .as_ptr(),
+            flag_storage
+        );
+        assert_eq!(args.get(b't'), Some(BStr::new(b"fused")));
+        assert_eq!(
+            args.string(0)
+                .unwrap()
+                .as_ptr(),
+            positional_storage
+        );
+        let Some(ArgValue::Commands(retained)) = args.value(1) else {
+            panic!("block retained its kind");
+        };
+        assert!(Rc::ptr_eq(retained, &block));
+        assert_eq!(Rc::strong_count(&block), 2);
+    }
+
+    /// Given a cached block and its clone, when the sole owner's list is appended, then text is refreshed.
+    #[test]
+    fn cache_refresh() {
+        let core = crate::app::core::test_support::test_core();
+        let mut value = ArgValue::from(CmdList::parse(&core, b"send-keys first", None).unwrap());
+        assert_eq!(value.text(), b"send-keys first");
+        let clone = value.clone();
+        assert_eq!(
+            value
+                .text()
+                .as_ptr(),
+            clone
+                .text()
+                .as_ptr()
+        );
+        drop(clone);
+
+        let ArgValue::Commands(list) = &mut value else {
+            panic!("command block retained");
+        };
+        let command = parse_command(&mut [ArgValue::from(c"kill-server")], None, 0, Default::default()).unwrap();
+        Rc::get_mut(list)
+            .unwrap()
+            .append(command);
+        assert_eq!(value.text(), b"send-keys first ;; kill-server");
+    }
+
+    /// Given out-of-order repeated flags, when read, printed and copied, then ordering and first marks survive.
+    #[test]
+    fn flag_order() {
+        let core = crate::app::core::test_support::test_core();
+        let mut args = Args::default();
+        args.set(b'z', None, true);
+        args.set(b'A', Some(ArgValue::from(c"%1")), false);
+        args.set(b't', Some(ArgValue::from(c"%2")), false);
+        args.set(b'a', None, false);
+        args.set(b'A', Some(ArgValue::from(c"raw-\xff")), false);
+        args.set(b'z', Some(ArgValue::from(c"%1")), false);
+        args.set(b'a', Some(ArgValue::None), true);
+        args.set(b'A', None, true);
+        args.set(b't', None, false);
+        args.set(b'z', None, true);
+
+        assert_eq!(
+            args.flags()
+                .collect::<Vec<_>>(),
+            b"Aatz"
+        );
+        let cases: &[(u8, u32, &[&[u8]])] = &[
+            (b'A', 3, &[b"%1", b"raw-\xff"]),
+            (b'a', 2, &[]),
+            (b't', 2, &[b"%2"]),
+            (b'z', 3, &[b"%1"]),
+            (b'x', 0, &[]),
+        ];
+        for &(flag, count, expected) in cases {
+            assert_eq!(args.flag_count(flag), count);
+            let flag_values = args.flag_values(flag);
+            let values: Vec<_> = flag_values
+                .iter()
+                .map(ArgValue::string)
+                .collect();
+            let expected_values: Vec<_> = expected
+                .iter()
+                .map(|value| Some(BStr::new(value)))
+                .collect();
+            assert_eq!(values, expected_values);
+            assert_eq!(
+                args.get(flag),
+                expected
+                    .last()
+                    .map(BStr::new)
+            );
+        }
+        assert_eq!(args.print(core.utf8()), b"-aa -A \"%1\" -A raw-\\377 -t \"%2\" -z --");
+
+        let copy = args.copy_with_template(&core, &[BString::from(b"one"), BString::from(b"two")]);
+        assert_eq!(
+            copy.flags()
+                .collect::<Vec<_>>(),
+            b"Aatz"
+        );
+        for (flag, count) in [(b'A', 2), (b'a', 2), (b't', 1), (b'z', 1)] {
+            assert_eq!(copy.flag_count(flag), count);
+        }
+        assert_eq!(copy.print(core.utf8()), b"-aa -A one -A raw-\\377 -t two -z one");
+    }
+
+    /// Given more than two positions with a block, when parsed and copied, then values, words and bytes agree.
+    #[test]
+    fn positional_order() {
+        let core = crate::app::core::test_support::test_core();
+        let block = CmdList::parse(&core, b"send-keys '%2'", None).unwrap();
+        let mut values = [
+            ArgValue::from(c"cmd"),
+            ArgValue::from(c"%1"),
+            ArgValue::from(c"raw-\xff"),
+            ArgValue::from(Rc::clone(&block)),
+            ArgValue::from(c"tail"),
+        ];
+        let spec = ArgumentParseSpec {
+            template: c"",
+            lower: 0,
+            upper: u32::MAX,
+            cb: Some(|_, _, _| Ok(ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING)),
+        };
+        let args = spec
+            .parse(&mut values, b"cmd", b"")
+            .unwrap();
+        let positions = args.values();
+        assert_eq!(positions.len(), 4);
+        assert_eq!(positions[0].string(), Some(BStr::new(b"%1")));
+        assert_eq!(positions[1].string(), Some(BStr::new(b"raw-\xff")));
+        let ArgValue::Commands(retained) = &positions[2] else {
+            panic!("positional block retained");
+        };
+        assert!(Rc::ptr_eq(retained, &block));
+        assert_eq!(positions[3].string(), Some(BStr::new(b"tail")));
+        assert_eq!(
+            args.words()
+                .collect::<Vec<_>>(),
+            [BStr::new(b"%1"), BStr::new(b"raw-\xff"), BStr::new(b"send-keys \"%2\""), BStr::new(b"tail")]
+        );
+        assert_eq!(args.print(core.utf8()), b"\"%1\" raw-\\377 { send-keys \"%2\" } tail");
+
+        let copy = args.copy_with_template(&core, &[BString::from(b"one"), BString::from(b"two")]);
+        assert_eq!(
+            copy.values()
+                .len(),
+            4
+        );
+        assert_eq!(
+            copy.words()
+                .collect::<Vec<_>>(),
+            [BStr::new(b"one"), BStr::new(b"raw-\xff"), BStr::new(b"send-keys two"), BStr::new(b"tail")]
+        );
+        assert_eq!(copy.print(core.utf8()), b"one raw-\\377 { send-keys two } tail");
     }
 
     mod positional_kinds {
@@ -1036,10 +1928,11 @@ mod tests {
             let core = crate::app::core::test_support::test_core();
             let list = Rc::new(CmdList::new(&core));
             let commands = ArgValue::from(Rc::clone(&list));
-            let string = ArgValue::String(BString::from(b"raw-\xff"));
+            let string = ArgValue::String(ArgString::from(b"raw-\xff"));
             for kind in [ArgumentParseKind::ARGS_PARSE_STRING, ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING]
             {
                 let accepted = string
+                    .clone()
                     .parsed_as(kind, 1)
                     .unwrap();
                 assert_eq!(accepted.string(), Some(BStr::new(b"raw-\xff")));
@@ -1047,10 +1940,8 @@ mod tests {
             for kind in
                 [ArgumentParseKind::ARGS_PARSE_COMMANDS, ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING]
             {
-                let ArgValue::Commands {
-                    list: accepted,
-                    ..
-                } = commands
+                let ArgValue::Commands(accepted) = commands
+                    .clone()
                     .parsed_as(kind, 2)
                     .unwrap()
                 else {
@@ -1080,14 +1971,14 @@ mod tests {
                 upper: 1,
                 cb: None,
             };
-            let values: Vec<_> = [c"cmd", c"-a", c"-b", c"value", c"word-\xff"]
+            let mut values: Vec<_> = [c"cmd", c"-a", c"-b", c"value", c"word-\xff"]
                 .into_iter()
                 .map(ArgValue::from)
                 .collect();
 
             // When
             let args = spec
-                .parse(&values, b"cmd", b"[argument]")
+                .parse(&mut values, b"cmd", b"[argument]")
                 .unwrap();
 
             // Then
@@ -1126,9 +2017,10 @@ mod tests {
     #[test]
     fn numbered_errors_keep_blocks_shared() {
         let _core = crate::app::core::test_support::test_core();
-        let string = ArgValue::String(BString::from(b"\xff"));
+        let string = ArgValue::String(ArgString::from(b"\xff"));
         assert_eq!(
             string
+                .clone()
                 .parsed_as(ArgumentParseKind::ARGS_PARSE_COMMANDS, 2)
                 .err()
                 .map(|error| error.message()),
@@ -1138,6 +2030,7 @@ mod tests {
         let commands = ArgValue::from(Rc::clone(&list));
         assert_eq!(
             commands
+                .clone()
                 .parsed_as(ArgumentParseKind::ARGS_PARSE_STRING, 3)
                 .err()
                 .map(|error| error.message()),
@@ -1147,11 +2040,7 @@ mod tests {
             .parsed_as(ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING, 1)
             .ok()
             .unwrap();
-        let ArgValue::Commands {
-            list: copied,
-            ..
-        } = copied
-        else {
+        let ArgValue::Commands(copied) = copied else {
             panic!("command block lost its kind")
         };
         assert!(Rc::ptr_eq(&list, &copied));
@@ -1165,12 +2054,12 @@ mod tests {
     #[test]
     fn positional_words_omit_empty_slots_and_keep_empty_raw_and_nul_cut_strings() {
         let args = Args {
-            flags: BTreeMap::new(),
-            values: vec![
+            flags: SmallVec::new(),
+            values: smallvec![
                 ArgValue::None,
-                ArgValue::String(BString::default()),
-                ArgValue::String(BString::from(b"\xff")),
-                ArgValue::String(BString::from(b"before\0after")),
+                ArgValue::String(ArgString::default()),
+                ArgValue::String(ArgString::from(b"\xff")),
+                ArgValue::String(ArgString::from(b"before\0after")),
             ],
         };
         let words: Vec<_> = args
@@ -1219,7 +2108,7 @@ mod tests {
             args.set(b'v', None, false);
             args.set(b'v', None, false);
             args.values
-                .push(ArgValue::String(BString::from(word.clone())));
+                .push(ArgValue::String(ArgString::from(word.clone())));
             let mut expected = b"-vv ".to_vec();
             expected.extend_from_slice(&word);
             // When
@@ -1395,11 +2284,11 @@ mod tests {
             cb: None,
         };
         let parse = |words: &[&CStr]| {
-            let values: Vec<ArgValue> = words
+            let mut values: Vec<ArgValue> = words
                 .iter()
                 .map(|word| ArgValue::from(*word))
                 .collect();
-            spec.parse(&values, b"cmd", b"")
+            spec.parse(&mut values, b"cmd", b"")
                 .map(|args| args.print(&Utf8State::default()))
         };
         assert_eq!(
@@ -1431,7 +2320,7 @@ mod tests {
         args.set(b'e', Some(ArgValue::from(c"")), false);
         args.set(b'r', Some(ArgValue::from(raw)), false);
         args.set(b'r', Some(ArgValue::from(cut)), false);
-        args.values = vec![ArgValue::from(c""), ArgValue::from(raw), ArgValue::from(cut)];
+        args.values = smallvec![ArgValue::from(c""), ArgValue::from(raw), ArgValue::from(cut)];
 
         assert_eq!(args.flag_count(b'r'), 2);
         assert_eq!(args.flag_count(b'x'), 0);
@@ -1511,6 +2400,300 @@ mod tests {
         ];
         for &(word, escaped) in cases {
             assert_eq!(args_escape(_guard.utf8(), word), escaped, "{}", word.escape_ascii());
+        }
+    }
+
+    mod escape_append {
+        use super::*;
+
+        fn words() -> Vec<Vec<u8>> {
+            let mut words: Vec<_> = [
+                b"".as_slice(),
+                b"plain",
+                b"~plain",
+                b"~ home",
+                b"~\"quoted\"",
+                b"~\tcontrol",
+                b"~ \xff",
+                b"~\"\xff",
+                b"$HOME",
+                b"$_",
+                b"${name}",
+                b"$1",
+                b"end$",
+                b"say \"$HOME\"",
+                b"tabs\tand\nnewlines\r\x1b\x7f",
+                b"\x001",
+                b"before\0after",
+                "caf\u{e9} \u{4e16}\u{754c} \u{1f600} e\u{301}".as_bytes(),
+                b"\xff",
+                b"\xc2",
+                b"\xe4\xb8",
+                b"\xf0\x9f\x98",
+                b"\xe4A\xff",
+                b"\xed\xa0\x80",
+                b"\xc0\x80",
+            ]
+            .into_iter()
+            .map(<[u8]>::to_vec)
+            .collect();
+            for byte in 0..=u8::MAX {
+                words.push(vec![byte]);
+                words.push(vec![b'a', byte, b'z']);
+            }
+            words.push(vec![b'x'; 16_384]);
+            words
+        }
+
+        /// Given raw words and existing output, when escaped into it, then the prefix and escaped bytes match.
+        #[test]
+        fn equivalent() {
+            let fixture = crate::terminal::utf8::tests::utf8_fixture();
+            let prefix = b"existing\0output\\";
+            let mut out = prefix.to_vec();
+            for word in words() {
+                let expected = args_escape(fixture.utf8(), &word);
+                out.truncate(prefix.len());
+                args_escape_into(fixture.utf8(), &word, &mut out);
+                assert_eq!(&out[..prefix.len()], prefix);
+                assert_eq!(&out[prefix.len()..], expected, "{}", word.escape_ascii());
+                assert!(!expected.contains(&0), "{}", word.escape_ascii());
+                args_escape_into(fixture.utf8(), &word, &mut out);
+                assert_eq!(&out[prefix.len() + expected.len()..], expected, "{}", word.escape_ascii());
+            }
+        }
+
+        /// Given arbitrary leading bytes, when strvis escapes a word, then only a leading tilde stays a tilde.
+        #[test]
+        fn home_prefix() {
+            let fixture = crate::terminal::utf8::tests::utf8_fixture();
+            let flags = VisFlags::OCTAL | VisFlags::CSTYLE | VisFlags::TAB | VisFlags::NL;
+            for mut word in words() {
+                for leading_tilde in [false, true] {
+                    if leading_tilde {
+                        word.insert(0, b'~');
+                    }
+                    for flags in [flags, flags | VisFlags::DQ] {
+                        let escaped = fixture
+                            .utf8()
+                            .strvis(&word, flags);
+                        assert_eq!(
+                            escaped.first() == Some(&b'~'),
+                            word.first() == Some(&b'~'),
+                            "{} with flags {}",
+                            word.escape_ascii(),
+                            flags.bits()
+                        );
+                    }
+                }
+            }
+        }
+
+        /// Given raw flag and positional words, when Args and CmdList print, then all escaping stays identical.
+        #[test]
+        fn printed_words() {
+            let core = crate::app::core::test_support::test_core();
+            let entry = crate::command::cmd::cmd_find(b"display-message").unwrap();
+            let mut list = CmdList::new(&core);
+            let mut expected_list = Vec::new();
+            for word in words() {
+                let value = ArgValue::String(ArgString::from(word.as_slice()));
+                let mut args = with_vector(&[c"prefix", c"", c"tail"]);
+                args.values[1] = value.clone();
+                args.set(b't', Some(value), false);
+                let escaped = args_escape(core.utf8(), &word);
+                let mut expected = b"-t ".to_vec();
+                expected.extend_from_slice(&escaped);
+                expected.extend_from_slice(b" prefix ");
+                expected.extend_from_slice(&escaped);
+                expected.extend_from_slice(b" tail");
+                assert_eq!(args.print(core.utf8()), expected, "{}", word.escape_ascii());
+                if !expected_list.is_empty() {
+                    expected_list.extend_from_slice(b" ; ");
+                }
+                expected_list.extend_from_slice(b"display-message ");
+                expected_list.extend_from_slice(&expected);
+                list.append(Command::new(entry, args, None, 0, crate::command::parser::CmdParseFlags::empty()));
+            }
+            assert_eq!(list.print(CmdListPrint::empty()), expected_list);
+        }
+
+        /// Given byte words and nested scopes, when printed through every entry point, then bytes stay frozen.
+        #[test]
+        fn golden_printer_corpus() {
+            use std::fmt::Write as _;
+
+            // Recorded before changing either frame advancement or escape classification.
+            const HASH: u64 = 3_293_910_840_007_864_197;
+            let core = crate::app::core::test_support::test_core();
+            let entry = crate::command::cmd::cmd_find(b"display-message").unwrap();
+            let command =
+                |args| Command::new(entry, args, None, 0, crate::command::parser::CmdParseFlags::empty());
+            let word = |bytes: &[u8]| ArgValue::String(ArgString::from(bytes));
+            let mut corpus = words();
+            for byte in 0..=u8::MAX {
+                corpus.push(vec![b'~', byte, b' ', b'"', b'$', b'\\', b'z']);
+                corpus.push(vec![b'a', b'~', byte]);
+            }
+            // Xorshift has a fixed seed and wrapping bit operations, independent of host RNG state.
+            let mut seed = 0x739a_5c21_u32;
+            for length in (0..=40)
+                .cycle()
+                .take(2048)
+            {
+                let mut bytes = Vec::with_capacity(length);
+                for _ in 0..length {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    bytes.push(seed as u8);
+                }
+                corpus.push(bytes);
+            }
+
+            let mut list = CmdList::new(&core);
+            for (index, bytes) in corpus
+                .iter()
+                .enumerate()
+            {
+                let mut args = Args::default();
+                args.set(b't', Some(word(bytes)), false);
+                args.values
+                    .extend([ArgValue::None, word(bytes), word(b""), ArgValue::None]);
+                if index % 7 == 0 {
+                    list.start_group(&core);
+                }
+                list.append(command(args));
+            }
+
+            // Bare repeats precede the sorted valued/optional walk. None in a valued entry is deliberate:
+            // Args::set omits it, but the printer still has a separator rule for every value kind.
+            for optional in *b"az" {
+                let mut args = Args::default();
+                for _ in 0..3 {
+                    args.set(b'r', None, false);
+                    args.set(optional, None, true);
+                }
+                for value in [word(b"first"), word(b"before\0after"), word(b"~ last")] {
+                    args.set(b't', Some(value), false);
+                }
+                args.set(b't', None, false);
+                let valued = args
+                    .flags
+                    .iter_mut()
+                    .find(|entry| entry.flag == b't')
+                    .unwrap();
+                valued
+                    .values
+                    .push(ArgValue::None);
+                args.values
+                    .extend([ArgValue::None, word(b"pos\0tail"), ArgValue::None]);
+                list.append(command(args));
+            }
+            list.append(command(Args::default()));
+            let mut none = Args::default();
+            none.values
+                .push(ArgValue::None);
+            list.append(command(none));
+
+            let mut child = CmdList::new(&core);
+            child.append(command(Args::default()));
+            for flag in [0, b'a', 0xff] {
+                let mut args = Args::default();
+                args.set(flag, None, false);
+                args.set(flag, None, false);
+                args.values
+                    .extend([word(b"before\0after"), ArgValue::None]);
+                child.append(command(args));
+            }
+            // Each child finishes its own NUL boundary; siblings and the parent keep their bytes.
+            for depth in 0..3 {
+                let mut parent = CmdList::new(&core);
+                let mut args = Args::default();
+                args.set(b't', Some(ArgValue::Commands(Rc::new(child))), false);
+                args.values
+                    .extend([
+                        word(b"parent\0tail"),
+                        ArgValue::Commands(Rc::new(CmdList::new(&core))),
+                        ArgValue::None,
+                    ]);
+                if depth == 1 {
+                    args.set(0, Some(word(b"flag\0value")), false);
+                }
+                parent.append(command(args));
+                parent.start_group(&core);
+                let mut sibling = Args::default();
+                sibling
+                    .values
+                    .push(word(b"surviving sibling"));
+                parent.append(command(sibling));
+                child = parent;
+            }
+            let mut nested = Args::default();
+            nested
+                .values
+                .push(ArgValue::Commands(Rc::new(child)));
+            list.start_group(&core);
+            list.append(command(nested));
+
+            let mut transcript = String::new();
+            for (index, command) in list
+                .commands()
+                .iter()
+                .enumerate()
+            {
+                writeln!(
+                    transcript,
+                    "args {index}: {}",
+                    command
+                        .args()
+                        .print(core.utf8())
+                        .escape_ascii()
+                )
+                .unwrap();
+                writeln!(
+                    transcript,
+                    "command {index}: {}",
+                    command
+                        .print(core.utf8())
+                        .escape_ascii()
+                )
+                .unwrap();
+            }
+            for flags in [
+                CmdListPrint::empty(),
+                CmdListPrint::ESCAPED,
+                CmdListPrint::NO_GROUPS,
+                CmdListPrint::ESCAPED | CmdListPrint::NO_GROUPS,
+            ] {
+                writeln!(
+                    transcript,
+                    "list {}: {}",
+                    flags.bits(),
+                    list.print(flags)
+                        .escape_ascii()
+                )
+                .unwrap();
+            }
+            writeln!(
+                transcript,
+                "cached: {}",
+                list.printed_text()
+                    .escape_ascii()
+            )
+            .unwrap();
+            writeln!(
+                transcript,
+                "cached again: {}",
+                list.printed_text()
+                    .escape_ascii()
+            )
+            .unwrap();
+            let hash = super::snapshot::digest(transcript.as_bytes());
+            if hash != HASH && std::env::var_os("SOMA_DUMP_PRINTER_CORPUS").is_some() {
+                eprintln!("{transcript}");
+            }
+            assert_eq!(hash, HASH, "printer corpus changed; set SOMA_DUMP_PRINTER_CORPUS to dump it");
         }
     }
 
@@ -1604,7 +2787,7 @@ mod tests {
         use std::fmt::Write as _;
 
         use super::super::*;
-        use crate::command::cmd_parse::{CmdParseFlags, CommandParseInput};
+        use crate::command::parser::{CmdParseFlags, CommandParseInput};
         use crate::error::{Code, Message};
 
         /// Recorded from the old C-shaped argument representation.
@@ -1653,18 +2836,30 @@ mod tests {
             &[Word(b"cmd"), Word(b"-bC"), Word(b"x"), Word(b"y")],
         ];
 
-        fn commands_at_zero(_args: &Args, index: usize) -> crate::error::Result<ArgumentParseKind> {
+        fn commands_at_zero(
+            _args: &Args,
+            index: usize,
+            _cursor: &mut usize,
+        ) -> crate::error::Result<ArgumentParseKind> {
             if index == 0 {
                 return Ok(ArgumentParseKind::ARGS_PARSE_COMMANDS);
             }
             Ok(ArgumentParseKind::ARGS_PARSE_STRING)
         }
 
-        fn commands_or_string(_args: &Args, _index: usize) -> crate::error::Result<ArgumentParseKind> {
+        fn commands_or_string(
+            _args: &Args,
+            _index: usize,
+            _cursor: &mut usize,
+        ) -> crate::error::Result<ArgumentParseKind> {
             Ok(ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING)
         }
 
-        fn refuse_second(_args: &Args, index: usize) -> crate::error::Result<ArgumentParseKind> {
+        fn refuse_second(
+            _args: &Args,
+            index: usize,
+            _cursor: &mut usize,
+        ) -> crate::error::Result<ArgumentParseKind> {
             if index == 1 {
                 return Err(CommandError::ArgumentsAboveMaximum {
                     maximum: 1,
@@ -1674,7 +2869,11 @@ mod tests {
             Ok(ArgumentParseKind::ARGS_PARSE_STRING)
         }
 
-        fn depends_on_flag(args: &Args, _index: usize) -> crate::error::Result<ArgumentParseKind> {
+        fn depends_on_flag(
+            args: &Args,
+            _index: usize,
+            _cursor: &mut usize,
+        ) -> crate::error::Result<ArgumentParseKind> {
             if args.flag_count(b'C') != 0 {
                 return Ok(ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING);
             }
@@ -1725,7 +2924,7 @@ mod tests {
 
         /// FNV-1a: a fixed, dependency-free digest of the transcript. The
         /// multiplication is modular by definition of the hash.
-        fn digest(bytes: &[u8]) -> u64 {
+        pub(super) fn digest(bytes: &[u8]) -> u64 {
             bytes
                 .iter()
                 .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
@@ -1762,7 +2961,7 @@ mod tests {
             inputs
                 .iter()
                 .map(|input| match input {
-                    Word(bytes) => ArgValue::String(BString::from(*bytes)),
+                    Word(bytes) => ArgValue::String(ArgString::from(*bytes)),
                     Commands(source) => ArgValue::from(parsed_list(core, source)),
                 })
                 .collect()
@@ -1770,8 +2969,8 @@ mod tests {
 
         /// The parsed arguments, or the refusal as the transcript shows it: the
         /// reason, or "(null)" for a usage error.
-        fn parse(core: &CoreState, spec: &ArgumentParseSpec, inputs: &[Input]) -> Result<Box<Args>, String> {
-            spec.parse(&input_values(core, inputs), b"cmd", b"")
+        fn parse(core: &CoreState, spec: &ArgumentParseSpec, inputs: &[Input]) -> Result<Args, String> {
+            spec.parse(&mut input_values(core, inputs), b"cmd", b"")
                 .map_err(|error| match error.code() {
                     Code::Command(CommandError::ArgumentsUsage {
                         ..
@@ -1787,9 +2986,7 @@ mod tests {
         fn positional_kind(arguments: &Args, index: usize) -> &'static str {
             match arguments.value(index) {
                 Some(ArgValue::String(_)) => "string",
-                Some(ArgValue::Commands {
-                    ..
-                }) => "commands",
+                Some(ArgValue::Commands(_)) => "commands",
                 _ => "none",
             }
         }
@@ -1918,5 +3115,291 @@ mod tests {
                 "argument transcript changed:\n{transcript}"
             );
         }
+    }
+
+    /// Given a word that is itself a later marker, when copied, then the next word replaces it in turn.
+    #[test]
+    fn chained_markers() {
+        let core = crate::app::core::test_support::test_core();
+        let args = with_vector(&[c"%1", c"plain", c"100%%"]);
+        let copy = args.copy_with_template(&core, &[BString::from(b"%2"), BString::from(b"last")]);
+        assert_eq!(copy.string(0), Some(BStr::new(b"last")));
+        assert_eq!(copy.string(1), Some(BStr::new(b"plain")));
+        // `%%` takes the first word, which leaves `%2` for the second.
+        assert_eq!(copy.string(2), Some(BStr::new(b"100last")));
+    }
+
+    mod tree_edges {
+        use super::*;
+
+        include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/command/deep_process_tests.rs"));
+
+        fn list(core: &CoreState, args: Args) -> Rc<CmdList> {
+            let mut list = CmdList::new(core);
+            list.append(Command::new(
+                crate::command::cmd::cmd_find(b"display-message").unwrap(),
+                args,
+                None,
+                0,
+                crate::command::parser::CmdParseFlags::empty(),
+            ));
+            Rc::new(list)
+        }
+
+        /// Given empty words and None inside a block, when printed, then spacing is local to each Args scope.
+        #[test]
+        fn nested_spacing() {
+            let core = crate::app::core::test_support::test_core();
+            for (values, expected) in [
+                (vec![ArgValue::None], b"{ display-message }".as_slice()),
+                (
+                    vec![ArgValue::from(c""), ArgValue::None, ArgValue::from(c"tail")],
+                    b"{ display-message ''  tail }",
+                ),
+                (vec![ArgValue::None, ArgValue::from(c"tail")], b"{ display-message tail }"),
+            ] {
+                let child = list(
+                    &core,
+                    Args {
+                        values: values.into(),
+                        ..Args::default()
+                    },
+                );
+                let args = Args {
+                    values: smallvec![ArgValue::from(child)],
+                    ..Args::default()
+                };
+                assert_eq!(printed(&args), expected);
+            }
+        }
+
+        /// Given a NUL flag inside a block, when printed, then only its own Args scope is truncated.
+        #[test]
+        fn nested_nul() {
+            let core = crate::app::core::test_support::test_core();
+            for valued in [false, true] {
+                let mut child_args = with_vector(&[c"hidden"]);
+                child_args.set(0, if valued { Some(ArgValue::from(c"value")) } else { None }, false);
+                let child = list(&core, child_args);
+                let mut args = Args {
+                    values: smallvec![ArgValue::from(child), ArgValue::from(c"tail")],
+                    ..Args::default()
+                };
+                args.set(b'z', None, false);
+                assert_eq!(printed(&args), b"-z { display-message - } tail");
+            }
+        }
+
+        /// Given a child shared by flags and positions, when printed and copied, then every edge is visited.
+        #[test]
+        fn shared_blocks() {
+            let core = crate::app::core::test_support::test_core();
+            let child = list(&core, with_vector(&[c"%1"]));
+            let weak = Rc::downgrade(&child);
+            let mut args = Args {
+                values: smallvec![ArgValue::from(Rc::clone(&child)), ArgValue::from(Rc::clone(&child))],
+                ..Args::default()
+            };
+            args.set(b'x', Some(ArgValue::from(Rc::clone(&child))), false);
+            args.set(b'p', None, true);
+            let original =
+                b"-p -x { display-message \"%1\" } { display-message \"%1\" } { display-message \"%1\" }";
+            assert_eq!(printed(&args), original);
+            let before = core
+                .command_state()
+                .take_list_group();
+            let copy = args.copy_with_template(&core, &[BString::from(b"changed")]);
+            assert_eq!(
+                printed(&copy),
+                b"-p -x { display-message changed } { display-message changed } { display-message changed }"
+            );
+            let ArgValue::Commands(left) = &copy.values[0] else {
+                panic!("copied block")
+            };
+            let ArgValue::Commands(right) = &copy.values[1] else {
+                panic!("copied block")
+            };
+            assert!(!Rc::ptr_eq(left, right));
+            assert!(!Rc::ptr_eq(left, &child));
+            let ArgValue::Commands(flag) = &copy.flag_values(b'x')[0] else {
+                panic!("copied flag block")
+            };
+            assert_eq!(flag.commands()[0].group(), before + 1);
+            assert_eq!(left.commands()[0].group(), before + 2);
+            assert_eq!(right.commands()[0].group(), before + 3);
+            assert_eq!(
+                core.command_state()
+                    .take_list_group(),
+                before + 4
+            );
+            drop(child);
+            let root = list(&core, args);
+            drop(root);
+            assert!(
+                weak.upgrade()
+                    .is_none()
+            );
+            assert_eq!(
+                printed(&copy),
+                b"-p -x { display-message changed } { display-message changed } { display-message changed }"
+            );
+        }
+
+        /// Given 10000 flag-held blocks, when Args prints, copies and drops, then the 2 MiB stack stays bounded.
+        #[test]
+        fn deep_flags() {
+            run(concat!(module_path!(), "::deep_flags"), || {
+                let core = crate::app::core::test_support::test_core();
+                let mut child = list(&core, with_vector(&[c"%1"]));
+                let leaf = Rc::downgrade(&child);
+                for _ in 0..10_000 {
+                    let mut args = Args::default();
+                    args.set(b'x', Some(ArgValue::from(child)), false);
+                    child = list(&core, args);
+                }
+                let mut args = Args::default();
+                args.set(b'x', Some(ArgValue::from(child)), false);
+                eprintln!("TRACE flag print before");
+                let printed = args.print(core.utf8());
+                assert_eq!(printed.len(), 10_001 * b"-x { display-message ".len() + 10_001 * 2 + 4);
+                eprintln!("TRACE flag copy before");
+                let copy = args.copy_with_template(&core, &[BString::from(b"changed")]);
+                let printed = copy.print(core.utf8());
+                assert!(
+                    printed
+                        .windows(7)
+                        .any(|bytes| bytes == b"changed")
+                );
+                eprintln!("TRACE flag drop before");
+                drop(args);
+                drop(copy);
+                assert!(
+                    leaf.upgrade()
+                        .is_none()
+                );
+            });
+        }
+    }
+
+    /// Given flags with zero, one and many values, when copied, then order survives, counts normalize and marks drop.
+    #[test]
+    fn copy_flags() {
+        let core = crate::app::core::test_support::test_core();
+        let mut args = Args::default();
+        args.set(b'z', None, true);
+        args.set(b'z', Some(ArgValue::from(c"first")), false);
+        args.set(b'z', Some(ArgValue::from(c"last")), false);
+        args.set(b'z', None, false);
+        args.set(b'c', Some(ArgValue::from(c"single")), true);
+        for _ in 0..3 {
+            args.set(b'b', None, false);
+        }
+        args.set(b'a', Some(ArgValue::None), true);
+        assert_eq!(args.flag_count(b'z'), 4);
+        let copy = args.copy_with_template(&core, &[]);
+        assert_eq!(
+            copy.flags()
+                .collect::<Vec<_>>(),
+            b"abcz"
+        );
+        for (flag, count, values) in [(b'a', 1, 0), (b'b', 3, 0), (b'c', 1, 1), (b'z', 2, 2)] {
+            let entry = copy
+                .flag_entry(flag)
+                .unwrap();
+            assert_eq!(entry.count, count);
+            assert_eq!(
+                entry
+                    .values
+                    .len(),
+                values
+            );
+            assert!(!entry.optional_value);
+        }
+        assert_eq!(copy.flag_values(b'z')[0].string(), Some(BStr::new(b"first")));
+        assert_eq!(copy.get(b'z'), Some(BStr::new(b"last")));
+        assert_eq!(printed(&copy), b"-abbb -c single -z first -z last");
+        assert!(
+            args.flag_entry(b'z')
+                .unwrap()
+                .optional_value
+        );
+        assert_eq!(args.flag_count(b'z'), 4);
+    }
+
+    /// Given markers in flags and positions at both storage limits, when copied, then replacements ignore slack.
+    #[test]
+    fn copy_words() {
+        let core = crate::app::core::test_support::test_core();
+        let mut args = Args::default();
+        let cases: &[(&[u8], &[u8])] = &[
+            (b"%1", b"a'b$c"),
+            (b"%%", b"a'\\''b$c"),
+            (b"%1%", b"a'b\\$c"),
+            (b"123456789012345678901%1", b"123456789012345678901a'b$c"),
+            (b"1234567890123456789012%1", b"1234567890123456789012a'b$c"),
+            (b"", b""),
+        ];
+        for &(source, _) in cases {
+            let value = ArgValue::String(ArgString::from(source));
+            args.set(b'x', Some(value.clone()), false);
+            args.values
+                .push(value);
+        }
+        let window = ArgString::from_window(b"plain%1xxxxxxxxxxxxxxxxx", 5);
+        args.set(b'x', Some(ArgValue::String(window.clone())), false);
+        args.values
+            .push(ArgValue::String(window));
+        args.values
+            .push(ArgValue::None);
+        let copy = args.copy_with_template(&core, &[BString::from(b"a'b$c")]);
+        for (index, &(_, expected)) in cases
+            .iter()
+            .enumerate()
+        {
+            assert_eq!(copy.string(index), Some(BStr::new(expected)));
+            assert_eq!(copy.flag_values(b'x')[index].string(), Some(BStr::new(expected)));
+        }
+        assert_eq!(copy.string(cases.len()), Some(BStr::new(b"plain")));
+        assert_eq!(copy.flag_values(b'x')[cases.len()].string(), Some(BStr::new(b"plain")));
+        assert!(matches!(copy.value(cases.len() + 1), Some(ArgValue::None)));
+        assert_eq!(copy.count(), args.count());
+        assert_eq!(args.string(0), Some(BStr::new(b"%1")));
+    }
+
+    /// Given nested blocks and split groups, when template copied, then every edge and group split is preserved.
+    #[test]
+    fn copy_groups() {
+        let core = crate::app::core::test_support::test_core();
+        let source = CmdList::parse_config(
+            &core,
+            b"if-shell true { if-shell true { display-message -t '%1' '%1' }; display-message '%%' }\ndisplay-message '%1%'",
+            &mut CommandParseInput::default(),
+        ).unwrap();
+        let before = source.print(CmdListPrint::empty());
+        let copy = source.copy_with_template(&core, &[BString::from(b"done")]);
+        assert_eq!(copy.print(CmdListPrint::empty()), b"if-shell true { if-shell true { display-message -t done done } ; display-message done } ;; display-message done");
+        assert_ne!(copy.commands()[0].group(), copy.commands()[1].group());
+        let ArgValue::Commands(child) = copy.commands()[0]
+            .args()
+            .value(1)
+            .unwrap()
+        else {
+            panic!("copied outer block");
+        };
+        assert_eq!(child.commands()[0].group(), child.commands()[1].group());
+        let ArgValue::Commands(leaf) = child.commands()[0]
+            .args()
+            .value(1)
+            .unwrap()
+        else {
+            panic!("copied inner block");
+        };
+        assert_eq!(
+            leaf.commands()[0]
+                .args()
+                .get(b't'),
+            Some(BStr::new(b"done"))
+        );
+        assert_eq!(source.print(CmdListPrint::empty()), before);
     }
 }

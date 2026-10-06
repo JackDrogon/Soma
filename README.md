@@ -1,6 +1,6 @@
 # Soma
 
-Soma 以固定 tmux 基线的 1:1 C2Rust 翻译为起点，其后按 [Rust 惯用化计划](plans/rust-idiom-migration.md) 原地重构为惯用 Rust：按领域划分模块，使用拥有型类型、RAII、typed ID 与 registry，不再有 `no_mangle`、foreign 声明、`static mut`、`repr(C)`、`union`、`C2Rust_Unnamed` 或裸指针字段。`Cargo.toml` 设置 `unsafe_code = "deny"`，剩余的生产 `unsafe` 只在白名单内的 OS 边界（fork 子进程路径、信号注册、NSS 的 `getpwuid_r`、一处读缓冲 `set_len`），每处带 `// SAFETY:`；`just lint`（全 feature Clippy `-D warnings`）与 `just fmt-check` 均通过。这不表示已完成 tmux 行为兼容性验收。
+Soma 以固定 tmux 基线的 1:1 C2Rust 翻译为起点，其后按 [Rust 惯用化计划](plans/rust-idiom-migration.md) 原地重构为惯用 Rust：按领域划分模块，使用拥有型类型、RAII、typed ID 与 registry，不再有 `no_mangle`、foreign 声明、`static mut`、C ABI 布局壳、`union`、`C2Rust_Unnamed` 或裸指针字段。`Cargo.toml` 设置 `unsafe_code = "deny"`，剩余的生产 `unsafe` 只在白名单内的 OS 边界（fork 子进程路径、信号注册、NSS 的 `getpwuid_r`、一处读缓冲 `set_len`），每处带 `// SAFETY:`；`just lint`（全 feature Clippy `-D warnings`）与 `just fmt-check` 均通过。这不表示已完成 tmux 行为兼容性验收。
 
 事件基础设施已完成第二阶段的定向替换：事件循环、缓冲与信号由项目自有的 Rust facade 加 Tokio 承载，`src/runtime/` 是唯一的产品后端。legacy libevent 后端、`tokio-backend` Cargo feature 和原生 libevent 链接均已删除，构建与运行不再有后端选择开关，也没有回退路径。本轮功能型迁移已通过独立门禁，适用范围及已知测试限制见下文；性能预算与原生 async/actor 最佳实践改造仍按授权延期，历史性能 FAIL 不改写为通过。其后的 Tokio native 化（单驱动角色循环、`JoinSet` 监督、热路径 I/O 由角色 core 直接服务）已通过功能与资源门，进度见 [计划](plans/tokio-native-architecture.md)；性能门暂停，现状见 [性能优化复盘](docs/perf-optimization-review.md)。
 
@@ -36,7 +36,7 @@ Soma 自身的整体许可证尚未选定。
 
 ## 构建
 
-固定输入为 tmux `e880cf63e0a9fe095d7c5d313761520fb1a8653c`（`next-3.9`），C2Rust `627cc9f96f8c8b1754acca77c43024497bd36e5a` 加已记录的 DFExpr 修复。当前验证平台为 Linux x86_64；代码使用 edition 2024 和固定 nightly，不承诺 stable MSRV。源码不使用 nightly 语言特性（无 `#![feature]`），需要 nightly 只因 `Cargo.toml` 为 profiling profile 启用了 `cargo-features = ["profile-rustflags"]`。
+固定输入为 tmux `e880cf63e0a9fe095d7c5d313761520fb1a8653c`（`next-3.9`），C2Rust `627cc9f96f8c8b1754acca77c43024497bd36e5a` 加已记录的 DFExpr 修复。当前验证平台为 Linux x86_64；代码使用 edition 2024 和固定 nightly，不承诺 stable MSRV。代码可按需使用 nightly 语言特性；`Cargo.toml` 为 profiling profile 启用了 `cargo-features = ["profile-rustflags"]`。
 
 原生库仅保留系统 libc：原先的 libm（`fabs`/`fmod`/`round`）与 libresolv（base64）调用已改为 Rust 实现，`build.rs` 不再添加任何原生链接，也不添加 ncurses 或 libevent 的链接、搜索路径或 RUNPATH。产品不需要 ncurses 开发头文件或运行库，也不调用外部 `tput`/`infocmp` 代替库；固定 C 参考工具仍可使用原 ncurses `6.6` 与 libevent。链接与运行无需临时 `RUSTFLAGS` 或 `LD_LIBRARY_PATH`，不会编译或链接原 tmux C core。
 
@@ -53,6 +53,7 @@ signal mask 与 sigaction，`Pid`/`Signal` 因此只用 nix 一套类型），�
 关闭 default features，仅复用二进制解码和能力元数据，
 不采用其数据库搜索或参数解释器；该早期版本的 API 通过私有适配隔离。`default` feature 为空；
 唯一可选 feature 是观测用的 `usdt-probes`，普通构建不启用它，也不存在选择事件后端的 feature。
+命令参数词使用自有的 `ArgString`：最多 23 字节内联，长词通过 `Rc<[u8]>` 共享，克隆为 O(1)。
 
 使用全局已安装的固定 nightly 工具链，直接在根目录构建：
 

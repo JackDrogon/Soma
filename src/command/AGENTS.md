@@ -11,7 +11,7 @@ app、config、control、format、mux、process 和 UI 领域协作；这是模�
 | ------------------------------------------------------- | ---------------------------------------------------------------------------- |
 | 参数值与 flag                                           | `arguments.rs`                                                               |
 | 命令元数据与通用结果类型                                | `cmd.rs`                                                                     |
-| 文本/配置命令解析                                       | `cmd_parse.rs`                                                               |
+| 文本/配置命令解析（入口为 `CmdList` 构造方法）          | `parser/`：`lexer.rs`、`grammar.rs`（显式帧栈）、`tree.rs`（别名与构建）     |
 | 目标状态与解析；借用 registry 的目标选择                | `cmd_find.rs`；`target_finder.rs`（`TargetFinder`）                          |
 | 队列存储、回调与 item 句柄；借用根状态的编排            | `cmd_queue.rs`；`command_queues.rs`（`CommandQueues`）                       |
 | 队列与预备命令的 client pin；弱根清理 token             | `cmd_queue.rs`（`RetainedClient`）；`arguments.rs`（`PreparedCommandState`） |

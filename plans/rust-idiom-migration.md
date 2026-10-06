@@ -1138,13 +1138,30 @@ D 内部状态与 E 终止原因不进；`fatalx!` 不变量不在本批。
   分段运行 `--report` 退出 0，差分全部 SAME。（2026-10-05 达成：快照 `b19-green`，门禁 `_ref/tmp/verify-b19`；与设计的
   出入见设计文档 §8。）
 
+### B20 `cmd_parse` 手写递归下降（2026-10-05 用户定方向：“那你手写递归下降吧，并且要保证和c的效果100%解析上兼容，
+但是要尽量rust native化，并且度量性能”；嵌套选“嵌套用显式栈”；“必要的时候parser可以拆解到src/command/parser/文件夹”）
+
+bison 表驱动 LALR（9 张表 + `yyparse` 骨架 + 按规则号的 `reduce`）换成手写递归下降：一个 token 的 lookahead，
+`{ }`、单行与多行 `%if` 是堆上显式帧栈里的帧，不用原生递归。为与 tmux 逐字节一致，解析器另记 bison 栈应有的高度，
+在同一 token 报 `memory exhausted`；有副作用的动作（赋值、`%hidden`、`%if` 作用域）在读下一个 token 之前执行。
+证据与兼容性要点见 [`_ref/progress/cmd-parse-rd/README.md`](../_ref/progress/cmd-parse-rd/README.md)。
+
+- [x] **B20.T0 兜底**：在旧实现上补特征测试（转录加约 100 条语法边角、写回行号；7 种嵌套形状的栈上限两侧；
+  赋值时机；命令丢弃），全绿后才改实现。
+- [x] **B20.T1 实现**：`src/command/parser/`：`lexer.rs`（`Lexer`、`Source`、`Token`）、`grammar.rs`（`Parser` 与
+  `Statements`/`Commands`/`Condition` 帧）、`tree.rs`（别名展开与构建）、`mod.rs`（`Context` 与入口）。入口改为
+  `CmdList::{parse, parse_config, parse_config_file, from_arguments}`、`CommandQueues::parse_and_append`、
+  `Message::capitalized_message`；`CommandParseInput` 去掉无人读取的 `core`，`queue_item`/`fs` 改为 `item`/`target`。
+- [x] **B20 出口**：解析测试 31/31；旧表驱动副本对新实现的差分 0 不一致；release 下性能不退化；
+  `just verify --full` 分段运行 `--report` 退出 0。（2026-10-05 达成：快照 `b20-green`，门禁 `_ref/tmp/verify-b20`。）
+
 ## 8. 待决策事项
 
 | # | 事项 | 建议 | 最迟决定 |
 |---|---|---|---|
 | D1 | 新增基础依赖 | **已决定（2026-09-26）**：引入 `bitflags =2.13.2`、`bstr =1.13.1`（仅 `std` feature）、`smallvec =1.16.2`（仅热路径）；错误类型手写 enum，不引入 `thiserror`；registry 复用 `ModelRegistry`，不引入 `slotmap` | R0.4 |
 | D2 | 字节串表示 | **已决定（2026-09-26）**：内存中 `Vec<u8>`/`BString`，借用 `&[u8]`/`&BStr`；`CString`/`CStr` 仅在 OS 与 NUL 结尾边界；`BStr` 的有损 `Display` 仅用于日志。约定写入 `docs/devguide.md` | R0.4 |
-| D3 | `cmd_parse` 是否改递归下降 | 默认保留表驱动算法，只做类型化；B5 结束时再评估 | B5 出口 |
+| D3 | `cmd_parse` 是否改递归下降 | **已决定（2026-10-05 用户：“那你手写递归下降吧”）**：手写递归下降，嵌套用堆上显式帧栈，保留 bison 栈上限与动作时机；不引入解析库（winnow 等经调研不采用）。实施见 B20 | B20 |
 | D4 | 字符宽度 | **已决定（2026-09-30 用户：“还是选择B吧，我感觉其实是B更加符合unicode的规范吧”）**：`unicode-width` 0.2（Unicode 17）取代 glibc `wcwidth`，tmux 覆盖表与 `codepoint-widths` 仍先查，crate 返回 `None` 时沿用 tmux 规则（C1 为 0、其余 1）；`mbtowc`/`wctomb` 改纯 Rust UTF-8 编解码，去掉 `setlocale`。实测（`_ref/tmp/wcwidth-diff/`，glibc 2.43 对比 0.2.2）差 60,030 个码点，其中已分配字符 95 个，其余为未分配码点（宽区块默认 2、默认可忽略默认 0）；B13.T6 实施时逐类登记 `DIFF.md` 并补测试 | B13.T6 前 |
 | D5 | POSIX 正则、strftime/localtime、locale | **正则已决定（2026-09-30 用户选推荐项）**：`regex::bytes` 取代 `regcomp`/`regexec`（format `m/r`、`s///`、copy mode、pane 搜索）；按 POSIX 无 `REG_NEWLINE` 配置（`.` 匹配换行），`REG_NOTBOL` 用 `find_at`，设编译大小上限；编译失败保持 C 结果（`s///` 返回原文、`m` 为 0）；分支优先级（leftmost-first）、模式内反向引用等差异经固定 glibc 差分后逐条登记 `DIFF.md`。ripgrep（`_ref/code/ripgrep`，2026-08-04）同样不做 POSIX 兼容（FAQ：“never was, isn't and never will be POSIX compatible”），只用 Rust 语法、Unicode 常开且不看 locale、关闭八进制语法让 `\1` 报“不支持反向引用”、加大小上限，可选 PCRE2（C 库）兜底；Soma 不引入 PCRE2。**时间已决定（2026-09-30 用户：“那选择T2吧”）**：`jiff` 负责本地时间与时区（`TZ`、系统 zoneinfo、`%Z` 缩写），`pure-rust-locales`（glibc localedata）按 `LC_ALL`/`LC_TIME`/`LANG` 提供 `LC_TIME` 名称与 `%c/%x/%X/%r` 模板，Soma 自写 glibc 语义的 strftime 格式化器（flags `-_0^#`、宽度、E/O、未知转换原样输出），去掉 `tzset`/`setlocale`/`localtime_r`/`strftime`；以固定 glibc 差分测试验收（C、en_US、zh_CN、de_DE 等 locale 与多个 `TZ`） | B13.T7 前 |
 | D6 | fnmatch、getopt、glob | fnmatch 与 getopt 纯 Rust 移植并差分测试；**glob 已决定（2026-09-30 用户选推荐项）**：复用 `platform/fnmatch.rs` 自实现 `source-file` glob（逐段 `read_dir`、前导 `.` 需显式、按字节排序、不做 `~`/花括号展开、无匹配走 NOMATCH，支持非 UTF-8 路径）；`getdtablecount` 改为计数 `/proc/self/fd` 目录项 | B0.F2 / B13.T4 |

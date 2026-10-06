@@ -52,6 +52,16 @@ clean:
 update *args:
     cargo update {{ args }}
 
+# Pure lexer + grammar + owned AST; Cargo and Criterion arguments pass through unchanged.
+[group('perf')]
+bench-parser *args:
+    cargo bench --locked --bench parser {{ args }}
+
+# Type-check the standalone benchmark without running measurements.
+[group('perf')]
+check-parser-bench *args:
+    cargo check --locked --bench parser {{ args }}
+
 # ═════════════════════════════════════════════════════════════════════
 #  Quality
 # ═════════════════════════════════════════════════════════════════════

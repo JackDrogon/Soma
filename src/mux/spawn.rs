@@ -1842,7 +1842,7 @@ mod tests {
 
     mod request_arguments {
         use super::*;
-        use crate::command::arguments::ArgumentParseSpec;
+        use crate::command::arguments::{ArgString, ArgumentParseSpec};
 
         /// Given raw positional words, when arguments are replaced, then bytes and empty words survive without stale words.
         #[test]
@@ -1854,13 +1854,13 @@ mod tests {
                 upper: u32::MAX,
                 cb: None,
             };
-            let values = [
-                ArgValue::String(BString::from(b"spawn")),
-                ArgValue::String(BString::from(b"\xff")),
-                ArgValue::String(BString::default()),
+            let mut values = [
+                ArgValue::String(ArgString::from(b"spawn")),
+                ArgValue::String(ArgString::from(b"\xff")),
+                ArgValue::String(ArgString::default()),
             ];
             let arguments = spec
-                .parse(&values, b"spawn", b"[argument ...]")
+                .parse(&mut values, b"spawn", b"[argument ...]")
                 .unwrap();
             let mut context = SpawnContext::default();
             context
