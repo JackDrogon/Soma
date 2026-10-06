@@ -360,6 +360,114 @@ timeout 240 "$PERF_BIN" script -i "$PROFILE_ROOT/on-cpu-dwarf.perf.data" \
 
 `report` 的 **Self** 是符号自身样本，**Children** 含被调者。flame 条带宽度是 **inclusive**（on-CPU 通常是样本数，off-CPU 通常是阻塞微秒），**横轴不是时间**（同类栈按字母折叠）。不能把宽框当成该函数 self。unknown、root-incomplete、lost、throttle 高时，只解释已显示的局部栈，不声称完整 caller 归因。kernel-only 栈不能标称完整 userspace 调用栈。
 
+## AMD EPYC：BRS、IBS、LbrExtV2 与指令集级别
+
+分支记录、精确 IP 和可用指令集随 CPU 代际变化。先查本机能力再选命令，不按型号或代号推断。
+下文“本机”指 AMD EPYC 7R13（Zen 3，family 0x19）、内核 7.0.0-30、`perf` 7.0.14，均为观察值。
+Zen 4 及以后的用法取自上游内核源码，本机无法运行；用前须在目标机上重新确认。
+
+```bash
+grep -m1 'model name' /proc/cpuinfo
+grep -o -w -E 'brs|ibs|amd_lbr_v2|amd_lbr_pmc_freeze|perfmon_v2|avx512f' /proc/cpuinfo | sort | uniq -c
+cat /sys/bus/event_source/devices/cpu/caps/branches      # 分支记录深度；文件不存在即无分支栈
+cat /sys/bus/event_source/devices/cpu/events/branch-brs  # 只在 BRS 机器上存在：event=0xc4
+ls /sys/bus/event_source/devices/ibs_op/format           # 本机：cnt_ctl、swfilt
+```
+
+| 能力 | CPU 与 cpuinfo 标志 | 记录内容 | 本机 |
+| --- | --- | --- | --- |
+| BRS | Zen 3（EPYC 7003）；`brs` | 计数溢出后连续 16 条 retired taken branch 的 from→to | 可用 |
+| LbrExtV2 | Zen 4（EPYC 9004/8004）及以后；`amd_lbr_v2` 与 `perfmon_v2` | 最近 N 条分支，带 mispredict 与 speculation 标记 | 无 |
+| IBS op / fetch | `ibs` | 按周期标记一条微操作：零 skid IP，以及该操作的分支、cache、延迟字段 | 可用 |
+
+AMD 没有 Intel 式 LBR call-stack：本机 `--call-graph lbr` 打开事件失败，LbrExtV2 驱动也把
+call-stack 过滤列为不支持。调用链仍用上文的 `--call-graph fp` 或 `dwarf,65528`。
+
+这些采样在本机 `perf_event_paranoid=4` 下需要 root，仍按上文授权规则只打本次 owned workload，
+产物用 `chown` 还给调用者后再分析。
+
+Zen 3 每核只有 6 个通用计数器，没有 Intel 式固定计数器；`/proc/sys/kernel/nmi_watchdog` 为 1 时 watchdog
+占用其中一个，`perf stat` 同时计超过 5 个硬件事件就会 multiplex（本机 6 个事件时各事件 running ≈ 83%，
+读数是按时间缩放的估计）。要精确计数就把每轮硬件事件控制在 5 个以内、分组多跑，不为测量去改 watchdog。
+
+### BRS（Zen 3）
+
+```bash
+# 只能固定周期，且周期必须大于 16
+perf record --no-buildid-cache -e cpu/branch-brs/u -c 200003 -b -o brs.data -- <owned-workload>
+perf report -i brs.data --stdio --sort symbol_from,symbol_to
+perf report -i brs.data --stdio --sort srcline_from,srcline_to --addr2line "$ADDR2LINE"
+perf script -i brs.data -F brstacksym   # 原始 from/to 条目，供自行聚合
+```
+
+约束如下。其中打开失败的组合都已在本机复现，机制取自内核 `brs.c`、`core.c`：
+
+- 只能配 `branch-brs`（retired taken branch）。`cycles` 等其他事件加 `-b` 或 `-j` 会打开失败。
+- 硬件不做分支类型过滤：只接受 `-b` 或 `-j any` 加特权级（如 `-j any,u`）；`-j any_call,u` 报 EINVAL。
+- 不支持频率模式：`-F` 报 EINVAL；`-c 16` 同样打开失败。
+- 内核把周期减去 16：计数溢出后硬件再记录 16 条 taken branch 才发 NMI。每个样本是一段连续的
+  16 条 taken branch，分支地址准确；样本 IP 本身仍有 skid。
+- 不加 `-b` 时只是普通的 taken-branch 采样，样本里没有分支栈。
+- 同一时刻只能有一个 BRS 事件（内核固定用 PMC0），多个会被 multiplex。
+- 条目不带 mispredict 和 cycles：`brstack` 的标志位是 `-`、cycles 为 0，`perf report` 的 IPC 列恒为 0。
+
+读法：
+
+- `symbol_from,symbol_to` 与 `srcline_*` 的 Overhead 是**被采到的 taken-branch 条目占比**，
+  近似执行频度，不是 cycles。热循环回边、调用和返回都计在内。
+- 只有 taken 分支：没有跳转的 `je`/`jne` 看不到。预测失败要看 `branch-misses` 计数或 IBS。
+- 找某函数的调用方：在 `brstacksym` 里取 to 为 `<符号>+0x0` 的条目，按 from 符号计数。结果按
+  调用（含尾跳转）次数加权，不按被调函数的成本加权；可作为 DWARF 调用链为空时的旁证。
+- `--addr2line` 显式传入并记录所用实现（例如 gimli 的 Rust `addr2line`），`PATH` 上可能是另一种。
+  对 PIE 手工解析时，`perf script -F ip,dso,dsoff` 给出的是文件偏移，先按 `readelf -l` 的 LOAD
+  段换成虚拟地址再交给 `addr2line`。
+
+### IBS（Zen 系列）
+
+```bash
+perf record --no-buildid-cache -e ibs_op/swfilt=1/u -F 997 -o ibs.data -- <owned-workload>
+perf report -i ibs.data --stdio --sort sym
+perf annotate -i ibs.data --stdio -s '<symbol>'
+# 原始 IbsOpData 字段：record 加 -R，再用 perf report -i ibs.data -D 解码
+```
+
+- 本机 `ibs_op//u` 和 `cycles:upp` 都打开失败：带 `:p`/`:pp` 的 cycles 会被转发给 IBS，而本机 IBS
+  没有 RIP bit63 硬件过滤。只采用户态时加 `swfilt=1`，由软件丢弃内核样本，中断开销不会减少。
+- IBS 样本 IP 零 skid，指令级 annotate 比 `cycles:u` 准；它仍是采样，按样本数与 Self 解读。
+- `-c` 的低 4 位被静默清零，`ibs_op` 最小 0x90、`ibs_fetch` 最小 0x10；`-F` 可用。
+  `cnt_ctl=1` 改为按分派的微操作计数，默认按周期。
+- `-D` 的原始字段含 `BrnMisp`、`DcMiss`、`DataSrc` 和延迟等。这是逐样本 dump，只做聚合，不贴进文档。
+
+### LbrExtV2（Zen 4 / EPYC 9004 及以后，本机未验证）
+
+- 前提是 `amd_lbr_v2` 与 `perfmon_v2`；深度读 `caps/branches`，由 CPUID 0x80000022 给出。
+- 不绑定事件，也不限频率：可写 `-e cycles:u -F 997 -b`，或用 `-j any,u`、`-j any_call,u`、
+  `-j any_ret,u`、`-j cond,u`、`-j ind_jmp,u` 等类型过滤。
+- 不支持 `call_stack`（即 `--call-graph lbr`）、`no_cycles`、`no_flags` 和事务类过滤。条目没有
+  cycles，但有 mispredict 与 speculation 标记。
+- 没有 `amd_lbr_pmc_freeze` 时，PMI 进入内核后的分支会冲掉条目；用 user-only 过滤（如 `-j any,u`）
+  保住用户态记录。
+- BRS 机器上不能照搬这些命令：BRS 只接受 `branch-brs` 加固定周期。
+
+### 指令集级别（x86-64-v3 / v4）
+
+- 仓库本身不设 `target-cpu`：`Cargo.toml` 与仓库 `.cargo/config.toml` 都没有，默认 x86_64 target
+  只启用 SSE2（`rustc --print cfg | grep target_feature`）。但调用者的全局 Cargo 配置会叠加进来：
+  本机 `~/.cargo/config.toml` 的 `[target.x86_64-unknown-linux-gnu] rustflags` 带
+  `-C target-cpu=native` 与 `-Cforce-frame-pointers=yes`，所以本机所有构建（含 bench 与 release）实际是
+  Zen 3 的 AVX2 codegen，且都保留 frame pointer。`env -u RUSTFLAGS` 清不掉这一层。判断实际指令集看
+  `objdump -d` 是否出现 `vpcmpeqb %ymm` 等 VEX 指令，或用 `cargo build -vv` 看真实 rustc 参数；
+  在别的机器或 CI 上复现时，先记录对方的全局 Cargo 配置。
+- `std::simd` 的 `load_or_default`/`load_or` 是 masked load；没有原生 masked load 的目标（SSE2、AVX2 的
+  字节宽度）会逐 lane 展开成 `bt` + 分支 + `pinsrb`。热路径只对整块用 `from_array`/`from_slice`，
+  尾块先拷进补零数组再加载，并用 `objdump` 确认没有逐 lane 分支。
+- 主机能力：`/lib64/ld-linux-x86-64.so.2 --help` 会列出 `x86-64-vN (supported, searched)`；
+  `rustc --print cfg -C target-cpu=native` 给出实际 target feature。本机（Zen 3）到 v3（AVX2、BMI2），
+  Zen 4 起有 AVX-512，达到 v4。
+- `-C target-cpu=x86-64-v3`、`x86-64-v4` 或 `znver4` 只作为编译层的独立候选（见“C / Rust 优化决策”），
+  单独冻结产物，不是默认 release。v4 产物在 v3 主机上可能因非法指令（SIGILL）退出，只能在目标机测；
+  v3 主机上的结论也不能外推到 v4。
+
 ## BCC / eBPF 与仓库入口
 
 [BCC](https://github.com/iovisor/bcc)、[bpftrace](https://bpftrace.org/docs/release_025/)。
@@ -543,6 +651,7 @@ PGO（[rustc PGO](https://doc.rust-lang.org/rustc/profile-guided-optimization.ht
 
 - Rust/Cargo：[codegen](https://doc.rust-lang.org/rustc/codegen-options/index.html)、[profiles](https://doc.rust-lang.org/cargo/reference/profiles.html)、[`profile-rustflags`](https://doc.rust-lang.org/cargo/reference/unstable.html#profile-rustflags-option)、[`build.rustflags`](https://doc.rust-lang.org/cargo/reference/config.html#buildrustflags)、[PGO](https://doc.rust-lang.org/rustc/profile-guided-optimization.html)
 - Linux：[perf-record](https://man7.org/linux/man-pages/man1/perf-record.1.html)、[perf-stat](https://man7.org/linux/man-pages/man1/perf-stat.1.html)、[perf-annotate](https://man7.org/linux/man-pages/man1/perf-annotate.1.html)
+- AMD PMU 驱动（内核 `67f0943b394d`）：[brs.c](https://github.com/torvalds/linux/blob/67f0943b394d920b6c142aad8c6af94340342ae7/arch/x86/events/amd/brs.c)、[lbr.c](https://github.com/torvalds/linux/blob/67f0943b394d920b6c142aad8c6af94340342ae7/arch/x86/events/amd/lbr.c)、[ibs.c](https://github.com/torvalds/linux/blob/67f0943b394d920b6c142aad8c6af94340342ae7/arch/x86/events/amd/ibs.c)、[core.c](https://github.com/torvalds/linux/blob/67f0943b394d920b6c142aad8c6af94340342ae7/arch/x86/events/amd/core.c)；LBR freeze 见 [598c2fa](https://github.com/torvalds/linux/commit/598c2fafc06fe5c56a1a415fb7b544b31453d637)
 - 方法：[USE](https://www.brendangregg.com/usemethod.html)、[FlameGraph](https://github.com/brendangregg/FlameGraph)、[off-CPU](https://www.brendangregg.com/FlameGraphs/offcpuflamegraphs.html)
 - 观测：[BCC](https://github.com/iovisor/bcc)、[bpftrace](https://bpftrace.org/docs/release_025/)
 - 优化与测量：[perf-book](https://nnethercote.github.io/perf-book/)、[Criterion](https://bheisler.github.io/criterion.rs/book/analysis.html)、[hyperfine](https://github.com/sharkdp/hyperfine)、[LLVM Remarks](https://releases.llvm.org/18.1.0/docs/Remarks.html)
