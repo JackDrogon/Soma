@@ -6,6 +6,7 @@ use std::io::Write;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use jiff::Timestamp;
@@ -23,6 +24,12 @@ static LOGGER: Mutex<LoggerState> = Mutex::new(LoggerState {
     file: None,
     level: 0,
 });
+
+/// Mirrors `LOGGER.file.is_some()`, written only while the lock is held. Every
+/// log macro asks whether the log is open, often several times per parsed
+/// command, so the closed-log answer must not cost a lock; `log_write` still
+/// checks the file under the lock, so a stale answer only formats a message.
+static LOG_FILE_OPEN: AtomicBool = AtomicBool::new(false);
 
 fn lock_logger() -> MutexGuard<'static, LoggerState> {
     LOGGER
@@ -56,9 +63,13 @@ pub fn log_open(name: &[u8]) {
             Ok(file)
         });
     if let Ok(file) = file {
-        let old_file = lock_logger()
-            .file
-            .replace(file);
+        let old_file = {
+            let mut logger = lock_logger();
+            LOG_FILE_OPEN.store(true, Ordering::Relaxed);
+            logger
+                .file
+                .replace(file)
+        };
         drop(old_file);
     }
 }
@@ -89,9 +100,13 @@ pub fn log_toggle(name: &[u8]) {
 pub fn log_close() {
     // Dropping the owner closes the descriptor exactly once; every record was
     // already written whole, so there is no buffered tail to flush.
-    let file = lock_logger()
-        .file
-        .take();
+    let file = {
+        let mut logger = lock_logger();
+        LOG_FILE_OPEN.store(false, Ordering::Relaxed);
+        logger
+            .file
+            .take()
+    };
     drop(file);
 }
 /// Flags the log has always escaped messages with.
@@ -102,9 +117,7 @@ const LOG_VIS_FLAGS: VisFlags = VisFlags::from_bits_retain(
 /// Whether a logfile is open. Log macros test this before formatting anything.
 #[inline]
 pub(crate) fn log_enabled() -> bool {
-    lock_logger()
-        .file
-        .is_some()
+    LOG_FILE_OPEN.load(Ordering::Relaxed)
 }
 
 /// Raw bytes for a log argument, the old `%s` of a C string.

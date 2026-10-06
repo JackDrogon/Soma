@@ -59,6 +59,7 @@ cpuset、物理核与 SMT sibling，然后以 `taskset -c "$CPU" just bench-pars
   因此返回 AST 的 Drop 不计时。grammar 内部临时语义值与未选分支的正常生命周期仍在计时内。
 - **保留真实生产日志实现**：不打开 logfile，但每个普通 disabled-log 检查仍在两边计时内。
   这是不同于历史 pin-only `log_enabled=false` 的**新配置**，不能混算旧的 log-elided 数字。
+  2026-10-05 起该检查从 logger 锁改为原子标志读取；此前记录的两边数字含锁开销，不与之后的运行混算。
 - 所有预检、比较、输出与深树 Drop 在显式 **32 MiB** 线程上、计时外运行。每个 timed parse
   出错都会中止，不静默测错误路径。拓扑比较不渲染深树，也不在 mismatch 时打印深树。
 
