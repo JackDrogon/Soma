@@ -83,20 +83,22 @@ enum Repr {
 pub struct ArgString(Repr);
 
 impl ArgString {
-    /// Copies a word prefix, using a fixed-width load when the source has a full inline window.
-    /// Bytes beyond `length` may be copied but are never part of the word. `length` must fit `source`.
-    // An opaque return keeps callers moving all 24 bytes together instead of splitting the 7-byte tail.
+    /// Replaces `word` with a copy of a word prefix, using a fixed-width load when the source has a full
+    /// inline window. Bytes beyond `length` may be copied but are never part of the word. `length` must
+    /// fit `source`.
+    // Writing the final slot behind an opaque call means no caller copies the piecewise-stored word.
     #[inline(never)]
-    pub(crate) fn from_window(source: &[u8], length: usize) -> Self {
+    pub(crate) fn from_window_into(source: &[u8], length: usize, word: &mut Self) {
         if length <= INLINE_CAPACITY
             && let Some(window) = source.first_chunk::<INLINE_CAPACITY>()
         {
-            return Self(Repr::Inline(Inline {
+            *word = Self(Repr::Inline(Inline {
                 bytes: *window,
                 len: INLINE_LENGTHS[length],
             }));
+            return;
         }
-        Self::from(&source[..length])
+        *word = Self::from(&source[..length]);
     }
 
     /// Borrows the word's raw bytes, excluding any initialized inline slack.
@@ -300,7 +302,8 @@ mod tests {
                         .map(|index| [0, 0xff, 0x80, b'x', b' '][index % 5])
                         .collect();
                     let source = &bytes[offset..];
-                    let word = ArgString::from_window(source, length);
+                    let mut word = ArgString::default();
+                    ArgString::from_window_into(source, length, &mut word);
                     assert_eq!(word, ArgString::from(&source[..length]), "length {length}, slack {slack}");
                     assert_eq!(matches!(word.0, Repr::Inline(_)), length <= 23);
                 }
@@ -332,9 +335,25 @@ mod tests {
             for position in 0..=64 {
                 let mut bytes = [0xff; 65];
                 bytes[position] = b'%';
-                let word = ArgString::from_window(&bytes, length);
+                let mut word = ArgString::default();
+                ArgString::from_window_into(&bytes, length, &mut word);
                 assert_eq!(word.contains(&b'%'), position < length, "length {length}, position {position}");
             }
+        }
+    }
+
+    /// Given a shared destination, when overwritten by any window length, then the old ownership is released.
+    #[test]
+    fn replace() {
+        let source = [0xff; 64];
+        for length in 0..=64 {
+            let old = Rc::<[u8]>::from(b"previous shared word longer than inline".as_slice());
+            let mut slot = ArgString(Repr::Shared(Rc::clone(&old)));
+            ArgString::from_window_into(&source, length, &mut slot);
+            assert_eq!(slot.as_slice(), &source[..length]);
+            assert_eq!(Rc::strong_count(&old), 1);
+            ArgString::from_window_into(b"", 0, &mut slot);
+            assert!(slot.is_empty());
         }
     }
 }

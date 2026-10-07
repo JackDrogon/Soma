@@ -3345,7 +3345,8 @@ mod tests {
             args.values
                 .push(value);
         }
-        let window = ArgString::from_window(b"plain%1xxxxxxxxxxxxxxxxx", 5);
+        let mut window = ArgString::default();
+        ArgString::from_window_into(b"plain%1xxxxxxxxxxxxxxxxx", 5, &mut window);
         args.set(b'x', Some(ArgValue::String(window.clone())), false);
         args.values
             .push(ArgValue::String(window));

@@ -16,7 +16,7 @@ use smallvec::{SmallVec, smallvec};
 use super::lexer::{CharacterSource, Lexer, Rejected, Token};
 use super::tree::{ParseArgument, ParseCommand, ParseTree};
 use super::{CmdParseFlags, Context};
-use crate::command::arguments::ArgValue;
+use crate::command::arguments::{ArgString, ArgValue};
 use crate::error::{CommandError, Error};
 use crate::format::format_true;
 use crate::platform::bytes::c_string_bytes;
@@ -44,6 +44,7 @@ pub(super) struct Parser<'a, S> {
     scopes: SmallVec<[bool; 16]>,
     tree: ParseTree,
     /// Open constructs own suffixes; children drain theirs before their parent resumes.
+    /// A word lookahead owns the tail until shifted into its command or popped for a grammar action.
     pending_words: Vec<ParseArgument>,
     pending_commands: Vec<ParseCommand>,
 }
@@ -192,8 +193,7 @@ impl<S: CharacterSource> Parser<'_, S> {
     // Most looks find the token already read, so they must not pay for the lexer's stack frame.
     #[inline]
     fn peek(&mut self) -> &mut Token {
-        // Leave a token in place once read: moving it out and back on every look reloads a value the
-        // lexer has just stored piecewise, which stalls store-to-load forwarding.
+        // Repeated looks must not ask the lexer to append the same word again.
         if self
             .lookahead
             .is_none()
@@ -215,7 +215,7 @@ impl<S: CharacterSource> Parser<'_, S> {
     fn read_token(&mut self) -> Token {
         match self
             .lexer
-            .next_token()
+            .next_token(&mut self.pending_words)
         {
             Ok(token) => token,
             Err(Rejected(diagnostic)) => {
@@ -234,6 +234,17 @@ impl<S: CharacterSource> Parser<'_, S> {
         self.peek();
         self.lookahead = None;
         self.push()
+    }
+
+    /// Takes a word lookahead's payload for an action rather than retaining it as a command argument.
+    fn take_word(&mut self) -> ArgString {
+        let Some(ParseArgument::Value(ArgValue::String(word))) = self
+            .pending_words
+            .pop()
+        else {
+            unreachable!("a word lookahead owns the pending tail");
+        };
+        word
     }
 
     /// Takes `wanted` as the next token, or stops at the one there.
@@ -300,10 +311,10 @@ impl<S: CharacterSource> Parser<'_, S> {
     fn hidden_assignment(&mut self) -> Result<(), ParseAbort> {
         let start = self.stack_height;
         self.shift()?;
-        let Token::Assignment(variable) = self.peek() else {
+        let Token::Assignment = self.peek() else {
             return Err(self.syntax_error());
         };
-        let variable = mem::take(variable);
+        let variable = self.take_word();
         self.shift()?;
         self.assign(&variable, true)?;
         self.reduce_to(start);
@@ -377,10 +388,10 @@ impl<S: CharacterSource> Parser<'_, S> {
     fn keyword_condition(&mut self) -> Result<bool, ParseAbort> {
         let start = self.stack_height;
         self.shift()?;
-        let (Token::Format(format) | Token::Word(format)) = self.peek() else {
+        let (Token::Format | Token::Word) = self.peek() else {
             return Err(self.syntax_error());
         };
-        let format = mem::take(format);
+        let format = self.take_word();
         self.shift()?;
         let expanded = self
             .context
@@ -485,7 +496,7 @@ impl Statements {
                     };
                     return Ok(Step::Enter(frame));
                 }
-                Token::Word(_) | Token::Assignment(_) => {
+                Token::Word | Token::Assignment => {
                     return Ok(Step::Enter(Frame::Commands(Commands::new(start, parser))));
                 }
                 // An empty statement.
@@ -514,7 +525,7 @@ impl Statements {
         }
         let token = parser.peek();
         let starts_statement =
-            matches!(token, Token::Newline | Token::Word(_) | Token::Assignment(_) | Token::Hidden | Token::If);
+            matches!(token, Token::Newline | Token::Word | Token::Assignment | Token::Hidden | Token::If);
         match self.kind {
             StatementsKind::Input | StatementsKind::Branch(Branch::Elif) => starts_statement,
             StatementsKind::Block => true,
@@ -610,12 +621,8 @@ impl Commands {
             // Step 2: collect words until the first non-word token, storing children before parent words.
             if let Some(word_start) = self.word_start {
                 match parser.peek() {
-                    Token::Word(word) | Token::Assignment(word) => {
-                        let word = mem::take(word);
+                    Token::Word | Token::Assignment => {
                         parser.shift()?;
-                        parser
-                            .pending_words
-                            .push(ParseArgument::Value(ArgValue::String(word)));
                         continue;
                     }
                     Token::OpenBrace => {
@@ -648,7 +655,7 @@ impl Commands {
                     return Ok(Step::Leave(ReadCommands::Pending(self.commands)));
                 }
                 parser.shift()?;
-                if !matches!(parser.peek(), Token::If | Token::Word(_) | Token::Assignment(_)) {
+                if !matches!(parser.peek(), Token::If | Token::Word | Token::Assignment) {
                     parser.reduce_to(self.start);
                     continue;
                 }
@@ -659,13 +666,13 @@ impl Commands {
                     let held = parser.if_open()?;
                     return Ok(Step::Enter(Frame::Condition(Condition::one_line(held, start, parser))));
                 }
-                Token::Assignment(variable) => {
-                    let variable = mem::take(variable);
+                Token::Assignment => {
+                    let variable = parser.take_word();
                     parser.shift()?;
                     parser.assign(&variable, false)?;
                     // An assignment followed by no command name is a command
                     // of its own, with no words.
-                    if !matches!(parser.peek(), Token::Word(_)) {
+                    if !matches!(parser.peek(), Token::Word) {
                         let end = parser
                             .tree
                             .arguments
@@ -678,19 +685,17 @@ impl Commands {
                 // No assignment before the command name: an empty rule.
                 _ => parser.push()?,
             }
-            let Token::Word(name) = parser.peek() else {
+            let Token::Word = parser.peek() else {
                 return Err(parser.syntax_error());
             };
-            let name = mem::take(name);
             parser.shift()?;
+            // The lexer already appended the command name; this command owns it and its following words.
             self.word_start = Some(
                 parser
                     .pending_words
-                    .len(),
+                    .len()
+                    - 1,
             );
-            parser
-                .pending_words
-                .push(ParseArgument::Value(ArgValue::String(name)));
         }
     }
 
@@ -1288,11 +1293,22 @@ mod tests {
             assert!(
                 parser
                     .lexer
-                    .next_token()
+                    .next_token(&mut parser.pending_words)
                     .is_ok_and(|token| token == Token::Newline)
             );
             assert_eq!(parser.line(), 17);
-            assert!(parser.lexer.next_token().is_ok_and(|token| token == Token::Word(crate::command::arguments::ArgString::from(b"next"))));
+            assert!(
+                parser
+                    .lexer
+                    .next_token(&mut parser.pending_words)
+                    .is_ok_and(|token| token == Token::Word)
+            );
+            assert_eq!(
+                parser
+                    .take_word()
+                    .as_slice(),
+                b"next"
+            );
             assert_eq!(parser.line(), 18);
         }
     }
@@ -1692,6 +1708,100 @@ mod tests {
                 // When / Then
                 assert_eq!(parse_text(&core, source), Ok(expected.to_vec()), "{}", shown(source));
             }
+        }
+    }
+
+    /// Given a word lookahead, when peeked repeatedly or command storage is discarded, then its tail stays intact.
+    #[test]
+    fn lookahead_tail() {
+        let core = crate::app::core::test_support::test_core();
+        let input = CommandParseInput::default();
+        let context = Context::new(&core, &input);
+        let mut parser = Parser::new(BufferInput::new(b"cmd A=1"), &context);
+        let scope = CommandScope::new(&parser);
+        for _ in 0..3 {
+            assert!(matches!(parser.peek(), Token::Word));
+            assert_eq!(
+                parser
+                    .pending_words
+                    .len(),
+                1
+            );
+        }
+        parser
+            .shift()
+            .ok()
+            .expect("name shifted");
+        assert!(matches!(parser.peek(), Token::Assignment));
+        scope.discard(&mut parser);
+        assert_eq!(
+            parser
+                .pending_words
+                .len(),
+            2
+        );
+        assert_eq!(
+            parser
+                .take_word()
+                .as_slice(),
+            b"A=1"
+        );
+        parser
+            .shift()
+            .ok()
+            .expect("assignment shifted");
+        assert!(matches!(parser.peek(), Token::Newline));
+        assert_eq!(
+            parser
+                .pending_words
+                .len(),
+            1
+        );
+        let ParseArgument::Value(ArgValue::String(name)) = &parser.pending_words[0] else {
+            panic!("command name retained");
+        };
+        assert_eq!(name.as_slice(), b"cmd");
+    }
+
+    /// Given a word rejected after a keyword or assignment, when parsing aborts, then its payload remains at the tail.
+    #[test]
+    fn rejected_tail() {
+        let core = crate::app::core::test_support::test_core();
+        let input = CommandParseInput::default();
+        let context = Context::new(&core, &input);
+        for (source, token, expected) in [
+            (b"%hidden word".as_slice(), Token::Word, b"word".as_slice()),
+            (b"%if A=1", Token::Assignment, b"A=1"),
+            (b"A=1 B=2", Token::Assignment, b"B=2"),
+            (b"%if 1 cmd %else #{1}", Token::Format, b"#{1}"),
+        ] {
+            let mut parser = Parser::new(BufferInput::new(source), &context);
+            assert_eq!(
+                parser
+                    .parse()
+                    .err()
+                    .expect("syntax error")
+                    .message(),
+                b"syntax error"
+            );
+            assert!(
+                parser
+                    .lookahead
+                    .as_ref()
+                    .is_some_and(|lookahead| *lookahead == token)
+            );
+            assert_eq!(
+                parser
+                    .pending_words
+                    .len(),
+                1
+            );
+            assert_eq!(
+                parser
+                    .take_word()
+                    .as_slice(),
+                expected
+            );
         }
     }
 }

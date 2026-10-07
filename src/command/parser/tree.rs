@@ -631,7 +631,7 @@ mod tests {
     use crate::command::parser::CommandParseInput;
     use crate::error::Message;
 
-    /// Given niche-packed words, when wrapped for the arena, then values stay 24 bytes and tokens stay 32.
+    /// Given niche-packed words and payload-free tokens, when wrapped, then values stay 24 bytes and lookahead is one.
     #[test]
     fn value_layout() {
         eprintln!(
@@ -643,7 +643,8 @@ mod tests {
         );
         assert_eq!(size_of::<ParseArgument>(), 24);
         assert_eq!(size_of::<ArgValue>(), 24);
-        assert_eq!(size_of::<super::super::lexer::Token>(), 32);
+        assert_eq!(size_of::<super::super::lexer::Token>(), 1);
+        assert_eq!(size_of::<Option<super::super::lexer::Token>>(), 1);
     }
 
     /// Given arena values around a raw block, when collected in stages, then order and shared identity survive.
