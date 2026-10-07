@@ -58,10 +58,9 @@ sandbox_new_run control-notify-skip "$run_root" || exit $?
 mkdir "$SANDBOX_RUN_ROOT/bin"
 
 trace snapshot-start "source=$binary"
-if ! cp -- "$binary" "$SANDBOX_RUN_ROOT/bin/tmux" ||
-    ! chmod 0555 "$SANDBOX_RUN_ROOT/bin/tmux" ||
-    ! chmod 0555 "$SANDBOX_RUN_ROOT/bin" ||
-    ! sha256sum "$SANDBOX_RUN_ROOT/bin/tmux" >"$SANDBOX_RUN_ROOT/evidence/binary.sha256"; then
+if ! sandbox_bind_binary "$binary" "$SANDBOX_RUN_ROOT" /tmp/work/bin/tmux \
+        >"$SANDBOX_RUN_ROOT/evidence/binary.sha256" ||
+    ! chmod 0555 "$SANDBOX_RUN_ROOT/bin"; then
     trace snapshot-failed
     exit 2
 fi

@@ -43,9 +43,9 @@ sandbox_require_tools || exit $?
 binary=$(sandbox_resolve_binary "$binary") || exit $?
 sandbox_new_run pipe-pane-eof "$run_root" || exit $?
 mkdir "$SANDBOX_RUN_ROOT/bin"
-cp -- "$binary" "$SANDBOX_RUN_ROOT/bin/tmux" || exit 2
-chmod 0555 "$SANDBOX_RUN_ROOT/bin/tmux" "$SANDBOX_RUN_ROOT/bin" || exit 2
-sha256sum "$SANDBOX_RUN_ROOT/bin/tmux" >"$SANDBOX_RUN_ROOT/evidence/binary.sha256" || exit 2
+sandbox_bind_binary "$binary" "$SANDBOX_RUN_ROOT" /tmp/work/bin/tmux \
+    >"$SANDBOX_RUN_ROOT/evidence/binary.sha256" || exit 2
+chmod 0555 "$SANDBOX_RUN_ROOT/bin" || exit 2
 
 sandbox_build_bwrap "$SANDBOX_RUN_ROOT" ""
 set +e

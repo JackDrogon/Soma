@@ -37,7 +37,7 @@
 | `e2e/resource_contract.py`、`e2e/resource_proofs.py`、`e2e/collect-resource-proofs.py` | 原生资源记录/阶段判据、负控 case 清单与 manifest 校验，以及按具名测试逐个执行并写 receipt 的收集器。 |
 | `e2e/test_resource_probe.py`、`e2e/test_resource_proofs.py`、`e2e/test_control_backpressure.py`、`e2e/test_perf_tools.py`、`e2e/test_performance_measurement_boundary.py` | 确定性 Python 单元测试，直接 `python3` 运行即可，不需要真实 server、BCC 或 workload。它们只覆盖 driver 的数据处理、参数校验与失败传播；最后一项检查的是延期性能工作所用的测量边界脚本，不产生也不代表性能结论。 |
 | `perf/` | 性能压测工具包：两个 binary 的交替 A/B 采集（latency/throughput/slow-control 配置集）、短命 CLI 往返的 perf/bpftrace 剖析与 summarizer，以及它们的确定性测试。场景参数与运行规则见 [`perf/README.md`](perf/README.md)，现状与复盘见 [`docs/perf-optimization-review.md`](../docs/perf-optimization-review.md)。不属于 `just verify`，产出不代表功能验收。 |
-| `lib/sandbox.sh` | 运行时入口与 `perf/` 工具共用的最小 Linux bwrap sandbox 构造。 |
+| `lib/sandbox.sh` | 运行时入口与 `perf/` 工具共用的最小 Linux bwrap sandbox 构造；`sandbox_bind_binary` 把被测 binary 经同一个已打开描述符记录哈希并只读挂载进 sandbox，不再复制进 run root（debug 构建约 90 MB），源路径中途被重新构建也不会让哈希与实际运行的文件不一致。`identify-lifecycle.sh` 与 `terminfo.sh` 仍复制。 |
 | `verify.sh` | 统一验收入口（quick/full，可分段累积到同一 run root 再 `--report`）；汇总阶段状态、耗时、日志路径与机器可读结果。阶段清单见下文“统一验证入口”。 |
 | `source/check.py`、`source/known/*.txt` | 源码规则棘轮（Python stdlib）：`mod tests` 末置、`cfg(test)` 只门控模块、禁止 `_for_test` 标识符、测试后门、跨文件带前缀自由函数、dead-fn 候选、unsafe 分文件计数、`#[path]` 属性、typos，`src/error.rs` 的依赖白名单（`error-deps`：只允许 std、`bstr`、`xerror` 与 `crate::platform::bytes`），以及生产代码中以文本或 `()` 为错误的 `Result`（`stringly-errors`，跳过测试模块）。名单外的新发现令规则失败，名单内已消失的只报 stale；每个扫描器上限 60 秒，日志与归一化结果写入 `_ref/tmp/soma-source-*`。扫描器本身（`test-mod-placement.py` 等六个）也可单独运行。 |
 | `source/test_check.py` | 确定性 Python 单元测试，不扫描真实仓库：位置归一化、new/stale、注释忽略、unsafe 计数升降、错误/超时传播、退出码与运行目录约束。 |
@@ -274,7 +274,7 @@ comparator 都重新哈希核对，不接受"built from HEAD"这类标签。prob
 零测试、只 filtered/ignored、guarded child 空跑、超时或非预期失败都不通过。六类负控的
 **测试结果为 PASS，而其持有态快照的验收结果必须为 FAIL**，两者不合并为一个 verdict。
 
-runner 只接受 cfg build；每次复制只读 binary 后，在 owned bwrap server 中执行 20 次 pane、job、
+runner 只接受 cfg build；每次只读挂载 binary 后，在 owned bwrap server 中执行 20 次 pane、job、
 transient peer 和 delayed timer 生命周期，8 MiB control 水位场景，以及 1 MiB detached `pipe-pane -O`
 慢消费者场景。机器报告为 `evidence/report.json`（`schema` 6），逐观察点原始记录为
 `evidence/internal-resource-probe.log`：资源与 shutdown 记录为 `schema` 4，control

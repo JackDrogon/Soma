@@ -56,12 +56,11 @@ sandbox_new_run wp3-process-regress "$run_root" || exit $?
 mkdir "$SANDBOX_RUN_ROOT/bin"
 
 trace snapshot-start "source=$binary"
-if ! cp -- "$binary" "$SANDBOX_RUN_ROOT/bin/tmux"; then
+if ! sandbox_bind_binary "$binary" "$SANDBOX_RUN_ROOT" /tmp/work/bin/tmux \
+        >"$SANDBOX_RUN_ROOT/evidence/binary.sha256"; then
     trace snapshot-failed
     exit 2
 fi
-chmod 0555 "$SANDBOX_RUN_ROOT/bin/tmux"
-sha256sum "$SANDBOX_RUN_ROOT/bin/tmux" >"$SANDBOX_RUN_ROOT/evidence/binary.sha256"
 trace snapshot-ready "$(cat "$SANDBOX_RUN_ROOT/evidence/binary.sha256")"
 
 cc=$(command -v cc) || {

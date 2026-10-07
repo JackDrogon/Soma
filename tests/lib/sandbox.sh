@@ -5,6 +5,8 @@
 
 SOMA_TEST_ROOT=$(readlink -f "$(dirname "${BASH_SOURCE[0]}")/../..")
 SOMA_TEST_OUTPUT_ROOT="$SOMA_TEST_ROOT/_ref/tmp"
+# Read-only binds that sandbox_bind_binary prepared for the next sandbox_build_bwrap.
+SANDBOX_BINARY_BINDS=()
 
 sandbox_require_tools() {
     local command
@@ -57,6 +59,24 @@ sandbox_new_run() {
         "$SANDBOX_RUN_ROOT/sockets" "$SANDBOX_RUN_ROOT/evidence"
 }
 
+# Freezes the binary under test at DEST (a /tmp/work path) without copying it into the run root: a
+# debug build is about 90 MB and every run would otherwise write it out again. The source is opened
+# once, and both the hash and the read-only bind use that descriptor, so a build that replaces the
+# source path meanwhile cannot make the recorded hash and the executed file disagree. Prints the
+# "<sha256>  <dest>" line; the bind is added by the next sandbox_build_bwrap.
+sandbox_bind_binary() {
+    local source=$1 run_root=$2 dest=$3 fd hash placeholder
+
+    placeholder=$run_root${dest#/tmp/work}
+    exec {fd}<"$source" || return 2
+    hash=$(sha256sum "/dev/fd/$fd") || return 2
+    # bwrap mounts over an existing file; the run root keeps only this empty placeholder.
+    : >"$placeholder" || return 2
+    chmod 0555 "$placeholder" || return 2
+    SANDBOX_BINARY_BINDS+=(--ro-bind-fd "$fd" "$dest")
+    printf '%s  %s\n' "${hash%% *}" "$dest"
+}
+
 sandbox_build_bwrap() {
     local run_root=$1 library_path=$2
 
@@ -79,6 +99,7 @@ sandbox_build_bwrap() {
         --setenv HOME /tmp/work/home
         --setenv TMPDIR /tmp/work/tmp
         --setenv TMUX_TMPDIR /tmp/work/sockets
+        "${SANDBOX_BINARY_BINDS[@]}"
     )
     if [[ -n $library_path ]]; then
         SANDBOX_BWRAP+=(--setenv LD_LIBRARY_PATH "$library_path")

@@ -64,9 +64,9 @@ sandbox_new_run "soma-resource-probe-tokio" "$run_root"
 mkdir "$SANDBOX_RUN_ROOT/bin"
 printf '%s\0' "${original_argv[@]}" >"$SANDBOX_RUN_ROOT/evidence/driver-argv.nul"
 
-cp -- "$binary" "$SANDBOX_RUN_ROOT/bin/tmux"
-chmod 0555 "$SANDBOX_RUN_ROOT/bin/tmux" "$SANDBOX_RUN_ROOT/bin"
-sha256sum "$SANDBOX_RUN_ROOT/bin/tmux" >"$SANDBOX_RUN_ROOT/evidence/binary.sha256"
+sandbox_bind_binary "$binary" "$SANDBOX_RUN_ROOT" /tmp/work/bin/tmux \
+    >"$SANDBOX_RUN_ROOT/evidence/binary.sha256"
+chmod 0555 "$SANDBOX_RUN_ROOT/bin"
 
 provenance_argv=()
 if [[ -n $build_manifest ]]; then

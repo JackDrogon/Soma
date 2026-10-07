@@ -71,21 +71,18 @@ if [[ $baseline_set -eq 1 ]]; then
 fi
 
 trace snapshot-start "baseline=${baseline:-none} current=$binary"
+# The hash list names the baseline first, then the current binary.
 if [[ $baseline_set -eq 1 ]] &&
-    ! cp -- "$baseline" "$SANDBOX_RUN_ROOT/bin/baseline/tmux"; then
+    ! sandbox_bind_binary "$baseline" "$SANDBOX_RUN_ROOT" /tmp/work/bin/baseline/tmux \
+        >>"$SANDBOX_RUN_ROOT/evidence/binaries.sha256"; then
     trace snapshot-failed
     exit 2
 fi
-if ! cp -- "$binary" "$SANDBOX_RUN_ROOT/bin/current/tmux"; then
+if ! sandbox_bind_binary "$binary" "$SANDBOX_RUN_ROOT" /tmp/work/bin/current/tmux \
+        >>"$SANDBOX_RUN_ROOT/evidence/binaries.sha256"; then
     trace snapshot-failed
     exit 2
 fi
-binary_snapshots=("$SANDBOX_RUN_ROOT/bin/current/tmux")
-if [[ $baseline_set -eq 1 ]]; then
-    binary_snapshots=("$SANDBOX_RUN_ROOT/bin/baseline/tmux" "${binary_snapshots[@]}")
-fi
-chmod 0555 "${binary_snapshots[@]}"
-sha256sum "${binary_snapshots[@]}" >"$SANDBOX_RUN_ROOT/evidence/binaries.sha256"
 trace snapshot-ready
 
 cc=$(command -v cc) || {
