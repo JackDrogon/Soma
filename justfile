@@ -101,8 +101,8 @@ resource-probe:
     RUSTFLAGS="--cfg soma_internal_resource_probe" CARGO_TARGET_DIR=target/probe cargo build --locked
     bash tests/e2e/resource-probe.sh --binary "{{ justfile_directory() }}/target/probe/debug/tmux"
 
-# Create a concurrent sub-agent's private target directory, seeded from target/debug by
-# copy-on-write, and print its path (use it as CARGO_TARGET_DIR; the main thread never does)
+# Create a concurrent sub-agent's private target directory, seeded from target/debug without its
+# incremental caches, and print its path (use it as CARGO_TARGET_DIR; the main thread never does)
 [group('agent')]
 agent-target slice:
     #!/usr/bin/env bash
@@ -111,8 +111,13 @@ agent-target slice:
     root="{{ justfile_directory() }}"
     dir="$root/_ref/tmp/target/{{ slice }}"
     if [ ! -d "$dir/debug" ]; then
-        mkdir -p "$dir"
-        cp -a --reflink=auto "$root/target/debug" "$dir/"
+        mkdir -p "$dir/debug"
+        # Incremental caches belong to the sessions that wrote them and only grow; the slice keeps its own.
+        # target/ may be empty, e.g. when it lives in memory and the host restarted.
+        if [ -d "$root/target/debug" ]; then
+            find "$root/target/debug" -mindepth 1 -maxdepth 1 ! -name incremental \
+                -exec cp -a --reflink=auto -t "$dir/debug" {} +
+        fi
         if [ -f "$root/target/.rustc_info.json" ]; then cp -a "$root/target/.rustc_info.json" "$dir/"; fi
     fi
     echo "$dir"
