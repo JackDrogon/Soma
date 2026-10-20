@@ -73,7 +73,7 @@ pub(crate) fn io_state(owner: crate::app::CoreOwner) -> super::driver::IoState {
 
 /// A private artifact directory; relative paths also fit the Unix socket pathname limit in pin trees.
 pub(crate) fn new_run_root(case: &str) -> PathBuf {
-    let root = Path::new(env!("SOMA_REPO_ROOT"))
+    let root = crate::test_support::repo_root()
         .join("_ref/tmp")
         .join(format!("{case}-{}", std::process::id()));
     std::fs::create_dir_all(&root).expect("failed to create test artifact directory");

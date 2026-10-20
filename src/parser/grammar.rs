@@ -1228,7 +1228,6 @@ mod tests {
     fn sources_equal() {
         use std::fs::File;
         use std::io::BufReader;
-        use std::path::Path;
 
         let core = crate::app::core::test_support::test_core();
         let globals = core
@@ -1295,7 +1294,7 @@ mod tests {
             );
         }
 
-        let directory = Path::new(env!("SOMA_REPO_ROOT"))
+        let directory = crate::test_support::repo_root()
             .join("_ref/tmp")
             .join(format!("grammar-sources-{}", std::process::id()));
         std::fs::create_dir_all(&directory).expect("scratch directory");

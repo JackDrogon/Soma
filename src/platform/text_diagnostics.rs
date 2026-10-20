@@ -419,7 +419,6 @@ mod tests {
     fn diagnostic_bytes_and_fatal_exits_are_preserved() {
         use crate::platform::log::{log_add_level, log_close, log_open};
         use std::fs;
-        use std::path::Path;
         use std::process::Command;
         use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -459,7 +458,7 @@ mod tests {
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
-            let run_root = Path::new(env!("SOMA_REPO_ROOT"))
+            let run_root = crate::test_support::repo_root()
                 .join("_ref/tmp")
                 .join(format!("utf8-diagnostics-{}-{nonce}", std::process::id()));
             fs::create_dir(&run_root).unwrap();

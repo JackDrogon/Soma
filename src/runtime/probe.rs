@@ -1082,7 +1082,7 @@ pub(super) mod imp {
         use super::*;
 
         pub(in crate::runtime) fn arm_test_trace(name: &str) -> PathBuf {
-            let path = PathBuf::from(env!("SOMA_REPO_ROOT"))
+            let path = crate::test_support::repo_root()
                 .join("_ref/tmp")
                 .join(format!("p3-io-{name}-{}.log", std::process::id()));
             STATE.with(|state| {

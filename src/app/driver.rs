@@ -1884,7 +1884,6 @@ mod tests {
     use std::io::{ErrorKind, Read, Write};
     use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixStream as StdUnixStream;
-    use std::path::Path;
     use std::process::Command;
     use std::rc::Rc;
     use std::time::Duration;
@@ -3099,7 +3098,7 @@ mod tests {
     }
 
     fn run_isolated_child(environment: &str, test: &str) {
-        let root = Path::new(env!("SOMA_REPO_ROOT"));
+        let root = crate::test_support::repo_root();
         let executable = std::env::current_exe().expect("missing unit-test executable");
         let status = Command::new("/usr/bin/timeout")
             .args([
@@ -4316,7 +4315,6 @@ mod tests {
     }
 
     mod core_turn {
-        use std::path::Path;
         use std::process::Command;
         use std::time::Duration;
 
@@ -4329,7 +4327,7 @@ mod tests {
             "app::driver::tests::core_turn::requested_core_turn_is_consumed_once_child";
 
         fn run_isolated_child(environment: &str, test: &str) {
-            let root = Path::new(env!("SOMA_REPO_ROOT"));
+            let root = crate::test_support::repo_root();
             let executable = std::env::current_exe().expect("missing unit-test executable");
             let status = Command::new("/usr/bin/timeout")
                 .args([

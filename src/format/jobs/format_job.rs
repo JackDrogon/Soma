@@ -329,7 +329,6 @@ mod tests {
     use crate::process::{JobCommand, JobFlags, JobNotifications, JobOwner, JobSpec};
     use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
     use std::io;
-    use std::path::Path;
     use std::process::Command;
     use std::time::Duration;
     use tokio::time::{Instant, sleep, timeout};
@@ -1276,7 +1275,7 @@ mod tests {
     }
 
     fn run_isolated_child(environment: &str, test: &str) {
-        let root = Path::new(env!("SOMA_REPO_ROOT"));
+        let root = crate::test_support::repo_root();
         let executable = std::env::current_exe().expect("missing unit-test executable");
         let output = Command::new("/usr/bin/timeout")
             .args([

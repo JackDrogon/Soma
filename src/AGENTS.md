@@ -77,7 +77,7 @@
 - 结构体字段不跨 crate：除 `tests/source/pod-structs.txt` 登记的纯值记录外字段一律私有（`pub(crate)` 也不行），
   别的 crate 经 owner 的方法读写。
 - 单元测试在 `soma-unit`（`src/unit.rs` 把整棵源码编成一个 crate），`#[cfg(test)] mod tests` 照常放在实现文件末尾；
-  测试代码的仓库根路径用 `env!("SOMA_REPO_ROOT")`，不用 `CARGO_MANIFEST_DIR`。
+  测试代码的仓库根路径用 `crate::test_support::repo_root()`（`src/unit.rs`），不直接用 `CARGO_MANIFEST_DIR`。
 - 改动 resource-probe 门控的代码后，`just typecheck-probe` 也要过；默认 cfg 编过不代表 probe cfg 编过。
 
 ## 终端、进程与资源

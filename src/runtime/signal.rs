@@ -469,7 +469,7 @@ mod tests {
 
     use std::future::poll_fn;
     use std::io;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::process::{Command, ExitStatus};
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
@@ -519,7 +519,7 @@ mod tests {
     const CHILD_TIMEOUT: Duration = Duration::from_secs(2);
 
     fn new_run_root(case: &str) -> PathBuf {
-        let output_root = Path::new(env!("SOMA_REPO_ROOT")).join("_ref/tmp");
+        let output_root = crate::test_support::repo_root().join("_ref/tmp");
         assert!(output_root.is_dir(), "missing _ref/tmp test output root");
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)

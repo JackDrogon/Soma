@@ -1326,7 +1326,7 @@ pub(crate) mod tests {
     }
 
     fn new_run_root() -> PathBuf {
-        let run_root = Path::new(env!("SOMA_REPO_ROOT"))
+        let run_root = crate::test_support::repo_root()
             .join("_ref/tmp")
             .join(format!("cmd-log-argv-{}", std::process::id()));
         std::fs::create_dir_all(&run_root).expect("failed to create cmd_log_argv capture directory");

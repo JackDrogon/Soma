@@ -798,7 +798,6 @@ mod fused_peer_tests {
     use crate::process::test_support::raw_message_type;
     use std::io::{self, Read, Write};
     use std::os::unix::net::UnixStream as StdUnixStream;
-    use std::path::Path;
     use std::process::Command;
     use std::time::Duration;
 
@@ -817,7 +816,7 @@ mod fused_peer_tests {
     const CHILD_TEST: &str = "process::process::fused_peer_tests::fused_peer_child";
 
     pub(super) fn run_isolated_child(environment: &str, test: &str) {
-        let root = Path::new(env!("SOMA_REPO_ROOT"));
+        let root = crate::test_support::repo_root();
         let executable = std::env::current_exe().expect("missing unit-test executable");
         let status = Command::new("/usr/bin/timeout")
             .args([

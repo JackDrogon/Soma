@@ -292,7 +292,7 @@ pub(crate) fn last_errno() -> i32 {
 
 pub(super) fn private_child(case: &str) -> std::process::ExitStatus {
     let executable = std::env::current_exe().expect("missing current unit-test executable");
-    let working_directory = std::path::Path::new(env!("SOMA_REPO_ROOT")).join("_ref/tmp");
+    let working_directory = crate::test_support::repo_root().join("_ref/tmp");
     assert!(working_directory.is_dir(), "missing private child working directory");
 
     eprintln!("[wp3 pipe] case={case} phase=launch");

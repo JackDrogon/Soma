@@ -1791,7 +1791,6 @@ pub(crate) mod tests {
 
     pub(crate) mod completion_behavior_tests {
         use std::ffi::CStr;
-        use std::path::Path;
         use std::ptr;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1880,7 +1879,7 @@ pub(crate) mod tests {
         }
 
         fn isolated_child_output(environment: &str, test: &str) -> std::process::Output {
-            let root = Path::new(env!("SOMA_REPO_ROOT"));
+            let root = crate::test_support::repo_root();
             let executable = std::env::current_exe().expect("missing unit-test executable");
             std::process::Command::new("/usr/bin/timeout")
                 .args([
@@ -3473,7 +3472,7 @@ pub(crate) mod tests {
         }
 
         fn new_run_root(case: &str) -> PathBuf {
-            let run_root = Path::new(env!("SOMA_REPO_ROOT"))
+            let run_root = crate::test_support::repo_root()
                 .join("_ref/tmp")
                 .join(format!("print-paths-{case}-{}", std::process::id()));
             std::fs::create_dir_all(&run_root).expect("failed to create print failure test directory");

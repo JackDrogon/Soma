@@ -1467,7 +1467,6 @@ fn job_child_environment<'a>(spawn: &JobSpawnData<'a>) -> JobEnvironment<'a> {
 mod tests {
     mod job_transport {
         use std::os::unix::net::UnixStream as StdUnixStream;
-        use std::path::Path;
         use std::process::{Command, Stdio};
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -1582,7 +1581,7 @@ mod tests {
         }
 
         fn run_isolated_child(test: &str) {
-            let root = Path::new(env!("SOMA_REPO_ROOT"));
+            let root = crate::test_support::repo_root();
             let executable = std::env::current_exe().expect("missing unit-test executable");
             let status = Command::new("/usr/bin/timeout")
                 .args([

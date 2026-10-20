@@ -108,7 +108,6 @@ mod tests {
     use crate::runtime::flow::data_entry;
     use crate::runtime::{IoResources, ModelLink, UnregisteredResource};
     use std::os::unix::net::UnixStream as StdUnixStream;
-    use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::mpsc::error::TrySendError;
     use tokio::task::LocalSet;
@@ -122,7 +121,7 @@ mod tests {
         let local = LocalSet::new();
         runtime.block_on(local.run_until(async {
             let id = LISTENER_TEST_ID.fetch_add(1, Ordering::Relaxed);
-            let path = PathBuf::from(env!("SOMA_REPO_ROOT"))
+            let path = crate::test_support::repo_root()
                 .join("_ref/tmp")
                 .join(format!("wp4-listener-{}-{id}.sock", std::process::id()));
             let _ = std::fs::remove_file(&path);

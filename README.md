@@ -23,7 +23,6 @@ async/actor 最佳实践改造仍按授权延期，历史性能 FAIL 不改写�
 Cargo.toml                 workspace（22 个上下文 crate 加 soma-unit）与根 soma package（tmux binary、集成测试、parser bench）
 Cargo.lock                 已锁定的生成代码依赖
 rust-toolchain.toml         nightly-2026-09-24，default profile 加 rust-analyzer、rust-src
-.cargo/config.toml         [env] 为测试代码提供仓库根 SOMA_REPO_ROOT；工程不设 build.rs
 src/<ctx>/{Cargo.toml,lib.rs}
                            上下文 crate soma-<ctx>：lib.rs 以 #[path = "mod.rs"] pub mod <ctx>; 包装模块树
 src/unit.rs                soma-unit（tests/unit/）的 crate 根：整棵源码编成一个 crate 跑单元测试

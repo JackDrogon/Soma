@@ -204,7 +204,7 @@ exec "${SANDBOX_BWRAP[@]}" --setenv SOMA_FD_CLASS_CASE "$3" \
 "#,
                     "fd-contract",
                 ])
-                .arg(env!("SOMA_REPO_ROOT"))
+                .arg(crate::test_support::repo_root())
                 .arg(&executable)
                 .arg(case)
                 .arg(child_name)

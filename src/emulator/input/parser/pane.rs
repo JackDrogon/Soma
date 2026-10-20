@@ -1795,7 +1795,6 @@ mod tests {
         }
     }
     mod pending {
-        use std::path::Path;
         use std::process::Command;
 
         use crate::app::CoreOwner;
@@ -1925,7 +1924,7 @@ mod tests {
                 return false;
             }
 
-            let root = Path::new(env!("SOMA_REPO_ROOT"));
+            let root = crate::test_support::repo_root();
             let executable = std::env::current_exe().expect("missing current unit-test executable");
             let status = Command::new("/usr/bin/timeout")
                 .args([

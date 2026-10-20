@@ -1367,7 +1367,7 @@ pub(crate) mod tests {
             assert_eq!(exit_code(status), Some(0));
             assert_eq!(output, b"raw-\xff");
 
-            let root = std::path::Path::new(env!("SOMA_REPO_ROOT"))
+            let root = crate::test_support::repo_root()
                 .join("_ref/tmp")
                 .join(format!("wp3-job-path-{}", std::process::id()));
             std::fs::create_dir(&root).unwrap();

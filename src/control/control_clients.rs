@@ -1841,7 +1841,7 @@ mod tests {
                 let client = register_test_client_with_flags_and_session(
                     &core, b"clipboard-control", ClientFlags::CONTROL, Some(session),
                 );
-                let path = std::path::Path::new(env!("SOMA_REPO_ROOT"))
+                let path = crate::test_support::repo_root()
                     .join(format!("_ref/tmp/clipboard-control-{}.log", std::process::id()));
                 let mut transcript = std::fs::OpenOptions::new()
                     .create_new(true).read(true).write(true).open(&path).unwrap();

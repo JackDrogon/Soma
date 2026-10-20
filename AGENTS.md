@@ -70,8 +70,7 @@ Soma 是基于固定 tmux 基线 C2Rust 翻译的终端复用器，长期方向�
   `edition 2024`， 首次翻译用 `nightly-2026-03-03`；当前构建工具链以 `rust-toolchain.toml`
   为准（`nightly-2026-09-24`，含 `rust-analyzer`、`rust-src` 组件）。crate
   布局以固定生成器的实际输出为起点，现按上下文拆成 22 个 crate；`rustc-check-cfg` 由 `[workspace.lints]` 声明；
-  不设 `build.rs`，不添加原生链接；测试代码用的仓库根 `SOMA_REPO_ROOT` 由 `.cargo/config.toml` 的 `[env]` 提供；
-  不使用原 tmux C core 补洞。
+  不设 `build.rs`，不添加原生链接；不使用原 tmux C core 补洞。
 - 需要时再明确做出这些决定，并把已采纳的决定记录到长期维护的项目文档中。不要把当前主机平台或参考检出说成产品层面的支持承诺。
 - 参考检出里的上游构建命令和指引针对的是 tmux，不是 Soma。
 

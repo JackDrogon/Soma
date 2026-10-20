@@ -1110,7 +1110,7 @@ mod tests {
             use std::process::{Command, Stdio};
 
             // Given
-            let root = std::path::Path::new(env!("SOMA_REPO_ROOT"))
+            let root = crate::test_support::repo_root()
                 .join("_ref/tmp")
                 .join(format!("foreground-process-{}", std::process::id()));
             let cwd = root.join(std::ffi::OsStr::from_bytes(b"cwd-\xfe"));

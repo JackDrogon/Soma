@@ -201,7 +201,7 @@ mod tests {
         fn limits_are_read_at_each_insertion_including_duplicates() {
             let history = PromptHistory::new();
             let view = PromptHistoryView::new(&history);
-            let path = std::path::Path::new(env!("SOMA_REPO_ROOT"))
+            let path = crate::test_support::repo_root()
                 .join(format!("_ref/tmp/prompt-history-limits-{}", std::process::id()));
             std::fs::write(&path, b"command:first\ncommand:second\ncommand:second\nsearch:third").unwrap();
             let mut calls = 0;
@@ -241,7 +241,7 @@ mod tests {
             let history = PromptHistory::new();
             let view = PromptHistoryView::new(&history);
             view.add(b"retained", PromptKind::PROMPT_TYPE_COMMAND, 10);
-            let directory = std::path::Path::new(env!("SOMA_REPO_ROOT")).join("_ref/tmp");
+            let directory = crate::test_support::repo_root().join("_ref/tmp");
             let missing = directory.join(format!("prompt-history-missing-{}", std::process::id()));
             for path in [
                 b"".as_slice(),

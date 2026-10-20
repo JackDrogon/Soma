@@ -160,7 +160,7 @@ mod tests {
         use super::{BString, OsStrExt, Result, glob_matches};
         use std::ffi::OsStr;
         use std::os::unix::fs::{PermissionsExt, symlink};
-        use std::path::{Path, PathBuf};
+        use std::path::PathBuf;
 
         /// Given literal and wildcard segments, when appended, then empty segments preserve repeated slashes.
         #[test]
@@ -177,7 +177,7 @@ mod tests {
 
         impl Files {
             fn new(case: &str, names: &[&[u8]]) -> Self {
-                let root = Path::new(env!("SOMA_REPO_ROOT"))
+                let root = crate::test_support::repo_root()
                     .join("_ref/tmp")
                     .join(format!("glob-{case}-{}", std::process::id()));
                 std::fs::create_dir_all(&root).expect("create glob fixture");

@@ -2180,8 +2180,8 @@ mod tests {
 
         #[test]
         fn write_then_append_round_trips_raw_bytes() {
-            let path_buf = std::path::Path::new(env!("SOMA_REPO_ROOT"))
-                .join(format!("_ref/tmp/file-local-{}", std::process::id()));
+            let path_buf =
+                crate::test_support::repo_root().join(format!("_ref/tmp/file-local-{}", std::process::id()));
             let _ = std::fs::remove_file(&path_buf);
             let path = path_buf
                 .as_os_str()

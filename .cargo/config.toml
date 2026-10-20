@@ -1,7 +1,2 @@
 [alias]
 docs = "doc --workspace --all-features --no-deps"
-
-# Repository root for test code. `soma-unit` (manifest in `tests/unit/`) and the root package's parser bench both
-# compile the whole source tree, so `CARGO_MANIFEST_DIR` does not name the root for all of them.
-[env]
-SOMA_REPO_ROOT = { value = ".", relative = true }

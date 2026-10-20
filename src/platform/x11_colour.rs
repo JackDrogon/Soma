@@ -27,7 +27,6 @@ mod tests {
     use super::{Colour, InvalidColour, X11ColourExt};
     use crate::platform::log::{log_add_level, log_close, log_open};
     use std::fs;
-    use std::path::Path;
     use std::process::Command;
 
     #[test]
@@ -47,7 +46,7 @@ mod tests {
 
         // The process-global logger is exercised in a fresh process, never in
         // parallel with another test's logger or current working directory.
-        let run_root = Path::new(env!("SOMA_REPO_ROOT"))
+        let run_root = crate::test_support::repo_root()
             .join("_ref/tmp")
             .join(format!("x11-colour-log-{}", std::process::id()));
         fs::create_dir_all(&run_root).unwrap();

@@ -200,7 +200,7 @@ mod tests {
             let globals = core
                 .mux_borrow()
                 .globals();
-            let path = std::path::Path::new(env!("SOMA_REPO_ROOT"))
+            let path = crate::test_support::repo_root()
                 .join(format!("_ref/tmp/prompt-history-boundaries-{}", std::process::id()));
             {
                 let mut options = globals
@@ -264,7 +264,7 @@ mod tests {
             let globals = core
                 .mux_borrow()
                 .globals();
-            let path = std::path::Path::new(env!("SOMA_REPO_ROOT"))
+            let path = crate::test_support::repo_root()
                 .join(format!("_ref/tmp/prompt-history-format-{}", std::process::id()));
             {
                 let mut options = globals

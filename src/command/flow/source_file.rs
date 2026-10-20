@@ -588,7 +588,7 @@ pub(crate) mod tests {
                     crate::command::test_support::initialize_options(&owner);
                     let root = owner.shared_state();
                     let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-                    let directory = std::path::Path::new(env!("SOMA_REPO_ROOT"))
+                    let directory = crate::test_support::repo_root()
                         .join("_ref/tmp")
                         .join(format!("source-parse-options-{}", std::process::id()));
                     std::fs::create_dir_all(&directory).unwrap();
@@ -851,7 +851,7 @@ pub(crate) mod tests {
                     let command = core.command_borrow();
                     crate::command::test_support::initialize_options(&owner);
                     let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-                    let directory = std::path::Path::new(env!("SOMA_REPO_ROOT"))
+                    let directory = crate::test_support::repo_root()
                         .join("_ref/tmp")
                         .join(format!("source-read-failure-{}", std::process::id()));
                     // The command parser splits a quoted word at an invalid UTF-8 byte, so the name stays ASCII.
@@ -937,7 +937,7 @@ pub(crate) mod tests {
             #[test]
             fn ordered_matches_and_refusals() {
                 // Given
-                let root = std::path::Path::new(env!("SOMA_REPO_ROOT"))
+                let root = crate::test_support::repo_root()
                     .join("_ref/tmp")
                     .join(format!("source-glob-{}", std::process::id()));
                 std::fs::create_dir_all(&root).expect("create isolated glob directory");

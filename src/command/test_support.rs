@@ -76,7 +76,7 @@ pub(crate) fn config_cause_target(
 
 /// A private directory for one config use-case test's files.
 pub(crate) fn config_scratch_directory(case: &str) -> std::path::PathBuf {
-    let directory = std::path::Path::new(env!("SOMA_REPO_ROOT"))
+    let directory = crate::test_support::repo_root()
         .join("_ref/tmp")
         .join(format!("cfg-{case}-{}", std::process::id()));
     std::fs::create_dir_all(&directory).expect("failed to create cfg scratch directory");
@@ -362,7 +362,7 @@ pub(crate) fn run_deep_stack(test: &'static str, case: fn()) {
         .args(["--exact", filter, "--nocapture", "--test-threads=1"])
         .env(CHILD_ENV, test)
         .env("LC_ALL", "C")
-        .current_dir(std::path::Path::new(env!("SOMA_REPO_ROOT")).join("_ref/tmp"))
+        .current_dir(crate::test_support::repo_root().join("_ref/tmp"))
         .output()
         .expect("launch bounded deep-stack child");
     eprintln!(

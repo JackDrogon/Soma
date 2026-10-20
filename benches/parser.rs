@@ -49,6 +49,10 @@ mod tty;
 #[path = "../src/ui/mod.rs"]
 mod ui;
 
+#[cfg(test)]
+#[path = "../src/test_support.rs"]
+mod test_support;
+
 #[path = "parser/fixtures/cmd_parse_table.rs"]
 mod cmd_parse_table;
 #[path = "parser/support.rs"]

@@ -504,7 +504,7 @@ mod tests {
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
-            let root = Path::new(env!("SOMA_REPO_ROOT"))
+            let root = crate::test_support::repo_root()
                 .join("_ref/tmp")
                 .join(format!("soma-terminfo-loader-{}-{timestamp}-{id}", std::process::id()));
             fs::create_dir_all(&root).unwrap();

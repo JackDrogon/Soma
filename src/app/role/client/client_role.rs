@@ -1540,7 +1540,7 @@ mod tests {
 
             impl ConnectFixture {
                 fn new() -> Self {
-                    let path = std::path::Path::new(env!("SOMA_REPO_ROOT"))
+                    let path = crate::test_support::repo_root()
                         .join("_ref/tmp")
                         .join(format!("app-connect-{}", std::process::id()));
                     std::fs::create_dir_all(&path).expect("connect fixture directory");

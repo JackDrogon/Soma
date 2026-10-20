@@ -819,7 +819,7 @@ pub(in crate::command) mod tests {
         }
 
         fn scratch_file() -> PathBuf {
-            let directory = Path::new(env!("SOMA_REPO_ROOT"))
+            let directory = crate::test_support::repo_root()
                 .join("_ref/tmp")
                 .join(format!("cmd-parse-snapshot-{}", std::process::id()));
             std::fs::create_dir_all(&directory).expect("failed to create scratch directory");

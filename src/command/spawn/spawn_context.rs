@@ -2263,7 +2263,7 @@ mod tests {
             ));
             let free_log = Rc::clone(&log);
             // STATUSREADY with a zero raw status makes `finish` read the editor file, so the witness owns a real one.
-            let root = std::path::Path::new(env!("SOMA_REPO_ROOT")).join("_ref/tmp");
+            let root = crate::test_support::repo_root().join("_ref/tmp");
             std::fs::create_dir_all(&root).unwrap();
             let editor_path = root.join(format!("editor-respawn-witness-{}.txt", std::process::id()));
             std::fs::write(&editor_path, b"").unwrap();
@@ -3471,7 +3471,7 @@ mod tests {
         fn successful_editor_delivers_before_unlink() {
             // Given
             let core = crate::app::core::test_support::test_core();
-            let root = std::path::Path::new(env!("SOMA_REPO_ROOT")).join("_ref/tmp");
+            let root = crate::test_support::repo_root().join("_ref/tmp");
             std::fs::create_dir_all(&root).unwrap();
             let path = root.join(format!("editor-delivery-success-{}.txt", std::process::id()));
             std::fs::write(&path, b"edited\0\xff").unwrap();
@@ -3545,7 +3545,7 @@ mod tests {
         fn failed_editor_delivers_empty_before_unlink() {
             // Given
             let core = crate::app::core::test_support::test_core();
-            let root = std::path::Path::new(env!("SOMA_REPO_ROOT")).join("_ref/tmp");
+            let root = crate::test_support::repo_root().join("_ref/tmp");
             std::fs::create_dir_all(&root).unwrap();
             let path = root.join(format!("editor-delivery-failure-{}.txt", std::process::id()));
             std::fs::write(&path, b"must not be delivered").unwrap();
@@ -3619,7 +3619,7 @@ mod tests {
         fn cancelled_editor_unlinks_only_when_the_pane_owned_state_drops() {
             // Given
             let core = crate::app::core::test_support::test_core();
-            let root = std::path::Path::new(env!("SOMA_REPO_ROOT")).join("_ref/tmp");
+            let root = crate::test_support::repo_root().join("_ref/tmp");
             std::fs::create_dir_all(&root).unwrap();
             let path = root.join(format!("editor-delivery-cancel-{}.txt", std::process::id()));
             std::fs::write(&path, b"cancelled").unwrap();
@@ -3709,7 +3709,7 @@ mod tests {
         #[test]
         fn cancellation_handle_does_not_unlink_the_editors_file() {
             // Given
-            let root = std::path::Path::new(env!("SOMA_REPO_ROOT")).join("_ref/tmp");
+            let root = crate::test_support::repo_root().join("_ref/tmp");
             std::fs::create_dir_all(&root).unwrap();
             let path = root.join(format!("mux-editor-owner-{}.txt", std::process::id()));
             std::fs::write(&path, b"raw\0\xff\n").unwrap();
@@ -3745,7 +3745,7 @@ mod tests {
         fn completion_transfers_bytes_once_and_allows_registry_reentry() {
             // Given
             let core = crate::app::core::test_support::test_core();
-            let root = std::path::Path::new(env!("SOMA_REPO_ROOT")).join("_ref/tmp");
+            let root = crate::test_support::repo_root().join("_ref/tmp");
             std::fs::create_dir_all(&root).unwrap();
             let path = root.join(format!("mux-editor-{}.txt", std::process::id()));
             let expected = b"edited\0raw-\xff\n";
@@ -3845,7 +3845,7 @@ mod tests {
         #[test]
         fn dropping_handle_alone_keeps_delivery_and_file_ownership() {
             let core = crate::app::core::test_support::test_core();
-            let root = std::path::Path::new(env!("SOMA_REPO_ROOT")).join("_ref/tmp");
+            let root = crate::test_support::repo_root().join("_ref/tmp");
             let path = root.join(format!("editor-handle-delivery-{}.txt", std::process::id()));
             std::fs::write(&path, b"edited\0\xff").unwrap();
             let key = register_editor_pane(&core, Box::new(Pane::empty()));

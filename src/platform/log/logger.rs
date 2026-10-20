@@ -654,7 +654,7 @@ mod tests {
 
         impl Scenario {
             fn run(name: &'static str) -> Self {
-                let run_root = Path::new(env!("SOMA_REPO_ROOT"))
+                let run_root = crate::test_support::repo_root()
                     .join("_ref/tmp")
                     .join(format!("log-ownership-{name}-{}", std::process::id()));
                 fs::remove_dir_all(&run_root).ok();

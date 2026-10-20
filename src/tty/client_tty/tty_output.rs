@@ -206,7 +206,7 @@ mod tests {
 
         /// A seekable output log stored under the crate's disposable test directory.
         fn output_log() -> File {
-            let directory = std::path::Path::new(env!("SOMA_REPO_ROOT")).join("_ref/tmp");
+            let directory = crate::test_support::repo_root().join("_ref/tmp");
             std::fs::create_dir_all(&directory).expect("create output pin directory");
             let path = directory.join(format!("tty-output-pin-{}.log", std::process::id()));
             let mut options = OpenOptions::new();

@@ -459,7 +459,6 @@ mod tests {
     use std::future::{Future, poll_fn};
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream as StdUnixStream;
-    use std::path::Path;
     use std::process::Command;
 
     use tokio::task::LocalSet;
@@ -1077,7 +1076,7 @@ mod tests {
 
     #[test]
     fn real_socketpair_tail_precedes_reset_runs_in_bwrap() {
-        let root = Path::new(env!("SOMA_REPO_ROOT"));
+        let root = crate::test_support::repo_root();
         let executable = std::env::current_exe().expect("missing unit-test executable");
         let status = Command::new("/usr/bin/timeout")
             .args([

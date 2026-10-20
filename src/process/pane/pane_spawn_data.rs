@@ -215,7 +215,7 @@ mod tests {
             "cleanup-controls",
         ] {
             let executable = std::env::current_exe().expect("missing current unit-test executable");
-            let working_directory = std::path::Path::new(env!("SOMA_REPO_ROOT")).join("_ref/tmp");
+            let working_directory = crate::test_support::repo_root().join("_ref/tmp");
             assert!(working_directory.is_dir(), "missing private child working directory");
 
             let output = Command::new("/usr/bin/prlimit")
@@ -390,7 +390,7 @@ mod tests {
     }
 
     fn argc_zero_exec() {
-        let path = std::path::Path::new(env!("SOMA_REPO_ROOT"))
+        let path = crate::test_support::repo_root()
             .join("_ref/tmp")
             .join(format!("wp3-pane-login-shell-{}", std::process::id()));
         std::fs::write(&path, b"#!/bin/sh\nprintf argc-zero").expect("failed to write login-shell probe");

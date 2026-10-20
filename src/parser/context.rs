@@ -1113,7 +1113,7 @@ mod tests {
             }
 
             // Given: isolate the process-global logger just as cmd_log_argv's capture does.
-            let run_root = std::path::Path::new(env!("SOMA_REPO_ROOT"))
+            let run_root = crate::test_support::repo_root()
                 .join("_ref/tmp")
                 .join(format!("cmd-parse-log-{}", std::process::id()));
             std::fs::create_dir_all(&run_root).expect("create parser log capture directory");

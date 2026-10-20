@@ -33,3 +33,6 @@ mod ui;
 pub fn run() {
     app::main::main()
 }
+
+#[cfg(test)]
+mod test_support;

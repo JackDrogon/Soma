@@ -1021,7 +1021,7 @@ pub(crate) mod tests {
                     "command::pane::pipe::owned_pipe_pane_request::tests::replacement_order::replacement_socketpair_failure_retires_old_pipe_but_not_pty_before_queue_completion",
                         "--nocapture", "--test-threads=1",
                     ])
-            .current_dir(std::path::Path::new(env!("SOMA_REPO_ROOT")).join("_ref/tmp"))
+            .current_dir(crate::test_support::repo_root().join("_ref/tmp"))
                     .output().unwrap();
                 assert!(
                     output

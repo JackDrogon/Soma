@@ -356,7 +356,7 @@ pub(crate) mod input {
                             .unwrap()
                             .remove_flags(crate::emulator::pane_screens::ScreenFlags::REDRAW);
                     });
-                    let directory = std::path::Path::new(env!("SOMA_REPO_ROOT")).join("_ref/tmp");
+                    let directory = crate::test_support::repo_root().join("_ref/tmp");
                     std::fs::create_dir_all(&directory).expect("TTY fixture output directory");
                     let output = (0..client_count)
                         .map(|index| {
