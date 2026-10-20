@@ -24,10 +24,7 @@ class VerifySnapshotTest(unittest.TestCase):
             tempfile.mkdtemp(prefix="verify-snapshot-harness-", dir=OUTPUT_ROOT)
         )
         project = harness_root / "project"
-        source = (
-            project
-            / "_ref/progress/tmux-rust-port/tmp/20260912T041457Z/tmux-source"
-        )
+        source = project / "_ref/progress/upstream-sync/tmux-source-95c1c3d7"
         for directory in (
             project / "tests/e2e",
             project / "tests/upstream",

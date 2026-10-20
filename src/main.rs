@@ -1,3 +1,3 @@
 fn main() {
-    ::soma::run()
+    soma_app::app::main::main()
 }

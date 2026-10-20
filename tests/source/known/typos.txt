@@ -1,46 +1,48 @@
 # Existing findings under typos.toml: source identifiers, byte/Unicode test data, terminal codes and fixtures.
 # The documentation misspelling is retained pending a separate fix; this runner never rewrites source.
 DIFF.md	envent
-src/app/client.rs	tio
-src/app/log.rs	caf
-src/app/tmux.rs	caf
-src/command/arguments.rs	caf
-src/command/cmd.rs	caf
-src/command/cmd_break_pane.rs	abd
-src/command/cmd_display_menu.rs	Ot
-src/command/cmd_find.rs	alph
-src/command/cmd_find.rs	ome
-src/command/cmd_new_window.rs	abd
-src/command/parser/lexer.rs	caf
-src/command/parser/mod.rs	caf
-src/events/payload.rs	nam
-src/format/callbacks/mod.rs	caf
-src/format/expand.rs	caf
+src/app/role/client/client_role.rs	tio
+src/platform/log/log_bytes.rs	caf
+# Same non-UTF-8 log-file name test data (`caf\xe9`), split out with the logger from the former platform/log.rs.
+src/platform/log/logger.rs	caf
+src/kernel/name.rs	caf
+# 2026-10-16 Q2a: the same test data moved with Args/CmdList to the language context.
+src/language/args.rs	caf
+src/language/cmd_list.rs	caf
+# 2026-10-16 Q2b1-2: the same usage/flag strings moved with their command specs into the language catalogue.
+src/language/catalogue/pane.rs	abd
+src/language/catalogue/display.rs	Ot
+# 2026-10-16 Q2b3-4: the same new-window usage/flag string moved with its spec into the language catalogue.
+src/language/catalogue/window.rs	abd
+# 2026-10-17 Q-B/PARSER-MOVE: the same lexer test data moved with the parse machine to src/parser/.
+src/parser/lexer.rs	caf
+src/command/parser/command_parse_input.rs	caf
+src/events/payload/notification_data.rs	nam
+src/format/callbacks/format_table.rs	caf
+src/format/expander.rs	caf
 src/mux/session/session.rs	tio
 src/mux/session/sessions.rs	tio
-src/mux/spawn.rs	tio
+# 2026-10-17 B5a: the same termios identifier moved with spawn_context.rs to the command context.
+src/command/spawn/spawn_context.rs	tio
 src/platform/base64.rs	fo
-src/platform/bytes.rs	caf
 src/platform/fnmatch.rs	ba
 # Parser test input: a truncated `infinity` must not read as a number.
-src/platform/mod.rs	infinit
-src/process/pane.rs	tio
-src/terminal/terminfo/mod.rs	descriptio
-src/terminal/tty/code.rs	KEND
-src/terminal/tty/code.rs	RIN
-src/terminal/tty/commands.rs	RIN
-src/terminal/tty/lifecycle.rs	tio
-src/terminal/tty/tty.rs	tio
-src/terminal/tty_features.rs	Sxl
-src/terminal/tty_keys.rs	KEND
-src/terminal/tty_keys.rs	kend
-src/terminal/tty_term.rs	HOM
-src/terminal/tty_term.rs	Sxl
-src/terminal/tty_term.rs	kend
-src/terminal/tty_term.rs	rin
+src/text/float.rs	infinit
+src/process/pane/pane_spawn_data.rs	tio
+src/tty/terminfo/database.rs	descriptio
+src/tty/term.rs	KEND
+src/tty/term.rs	RIN
+src/tty/client_tty/tty_command.rs	RIN
+src/tty/client_tty/tty.rs	tio
+src/tty/features.rs	Sxl
+src/tty/keys/tables.rs	KEND
+src/tty/keys/key_trie.rs	kend
+src/tty/term.rs	HOM
+src/tty/term.rs	Sxl
+src/tty/term.rs	kend
+src/tty/term.rs	rin
 # UTF-8 escaping test data (`café`).
-src/terminal/utf8.rs	caf
-src/ui/prompt.rs	ba
+src/ui/prompt/prompt.rs	ba
 tests/e2e/test_perf_tools.py	tio
 tests/fixtures/reactor-contracts.expected	BA
 tests/fixtures/reactor_contract.c	BA

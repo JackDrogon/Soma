@@ -1,311 +1,311 @@
 use std::cell::{Cell, OnceCell, RefCell, RefMut};
-use std::collections::VecDeque;
-use std::fs::File;
 use std::num::NonZeroU64;
-use std::os::unix::ffi::OsStringExt;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Weak};
-use std::task::{Context, Poll, Waker};
+use std::task::{Context, Poll};
 
 use bstr::BString;
 use tokio::time::Instant;
 
-use crate::app::client::ClientRole;
-use crate::app::paste::PasteStore;
-use crate::config::options::OptionStore;
-use crate::environment::Environment;
-use crate::mux::model::{
-    ClientFileKey, ClientKey, FormatJobKey, ModelRegistry, PaneKey, SessionKey, WinLinkKey,
-};
-use crate::platform::time::TimeLocale;
-use crate::process::job::JobRequest;
-use crate::runtime::deadline::{
-    DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DeadlineRevision, Deadlines, InputDeadlineOwner,
-};
-use crate::terminal::input::{INPUT_BUF_DEFAULT_SIZE, InputContexts, InputParser};
-use crate::terminal::terminfo::tparm::Variables;
+use crate::app::role::client::ClientRole;
+use crate::buffer::BufferState;
+use crate::client::ClientBorrow;
+use crate::client::client_state::ClientState;
+use crate::client::file::client_file_owners::ClientFileOwners;
+use crate::command::file_operations::FileOperations;
+use crate::command::flow::run_shell::run_shell_store::RunShellStore;
+use crate::command::flow::source_file::SourceFiles;
+use crate::command::interaction::copy_jobs::CopyJobs;
+use crate::command::queue::CommandState;
+use crate::config::ConfigState;
+use crate::config::config_globals::ConfigGlobals;
+use crate::config::options::OptionOwner;
+use crate::control::ControlStore;
+use crate::emulator::PaneScreenStore;
+use crate::emulator::emulator_state::EmulatorState;
+use crate::emulator::hyperlinks::HyperlinkStore;
+use crate::emulator::style_links::StyleHyperlinkStore;
+use crate::events::event_dispatch_state::EventDispatchState;
+use crate::events::event_monitor_state::EventMonitorState;
+use crate::format::FormatStartRequest;
+use crate::format::format_start_state::FormatStartState;
+use crate::format::jobs::format_job_store::FormatJobStore;
+use crate::kernel::model_key::ClientFileKey;
+use crate::kernel::{DeferredFree, RootId};
+use crate::mux::MuxBorrow;
+use crate::mux::mux_state::MuxState;
+use crate::mux::options::{OptionView, OptionViews};
+use crate::platform::TimeLocale;
+use crate::platform::account::HomeDirectory;
+use crate::platform::text_diagnostics::LoggedCharacterTable;
+use crate::process::JobRequest;
+use crate::process::process_state::ProcessState;
+use crate::queue::{QueueStore, WaitState};
+use crate::runtime::deadline_state::DeadlineState;
+use crate::runtime::deferred_frees::DeferredFrees;
+use crate::runtime::pending_work::PendingWork;
+use crate::runtime::{DeadlineRevision, Deadlines, DueDeadline, TurnClock};
+use crate::server::server_state::ServerState;
+use crate::text::width::WidthTable;
+use crate::tty::tty_state::TtyState;
+use crate::ui::UiBorrow;
+use crate::ui::client_view_store::ClientViewStore;
+use crate::ui::mode::list::tree_continuations::TreeContinuations;
+use crate::ui::pane_ui_state::PaneUiState;
+use crate::ui::prompt::history::PromptHistory;
+use crate::ui::status::MessageLog;
+use crate::ui::window_ui_state::WindowUiState;
 use jiff::Timestamp;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum DeferredFree {
-    Client(ClientKey),
-    Pane(PaneKey),
-    Session(SessionKey),
-    WinLink(WinLinkKey),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(transparent)]
-pub(crate) struct StartRequestId(NonZeroU64);
-
-impl StartRequestId {
-    pub(crate) const fn get(self) -> u64 {
-        self.0
-            .get()
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct FormatStartRequest {
-    pub(crate) id: StartRequestId,
-    pub(crate) job: FormatJobKey,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum PendingEnqueueError {
-    IdentifierExhausted,
-    ShuttingDown,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum FileStreamAllocationError {
-    Exhausted,
-}
-
-struct TurnQueue<T> {
-    entries: VecDeque<T>,
-}
-
-impl<T> Default for TurnQueue<T> {
-    fn default() -> Self {
-        Self {
-            entries: VecDeque::new(),
-        }
-    }
-}
-
-impl<T> TurnQueue<T> {
-    fn push(&mut self, entry: T) {
-        self.entries
-            .push_back(entry);
-    }
-
-    fn turn_cutoff(&self, budget: usize) -> usize {
-        self.entries
-            .len()
-            .min(budget)
-    }
-
-    fn pop_before_cutoff(&mut self, remaining: &mut usize) -> Option<T> {
-        if *remaining == 0 {
-            return None;
-        }
-        let entry = self
-            .entries
-            .pop_front()?;
-        *remaining -= 1;
-        Some(entry)
-    }
-
-    fn has_pending(&self) -> bool {
-        !self
-            .entries
-            .is_empty()
-    }
-}
-
-type DeferredFreeQueue = TurnQueue<DeferredFree>;
-type FileDoneQueue = TurnQueue<ClientFileKey>;
-type FormatStartQueue = TurnQueue<FormatStartRequest>;
-type JobRequestQueue = TurnQueue<JobRequest>;
-
-/// A terminal's entry in its role's `show-messages -T` list.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct TermId(u64);
-
-struct TerminalState {
-    terms: RefCell<Vec<TermId>>,
-    next_term: Cell<u64>,
-    tty_log: RefCell<Option<File>>,
-    input_buffer_size: Cell<usize>,
-}
-
-impl TerminalState {
-    fn new() -> Self {
-        Self {
-            terms: RefCell::new(Vec::new()),
-            next_term: Cell::new(0),
-            tty_log: RefCell::new(None),
-            input_buffer_size: Cell::new(INPUT_BUF_DEFAULT_SIZE),
-        }
-    }
-}
-
-/// Owns one stable role root and performs its orderly shutdown.
-pub(crate) struct CoreOwner {
-    state: Arc<CoreState>,
-}
-
-impl CoreOwner {
-    // The root is shared through `Arc` so holders outside it can keep it without
-    // raw handles and the ownership shape survives the planned move to threads;
-    // until its interior cells are thread-safe it stays on its role thread.
-    #[allow(clippy::arc_with_non_send_sync)]
-    pub(super) fn new(time_locale: TimeLocale) -> Self {
-        Self {
-            state: CoreState::shared_with_time_locale(time_locale),
-        }
-    }
-
-    /// Keeps the root alive for a role future that also mutably drives its owner.
-    pub(crate) fn shared_state(&self) -> Arc<CoreState> {
-        Arc::clone(&self.state)
-    }
-}
-
-impl std::ops::Deref for CoreOwner {
-    type Target = CoreState;
-
-    fn deref(&self) -> &Self::Target {
-        &self.state
-    }
-}
-
-impl Drop for CoreOwner {
-    fn drop(&mut self) {
-        // Cleanup may re-enter the root, so it precedes the last strong release.
-        self.state
-            .release_event_cleanups();
-    }
-}
-
+/// Composition root for the synchronous state of one client or server process role.
+///
+/// Owns the model registry, presentation companions, options, environment, deadlines and deferred work; this replaces
+/// role-global state such as the options and environment in upstream `tmux.c`.
+/// `CoreOwner` shares it through `Arc`, but its cells and `Rc` values keep it on the role thread.
+/// The driver waits outside domain borrows, then dispatches ordinary synchronous calls against
+/// this root. Fused endpoints live with their model owners, while task supervision and other
+/// transport roots live in the driver's I/O state. Registry borrows must end before reentrant
+/// callbacks or owner destruction; queued frees are reclaimed at turn boundaries.
 pub(crate) struct CoreState {
-    handle: CoreHandle,
+    handle: RootId,
     time_locale: TimeLocale,
-    cleanup: Weak<CoreState>,
-    hook_monitor_cleanups: crate::events::hooks::HookMonitorCleanups,
-    registry: RefCell<ModelRegistry>,
-    deadlines: RefCell<Deadlines>,
-    input_contexts: RefCell<InputContexts>,
-    deferred_free: RefCell<DeferredFreeQueue>,
-    file_done: RefCell<FileDoneQueue>,
-    format_start: RefCell<FormatStartQueue>,
-    job_requests: RefCell<JobRequestQueue>,
-    pending_work_waker: RefCell<Option<Waker>>,
-    next_deadline_order: Cell<u64>,
-    next_input_owner: Cell<u64>,
+    // Registration metadata has no drop effects and precedes model and event owners.
+    hook_monitors: crate::events::hooks::HookMonitorRegistry,
+    // Declared before model stores so residual menu cancellation still sees window/pane owners.
+    // Preserve the pre-split observable order: menu cancellation before pane teardown.
+    window_ui: WindowUiState,
+    // Process/IO owners release before model owners: pinned bare-drop order closes endpoints first.
+    process: ProcessState,
+    // Preserve the former ModelRegistry field drop order:
+    // mux owners -> pane presentation -> clients -> monitors -> run-shell -> files -> format jobs.
+    mux: MuxState,
+    // Screen handles follow model owners; weak parser cleanup cannot upgrade a dying root.
+    screens: PaneScreenStore,
+    // Preserve pinned bare-drop order: endpoint close -> mode state -> prompt captures -> parser entity.
+    // Bare drop runs no prompt `on_free`; owners release prompts explicitly before shutdown disposal.
+    pane_ui: PaneUiState,
+    // Protocol endpoints must be released before client peer/identified descriptor owners on shutdown.
+    controls: ControlStore,
+    clients: ClientState,
+    // Presentation follows client terminal/input destruction, including whole-root disposal.
+    client_views: ClientViewStore,
+    monitors: EventMonitorState,
+    // Delayed requests still drop after monitor owners and before file owners, not with queue state.
+    run_shells: RunShellStore,
+    // Captured business owners precede file records, matching terminal callback destruction.
+    file_operations: FileOperations,
+    files: ClientFileOwners,
+    // Cached jobs still drop after file owners and before deadlines, not with pending starts.
+    format_jobs: FormatJobStore,
+    deadlines: DeadlineState,
+    // Parser entities still drop after deadlines and before deferred work; shared style/link owners stay later.
+    emulator: EmulatorState,
+    deferred_free: DeferredFrees,
+    // Keep the start FIFO before the pending-work waker; its former later issuer has no Drop.
+    format_start: FormatStartState,
+    pending_work: PendingWork,
     next_mode_instance: Cell<u64>,
-    next_file_stream: Cell<Option<i32>>,
-    next_format_start_request: Cell<Option<StartRequestId>>,
-    shutting_down: Cell<bool>,
-    role_deadline_orders: [Cell<Option<DeadlineDispatchOrder>>; 3],
-    server: crate::app::server::ServerState,
-    cfg_client: Cell<Option<ClientKey>>,
-    global_options: RefCell<Box<OptionStore>>,
-    global_session_options: RefCell<Box<OptionStore>>,
-    global_window_options: RefCell<Box<OptionStore>>,
-    global_environment: RefCell<Environment>,
+    server: ServerState,
+    // The turn sample has no drop effects; keep it beside the server's former clock owner.
+    turn_clock: TurnClock,
+    // Keep global options and environment after server state and clock, before startup/path/client owners.
+    config_globals: ConfigGlobals,
     start_time: Cell<Timestamp>,
     socket_path: RefCell<BString>,
-    home: OnceCell<BString>,
+    home: HomeDirectory,
     client_role: OnceCell<ClientRole>,
-    paste_store: RefCell<PasteStore>,
-    config: crate::config::cfg::ConfigState,
+    buffers: BufferState,
+    config: ConfigState,
     key_bindings: crate::config::key_bindings::KeyBindings,
-    alerts: crate::mux::alerts::AlertState,
-    terminal: TerminalState,
-    tparm_variables: Variables,
-    event_registry: RefCell<crate::events::EventRegistry>,
-    wait_for: RefCell<crate::command::cmd_wait_for::WaitForState>,
-    utf8_state: Rc<crate::terminal::utf8::Utf8State>,
-    style_hyperlinks: crate::terminal::style::StyleHyperlinkStore,
-    hyperlink_store: Rc<RefCell<crate::terminal::hyperlinks::HyperlinkStore>>,
-    command_state: crate::command::cmd_queue::CommandState,
-    prompt_history: crate::ui::prompt_history::PromptHistory,
+    // Preserve terminal list -> log file -> parameter variables, before dispatch captures.
+    tty: TtyState,
+    // Dispatch captures still drop after terminal state, not alongside the earlier monitor owners.
+    event_dispatch: EventDispatchState,
+    // Wait registrations still drop after dispatch captures and before shared text/link and queue owners.
+    wait_for: WaitState,
+    widths: Rc<WidthTable>,
+    characters: Rc<LoggedCharacterTable>,
+    style_hyperlinks: StyleHyperlinkStore,
+    hyperlink_store: Rc<RefCell<HyperlinkStore>>,
+    // Preserve queue items -> list groups (inside QueueStore) -> if-shell completions -> continuation owners.
+    queue_store: QueueStore,
+    command_state: CommandState,
+    // Former queue captures stay after item storage and before history. Shutdown only drops owners.
+    source_files: SourceFiles,
+    copy_jobs: CopyJobs,
+    tree_continuations: TreeContinuations,
+    // Owned message bytes only; nothing captures it, so its drop position is free.
+    message_log: MessageLog,
+    // Keep history last, after all presentation and command owners have released their captures.
+    prompt_history: PromptHistory,
 }
 
 impl CoreState {
-    pub(crate) fn new() -> Self {
-        let utf8_state = Rc::default();
-        let hyperlink_store =
-            Rc::new(RefCell::new(crate::terminal::hyperlinks::HyperlinkStore::new(Rc::clone(&utf8_state))));
-        let style_hyperlinks =
-            crate::terminal::style::StyleHyperlinkStore::with_store(Rc::clone(&hyperlink_store));
-        Self {
-            handle: CoreHandle::allocate(),
-            cleanup: Weak::new(),
-            time_locale: TimeLocale::POSIX,
-            hook_monitor_cleanups: crate::events::hooks::HookMonitorCleanups::default(),
-            registry: RefCell::new(ModelRegistry::new()),
-            deadlines: RefCell::new(Deadlines::default()),
-            input_contexts: RefCell::new(InputContexts::default()),
-            deferred_free: RefCell::new(DeferredFreeQueue::default()),
-            file_done: RefCell::new(FileDoneQueue::default()),
-            format_start: RefCell::new(FormatStartQueue::default()),
-            job_requests: RefCell::new(JobRequestQueue::default()),
-            pending_work_waker: RefCell::new(None),
-            next_deadline_order: Cell::new(1),
-            next_input_owner: Cell::new(1),
-            next_mode_instance: Cell::new(1),
-            next_file_stream: Cell::new(Some(3)),
-            next_format_start_request: Cell::new(StartRequestId::new(1)),
-            shutting_down: Cell::new(false),
-            role_deadline_orders: std::array::from_fn(|_| Cell::new(None)),
-            server: crate::app::server::ServerState::new(),
-            cfg_client: Cell::new(None),
-            global_options: RefCell::new(Box::new(OptionStore::new_global())),
-            global_session_options: RefCell::new(Box::new(OptionStore::new_global())),
-            global_window_options: RefCell::new(Box::new(OptionStore::new_global())),
-            global_environment: RefCell::new(Environment::default()),
-            start_time: Cell::new(Timestamp::UNIX_EPOCH),
-            socket_path: RefCell::new(BString::default()),
-            home: OnceCell::new(),
-            client_role: OnceCell::new(),
-            paste_store: RefCell::new(PasteStore::default()),
-            config: crate::config::cfg::ConfigState::new(),
-            key_bindings: crate::config::key_bindings::KeyBindings::new(),
-            alerts: crate::mux::alerts::AlertState::default(),
-            terminal: TerminalState::new(),
-            tparm_variables: Variables::default(),
-            event_registry: RefCell::new(crate::events::EventRegistry::default()),
-            wait_for: RefCell::new(crate::command::cmd_wait_for::WaitForState::default()),
-            utf8_state,
-            style_hyperlinks,
-            hyperlink_store,
-            command_state: crate::command::cmd_queue::CommandState::new(),
-            prompt_history: crate::ui::prompt_history::PromptHistory::new(),
-        }
+    /// Lends live command inputs (server bundle plus command-owned stores) without borrowing cells.
+    pub(crate) fn command_borrow(&self) -> crate::command::CommandBorrow<'_> {
+        crate::command::CommandBorrow::new(
+            self.server_borrow(),
+            &self.run_shells,
+            &self.file_operations,
+            &self.command_state,
+            &self.source_files,
+            &self.copy_jobs,
+            &self.tree_continuations,
+        )
     }
 
-    // Locale and cleanup identity are fixed before the root is shared with role tasks.
-    #[allow(clippy::arc_with_non_send_sync)]
-    fn shared_with_time_locale(time_locale: TimeLocale) -> Arc<Self> {
-        Arc::new_cyclic(|cleanup| {
-            let mut state = Self::new();
-            state.time_locale = time_locale;
-            state.cleanup = cleanup.clone();
-            state
+    /// Lends live server inputs without borrowing cells, sampling options or retaining owners.
+    pub(crate) fn server_borrow(&self) -> crate::server::ServerBorrow<'_> {
+        crate::server::ServerBorrow::new(self.ui_borrow(), &self.controls, &self.wait_for, &self.server)
+    }
+
+    /// Lends presentation stores and lower-context packs without borrowing cells or sampling policy.
+    pub(crate) fn ui_borrow(&self) -> UiBorrow<'_> {
+        UiBorrow::new(crate::ui::UiBorrowInit {
+            events: self.events_borrow(),
+            panes: &self.pane_ui,
+            windows: &self.window_ui,
+            views: &self.client_views,
+            history: &self.prompt_history,
+            message_log: &self.message_log,
+            emulator: &self.emulator,
+            hyperlinks: &self.hyperlink_store,
+            next_mode_instance: &self.next_mode_instance,
         })
     }
 
-    pub(crate) fn time_locale(&self) -> TimeLocale {
-        self.time_locale
+    /// Lends live mux data without borrowing stores, sampling options or retaining owners.
+    pub(crate) fn mux_borrow(&self) -> MuxBorrow<'_> {
+        MuxBorrow::new(crate::mux::MuxBorrowInit {
+            mux: &self.mux,
+            process: &self.process,
+            deadlines: &self.deadlines,
+            globals: &self.config_globals,
+            screens: &self.screens,
+            widths: &self.widths,
+            deferred_frees: &self.deferred_free,
+            pending_work: &self.pending_work,
+        })
     }
 
-    /// A non-owning token for destructors, never a substitute for a borrowed root.
-    pub(crate) fn cleanup_token(&self) -> Weak<Self> {
-        self.cleanup
-            .clone()
+    /// Lends live formatter state without taking cell borrows or retaining additional owners.
+    pub(crate) fn format_borrow(&self) -> crate::format::FormatBorrow<'_> {
+        crate::format::FormatBorrow::new(crate::format::format_borrow::FormatBorrowInit {
+            clients: self.client_borrow(),
+            jobs: &self.format_jobs,
+            starts: &self.format_start,
+            buffers: &self.buffers,
+            time_locale: &self.time_locale,
+            start_time: &self.start_time,
+            socket_path: &self.socket_path,
+            style_links: &self.style_hyperlinks,
+            presentation: &self.pane_ui,
+        })
     }
 
+    /// Builds an unshared, empty root with POSIX time formatting and initial identity sequences.
+    /// Does not install a client role, runtime, signal receivers or process environment snapshot.
+    pub(crate) fn new() -> Self {
+        let widths = Rc::new(WidthTable::default());
+        let characters = Rc::new(LoggedCharacterTable::default());
+        let hyperlink_store = Rc::new(RefCell::new(HyperlinkStore::new(Rc::clone(&widths))));
+        let style_hyperlinks = StyleHyperlinkStore::with_store(Rc::clone(&hyperlink_store));
+        Self {
+            handle: Self::allocate_root_id(),
+            time_locale: TimeLocale::POSIX,
+            hook_monitors: crate::events::hooks::HookMonitorRegistry::default(),
+            window_ui: WindowUiState::new(),
+            process: ProcessState::new(),
+            mux: MuxState::new(),
+            screens: PaneScreenStore::default(),
+            pane_ui: PaneUiState::new(),
+            controls: ControlStore::new(),
+            clients: ClientState::new(),
+            client_views: ClientViewStore::new(),
+            monitors: EventMonitorState::new(),
+            run_shells: RunShellStore::new(),
+            file_operations: FileOperations::default(),
+            files: ClientFileOwners::new(),
+            format_jobs: FormatJobStore::new(),
+            deadlines: DeadlineState::new(),
+            emulator: EmulatorState::new(crate::mux::emulator_settings::default_emulator_settings()),
+            deferred_free: DeferredFrees::default(),
+            format_start: FormatStartState::new(),
+            pending_work: PendingWork::default(),
+            next_mode_instance: Cell::new(1),
+            server: ServerState::new(),
+            turn_clock: TurnClock::default(),
+            config_globals: ConfigGlobals::new(),
+            start_time: Cell::new(Timestamp::UNIX_EPOCH),
+            socket_path: RefCell::new(BString::default()),
+            home: HomeDirectory::default(),
+            client_role: OnceCell::new(),
+            buffers: BufferState::default(),
+            config: ConfigState::new(),
+            key_bindings: crate::config::key_bindings::KeyBindings::new(),
+            tty: TtyState::new(),
+            event_dispatch: EventDispatchState::new(),
+            wait_for: WaitState::new(),
+            widths,
+            characters,
+            style_hyperlinks,
+            hyperlink_store,
+            queue_store: QueueStore::new(),
+            command_state: CommandState::new(),
+            source_files: SourceFiles::default(),
+            copy_jobs: CopyJobs::default(),
+            tree_continuations: TreeContinuations::default(),
+            message_log: MessageLog::new(),
+            prompt_history: PromptHistory::new(),
+        }
+    }
+
+    /// Mints a process-wide root identity; reaching zero after serial wrap is a fatal exhaustion.
+    fn allocate_root_id() -> RootId {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+
+        let raw = NEXT.fetch_add(1, Ordering::Relaxed);
+        let Some(id) = NonZeroU64::new(raw) else {
+            crate::fatalx!("role root identity exhausted");
+        };
+        RootId::from_raw(id)
+    }
+
+    /// Fixes the startup locale before sharing the new role root with role tasks.
+    #[allow(clippy::arc_with_non_send_sync)]
+    pub(super) fn shared_with_time_locale(time_locale: TimeLocale) -> Arc<Self> {
+        let mut state = Self::new();
+        state.time_locale = time_locale;
+        Arc::new(state)
+    }
+
+    /// Releases hook-monitor cleanups and removes event payloads while the root is still live.
+    /// Payload destructors run after the registry borrow ends because they may re-enter the root.
     pub(super) fn release_event_cleanups(&self) {
-        self.hook_monitor_cleanups
-            .release(self);
+        // Step 1: release registrations outside registry borrows in storage order.
+        for key in self
+            .hook_monitors
+            .keys()
+        {
+            crate::events::hooks::release_hook_monitor(
+                self.events_borrow(),
+                crate::config::option_monitor::OptionMonitor::new(key),
+            );
+        }
         // Captured payloads drop outside the registry borrow while the owner is strong.
-        let registry = self.with_event_registry(std::mem::take);
+        let registry = self
+            .event_dispatch
+            .with_registry_mut(std::mem::take);
         drop(registry);
     }
 
-    pub(crate) fn hook_monitor_cleanups(&self) -> &crate::events::hooks::HookMonitorCleanups {
-        &self.hook_monitor_cleanups
-    }
-
-    pub(crate) fn handle(&self) -> CoreHandle {
+    pub(crate) fn handle(&self) -> RootId {
         self.handle
     }
 
     /// Installs the client-process state after connection selects the client role.
+    /// Panics if a role was already installed; installation is a one-time bootstrap operation.
     pub(crate) fn install_client_role(&self, client_role: ClientRole) {
         assert!(
             self.client_role
@@ -315,38 +315,20 @@ impl CoreState {
         );
     }
 
-    pub(crate) fn global_options(&self) -> &RefCell<Box<OptionStore>> {
-        &self.global_options
+    /// Assembles live model-owned options and global defaults without borrowing their cells.
+    pub(crate) fn option_views(&self) -> OptionViews<'_> {
+        OptionViews::new(&self.mux, &self.config_globals)
     }
 
-    pub(crate) fn global_session_options(&self) -> &RefCell<Box<OptionStore>> {
-        &self.global_session_options
-    }
-
-    pub(crate) fn global_window_options(&self) -> &RefCell<Box<OptionStore>> {
-        &self.global_window_options
-    }
-
-    pub(crate) fn global_environment(&self) -> &RefCell<Environment> {
-        &self.global_environment
-    }
-}
-
-impl CoreState {
-    pub(crate) fn start_time(&self) -> Timestamp {
-        self.start_time
-            .get()
+    /// Begins an inherited option read at `owner`.
+    pub(crate) fn options(&self, owner: OptionOwner) -> OptionView<'_> {
+        self.option_views()
+            .at(owner)
     }
 
     pub(crate) fn set_start_time(&self, start_time: Timestamp) {
         self.start_time
             .set(start_time);
-    }
-
-    pub(crate) fn socket_path(&self) -> BString {
-        self.socket_path
-            .borrow()
-            .clone()
     }
 
     pub(crate) fn set_socket_path(&self, socket_path: BString) {
@@ -355,24 +337,8 @@ impl CoreState {
             .borrow_mut() = socket_path;
     }
 
-    /// Resolves the process home once per root, retaining its original Unix path bytes.
-    pub(crate) fn home(&self) -> Option<BString> {
-        if let Some(home) = self
-            .home
-            .get()
-        {
-            return Some(home.clone());
-        }
-        let home = if let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {
-            BString::from(home.into_vec())
-        } else {
-            crate::platform::account::user_home(rustix::process::getuid())?
-        };
-        self.home
-            .get_or_init(|| home.clone());
-        Some(home)
-    }
-
+    /// Borrows the installed client-process role for one synchronous operation.
+    /// Panics before client-role installation; server callers must not use this entry point.
     pub(crate) fn with_client_role<R>(&self, use_role: impl FnOnce(&ClientRole) -> R) -> R {
         let client_role = self
             .client_role
@@ -381,642 +347,194 @@ impl CoreState {
         use_role(client_role)
     }
 
-    /// Runs one short paste-store operation without retaining its borrow.
-    pub(crate) fn with_paste_store<R>(&self, use_store: impl FnOnce(&mut PasteStore) -> R) -> R {
-        use_store(
-            &mut self
-                .paste_store
-                .borrow_mut(),
-        )
+    /// Lends the role's per-turn wall-clock sample; the server samples it at the start of each turn.
+    pub(crate) fn turn_clock(&self) -> &TurnClock {
+        &self.turn_clock
     }
 
-    pub(crate) fn with_alert_state<R>(&self, use_state: impl FnOnce(&crate::mux::alerts::AlertState) -> R) -> R {
-        use_state(&self.alerts)
+    /// Assembles live monitor inputs without borrowing any of their stores.
+    pub(crate) fn monitor_borrow(&self) -> crate::events::monitor::MonitorBorrow<'_> {
+        crate::events::monitor::MonitorBorrow::new(self.format_borrow(), &self.monitors)
     }
 
-    /// The closure must finish before an event callback or sink drop runs.
-    pub(crate) fn with_event_registry<R>(
-        &self,
-        use_registry: impl FnOnce(&mut crate::events::EventRegistry) -> R,
-    ) -> R {
-        use_registry(
-            &mut self
-                .event_registry
-                .borrow_mut(),
-        )
+    /// Lends live event state and lower-layer packs without acquiring any store guards.
+    pub(crate) fn events_borrow(&self) -> crate::events::EventsBorrow<'_> {
+        crate::events::EventsBorrow::new(self.monitor_borrow(), &self.event_dispatch, &self.hook_monitors)
     }
 
-    /// The closure must finish before continuing queue items or removing sinks.
-    pub(crate) fn with_wait_for<R>(
-        &self,
-        use_state: impl FnOnce(&mut crate::command::cmd_wait_for::WaitForState) -> R,
-    ) -> R {
-        use_state(
-            &mut self
-                .wait_for
-                .borrow_mut(),
-        )
+    /// Lends control-mode state; process and deadline data stay in the lower mux pack.
+    pub(crate) fn control_borrow(&self) -> crate::control::ControlBorrow<'_> {
+        crate::control::ControlBorrow::new(self.events_borrow(), &self.controls)
     }
 
-    pub(crate) fn server_state(&self) -> &crate::app::server::ServerState {
-        &self.server
-    }
-
-    pub(crate) fn with_server_state<R>(
-        &self,
-        use_state: impl FnOnce(&crate::app::server::ServerState) -> R,
-    ) -> R {
-        use_state(&self.server)
-    }
-
-    pub(crate) fn cfg_client(&self) -> Option<ClientKey> {
-        self.cfg_client
-            .get()
-    }
-
-    pub(crate) fn set_cfg_client(&self, client: Option<ClientKey>) {
-        self.cfg_client
-            .set(client);
-    }
-
-    pub(crate) fn with_config_state<R>(
-        &self,
-        use_state: impl FnOnce(&crate::config::cfg::ConfigState) -> R,
-    ) -> R {
-        use_state(&self.config)
-    }
-
-    pub(crate) fn with_key_bindings<R>(
-        &self,
-        use_bindings: impl FnOnce(&crate::config::key_bindings::KeyBindings) -> R,
-    ) -> R {
-        use_bindings(&self.key_bindings)
-    }
-
-    /// Borrows this role's key tables without an implicit thread root.
-    pub(crate) fn key_bindings(&self) -> &crate::config::key_bindings::KeyBindings {
-        &self.key_bindings
-    }
-
-    pub(crate) fn register_term(&self) -> TermId {
-        let next = &self
-            .terminal
-            .next_term;
-        let term = TermId(next.get());
-        next.set(term.0 + 1);
-        self.terminal
-            .terms
-            .borrow_mut()
-            .push(term);
-        term
-    }
-
-    pub(crate) fn deregister_term(&self, term: TermId) {
-        self.terminal
-            .terms
-            .borrow_mut()
-            .retain(|registered| *registered != term);
-    }
-
-    pub(crate) fn terms_newest_first(&self) -> Vec<TermId> {
-        self.terminal
-            .terms
-            .borrow()
-            .iter()
-            .rev()
-            .copied()
-            .collect()
-    }
-
-    pub(crate) fn set_tty_log(&self, log: Option<File>) {
-        *self
-            .terminal
-            .tty_log
-            .borrow_mut() = log;
-    }
-
-    /// The tty debug log cell, for output contexts that must borrow it only after the queue/discard
-    /// decision (blocked bytes never touch the log).
-    pub(crate) fn tty_log(&self) -> &RefCell<Option<File>> {
-        &self
-            .terminal
-            .tty_log
-    }
-
-    pub(crate) fn tparm_variables(&self) -> &Variables {
-        &self.tparm_variables
-    }
-
-    pub(crate) fn input_buffer_size(&self) -> usize {
-        self.terminal
-            .input_buffer_size
-            .get()
-    }
-
-    pub(crate) fn set_input_buffer_size(&self, buffer_size: usize) {
-        self.terminal
-            .input_buffer_size
-            .set(buffer_size);
-    }
-
-    /// The role-local character registry shared by terminal grids and text helpers.
-    pub(crate) fn utf8(&self) -> &Rc<crate::terminal::utf8::Utf8State> {
-        &self.utf8_state
-    }
-
-    pub(crate) fn hyperlink_store(&self) -> Rc<RefCell<crate::terminal::hyperlinks::HyperlinkStore>> {
-        Rc::clone(&self.hyperlink_store)
-    }
-
-    pub(crate) fn with_style_hyperlinks<R>(
-        &self,
-        use_store: impl FnOnce(&crate::terminal::style::StyleHyperlinkStore) -> R,
-    ) -> R {
-        use_store(&self.style_hyperlinks)
-    }
-
-    pub(crate) fn with_command_state<R>(
-        &self,
-        use_state: impl FnOnce(&crate::command::cmd_queue::CommandState) -> R,
-    ) -> R {
-        use_state(&self.command_state)
-    }
-
-    pub(crate) fn command_state(&self) -> &crate::command::cmd_queue::CommandState {
-        &self.command_state
-    }
-
-    pub(crate) fn with_prompt_history<R>(
-        &self,
-        use_history: impl FnOnce(&crate::ui::prompt_history::PromptHistory) -> R,
-    ) -> R {
-        use_history(&self.prompt_history)
-    }
-
-    /// Runs one short shared registry operation.
-    pub(crate) fn with_registry<R>(&self, use_registry: impl FnOnce(&ModelRegistry) -> R) -> R {
-        // A nested read hides a lookup that can later become a write.
-        debug_assert!(
-            self.registry
-                .try_borrow_mut()
-                .is_ok(),
-            "nested registry access"
-        );
-        let registry = self
-            .registry
-            .borrow();
-        use_registry(&registry)
-    }
-
-    /// Runs one short exclusive registry operation.
-    pub(crate) fn with_registry_mut<R>(&self, use_registry: impl FnOnce(&mut ModelRegistry) -> R) -> R {
-        let mut registry = self
-            .registry
-            .borrow_mut();
-        use_registry(&mut registry)
-    }
-
-    pub(crate) fn sessions(&self) -> crate::mux::session::Sessions<'_> {
-        crate::mux::session::Sessions::new(self)
-    }
-
-    pub(crate) fn session_groups(&self) -> crate::mux::session::SessionGroups<'_> {
-        crate::mux::session::SessionGroups::new(self)
-    }
-
-    pub(crate) fn windows(&self) -> crate::mux::window::Windows<'_> {
-        crate::mux::window::Windows::new(self)
-    }
-
-    pub(crate) fn panes(&self) -> crate::mux::window::Panes<'_> {
-        crate::mux::window::Panes::new(self)
-    }
-
-    pub(crate) fn modes(&self) -> crate::mux::window::Modes<'_> {
-        crate::mux::window::Modes::new(self)
-    }
-
-    pub(crate) fn client_files(&self) -> crate::app::file::ClientFiles<'_> {
-        crate::app::file::ClientFiles::new(self)
-    }
-
-    pub(crate) fn control_clients(&self) -> crate::control::ControlClients<'_> {
-        crate::control::ControlClients::new(self)
-    }
-
-    pub(crate) fn events(&self) -> crate::events::Events<'_> {
-        crate::events::Events::new(self)
-    }
-
-    pub(crate) fn server_acl(&self) -> crate::app::server_acl::ServerAcl<'_> {
-        crate::app::server_acl::ServerAcl::new(self)
-    }
-
-    pub(crate) fn command_queues(&self) -> crate::command::command_queues::CommandQueues<'_> {
-        crate::command::command_queues::CommandQueues::new(self)
-    }
-
-    pub(crate) fn wait_channels(&self) -> crate::command::wait_channels::WaitChannels<'_> {
-        crate::command::wait_channels::WaitChannels::new(self)
-    }
-
-    pub(crate) fn prompt_history(&self) -> crate::ui::prompt_history_view::PromptHistoryView<'_> {
-        crate::ui::prompt_history_view::PromptHistoryView::new(self)
-    }
-
-    pub(crate) fn status_line(&self) -> crate::ui::status_view::StatusView<'_> {
-        crate::ui::status_view::StatusView::new(self)
+    /// Assembles live client inputs without sampling configuration or taking store guards.
+    pub(crate) fn client_borrow(&self) -> ClientBorrow<'_> {
+        ClientBorrow::new(crate::client::ClientBorrowInit {
+            mux: self.mux_borrow(),
+            clients: &self.clients,
+            files: &self.files,
+            queue: &self.queue_store,
+            bindings: &self.key_bindings,
+            characters: &self.characters,
+            config: &self.config,
+            tty: &self.tty,
+            clock: &self.turn_clock,
+            home: &self.home,
+            root: self.handle(),
+        })
     }
 
     /// Reports whether shutdown has drained both registry-owned async domains.
     pub(super) fn file_and_format_owners_empty(&self) -> bool {
-        self.with_registry(|registry| {
-            registry
-                .client_file_keys_all()
-                .next()
-                .is_none()
-                && registry
-                    .format_job_keys_all()
+        let files_empty = self
+            .files
+            .with_registry(|registry| {
+                registry
+                    .client_file_keys_all()
                     .next()
                     .is_none()
-        })
-    }
-
-    /// Allocates the next role-local file stream in the legacy `[3, i32::MAX]` range.
-    pub(crate) fn allocate_file_stream(&self) -> Result<i32, FileStreamAllocationError> {
-        let stream = self
-            .next_file_stream
-            .get()
-            .ok_or(FileStreamAllocationError::Exhausted)?;
-        self.next_file_stream
-            .set(stream.checked_add(1));
-        Ok(stream)
-    }
-
-    // Mode instances, deadline ranks and input owners below are u64 sequences starting at 1: they cannot run out
-    // or reach zero within a process lifetime, so minting one cannot fail.
-
-    /// Allocates a mode identity which is never reused within this role.
-    pub(crate) fn new_mode_instance(&self) -> crate::runtime::deadline::ModeInstance {
-        let value = self
-            .next_mode_instance
-            .get();
-        self.next_mode_instance
-            .set(value + 1);
-        crate::runtime::deadline::ModeInstance::new(value).expect("mode instances start at 1")
-    }
-
-    /// Returns the role owner's persistent rank for one of its three deadlines.
-    pub(crate) fn role_deadline_order(&self, kind: DeadlineKind) -> DeadlineDispatchOrder {
-        let index = match kind {
-            DeadlineKind::ServerTidy => 0,
-            DeadlineKind::Redraw => 1,
-            DeadlineKind::AlertsDispatch => 2,
-            _ => panic!("{kind:?} is not a role deadline"),
-        };
-        if let Some(order) = self.role_deadline_orders[index].get() {
-            return order;
-        }
-        let order = self.new_deadline_order();
-        self.role_deadline_orders[index].set(Some(order));
-        order
-    }
-
-    /// Allocates a stable tie-break rank retained across disarm and rearm.
-    pub(crate) fn new_deadline_order(&self) -> DeadlineDispatchOrder {
-        let rank = self
-            .next_deadline_order
-            .get();
-        self.next_deadline_order
-            .set(rank + 1);
-        DeadlineDispatchOrder::new(rank).expect("deadline ranks start at 1")
-    }
-
-    /// Registers one live parser and allocates its stable deadline identity.
-    pub(crate) fn register_input_context(
-        &self,
-        context: Box<InputParser>,
-    ) -> (InputDeadlineOwner, [DeadlineDispatchOrder; 2]) {
-        let value = self
-            .next_input_owner
-            .get();
-        let owner = InputDeadlineOwner::new(value).expect("input owners start at 1");
-        let orders = [self.new_deadline_order(), self.new_deadline_order()];
-        self.input_contexts
-            .borrow_mut()
-            .register(owner, context);
-        self.next_input_owner
-            .set(value + 1);
-        (owner, orders)
-    }
-
-    /// Moves one live parser into dispatch without retaining the input registry borrow.
-    pub(crate) fn with_input_parser<R>(
-        &self,
-        owner: InputDeadlineOwner,
-        access: impl FnOnce(&mut InputParser) -> R,
-    ) -> Option<R> {
-        let parser = self
-            .input_contexts
-            .borrow_mut()
-            .take(owner)?;
-        let mut lease = InputParserLease {
-            core: self,
-            owner,
-            parser: Some(parser),
-        };
-        Some(access(
-            lease
-                .parser
-                .as_deref_mut()
-                .unwrap(),
-        ))
-    }
-
-    /// Disarms and unregisters a parser before its allocation is freed.
-    pub(crate) fn remove_input_context(&self, owner: InputDeadlineOwner) -> bool {
-        self.deadlines
-            .borrow_mut()
-            .remove_owner(DeadlineOwner::Input(owner));
-        let parser = self
-            .input_contexts
-            .borrow_mut()
-            .remove(owner);
-        let removed = parser.is_some();
-        // Parser teardown may remove client requests, so no input registry borrow may remain.
-        drop(parser);
-        removed
+            });
+        files_empty
+            && self
+                .format_jobs
+                .with_registry(|registry| {
+                    registry
+                        .format_job_keys_all()
+                        .next()
+                        .is_none()
+                })
     }
 
     /// Freezes the set of revisions eligible for one bounded driver turn.
     pub(crate) fn deadline_revision_cutoff(&self) -> DeadlineRevision {
         self.deadlines
+            .records()
             .borrow()
             .revision_cutoff()
     }
 
     /// Removes one eligible deadline without carrying the table borrow into dispatch.
-    pub(crate) fn pop_due(
-        &self,
-        now: Instant,
-        cutoff: DeadlineRevision,
-    ) -> Option<crate::runtime::deadline::DueDeadline> {
+    pub(crate) fn pop_due(&self, now: Instant, cutoff: DeadlineRevision) -> Option<DueDeadline> {
         self.deadlines
+            .records()
             .borrow_mut()
             .pop_due(now, cutoff)
     }
 
     pub(super) fn deadlines_mut(&self) -> RefMut<'_, Deadlines> {
         self.deadlines
+            .records()
             .borrow_mut()
     }
 
-    /// Queues `deferred` for the next safe point and wakes the role to reach it.
-    pub(crate) fn defer_free(&self, deferred: DeferredFree) {
+    /// Freezes the reclamation entries eligible for a turn, capped by its dispatch budget.
+    pub(crate) fn deferred_free_turn_cutoff(&self, budget: usize) -> usize {
         self.deferred_free
-            .borrow_mut()
-            .push(deferred);
-        self.wake_pending_work();
+            .turn_cutoff(budget)
     }
 
-    pub(super) fn deferred_free_turn_cutoff(&self, budget: usize) -> usize {
+    /// Takes one FIFO reclamation key within the frozen count, or `None` when the turn is exhausted.
+    pub(crate) fn pop_deferred_free(&self, remaining: &mut usize) -> Option<DeferredFree> {
         self.deferred_free
+            .pop(remaining)
+    }
+
+    /// Freezes this turn's file completions so reentrant enqueues wait for a later turn.
+    pub(crate) fn file_done_turn_cutoff(&self, budget: usize) -> usize {
+        self.files
+            .file_done()
             .borrow()
             .turn_cutoff(budget)
     }
 
-    pub(super) fn pop_deferred_free(&self, remaining: &mut usize) -> Option<DeferredFree> {
-        self.deferred_free
+    /// Takes one FIFO file completion within the frozen count; an empty or exhausted turn yields `None`.
+    pub(crate) fn pop_file_done(&self, remaining: &mut usize) -> Option<ClientFileKey> {
+        self.files
+            .file_done()
             .borrow_mut()
             .pop_before_cutoff(remaining)
     }
 
-    pub(super) fn file_done_turn_cutoff(&self, budget: usize) -> usize {
-        self.file_done
-            .borrow()
-            .turn_cutoff(budget)
-    }
-
-    pub(super) fn pop_file_done(&self, remaining: &mut usize) -> Option<ClientFileKey> {
-        self.file_done
-            .borrow_mut()
-            .pop_before_cutoff(remaining)
-    }
-
+    /// Freezes the format starts eligible for a turn, capped by the caller's budget.
     pub(super) fn format_start_turn_cutoff(&self, budget: usize) -> usize {
         self.format_start
-            .borrow()
             .turn_cutoff(budget)
     }
 
+    /// Takes one FIFO format start within the frozen count, or `None` when no eligible entry remains.
     pub(super) fn pop_format_start(&self, remaining: &mut usize) -> Option<FormatStartRequest> {
         self.format_start
-            .borrow_mut()
             .pop_before_cutoff(remaining)
     }
 
+    /// Freezes this turn's owned job operations, excluding operations enqueued during dispatch.
     pub(super) fn job_request_turn_cutoff(&self, budget: usize) -> usize {
-        self.job_requests
+        self.process
+            .job_requests()
             .borrow()
             .turn_cutoff(budget)
     }
 
+    /// Transfers one eligible FIFO job operation to the driver, or `None` for an empty or exhausted turn.
     pub(super) fn pop_job_request(&self, remaining: &mut usize) -> Option<JobRequest> {
-        self.job_requests
+        self.process
+            .job_requests()
             .borrow_mut()
             .pop_before_cutoff(remaining)
     }
 
+    /// Whether terminal file completions remain queued for a future turn.
     pub(crate) fn has_file_done(&self) -> bool {
-        self.file_done
+        self.files
+            .file_done()
             .borrow()
             .has_pending()
     }
 
+    /// Whether format starts remain queued, including starts outside the current turn's cutoff.
     pub(crate) fn has_format_start(&self) -> bool {
         self.format_start
-            .borrow()
             .has_pending()
     }
 
+    /// Whether owned job operations remain queued for driver dispatch.
     pub(crate) fn has_job_request(&self) -> bool {
-        self.job_requests
+        self.process
+            .job_requests()
             .borrow()
             .has_pending()
     }
 
-    /// Queues exactly one terminal file completion by stable model identity.
+    /// Appends one terminal file completion by stable model identity and wakes the role.
+    /// The caller is responsible for enqueueing each completion only once.
     pub(crate) fn enqueue_file_done(&self, file: ClientFileKey) {
-        self.file_done
-            .borrow_mut()
-            .push(file);
-        self.wake_pending_work();
+        self.files
+            .enqueue_done(file, &self.pending_work);
     }
 
-    /// Queues one format start with a role-local, monotonic request identity.
-    pub(crate) fn try_enqueue_format_start(
-        &self,
-        job: FormatJobKey,
-    ) -> Result<StartRequestId, PendingEnqueueError> {
-        if self
-            .shutting_down
-            .get()
-        {
-            return Err(PendingEnqueueError::ShuttingDown);
-        }
-        let id = self
-            .next_format_start_request
-            .get()
-            .ok_or(PendingEnqueueError::IdentifierExhausted)?;
-        self.format_start
-            .borrow_mut()
-            .push(FormatStartRequest {
-                id,
-                job,
-            });
-        self.next_format_start_request
-            .set(
-                id.get()
-                    .checked_add(1)
-                    .and_then(StartRequestId::new),
-            );
-        self.wake_pending_work();
-        Ok(id)
-    }
-
-    pub(crate) fn enqueue_job_request(&self, request: JobRequest) {
-        self.job_requests
-            .borrow_mut()
-            .push(request);
-        self.wake_pending_work();
-    }
-
+    /// Rejects future format-start admission and wakes the role to drain already queued owners.
+    /// Other queue families retain their existing enqueue semantics.
     pub(crate) fn begin_shutdown(&self) {
-        self.shutting_down
-            .set(true);
-        self.wake_pending_work();
+        self.pending_work
+            .begin_shutdown();
     }
 
-    pub(crate) fn is_shutting_down(&self) -> bool {
-        self.shutting_down
-            .get()
-    }
-
-    /// Arms or resets one deadline immediately.
-    pub(crate) fn arm(
-        &self,
-        owner: DeadlineOwner,
-        kind: DeadlineKind,
-        order: DeadlineDispatchOrder,
-        at: Instant,
-    ) -> DeadlineRevision {
-        self.deadlines
-            .borrow_mut()
-            .register(owner, kind, order, at)
-    }
-
-    /// Disarms one deadline immediately.
-    pub(crate) fn disarm(&self, owner: DeadlineOwner, kind: DeadlineKind) -> bool {
-        self.deadlines
-            .borrow_mut()
-            .cancel(owner, kind)
-    }
-
-    /// Removes every deadline for an owner immediately.
-    pub(crate) fn remove_deadline_owner(&self, owner: DeadlineOwner) -> usize {
-        self.deadlines
-            .borrow_mut()
-            .remove_owner(owner)
-    }
-
-    /// Reports whether one deadline is currently armed.
-    pub(crate) fn is_armed(&self, owner: DeadlineOwner, kind: DeadlineKind) -> bool {
-        self.deadlines
-            .borrow()
-            .is_armed(owner, kind)
-    }
-
+    /// Reports queued file, format or job work, otherwise registers the role's pending-work waker.
+    /// Deferred frees are checked separately by the driver before it starts waiting.
     pub(super) fn poll_pending_work(&self, context: &mut Context<'_>) -> Poll<()> {
         if self.has_file_done() || self.has_format_start() || self.has_job_request() {
             return Poll::Ready(());
         }
-        let mut waker = self
-            .pending_work_waker
-            .borrow_mut();
-        if !waker
-            .as_ref()
-            .is_some_and(|registered| registered.will_wake(context.waker()))
-        {
-            *waker = Some(
-                context
-                    .waker()
-                    .clone(),
-            );
-        }
+        self.pending_work
+            .register(context);
         Poll::Pending
-    }
-
-    fn wake_pending_work(&self) {
-        if let Some(waker) = self
-            .pending_work_waker
-            .borrow_mut()
-            .take()
-        {
-            waker.wake();
-        }
-    }
-}
-
-/// Returns a dispatched parser even when its callback unwinds.
-struct InputParserLease<'a> {
-    core: &'a CoreState,
-    owner: InputDeadlineOwner,
-    parser: Option<Box<InputParser>>,
-}
-
-impl Drop for InputParserLease<'_> {
-    fn drop(&mut self) {
-        self.core
-            .input_contexts
-            .borrow_mut()
-            .restore(
-                self.owner,
-                self.parser
-                    .take()
-                    .unwrap(),
-            );
-    }
-}
-
-/// Identity of one role root, unique within the process. It names the root
-/// that armed a deadline or owns a client; it never resolves to the root.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct CoreHandle(NonZeroU64);
-
-impl CoreHandle {
-    fn allocate() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-
-        let raw = NEXT.fetch_add(1, Ordering::Relaxed);
-        let Some(id) = NonZeroU64::new(raw) else {
-            crate::fatalx!("role root identity exhausted");
-        };
-        Self(id)
-    }
-}
-
-impl StartRequestId {
-    const fn new(raw: u64) -> Option<Self> {
-        match NonZeroU64::new(raw) {
-            Some(raw) => Some(Self(raw)),
-            None => None,
-        }
     }
 }
 
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
+    use crate::app::CoreOwner;
 
     /// A shared production root without a role owner's orderly-shutdown guard.
     pub(crate) fn shared_core() -> Arc<CoreState> {
@@ -1027,20 +545,229 @@ pub(crate) mod test_support {
     pub(crate) fn test_core() -> CoreOwner {
         CoreOwner::new(TimeLocale::POSIX)
     }
+
+    /// Runs one short exclusive monitor-registry inspection; production goes through `MonitorRef`.
+    pub(crate) fn with_monitors_mut<R>(
+        core: &CoreState,
+        f: impl FnOnce(&mut crate::events::monitor::MonitorRegistry) -> R,
+    ) -> R {
+        let state = core
+            .monitor_borrow()
+            .monitors();
+        let mut monitors = state
+            .registry()
+            .borrow_mut();
+        f(&mut monitors)
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::app::CoreOwner;
+    use std::collections::BTreeMap;
     use std::mem::{needs_drop, size_of};
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::task::{Context, Wake, Waker};
 
-    use crate::runtime::slots::GenerationalKey;
+    use crate::format::StartRequestId;
+    use crate::format::format_start_state::PendingEnqueueError;
+    use crate::kernel::model_key::{ClientKey, FormatJobKey, PaneKey, SessionKey};
+    use crate::kernel::slots::GenerationalKey;
+    use crate::process::PaneProcessRecord;
+    use crate::runtime::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, InputDeadlineOwner};
 
     use super::test_support::test_core;
     use super::*;
+
+    fn enqueue_format_start(
+        core: &CoreState,
+        job: FormatJobKey,
+    ) -> std::result::Result<StartRequestId, PendingEnqueueError> {
+        let input = core.format_borrow();
+        input
+            .starts()
+            .try_enqueue(job, input.pending())
+    }
+
+    mod teardown_order {
+        use super::*;
+        use crate::emulator::input::{InputOwner, InputParserHandle};
+        use crate::emulator::screen::Screen;
+        use crate::kernel::colour::ColourPalette;
+        use crate::kernel::geometry::Size;
+        use crate::mux::window::test_support::TestMode;
+        use crate::mux::window::test_support::{install_mode_screen, pane};
+        use crate::runtime::ModelLink;
+        use crate::runtime::NativeEndpoint;
+        use crate::ui::mode::Modes;
+        use crate::ui::pane::prompt::PanePrompt;
+        use crate::ui::prompt::options::PromptOptions;
+        use crate::ui::prompt::{Prompt, PromptKind};
+        use std::io::{ErrorKind, Read};
+        use std::os::unix::net::UnixStream;
+
+        /// Given a live pane with endpoints, parser, mode and prompt, when the last root drops directly,
+        /// then endpoints and mode state precede the prompt while the parser outlives it without a live root.
+        /// Bare root drop disposes the prompt without running `on_free`; its captures are released in order.
+        #[test]
+        fn bare_root_drop_closes_endpoints_and_drops_mode_before_prompt_but_retains_parser() {
+            // Given
+            let owner = test_core();
+            let root = owner.shared_state();
+            drop(owner);
+            let key = pane(&root, Size::default());
+            let log = Rc::new(RefCell::new(Vec::new()));
+            let cleanup = Arc::downgrade(&root);
+            let (pty, mut pty_peer) = UnixStream::pair().unwrap();
+            let (pipe, mut pipe_peer) = UnixStream::pair().unwrap();
+            for peer in [&mut pty_peer, &mut pipe_peer] {
+                peer.set_nonblocking(true)
+                    .unwrap();
+                assert_eq!(
+                    peer.read(&mut [0])
+                        .unwrap_err()
+                        .kind(),
+                    ErrorKind::WouldBlock
+                );
+            }
+            // A screen parser's palette is an existing external lifetime witness. No input is dispatched;
+            // a Pane parser has no independently observable lifetime once the weak root stops upgrading.
+            let palette = Rc::new(RefCell::new(ColourPalette::default()));
+            let parser_lifetime = Rc::downgrade(&palette);
+            let parser = root
+                .server_borrow()
+                .with_input(None, |input| {
+                    InputParserHandle::new(
+                        input,
+                        InputOwner::Screen {
+                            palette: Some(palette),
+                        },
+                    )
+                });
+            let input = parser.owner();
+            {
+                let ui = root.ui_borrow();
+                assert_eq!(
+                    ui.emulator()
+                        .with_input_parser(input, |_| ()),
+                    Some(())
+                );
+                root.mux_borrow()
+                    .with_registry_and_pane_process_and_screens_mut(|registry, processes, screens| {
+                        let pane = registry
+                            .pane_mut(key)
+                            .unwrap();
+                        let io = processes
+                            .get_mut(key)
+                            .unwrap()
+                            .io_mut();
+                        io.install_endpoint(NativeEndpoint::create(
+                            pty.into(),
+                            ModelLink::Pane(pane.id()),
+                            true,
+                            true,
+                        ));
+                        io.start_pipe(NativeEndpoint::create(
+                            pipe.into(),
+                            ModelLink::Pane(pane.id()),
+                            true,
+                            true,
+                        ));
+                        let previous = screens
+                            .get_mut(key)
+                            .unwrap()
+                            .install_input_parser(parser);
+                        assert!(previous.is_none());
+                    });
+                let mode = install_mode_screen(&root, key, Screen::default());
+                let mode_lifetime = Modes::new(ui)
+                    .with_mode(mode, |context| Rc::downgrade(&context.state::<TestMode>()))
+                    .unwrap();
+                assert_eq!(mode_lifetime.strong_count(), 1);
+                let callback_log = Rc::clone(&log);
+                let callback_parser = parser_lifetime.clone();
+                let callback_cleanup = cleanup.clone();
+                let callbacks = crate::app::test_support::prompt_release_witness(move || {
+                    assert!(
+                        callback_cleanup
+                            .upgrade()
+                            .is_none()
+                    );
+                    // These are simultaneous boundary observations, not individual drop callbacks.
+                    assert_eq!(
+                        pty_peer
+                            .read(&mut [0])
+                            .unwrap(),
+                        0
+                    );
+                    assert_eq!(
+                        pipe_peer
+                            .read(&mut [0])
+                            .unwrap(),
+                        0
+                    );
+                    assert_eq!(mode_lifetime.strong_count(), 0);
+                    assert_eq!(callback_parser.strong_count(), 1, "handle did not unregister at root drop");
+                    callback_log
+                        .borrow_mut()
+                        .extend([
+                            "PTY closed at prompt",
+                            "pipe closed at prompt",
+                            "mode state dropped at prompt",
+                            "parser retained at prompt",
+                            "root unavailable",
+                            "prompt capture released",
+                        ]);
+                });
+                let prompt = Prompt::new(
+                    ui.prompt(),
+                    PromptOptions {
+                        continuation: Some(callbacks),
+                        ..Default::default()
+                    },
+                );
+                ui.with_pane_ui_mut(key, |ui| {
+                    ui.install_prompt(prompt, Rc::new(PanePrompt::new(None, PromptKind::PROMPT_TYPE_INVALID)))
+                });
+            }
+            assert!(
+                cleanup
+                    .upgrade()
+                    .is_some()
+            );
+            assert!(
+                log.borrow()
+                    .is_empty()
+            );
+
+            // When: no driver, semantic destroy or shutdown sequence runs.
+            drop(root);
+
+            // Then
+            assert!(
+                cleanup
+                    .upgrade()
+                    .is_none()
+            );
+            assert_eq!(parser_lifetime.strong_count(), 0);
+            log.borrow_mut()
+                .push("parser dropped by root return");
+            assert_eq!(
+                *log.borrow(),
+                [
+                    "PTY closed at prompt",
+                    "pipe closed at prompt",
+                    "mode state dropped at prompt",
+                    "parser retained at prompt",
+                    "root unavailable",
+                    "prompt capture released",
+                    "parser dropped by root return",
+                ]
+            );
+        }
+    }
 
     fn client(slot: u32) -> ClientKey {
         ClientKey::from_parts(slot, 1).expect("test client key is nonzero")
@@ -1079,6 +806,120 @@ mod tests {
         assert_ne!(first.handle(), second.handle());
     }
 
+    /// Given two roots, global stores borrow independently and changes remain local to their role.
+    #[test]
+    fn config_globals_keep_independent_borrows_and_role_state() {
+        // Given
+        let first = test_core();
+        let second = test_core();
+        let first_mux = first.mux_borrow();
+        let second_mux = second.mux_borrow();
+        let mut global = first_mux
+            .globals()
+            .global_options()
+            .borrow_mut();
+        let mut session = first_mux
+            .globals()
+            .global_session_options()
+            .borrow_mut();
+        let mut window = first_mux
+            .globals()
+            .global_window_options()
+            .borrow_mut();
+        let mut environment = first_mux
+            .globals()
+            .global_environment()
+            .borrow_mut();
+        assert_eq!(
+            first_mux
+                .globals()
+                .cfg_client(),
+            None
+        );
+
+        // When: all four guards remain held while the client identity changes.
+        global.set_string(b"@global", b"global", false);
+        session.set_string(b"@session", b"session", false);
+        window.set_string(b"@window", b"window", false);
+        environment.set(b"CONFIG_GLOBALS", b"first", false);
+        first_mux
+            .globals()
+            .set_cfg_client(Some(client(1)));
+
+        // Then
+        assert!(
+            global
+                .get_only(b"@global")
+                .is_some()
+        );
+        assert!(
+            session
+                .get_only(b"@session")
+                .is_some()
+        );
+        assert!(
+            window
+                .get_only(b"@window")
+                .is_some()
+        );
+        assert_eq!(
+            environment
+                .entries()
+                .len(),
+            1
+        );
+        assert_eq!(
+            first_mux
+                .globals()
+                .cfg_client(),
+            Some(client(1))
+        );
+        assert_eq!(
+            second_mux
+                .globals()
+                .cfg_client(),
+            None
+        );
+        for options in [
+            second_mux
+                .globals()
+                .global_options(),
+            second_mux
+                .globals()
+                .global_session_options(),
+            second_mux
+                .globals()
+                .global_window_options(),
+        ] {
+            let options = options.borrow();
+            assert_eq!(
+                options
+                    .entries()
+                    .count(),
+                0
+            );
+        }
+        let second_environment = second_mux
+            .globals()
+            .global_environment()
+            .borrow();
+        assert_eq!(
+            second_environment
+                .entries()
+                .len(),
+            0
+        );
+        first_mux
+            .globals()
+            .set_cfg_client(None);
+        assert_eq!(
+            first_mux
+                .globals()
+                .cfg_client(),
+            None
+        );
+    }
+
     mod cleanup_tokens {
         use super::*;
 
@@ -1089,7 +930,7 @@ mod tests {
             let owner = test_core();
             let root = owner.shared_state();
             let handle = owner.handle();
-            let cleanup = owner.cleanup_token();
+            let cleanup = Arc::downgrade(&owner.shared_state());
 
             // When
             drop(owner);
@@ -1116,7 +957,7 @@ mod tests {
         fn sharing_a_root_does_not_invalidate_cleanup_tokens() {
             // Given
             let owner = test_core();
-            let token = owner.cleanup_token();
+            let token = Arc::downgrade(&owner.shared_state());
 
             // When
             let shared = owner.shared_state();
@@ -1183,14 +1024,33 @@ mod tests {
             let calendar = gmtime(0);
 
             // When: the role's environment changes, but the startup category does not.
-            owner
+            let globals = owner
+                .mux_borrow()
+                .globals();
+            globals
                 .global_environment()
                 .borrow_mut()
                 .set(b"LC_ALL", b"C", false);
 
             // Then
-            assert_eq!(calendar.format_clock(b"%B", owner.time_locale()), expected.as_bytes());
-            assert_eq!(calendar.format_clock(b"%B", tests.time_locale()), b"January");
+            assert_eq!(
+                calendar.format_clock(
+                    b"%B",
+                    *owner
+                        .format_borrow()
+                        .time_locale()
+                ),
+                expected.as_bytes()
+            );
+            assert_eq!(
+                calendar.format_clock(
+                    b"%B",
+                    *tests
+                        .format_borrow()
+                        .time_locale()
+                ),
+                b"January"
+            );
         }
     }
 
@@ -1211,7 +1071,7 @@ mod tests {
     fn cleanup_is_unavailable_after_role_owner_shutdown() {
         // Given
         let owner = test_core();
-        let cleanup = owner.cleanup_token();
+        let cleanup = Arc::downgrade(&owner.shared_state());
         assert_eq!(
             cleanup
                 .upgrade()
@@ -1241,7 +1101,7 @@ mod tests {
         // When
         let unwind = catch_unwind(AssertUnwindSafe(|| {
             let owner = test_core();
-            let token = owner.cleanup_token();
+            let token = Arc::downgrade(&owner.shared_state());
             assert_eq!(
                 token
                     .upgrade()
@@ -1266,8 +1126,7 @@ mod tests {
         );
 
         let replacement = test_core();
-        let replacement_root = replacement
-            .cleanup_token()
+        let replacement_root = Arc::downgrade(&replacement.shared_state())
             .upgrade()
             .expect("replacement root is live");
         assert_eq!(replacement_root.handle(), replacement.handle());
@@ -1291,14 +1150,18 @@ mod tests {
 
     #[test]
     fn handle_is_copy_non_owning_and_stable_when_core_box_moves() {
-        assert_eq!(size_of::<Option<CoreHandle>>(), size_of::<u64>());
-        assert!(!needs_drop::<CoreHandle>());
+        assert_eq!(size_of::<Option<RootId>>(), size_of::<u64>());
+        assert!(!needs_drop::<RootId>());
 
         let owner = Box::new(CoreState::new());
         let handle = owner.handle();
-        let before = owner.with_registry_mut(std::ptr::from_mut);
+        let before = owner
+            .mux_borrow()
+            .with_registry_mut(std::ptr::from_mut);
         let moved_owner = owner;
-        let after = moved_owner.with_registry_mut(std::ptr::from_mut);
+        let after = moved_owner
+            .mux_borrow()
+            .with_registry_mut(std::ptr::from_mut);
 
         assert_eq!(before, after);
         assert_eq!(handle, moved_owner.handle());
@@ -1309,7 +1172,13 @@ mod tests {
     fn shared_registry_access_rejects_nested_shared_access() {
         let core = CoreState::new();
 
-        let panic = catch_unwind(AssertUnwindSafe(|| core.with_registry(|_| core.with_registry(|_| ()))));
+        let panic = catch_unwind(AssertUnwindSafe(|| {
+            core.mux_borrow()
+                .with_registry(|_| {
+                    core.mux_borrow()
+                        .with_registry(|_| ())
+                })
+        }));
 
         assert!(panic.is_err());
     }
@@ -1319,7 +1188,13 @@ mod tests {
     fn shared_registry_access_rejects_nested_mutable_access() {
         let core = CoreState::new();
 
-        let panic = catch_unwind(AssertUnwindSafe(|| core.with_registry(|_| core.with_registry_mut(|_| ()))));
+        let panic = catch_unwind(AssertUnwindSafe(|| {
+            core.mux_borrow()
+                .with_registry(|_| {
+                    core.mux_borrow()
+                        .with_registry_mut(|_| ())
+                })
+        }));
 
         assert!(panic.is_err());
     }
@@ -1329,24 +1204,195 @@ mod tests {
     fn mutable_registry_access_rejects_nested_shared_access() {
         let core = CoreState::new();
 
-        let panic = catch_unwind(AssertUnwindSafe(|| core.with_registry_mut(|_| core.with_registry(|_| ()))));
+        let panic = catch_unwind(AssertUnwindSafe(|| {
+            core.mux_borrow()
+                .with_registry_mut(|_| {
+                    core.mux_borrow()
+                        .with_registry(|_| ())
+                })
+        }));
 
         assert!(panic.is_err());
     }
 
+    /// Given a shared client borrow, another shared access to the same store is rejected.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn shared_client_access_rejects_nested_shared_access() {
+        let core = CoreState::new();
+
+        let panic = catch_unwind(AssertUnwindSafe(|| {
+            core.client_borrow()
+                .with_clients(|_| {
+                    core.client_borrow()
+                        .with_clients(|_| ())
+                })
+        }));
+
+        assert!(panic.is_err());
+    }
+
+    /// Given a shared file borrow, another shared access to the same store is rejected.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn shared_client_file_access_rejects_nested_shared_access() {
+        let core = CoreState::new();
+
+        let panic = catch_unwind(AssertUnwindSafe(|| {
+            core.client_borrow()
+                .files()
+                .with_registry(|_| {
+                    core.client_borrow()
+                        .files()
+                        .with_registry(|_| ())
+                })
+        }));
+
+        assert!(panic.is_err());
+    }
+
+    /// Given a shared format-job borrow, another shared access to the same store is rejected.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn shared_format_job_access_rejects_nested_shared_access() {
+        let core = CoreState::new();
+
+        let panic = catch_unwind(AssertUnwindSafe(|| {
+            core.format_borrow()
+                .jobs()
+                .with_registry(|_| {
+                    core.format_borrow()
+                        .jobs()
+                        .with_registry(|_| ())
+                })
+        }));
+
+        assert!(panic.is_err());
+    }
+
+    /// Given separate model and client stores, the joint shared entry makes both usable together.
+    #[test]
+    fn joint_registry_and_client_access_borrows_both_stores() {
+        let core = CoreState::new();
+
+        let state = core
+            .client_borrow()
+            .with_registry_and_clients(|models, clients| {
+                (models.next_session_id(), clients.has_active_clients())
+            });
+
+        assert_eq!(state, (0, false));
+    }
+
+    /// Joint access releases both stores, while an unregistered key does not invoke its reader.
+    #[test]
+    fn pane_process_access_uses_companion_storage_and_releases_borrows() {
+        let core = CoreState::new();
+        let mux = core.mux_borrow();
+        let key = PaneKey::from_parts(1, 1).unwrap();
+        assert_eq!(mux.with_pane_process(key, |_| panic!("unregistered process read")), None::<()>);
+        mux.with_registry_and_pane_process_mut(|_, processes| {
+            processes
+                .register(key, PaneProcessRecord::default())
+                .unwrap();
+        });
+        mux.with_pane_process_mut(key, |record| {
+            record
+                .process_mut()
+                .set_pid(42)
+        })
+        .unwrap();
+        assert_eq!(
+            mux.with_registry_and_pane_process(|_, processes| processes
+                .get(key)
+                .unwrap()
+                .process()
+                .pid()),
+            42
+        );
+        assert_eq!(
+            mux.with_pane_process(key, |record| record
+                .process()
+                .pid()),
+            Some(42)
+        );
+        let record = mux.with_registry_and_pane_process_mut(|_, processes| processes.take(key));
+        drop(record);
+        assert_eq!(
+            mux.with_pane_process(key, |record| record
+                .process()
+                .pid()),
+            None
+        );
+    }
+
+    /// Shared and joint entries reject same-store reentry, including attempts to enter the model store again.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn pane_process_access_rejects_nested_access_to_either_joint_store() {
+        let core = CoreState::new();
+        let mux = core.mux_borrow();
+        let key = PaneKey::from_parts(1, 1).unwrap();
+        mux.with_registry_and_pane_process_mut(|_, processes| {
+            processes
+                .register(key, PaneProcessRecord::default())
+                .unwrap();
+        });
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| {
+                mux.with_pane_process(key, |_| mux.with_pane_process(key, |_| ()))
+            }))
+            .is_err()
+        );
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| {
+                mux.with_pane_process(key, |_| mux.with_registry_and_pane_process_mut(|_, _| ()))
+            }))
+            .is_err()
+        );
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| {
+                mux.with_registry_and_pane_process(|_, _| mux.with_registry(|_| ()))
+            }))
+            .is_err()
+        );
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| {
+                mux.with_registry_and_pane_process_mut(|_, _| mux.with_pane_process(key, |_| ()))
+            }))
+            .is_err()
+        );
+    }
+
     mod input_registration {
         use super::*;
-        use crate::terminal::input::InputParserHandle;
+        use crate::emulator::input::{InputOwner, InputParserHandle};
 
-        fn registered_parser_count(core: &CoreState) -> usize {
-            (1..core
-                .next_input_owner
-                .get())
-                .filter(|&id| {
-                    core.with_input_parser(InputDeadlineOwner::new(id).unwrap(), |_| ())
-                        .is_some()
-                })
-                .count()
+        use crate::emulator::test_support::input::registered_parser_count;
+
+        /// A lease has no destructor; store-wide shutdown alone frees a parser left registered at root teardown.
+        #[test]
+        fn lease_scope_exit_leaves_parser_for_store_wide_shutdown() {
+            assert!(!needs_drop::<InputParserHandle>());
+            let core = test_support::shared_core();
+            let palette = Rc::new(RefCell::new(crate::kernel::colour::ColourPalette::default()));
+            {
+                let _lease = core
+                    .server_borrow()
+                    .with_input(None, |input| {
+                        InputParserHandle::new(
+                            input,
+                            InputOwner::Screen {
+                                palette: Some(Rc::clone(&palette)),
+                            },
+                        )
+                    });
+                assert_eq!(registered_parser_count(&core), 1);
+            }
+            assert_eq!(registered_parser_count(&core), 1);
+            assert_eq!(Rc::strong_count(&palette), 2);
+            drop(core);
+            assert_eq!(Rc::strong_count(&palette), 1);
         }
 
         /// Given two parsers, when one dispatch accesses the other, then both remain registered.
@@ -1354,19 +1400,34 @@ mod tests {
         fn different_parsers_allow_nested_access() {
             // Given
             let core = test_core();
-            let first = InputParserHandle::new(&core, crate::terminal::input::InputOwner::default());
-            let second = InputParserHandle::new(&core, crate::terminal::input::InputOwner::default());
+            let ui = core.ui_borrow();
+            let server = core.server_borrow();
+            let first = server.with_input(None, |input| InputParserHandle::new(input, InputOwner::default()));
+            let second = server.with_input(None, |input| InputParserHandle::new(input, InputOwner::default()));
             let first_owner = InputDeadlineOwner::new(1).unwrap();
             let second_owner = InputDeadlineOwner::new(2).unwrap();
 
             // When / Then
             assert_eq!(
-                core.with_input_parser(first_owner, |_| core.with_input_parser(second_owner, |_| 42)),
+                ui.emulator()
+                    .with_input_parser(first_owner, |_| ui
+                        .emulator()
+                        .with_input_parser(second_owner, |_| 42)),
                 Some(Some(42))
             );
-            assert_eq!(core.with_input_parser(first_owner, |_| ()), Some(()));
-            assert_eq!(core.with_input_parser(second_owner, |_| ()), Some(()));
-            drop((first, second));
+            assert_eq!(
+                ui.emulator()
+                    .with_input_parser(first_owner, |_| ()),
+                Some(())
+            );
+            assert_eq!(
+                ui.emulator()
+                    .with_input_parser(second_owner, |_| ()),
+                Some(())
+            );
+            server.with_input(None, |input| first.release(input));
+            server.with_input(None, |input| second.release(input));
+            assert_eq!(registered_parser_count(&core), 0);
         }
 
         /// Given a live parser, when dispatch unwinds, then subsequent access still succeeds.
@@ -1374,19 +1435,33 @@ mod tests {
         fn dispatch_unwind_restores_parser_access() {
             // Given
             let core = test_core();
-            let parser = InputParserHandle::new(&core, crate::terminal::input::InputOwner::default());
+            let ui = core.ui_borrow();
+            let parser = core
+                .server_borrow()
+                .with_input(None, |input| InputParserHandle::new(input, InputOwner::default()));
             let owner = InputDeadlineOwner::new(1).unwrap();
 
             // When
             let panic = catch_unwind(AssertUnwindSafe(|| {
-                core.with_input_parser(owner, |_| panic!("dispatch failed"));
+                ui.emulator()
+                    .with_input_parser(owner, |_| panic!("dispatch failed"));
             }));
 
             // Then
             assert!(panic.is_err());
-            assert_eq!(core.with_input_parser(owner, |_| 42), Some(42));
-            drop(parser);
-            assert_eq!(core.with_input_parser(owner, |_| ()), None);
+            assert_eq!(
+                ui.emulator()
+                    .with_input_parser(owner, |_| 42),
+                Some(42)
+            );
+            core.server_borrow()
+                .with_input(None, |input| parser.release(input));
+            assert_eq!(
+                ui.emulator()
+                    .with_input_parser(owner, |_| ()),
+                None
+            );
+            assert_eq!(registered_parser_count(&core), 0);
         }
 
         /// Given an active dispatch, when removal is attempted, then it panics without losing the parser.
@@ -1394,12 +1469,19 @@ mod tests {
         fn removal_during_dispatch_rejects_the_borrowed_parser() {
             // Given
             let core = test_core();
-            let parser = InputParserHandle::new(&core, crate::terminal::input::InputOwner::default());
+            let parser = core
+                .server_borrow()
+                .with_input(None, |input| InputParserHandle::new(input, InputOwner::default()));
             let owner = InputDeadlineOwner::new(1).unwrap();
 
             // When
             let panic = catch_unwind(AssertUnwindSafe(|| {
-                core.with_input_parser(owner, |_| core.remove_input_context(owner));
+                core.ui_borrow()
+                    .emulator()
+                    .with_input_parser(owner, |_| {
+                        core.server_borrow()
+                            .with_input(None, |input| parser.release(input));
+                    });
             }));
 
             // Then
@@ -1413,39 +1495,63 @@ mod tests {
                         .copied()
                 });
             assert_eq!(message, Some("input parser already borrowed"));
-            assert_eq!(core.with_input_parser(owner, |_| ()), Some(()));
-            drop(parser);
-            assert_eq!(core.with_input_parser(owner, |_| ()), None);
+            assert_eq!(
+                core.ui_borrow()
+                    .emulator()
+                    .with_input_parser(owner, |_| ()),
+                Some(())
+            );
+            // The consumed lease cannot be retried after this invariant violation; shutdown owns the retained parser.
+            assert_eq!(registered_parser_count(&core), 1);
         }
 
-        /// Given a live parser, when it drops, then its registration and both deadlines disappear.
+        /// Given a live parser, when explicitly released, then its registration and both deadlines disappear.
         #[test]
-        fn parser_drop_retires_its_driver_state() {
+        fn parser_release_retires_its_driver_state() {
             // Given
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
             let core = test_core();
-            let parser = InputParserHandle::new(&core, crate::terminal::input::InputOwner::default());
-            core.with_input_parser(parser.owner(), |_| ())
+            let mux = core.mux_borrow();
+            let ui = core.ui_borrow();
+            let parser = core
+                .server_borrow()
+                .with_input(None, |input| InputParserHandle::new(input, InputOwner::default()));
+            ui.emulator()
+                .with_input_parser(parser.owner(), |_| ())
                 .expect("first parser is registered");
             let input = InputDeadlineOwner::new(1).unwrap();
             let deadline_owner = DeadlineOwner::Input(input);
             for kind in [DeadlineKind::InputGround, DeadlineKind::InputRequest] {
-                core.arm(deadline_owner, kind, order(1), Instant::now());
+                mux.deadlines()
+                    .arm(deadline_owner, kind, order(1), Instant::now());
             }
             assert_eq!(registered_parser_count(&core), 1);
             for kind in [DeadlineKind::InputGround, DeadlineKind::InputRequest] {
-                assert!(core.is_armed(deadline_owner, kind), "parser deadline {kind:?} was not armed");
+                assert!(
+                    mux.deadlines()
+                        .is_armed(deadline_owner, kind),
+                    "parser deadline {kind:?} was not armed"
+                );
             }
 
             // When
-            drop(parser);
+            core.server_borrow()
+                .with_input(None, |input| parser.release(input));
 
             // Then
-            assert_eq!(core.with_input_parser(input, |_| ()), None);
+            assert_eq!(
+                ui.emulator()
+                    .with_input_parser(input, |_| ()),
+                None
+            );
             assert_eq!(registered_parser_count(&core), 0);
             for kind in [DeadlineKind::InputGround, DeadlineKind::InputRequest] {
-                assert!(!core.is_armed(deadline_owner, kind), "parser deadline {kind:?} survived drop");
+                assert!(
+                    !mux.deadlines()
+                        .is_armed(deadline_owner, kind),
+                    "parser deadline {kind:?} survived drop"
+                );
             }
         }
     }
@@ -1455,16 +1561,35 @@ mod tests {
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
         let owner = Box::new(CoreState::new());
+        let mux = owner.mux_borrow();
         let deadline_owner = DeadlineOwner::Client(client(1));
         let now = Instant::now();
 
-        owner.arm(deadline_owner, DeadlineKind::ClientStatus, order(1), now);
-        owner.arm(deadline_owner, DeadlineKind::ClientMessage, order(2), now);
-        assert!(owner.is_armed(deadline_owner, DeadlineKind::ClientStatus));
-        assert!(owner.disarm(deadline_owner, DeadlineKind::ClientStatus));
-        assert!(!owner.is_armed(deadline_owner, DeadlineKind::ClientStatus));
-        assert_eq!(owner.remove_deadline_owner(deadline_owner), 1);
-        assert!(!owner.is_armed(deadline_owner, DeadlineKind::ClientMessage));
+        mux.deadlines()
+            .arm(deadline_owner, DeadlineKind::ClientStatus, order(1), now);
+        mux.deadlines()
+            .arm(deadline_owner, DeadlineKind::ClientMessage, order(2), now);
+        assert!(
+            mux.deadlines()
+                .is_armed(deadline_owner, DeadlineKind::ClientStatus)
+        );
+        assert!(
+            mux.deadlines()
+                .disarm(deadline_owner, DeadlineKind::ClientStatus)
+        );
+        assert!(
+            !mux.deadlines()
+                .is_armed(deadline_owner, DeadlineKind::ClientStatus)
+        );
+        assert_eq!(
+            mux.deadlines()
+                .remove_owner(deadline_owner),
+            1
+        );
+        assert!(
+            !mux.deadlines()
+                .is_armed(deadline_owner, DeadlineKind::ClientMessage)
+        );
     }
 
     #[test]
@@ -1472,11 +1597,23 @@ mod tests {
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
         let owner = Box::new(CoreState::new());
-        let redraw = owner.role_deadline_order(DeadlineKind::Redraw);
-        owner.arm(DeadlineOwner::Role, DeadlineKind::Redraw, redraw, Instant::now());
-        assert!(owner.disarm(DeadlineOwner::Role, DeadlineKind::Redraw));
-        assert_eq!(owner.role_deadline_order(DeadlineKind::Redraw), redraw);
-        assert_ne!(owner.new_deadline_order(), redraw);
+        let deadlines = owner
+            .mux_borrow()
+            .deadlines();
+        let kinds = [DeadlineKind::ServerTidy, DeadlineKind::Redraw, DeadlineKind::AlertsDispatch];
+        let orders = kinds.map(|kind| deadlines.role_deadline_order(kind));
+        assert!(orders[0] < orders[1] && orders[1] < orders[2]);
+        for (kind, order) in kinds
+            .into_iter()
+            .zip(orders)
+        {
+            deadlines.arm(DeadlineOwner::Role, kind, order, Instant::now());
+            assert!(deadlines.disarm(DeadlineOwner::Role, kind));
+            assert_eq!(deadlines.role_deadline_order(kind), order);
+            deadlines.arm(DeadlineOwner::Role, kind, order, Instant::now());
+            assert_eq!(deadlines.role_deadline_order(kind), order);
+        }
+        assert_eq!(deadlines.new_deadline_order(), order(4));
     }
 
     #[test]
@@ -1486,7 +1623,7 @@ mod tests {
             owner.handle()
         };
 
-        assert!(!needs_drop::<CoreHandle>());
+        assert!(!needs_drop::<RootId>());
         let _late_handle = handle;
     }
 
@@ -1499,12 +1636,14 @@ mod tests {
             // Given
             let core = CoreState::new();
             for index in 1..=128 {
-                core.defer_free(DeferredFree::Client(client(index)));
+                core.mux_borrow()
+                    .defer_free(DeferredFree::Client(client(index)));
             }
             let mut remaining = core.deferred_free_turn_cutoff(128);
 
             // When
-            core.defer_free(DeferredFree::Pane(pane(1)));
+            core.mux_borrow()
+                .defer_free(DeferredFree::Pane(pane(1)));
 
             // Then
             for index in 1..=128 {
@@ -1520,13 +1659,17 @@ mod tests {
     #[test]
     fn deferred_free_cutoff_is_bounded_and_defers_new_entries() {
         let core = CoreState::new();
-        core.defer_free(DeferredFree::Client(client(1)));
-        core.defer_free(DeferredFree::Pane(pane(1)));
-        core.defer_free(DeferredFree::Session(session(1)));
+        core.mux_borrow()
+            .defer_free(DeferredFree::Client(client(1)));
+        core.mux_borrow()
+            .defer_free(DeferredFree::Pane(pane(1)));
+        core.mux_borrow()
+            .defer_free(DeferredFree::Session(session(1)));
 
         let mut cutoff = core.deferred_free_turn_cutoff(1);
         assert_eq!(core.pop_deferred_free(&mut cutoff), Some(DeferredFree::Client(client(1))));
-        core.defer_free(DeferredFree::Client(client(2)));
+        core.mux_borrow()
+            .defer_free(DeferredFree::Client(client(2)));
         assert_eq!(core.pop_deferred_free(&mut cutoff), None);
 
         let mut next_cutoff = core.deferred_free_turn_cutoff(64);
@@ -1570,8 +1713,7 @@ mod tests {
     #[test]
     fn cross_queue_reentry_waits_when_both_cutoffs_were_frozen_at_turn_start() {
         let core = CoreState::new();
-        core.try_enqueue_format_start(format_job(1))
-            .unwrap();
+        enqueue_format_start(&core, format_job(1)).unwrap();
 
         let mut format_remaining = core.format_start_turn_cutoff(64);
         let mut file_remaining = core.file_done_turn_cutoff(64);
@@ -1590,12 +1732,30 @@ mod tests {
     fn role_local_allocators_are_independent_and_preserve_identity() {
         let first = CoreState::new();
         let second = CoreState::new();
-        assert_eq!(first.allocate_file_stream(), Ok(3));
-        assert_eq!(first.allocate_file_stream(), Ok(4));
-        assert_eq!(second.allocate_file_stream(), Ok(3));
-        assert_eq!(first.try_enqueue_format_start(format_job(1)), Ok(StartRequestId::new(1).unwrap()));
-        assert_eq!(first.try_enqueue_format_start(format_job(2)), Ok(StartRequestId::new(2).unwrap()));
-        assert_eq!(second.try_enqueue_format_start(format_job(1)), Ok(StartRequestId::new(1).unwrap()));
+        assert_eq!(
+            first
+                .client_borrow()
+                .files()
+                .allocate_file_stream(),
+            Ok(3)
+        );
+        assert_eq!(
+            first
+                .client_borrow()
+                .files()
+                .allocate_file_stream(),
+            Ok(4)
+        );
+        assert_eq!(
+            second
+                .client_borrow()
+                .files()
+                .allocate_file_stream(),
+            Ok(3)
+        );
+        assert_eq!(enqueue_format_start(&first, format_job(1)), Ok(StartRequestId::new(1).unwrap()));
+        assert_eq!(enqueue_format_start(&first, format_job(2)), Ok(StartRequestId::new(2).unwrap()));
+        assert_eq!(enqueue_format_start(&second, format_job(1)), Ok(StartRequestId::new(1).unwrap()));
 
         let mut first_cutoff = first.format_start_turn_cutoff(64);
         assert_eq!(
@@ -1622,16 +1782,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn stream_allocation_uses_the_last_positive_c_int_then_exhausts() {
-        let core = CoreState::new();
-        core.next_file_stream
-            .set(Some(i32::MAX));
-
-        assert_eq!(core.allocate_file_stream(), Ok(i32::MAX));
-        assert_eq!(core.allocate_file_stream(), Err(FileStreamAllocationError::Exhausted));
-    }
-
     struct WakeFlag(AtomicBool);
 
     impl Wake for WakeFlag {
@@ -1655,5 +1805,396 @@ mod tests {
                 .load(Ordering::SeqCst)
         );
         assert_eq!(core.poll_pending_work(&mut context), Poll::Ready(()));
+    }
+
+    /// Root and mux enqueue paths commit to the same FIFO before waking the pending-work waiter.
+    #[test]
+    fn deferred_free_segments_share_the_fifo_and_role_waker() {
+        let core = CoreState::new();
+        let flag = Arc::new(WakeFlag(AtomicBool::new(false)));
+        let waker = Waker::from(flag.clone());
+        let mut context = Context::from_waker(&waker);
+        for deferred in [DeferredFree::Session(session(1)), DeferredFree::Pane(pane(1))] {
+            assert_eq!(core.poll_pending_work(&mut context), Poll::Pending);
+            core.mux_borrow()
+                .defer_free(deferred);
+            assert!(
+                flag.0
+                    .load(Ordering::SeqCst)
+            );
+            core.mux_borrow()
+                .defer_free(DeferredFree::Client(client(1)));
+            let mut cutoff = core.deferred_free_turn_cutoff(64);
+            assert_eq!(cutoff, 2);
+            assert_eq!(core.pop_deferred_free(&mut cutoff), Some(deferred));
+            assert_eq!(core.pop_deferred_free(&mut cutoff), Some(DeferredFree::Client(client(1))));
+            assert_eq!(core.pop_deferred_free(&mut cutoff), None);
+            flag.0
+                .store(false, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn format_start_admission_and_shutdown_use_the_role_waker() {
+        let core = CoreState::new();
+        let flag = Arc::new(WakeFlag(AtomicBool::new(false)));
+        let waker = Waker::from(flag.clone());
+        let mut context = Context::from_waker(&waker);
+        assert_eq!(core.poll_pending_work(&mut context), Poll::Pending);
+
+        let id = enqueue_format_start(&core, format_job(1)).unwrap();
+        assert!(
+            flag.0
+                .load(Ordering::SeqCst)
+        );
+        assert_eq!(core.poll_pending_work(&mut context), Poll::Ready(()));
+        core.begin_shutdown();
+        assert!(
+            core.pending_work
+                .is_shutting_down()
+        );
+        assert_eq!(enqueue_format_start(&core, format_job(2)), Err(PendingEnqueueError::ShuttingDown));
+        let mut cutoff = core.format_start_turn_cutoff(64);
+        assert_eq!(
+            core.pop_format_start(&mut cutoff),
+            Some(FormatStartRequest {
+                id,
+                job: format_job(1)
+            })
+        );
+        assert_eq!(core.pop_format_start(&mut cutoff), None);
+
+        flag.0
+            .store(false, Ordering::SeqCst);
+        assert_eq!(core.poll_pending_work(&mut context), Poll::Pending);
+        assert_eq!(enqueue_format_start(&core, format_job(3)), Err(PendingEnqueueError::ShuttingDown));
+        assert!(
+            !flag
+                .0
+                .load(Ordering::SeqCst)
+        );
+        assert!(!core.has_format_start());
+        core.begin_shutdown();
+        assert!(
+            flag.0
+                .load(Ordering::SeqCst)
+        );
+    }
+
+    #[test]
+    fn replacing_width_overrides_does_not_clear_character_identities() {
+        use crate::text::utf8::Utf8Char;
+
+        let core = test_core();
+        let characters = core
+            .format_borrow()
+            .characters();
+        let grin = Utf8Char::from_parts("😀".as_bytes(), 2);
+        let packed = characters
+            .pack(&grin)
+            .expect("room in the registry");
+        core.mux_borrow()
+            .widths()
+            .replace_overrides(BTreeMap::from([(u32::from(b'a'), 2)]));
+        assert_eq!(
+            core.mux_borrow()
+                .widths()
+                .lookup(u32::from(b'a')),
+            (2, true)
+        );
+        assert_eq!(
+            characters
+                .unpack(packed)
+                .as_bytes(),
+            grin.as_bytes()
+        );
+    }
+
+    #[test]
+    fn cloned_handle_keeps_character_identities() {
+        use crate::text::utf8::Utf8Char;
+
+        let core = test_core();
+        let characters = Rc::clone(
+            core.format_borrow()
+                .characters(),
+        );
+        let widths = Rc::clone(
+            core.mux_borrow()
+                .widths(),
+        );
+        let grin = Utf8Char::from_parts("😀".as_bytes(), 2);
+        let packed = characters
+            .pack(&grin)
+            .unwrap();
+        widths.replace_overrides(BTreeMap::from([(0x1f600, 1)]));
+        drop(core);
+        assert_eq!(
+            characters
+                .unpack(packed)
+                .as_bytes(),
+            grin.as_bytes()
+        );
+        assert_eq!(characters.pack(&grin), Some(packed));
+        assert_eq!(widths.lookup(0x1f600), (1, true));
+    }
+
+    mod window_ui {
+        use super::{CoreState, test_core};
+        use crate::client::test_support::register_test_client;
+        use crate::kernel::border::BoxLines;
+        use crate::kernel::geometry::{Point, Size};
+        use crate::kernel::key::Key;
+        use crate::kernel::model_key::WindowKey;
+        use crate::kernel::slots::GenerationalKey;
+        use crate::kernel::target::ResolvedTarget;
+        use crate::mux::window::WindowRegistryMut;
+        use crate::mux::window::test_support::window;
+        use crate::server::window_menu::display_menu as menu_display;
+        use crate::ui::overlay::menu::{Menu, MenuDisplayOptions, MenuFlags};
+        #[cfg(debug_assertions)]
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        /// Companion records follow externally issued generations and can be registered again after retirement.
+        #[test]
+        fn registration_access_and_retirement_round_trip() {
+            let core = CoreState::new();
+            let ui = core.ui_borrow();
+            let key = WindowKey::from_parts(1, 1).unwrap();
+            let other_generation = WindowKey::from_parts(1, 2).unwrap();
+            assert_eq!(ui.with_window_ui(key, |_| ()), None);
+            assert_eq!(ui.with_window_ui_mut(key, |_| ()), None);
+
+            ui.windows()
+                .register(key);
+            assert_eq!(ui.with_window_ui(key, |_| ()), Some(()));
+            assert_eq!(
+                ui.with_window_ui_mut(key, |ui| ui.set_menu_last(Point {
+                    x: 3,
+                    y: 4
+                })),
+                Some(())
+            );
+            assert_eq!(
+                ui.with_window_ui(key, |ui| ui.menu_last()),
+                Some(Point {
+                    x: 3,
+                    y: 4
+                })
+            );
+            assert_eq!(ui.with_window_ui(other_generation, |_| ()), None);
+            assert_eq!(ui.with_window_ui_mut(other_generation, |_| ()), None);
+            drop(
+                ui.windows()
+                    .take(other_generation),
+            );
+            assert_eq!(ui.with_window_ui(key, |_| ()), Some(()));
+
+            drop(
+                ui.windows()
+                    .take(key),
+            );
+            assert_eq!(ui.with_window_ui(key, |_| ()), None);
+            ui.windows()
+                .register(key);
+            assert_eq!(ui.with_window_ui(key, |ui| ui.menu_last()), Some(Point::default()));
+        }
+
+        #[cfg(debug_assertions)]
+        #[test]
+        fn shared_window_ui_access_rejects_nested_shared_access() {
+            let core = CoreState::new();
+            let ui = core.ui_borrow();
+            let key = WindowKey::from_parts(1, 1).unwrap();
+            ui.windows()
+                .register(key);
+
+            let panic =
+                catch_unwind(AssertUnwindSafe(|| ui.with_window_ui(key, |_| ui.with_window_ui(key, |_| ()))));
+
+            assert!(panic.is_err());
+        }
+
+        #[cfg(debug_assertions)]
+        #[test]
+        fn shared_window_ui_access_rejects_nested_mutable_access() {
+            let core = CoreState::new();
+            let ui = core.ui_borrow();
+            let key = WindowKey::from_parts(1, 1).unwrap();
+            ui.windows()
+                .register(key);
+
+            let panic = catch_unwind(AssertUnwindSafe(|| {
+                ui.with_window_ui(key, |_| ui.with_window_ui_mut(key, |_| ()))
+            }));
+
+            assert!(panic.is_err());
+        }
+
+        #[cfg(debug_assertions)]
+        #[test]
+        fn mutable_window_ui_access_rejects_nested_shared_access() {
+            let core = CoreState::new();
+            let ui = core.ui_borrow();
+            let key = WindowKey::from_parts(1, 1).unwrap();
+            ui.windows()
+                .register(key);
+
+            let panic = catch_unwind(AssertUnwindSafe(|| {
+                ui.with_window_ui_mut(key, |_| ui.with_window_ui(key, |_| ()))
+            }));
+
+            assert!(panic.is_err());
+        }
+
+        /// Both menu removal and record retirement release the UI borrow before one-shot cancellation.
+        #[test]
+        fn menu_teardown_allows_cancel_to_reenter_ui_and_models() {
+            for retire_record in [false, true] {
+                let core = test_core();
+                let mux = core.mux_borrow();
+                // The menu screen reads window options during initialisation.
+                crate::config::test_support::install_non_command_defaults(&core);
+                let size = Size {
+                    width: 80,
+                    height: 24,
+                };
+                let owner = Box::new(window(&core, size));
+                let key =
+                    mux.with_registry_mut(|registry| WindowRegistryMut::new(registry).create_window(owner));
+                let cancelled;
+                {
+                    let ui = core.ui_borrow();
+                    ui.windows()
+                        .register(key);
+                    assert!(
+                        !ui.with_window_ui(key, |ui| ui
+                            .menu()
+                            .is_some())
+                            .unwrap_or(false)
+                    );
+                    assert!(!crate::ui::overlay::menu::resize_window_menu(ui, key, size));
+                    let client = register_test_client(&core, b"window-ui-cancel");
+                    let target = ResolvedTarget {
+                        window: Some(key),
+                        ..ResolvedTarget::ZEROED
+                    };
+                    cancelled = Arc::new(AtomicBool::new(false));
+                    let observed = Arc::clone(&cancelled);
+                    let root = Arc::downgrade(&core.shared_state());
+                    assert_eq!(
+                        menu_display(
+                            core.server_borrow(),
+                            Menu::new(mux.widths(), b"menu"),
+                            client,
+                            MenuDisplayOptions {
+                                flags: MenuFlags::empty(),
+                                starting_choice: -1,
+                                event: None,
+                                position: Point {
+                                    x: 6,
+                                    y: 7
+                                },
+                                lines: BoxLines::BOX_LINES_SINGLE,
+                                styles: [None; 3],
+                                target: Some(&target),
+                                callback: Some(crate::ui::overlay::probe::completion(
+                                    move |supplied_server, index, choice| {
+                                        assert!(supplied_server.is_none());
+                                        assert_eq!((index, choice), (u32::MAX, Key::NONE));
+                                        let core = root
+                                            .upgrade()
+                                            .unwrap();
+                                        let has_menu = core
+                                            .ui_borrow()
+                                            .with_window_ui(key, |ui| {
+                                                ui.menu()
+                                                    .is_some()
+                                            });
+                                        assert_eq!(has_menu, if retire_record { None } else { Some(false) });
+                                        core.mux_borrow()
+                                            .with_registry(|registry| {
+                                                assert_eq!(
+                                                    registry
+                                                        .window_storage(key)
+                                                        .is_some(),
+                                                    !retire_record
+                                                );
+                                            });
+                                        assert!(
+                                            !observed.swap(true, Ordering::SeqCst),
+                                            "menu cancellation repeated"
+                                        );
+                                    }
+                                )),
+                            },
+                        ),
+                        Some(())
+                    );
+                    assert!(!cancelled.load(Ordering::SeqCst));
+                    assert!(
+                        ui.with_window_ui(key, |ui| ui
+                            .menu()
+                            .is_some())
+                            .unwrap_or(false)
+                    );
+                    assert!(crate::ui::overlay::menu::resize_window_menu(
+                        ui,
+                        key,
+                        Size {
+                            width: 8,
+                            height: 2
+                        }
+                    ));
+                    let origin = ui.with_window_ui(key, |ui| {
+                        let area = ui
+                            .menu()
+                            .unwrap()
+                            .area();
+                        area.origin
+                    });
+                    assert_eq!(origin, Some(Point::default()));
+
+                    if retire_record {
+                        let owner = mux.with_registry_mut(|registry| {
+                            registry.detach_window_index(key);
+                            registry
+                                .window_mut(key)
+                                .unwrap()
+                                .mark_destroyed();
+                            registry
+                                .take_destroyed_window_if_orphaned(key)
+                                .unwrap()
+                                .unwrap()
+                        });
+                        drop(
+                            ui.windows()
+                                .take(key),
+                        );
+                        drop(owner);
+                    } else {
+                        crate::ui::overlay::menu::take_menu(ui, key);
+                    }
+
+                    assert!(cancelled.load(Ordering::SeqCst));
+                    assert!(
+                        !ui.with_window_ui(key, |ui| ui
+                            .menu()
+                            .is_some())
+                            .unwrap_or(false)
+                    );
+                    assert!(!crate::ui::overlay::menu::resize_window_menu(ui, key, size));
+                    crate::ui::overlay::menu::take_menu(ui, key);
+                    drop(
+                        ui.windows()
+                            .take(key),
+                    );
+                }
+                drop(core);
+                assert!(cancelled.load(Ordering::SeqCst));
+            }
+        }
     }
 }

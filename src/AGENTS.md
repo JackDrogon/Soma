@@ -67,6 +67,19 @@
   由主线程在无并行编辑时执行。
 - 代码与注释中不写计划或任务编号（如 `B6`、`B9.T6`、`M8`）；阶段与进度只记在计划和进度文档。
 
+## crate 与可见性
+
+- 每个上下文是一个 crate `soma-<ctx>`：`src/<ctx>/lib.rs` 只写所需 `#![feature]`、每个生产依赖一行
+  `use soma_<dep>::<dep>;` 与 `#[path = "mod.rs"] pub mod <ctx>;`，代码里照旧写 `crate::<ctx>::…`。依赖边须在
+  `ALLOWED_DEPS` 内，且与 `Cargo.toml` 的 `soma-*` 依赖一致（`crate-manifest` 规则）。
+- 项只在被别的 crate 的生产代码使用时才 `pub`，其路径上的 `mod` 与重导出随之 `pub`；只被测试用的项不公开。
+  宏展开要点名的项与宏生成的项一律 `pub`。cfg 孪生项（resource-probe 记录版与普通空版）可见性与签名必须一致。
+- 结构体字段不跨 crate：除 `tests/source/pod-structs.txt` 登记的纯值记录外字段一律私有（`pub(crate)` 也不行），
+  别的 crate 经 owner 的方法读写。
+- 单元测试在 `soma-unit`（`src/unit.rs` 把整棵源码编成一个 crate），`#[cfg(test)] mod tests` 照常放在实现文件末尾；
+  测试代码的仓库根路径用 `env!("SOMA_REPO_ROOT")`，不用 `CARGO_MANIFEST_DIR`。
+- 改动 resource-probe 门控的代码后，`just typecheck-probe` 也要过；默认 cfg 编过不代表 probe cfg 编过。
+
 ## 终端、进程与资源
 
 - 对 client、session、PTY、socket、子进程明确所有权；区分终端解析、屏幕状态、渲染与

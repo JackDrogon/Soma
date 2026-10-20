@@ -1,0 +1,28 @@
+[package]
+name = "soma-emulator"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+# Unit tests run in the root package's `unit` target, which compiles the whole tree as one crate.
+[lib]
+path = "lib.rs"
+test = false
+bench = false
+
+[dependencies]
+soma-text.workspace = true
+soma-kernel.workspace = true
+soma-platform.workspace = true
+soma-runtime.workspace = true
+soma-buffer.workspace = true
+soma-process.workspace = true
+bitflags.workspace = true
+bstr.workspace = true
+jiff.workspace = true
+rustix.workspace = true
+smallvec.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

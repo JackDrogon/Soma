@@ -1,16 +1,20 @@
-# Accepted OS-boundary census: 20 real production lines (string literals such as tmux's "unsafe permissions"
-# error text are not counted). Test-only OS calls account for 12 lines. Per-file ceilings may decrease, never increase.
-production	src/app/client.rs	2
-production	src/app/endpoint.rs	1
-production	src/app/server.rs	1
-production	src/command/cmd_pipe_pane.rs	1
-production	src/mux/spawn.rs	2
-production	src/platform/account.rs	1
-production	src/process/exec.rs	1
-production	src/process/job.rs	1
-production	src/process/mod.rs	4
-production	src/process/pane.rs	2
-production	src/process/proc.rs	3
+# Accepted OS-boundary census: 24 real production lines (string literals such as tmux's "unsafe permissions"
+# error text are not counted). Test-only OS calls account for 13 lines. Existing per-file ceilings may decrease, never increase.
+# 2026-10-16: +4 for src/platform/close_from.rs, a new audited OS boundary (glibc closefrom fallback) authorized by the user.
+production	src/app/role/client/client_role.rs	2
+production	src/runtime/native_endpoint/native_endpoint.rs	1
+production	src/app/role/server.rs	1
+production	src/command/pane/pipe/owned_pipe_pane_request.rs	1
+production	src/platform/query.rs	1
+production	src/platform/close_from.rs	4
+production	src/process/exec.rs	2
+production	src/process/job_launch.rs	2
+# 2026-10-17 B5a: pure move of the pane PTY fork (2 lines) from mux/spawn/spawn_context.rs next to its child trampoline.
+production	src/process/pane/pane_spawn_data.rs	4
+production	src/process/pipe_pane_spawn_data.rs	2
+production	src/process/process.rs	3
 production	src/runtime/signal.rs	1
-test	src/process/mod.rs	11
-test	src/process/pane.rs	1
+test	src/process/pane/pane_spawn_data.rs	1
+test	src/process/test_support.rs	11
+# Child-only closefrom probes: one fork boundary, reusing process test_support timeout/reaping/allocation guards.
+test	src/platform/close_from.rs	1

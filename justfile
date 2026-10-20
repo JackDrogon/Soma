@@ -76,15 +76,24 @@ fmt:
 fmt-check:
     cargo fmt --all --check
 
+# Lead batch gate: format, source ratchets, then every-target type check. Lint, test-quick and
+# `verify` belong to later tiers (plan roadmap §1 "门禁分级"), not to every batch
+[group('quality')]
+gate:
+    cargo fmt --all
+    python3 -B tests/source/check.py --run-root "{{ justfile_directory() }}/_ref/tmp/gate-$(date +%Y%m%dT%H%M%S%N)"
+    cargo check --workspace --locked --all-targets
+
 # Type-check every target (lib, bin, tests) without producing binaries
 [group('quality')]
 typecheck *args:
-    cargo check --workspace --locked --all-targets {{ args }}
+    cargo check --workspace --locked --all-targets --keep-going {{ args }}
 
-# Type-check only the library: the fast loop while editing, one line per diagnostic
+# Type-check the libraries (every context crate plus the unit-test crate's whole-tree lib), without test code:
+# the fast loop while editing, one line per diagnostic
 [group('quality')]
 check-lib *args:
-    cargo check --workspace --locked --lib --message-format short {{ args }}
+    cargo check --workspace --locked --lib --keep-going --message-format short {{ args }}
 
 # Type-check every target with the internal resource-probe cfg; target/probe keeps the changed
 # RUSTFLAGS from invalidating target/debug
@@ -93,11 +102,11 @@ typecheck-probe:
     RUSTFLAGS="--cfg soma_internal_resource_probe" CARGO_TARGET_DIR=target/probe cargo check --workspace --locked --all-targets
 
 # Build the internal resource-probe binary into target/probe (never over target/debug), run every
-# lib test with the probe cfg (the ledger-counting tests only exist there), and run the standalone
+# unit test with the probe cfg (the ledger-counting tests only exist there), and run the standalone
 # diagnostic end to end
 [group('quality')]
 resource-probe:
-    RUSTFLAGS="--cfg soma_internal_resource_probe" CARGO_TARGET_DIR=target/probe cargo nextest run --locked --lib
+    RUSTFLAGS="--cfg soma_internal_resource_probe" CARGO_TARGET_DIR=target/probe cargo nextest run --locked -p soma-unit --lib
     RUSTFLAGS="--cfg soma_internal_resource_probe" CARGO_TARGET_DIR=target/probe cargo build --locked
     bash tests/e2e/resource-probe.sh --binary "{{ justfile_directory() }}/target/probe/debug/tmux"
 
@@ -196,10 +205,11 @@ fix:
 fmt-repo:
     dprint fmt
 
-# Run Clippy lints
+# Run Clippy lints on every package: the per-context crates, the binary, and the unit-test crate (its lib build
+# is the whole-tree dead-code check)
 [group('quality')]
 lint:
-    cargo clippy --all-targets --all-features -- -D warnings
+    cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 # Clippy diagnostics for the given files or directory prefixes only (the rest of the crate is not
 # clean yet); exits 1 while any remain there
@@ -233,28 +243,30 @@ spellcheck:
 #  Test
 # ═════════════════════════════════════════════════════════════════════
 
-# Run unit and integration tests with cargo-nextest (doctests via cargo test)
+# Run unit and integration tests with cargo-nextest (doctests via cargo test). `--tests --benches`, not
+# `--all-targets`: the latter's explicit `--lib` would build the context crates' lib tests despite `test = false`
+# (their unit tests live in `soma-unit`).
 [group('test')]
 test *args:
-    cargo nextest run --workspace --locked --all-targets --all-features {{ args }}
+    cargo nextest run --workspace --locked --tests --benches --all-features {{ args }}
     cargo test --workspace --locked --doc --all-features
 
 # Run the nextest suite only, skipping the rustdoc pass over the crate (sub-agent targeted runs)
 [group('test')]
 test-quick *args:
-    cargo nextest run --workspace --locked --all-targets --all-features {{ args }}
+    cargo nextest run --workspace --locked --tests --benches --all-features {{ args }}
 
-# Unit tests of the library only, in the default feature set (the sub-agent end gate)
+# Unit tests only (the `soma-unit` crate), in the default feature set (the sub-agent end gate)
 [group('test')]
 test-lib *args:
-    cargo nextest run --workspace --locked --lib {{ args }}
+    cargo nextest run --locked -p soma-unit --lib {{ args }}
 
 # Run the tests with the plain libtest harness (fallback when nextest is missing)
 [group('test')]
 test-cargo:
-    cargo test --workspace --locked --all-targets --all-features
+    cargo test --workspace --locked --tests --benches --all-features
 
-# Acceptance: quick by default; `--full` adds the probe, all-features tests, tests/diff and all 151
+# Acceptance: quick by default; `--full` adds the probe, all-features tests, tests/diff and all 216
 # upstream cases; `--only`/`--run-root` split a run into bounded steps (see tests/README.md)
 [group('test')]
 verify *args:
@@ -271,7 +283,7 @@ runtime-smoke binary=(justfile_directory() / "target/debug/tmux"):
 upstream-regress source *args:
     bash tests/upstream/run-regress.sh --source "{{source}}" {{args}}
 
-# Compare layout operations against the frozen pre-migration binary
+# Compare layout operations against the frozen Soma baseline binary
 [group('test')]
 layout-contracts:
     bash tests/e2e/layout-contracts.sh

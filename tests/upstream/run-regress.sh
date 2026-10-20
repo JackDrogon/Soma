@@ -7,6 +7,7 @@ SCRIPT_DIR=$(dirname "$(readlink -f "$0")")
 source "$SCRIPT_DIR/../lib/sandbox.sh"
 
 MANIFEST="$SCRIPT_DIR/tmux-regress.sha256"
+TMUX_PROTOCOL_SHA256=
 DURATION_HINTS="$SCRIPT_DIR/case-durations.tsv"
 CASE_LIMIT=180
 
@@ -17,7 +18,7 @@ usage: tests/upstream/run-regress.sh --source PATH [options] CASE [CASE ...]
        tests/upstream/run-regress.sh --source PATH --list
 
 Required:
-  --source PATH             fixed tmux source tree matching the manifest
+  --source PATH             fixed tmux source tree matching a pinned manifest
 
 Options:
   --binary PATH             binary under test (default: target/debug/tmux)
@@ -25,8 +26,8 @@ Options:
   --case-timeout SECONDS    per-case wall limit, 1..180 (default: 180)
   --jobs COUNT              parallel case workers, 1..64 (default: 1)
   --run-root PATH           new owned output directory under _ref/tmp
-  --all                     run all 151 frozen cases
-  --list                    validate inputs and list all 151 frozen cases
+  --all                     run all cases in the matching frozen suite
+  --list                    validate inputs and list the matching frozen suite
 
 Each selected case runs once. Failures and timeouts make the driver nonzero;
 there are no retries, skips, or golden updates. Logs remain under _ref/tmp.
@@ -73,6 +74,17 @@ session.write_text(text.replace(old, new))
 
 print("adapted terminal-feature-utf8.sh: 1 env -i command")
 print("adapted new-session-environment.sh: 3 env -i commands")
+
+# Only the 95c1c3d7 suite has this case; the manifest already pinned its bytes.
+client = regress / "display-message-client.sh"
+if client.exists():
+    text = client.read_text()
+    old = "env -i PATH=/bin:/usr/bin TERM=$1 LC_ALL=C.UTF-8"
+    new = "env -i LD_LIBRARY_PATH=$LD_LIBRARY_PATH TMUX_TMPDIR=$TMUX_TMPDIR PATH=/bin:/usr/bin TERM=$1 LC_ALL=C.UTF-8"
+    if text.count(old) != 1:
+        raise SystemExit(f"unexpected display-message-client.sh env -i shape: {text.count(old)}")
+    client.write_text(text.replace(old, new))
+    print("adapted display-message-client.sh: 1 env -i command")
 PY
 }
 
@@ -180,10 +192,26 @@ source_root=$(readlink -f "$source_root") || exit 2
 }
 binary=$(sandbox_resolve_binary "$binary") || exit $?
 
-# This tracked file contains only fixed provenance, counts, and SHA-256 values.
-# Resolve the fixed manifest relative to this script for static analysis too.
+actual_tmux_c_line=$(/usr/bin/sha256sum "$source_root/tmux.c") || exit 2
+actual_tmux_c_sha256=${actual_tmux_c_line%% *}
+# Select only tracked manifests by source identity; the full inventory and tree
+# digest below must still match, so a modified suite cannot select its own pin.
 # shellcheck source-path=SCRIPTDIR source=tmux-regress.sha256
-source "$MANIFEST"
+source "$MANIFEST" || exit 2
+if [[ $actual_tmux_c_sha256 != "$TMUX_C_SHA256" ]]; then
+    MANIFEST="$SCRIPT_DIR/tmux-regress-95c1c3d7.sha256"
+    # shellcheck source-path=SCRIPTDIR source=tmux-regress-95c1c3d7.sha256
+    source "$MANIFEST" || exit 2
+fi
+actual_protocol_sha256=
+if [[ -n $TMUX_PROTOCOL_SHA256 ]]; then
+    [[ -f $source_root/tmux-protocol.h ]] || {
+        printf 'ERROR source tree is missing required tmux-protocol.h: %s\n' "$source_root" >&2
+        exit 2
+    }
+    actual_protocol_line=$(/usr/bin/sha256sum "$source_root/tmux-protocol.h") || exit 2
+    actual_protocol_sha256=${actual_protocol_line%% *}
+fi
 declare -a SOURCE_FILES=()
 mapfile -t SOURCE_FILES < <(cd "$source_root" && "$rg" --files -uu regress | LC_ALL=C sort)
 declare -a ALL_CASES=()
@@ -209,19 +237,22 @@ trace "stage=validate-source source=$source_root manifest=$MANIFEST"
     >"$SANDBOX_RUN_ROOT/source-files.sha256"
 actual_tree_line=$(/usr/bin/sha256sum "$SANDBOX_RUN_ROOT/source-files.sha256")
 actual_tree_sha256=${actual_tree_line%% *}
-actual_tmux_c_line=$(/usr/bin/sha256sum "$source_root/tmux.c")
-actual_tmux_c_sha256=${actual_tmux_c_line%% *}
 {
     printf 'expected_commit=%s\n' "$TMUX_COMMIT"
     printf 'expected_regress_tree_sha256=%s\n' "$TMUX_REGRESS_TREE_SHA256"
     printf 'actual_regress_tree_sha256=%s\n' "$actual_tree_sha256"
     printf 'expected_tmux_c_sha256=%s\n' "$TMUX_C_SHA256"
     printf 'actual_tmux_c_sha256=%s\n' "$actual_tmux_c_sha256"
+    if [[ -n $TMUX_PROTOCOL_SHA256 ]]; then
+        printf 'expected_protocol_sha256=%s\n' "$TMUX_PROTOCOL_SHA256"
+        printf 'actual_protocol_sha256=%s\n' "$actual_protocol_sha256"
+    fi
     printf 'regress_files=%d\n' "${#SOURCE_FILES[@]}"
     printf 'regress_cases=%d\n' "${#ALL_CASES[@]}"
 } >"$SANDBOX_RUN_ROOT/source-validation.log"
 if [[ $actual_tree_sha256 != "$TMUX_REGRESS_TREE_SHA256" || \
-      $actual_tmux_c_sha256 != "$TMUX_C_SHA256" ]]; then
+      $actual_tmux_c_sha256 != "$TMUX_C_SHA256" || \
+      $actual_protocol_sha256 != "$TMUX_PROTOCOL_SHA256" ]]; then
     printf 'ERROR source input validation failed; evidence: %s\n' "$SANDBOX_RUN_ROOT" >&2
     exit 2
 fi
@@ -237,7 +268,13 @@ inputs="$SANDBOX_RUN_ROOT/inputs"
 mkdir "$inputs"
 trace "stage=copy-validated-inputs destination=$inputs"
 cp -a "$source_root/regress" "$inputs/regress"
+chmod -R u+w "$inputs/regress"
 cp -p "$source_root/tmux.c" "$inputs/tmux.c"
+source_fixtures=("$inputs/tmux.c")
+if [[ -n $TMUX_PROTOCOL_SHA256 ]]; then
+    cp -p "$source_root/tmux-protocol.h" "$inputs/tmux-protocol.h"
+    source_fixtures+=("$inputs/tmux-protocol.h")
+fi
 cp -p "$binary" "$inputs/tmux"
 adapt_disposable_tty_keys "$inputs/regress" \
     >"$SANDBOX_RUN_ROOT/tty-keys-adaptation.log" 2>&1 || {
@@ -297,7 +334,7 @@ run_case() {
     # in an unprivileged user namespace, where the kernel cannot decode file handles
     # and logs "falling back to xino=off" to dmesg once per case. The binary is large
     # and never written, so it is bound read-only instead of copied.
-    cp -a --reflink=auto "$inputs/regress" "$inputs/tmux.c" "$record/root/"
+    cp -a --reflink=auto "$inputs/regress" "${source_fixtures[@]}" "$record/root/"
 
     sandbox_build_bwrap "$record" "$library_path"
     SANDBOX_BWRAP+=(

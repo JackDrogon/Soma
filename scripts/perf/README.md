@@ -8,6 +8,9 @@
 验收结论。当前产品只有一种事件后端；历史上按 legacy/Tokio 双边对照采集的记录属于那个
 时点的证据，不能当作当前源码的性能验收。
 
+例外：子目录 [`parser-pipeline/`](parser-pipeline/README.md) 是命令解析器性能工作的证据归档（处理过的数据、
+测量脚本与补丁），服务于 [`docs/parser-perf/`](../../docs/parser-perf/README.md)，不是上述观测入口。
+
 ## 工具
 
 | 入口 | 用途 | 输出模型 |

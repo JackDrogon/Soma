@@ -1,0 +1,10 @@
+# Frozen upstream inputs for Soma's Linux x86_64 comparison target.
+TMUX_COMMIT=95c1c3d7c50795170fd95ec8614bf45fea09faab
+TMUX_VERSION=next-3.9
+TMUX_REGRESS_FILE_COUNT=361
+TMUX_REGRESS_CASE_COUNT=216
+# SHA-256 of the sorted `sha256sum regress/...` inventory, including paths.
+TMUX_REGRESS_TREE_SHA256=b8e5ed8a113e0806452b6f35a719107c8ba2e3ff7e57fae3bd96b828c2590313
+TMUX_C_SHA256=ad20abf295f63c5cb5b92b14edcd7e3d1c2171e179607a7d198f9308017c82d2
+# A regression also reads the client/server protocol definitions outside regress/.
+TMUX_PROTOCOL_SHA256=70a738859126eabf6e9ab88848d6f299eeace990079ab8c5cb5162b8355e700a

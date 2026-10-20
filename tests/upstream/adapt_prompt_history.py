@@ -6,6 +6,7 @@ import sys
 from frozen_adapter import replace_sync_block
 
 FIXED_SOURCE_SHA256 = "f3773ea1da712be8b9df9757019ffad36942f468fecf16fb203b6008a4a0cf4f"
+UPSTREAM_FIXED_SHA256 = "d5545ade7fd5c5675ebfdff6692bb319b7f79825f75254d9532c4e203c9d0ee9"
 ORIGINAL_BLOCK = b"""\
 $OUTER send-keys Escape || exit 1
 
@@ -46,12 +47,18 @@ def transform(source):
     return replace_sync_block(
         source, "prompt-words-history.sh", FIXED_SOURCE_SHA256,
         ORIGINAL_BLOCK, ADAPTER_BLOCK,
+        upstream_fixed_sha256=UPSTREAM_FIXED_SHA256,
     )
 
 
 def adapt(regress_dir):
     target = regress_dir / "prompt-words-history.sh"
-    target.write_bytes(transform(target.read_bytes()))
+    source = target.read_bytes()
+    adapted = transform(source)
+    if adapted == source:
+        print("unchanged prompt-words-history.sh: upstream already waits for prompt clear")
+        return
+    target.write_bytes(adapted)
     print("adapted prompt-words-history.sh: wait for prompt clear before M-r")
 
 

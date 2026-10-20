@@ -1,3 +1,4 @@
+import hashlib
 import os
 import pathlib
 import subprocess
@@ -9,6 +10,7 @@ import adapt_prompt_history as adapter
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "_ref/progress/tmux-rust-port/tmp/20260912T041457Z/tmux-source/regress/prompt-words-history.sh"
 TMP_ROOT = ROOT / "_ref/tmp"
+UPSTREAM_SOURCE = ROOT / "_ref/progress/upstream-sync/tmux-source-95c1c3d7/regress/prompt-words-history.sh"
 
 FAKE_TMUX = r"""#!/usr/bin/env sh
 set -eu
@@ -99,6 +101,23 @@ class AdaptPromptHistoryTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     adapter.adapt(pathlib.Path(work))
                 self.assertEqual(target.read_bytes(), source)
+
+    def test_upstream_fixed_source_is_unchanged_and_unknown_edits_are_rejected(self):
+        source = UPSTREAM_SOURCE.read_bytes()
+        self.assertEqual(hashlib.sha256(source).hexdigest(), adapter.UPSTREAM_FIXED_SHA256)
+        self.assertEqual(adapter.transform(source), source)
+        self.assertNotIn(adapter.ADAPTER_BLOCK, source)
+        with tempfile.TemporaryDirectory(dir=TMP_ROOT) as temporary:
+            regress = pathlib.Path(temporary)
+            target = regress / "prompt-words-history.sh"
+            target.write_bytes(source)
+            adapter.adapt(regress)
+            self.assertEqual(target.read_bytes(), source)
+            changed = source + b"# changed\n"
+            target.write_bytes(changed)
+            with self.assertRaises(ValueError):
+                adapter.adapt(regress)
+            self.assertEqual(target.read_bytes(), changed)
 
     def test_adapted_script_is_valid_posix_shell(self):
         result = subprocess.run(

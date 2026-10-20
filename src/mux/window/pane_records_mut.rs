@@ -1,20 +1,34 @@
-use super::*;
-use crate::mux::model::ModelRegistry;
+use super::pane_close_set::PaneCloseAction;
+use super::pane_records::PaneRecords;
+use super::window_close_set::WindowCloseSet;
+use super::window_pending_lifecycle::WindowQueuedAction;
+use super::{Pane, PaneFlags, PaneLifecycleResult};
+use crate::kernel::model_key::{PaneKey, WindowKey};
+use crate::mux::ModelRegistry;
 use crate::mux::spawn::SpawnFlags;
+use crate::process::PaneIo;
+use crate::process::PaneProcessRegistry;
 
 /// Pane identity, membership and lifecycle commits under an exclusive registry borrow.
-pub(super) struct PaneRecordsMut<'a> {
+/// Owns no pane itself; reentrant cleanup and notifications must follow release of the view.
+pub(crate) struct PaneRecordsMut<'a> {
     registry: &'a mut ModelRegistry,
 }
 
 impl<'a> PaneRecordsMut<'a> {
-    pub(super) fn new(registry: &'a mut ModelRegistry) -> Self {
+    /// Lends pane commits for this exclusive registry borrow; callbacks must wait until it ends.
+    pub(crate) fn new(registry: &'a mut ModelRegistry) -> Self {
         Self {
             registry,
         }
     }
 
-    pub(super) fn create_pane(&mut self, pane: Box<Pane>) -> PaneKey {
+    /// Transfers pane ownership to the registry, binds a fresh public ID/key and publishes the ID.
+    /// Ports registration in `window_pane_create()`; storage receives one initial pin, but no window order.
+    ///
+    /// # Panics
+    /// Panics if newly inserted pane storage cannot be resolved for binding.
+    pub(crate) fn create_pane(&mut self, pane: Box<Pane>) -> PaneKey {
         let registry = &mut *self.registry;
         let id = registry.allocate_pane_id();
         let key = registry.insert_pane(pane);
@@ -26,6 +40,12 @@ impl<'a> PaneRecordsMut<'a> {
         key
     }
 
+    /// Ports the membership portion of `window_add_pane()` using spawn placement flags.
+    /// Requires live owners and a neighbor for ordinary nonempty-window insertion. Tiled panes
+    /// stack last; floats stack just below a modal pane, otherwise first. Does not assign a layout.
+    ///
+    /// # Panics
+    /// Panics if a required pane/window/neighbor is absent or a modal pane lacks its stacking entry.
     pub(super) fn insert_pane_order(
         &mut self,
         window: WindowKey,
@@ -104,6 +124,13 @@ impl<'a> PaneRecordsMut<'a> {
         window.insert_pane_at(index, z_index, pane);
     }
 
+    /// Ports selection/history repair in `window_lost_pane()` without removing membership.
+    /// Prefers the remembered modal selection, then MRU history, then supplied neighbors.
+    /// Returns the replacement active key, or `None` if the lost pane was inactive or no replacement exists.
+    /// Notifications and scene invalidation follow this commit outside the borrow.
+    ///
+    /// # Panics
+    /// Panics if the parent window or the selected replacement pane is absent.
     pub(super) fn lose_pane(
         &mut self,
         window: WindowKey,
@@ -153,9 +180,15 @@ impl<'a> PaneRecordsMut<'a> {
         active
     }
 
+    /// Serializes an owned action behind the parent's window barrier, or the pane's own FIFO.
+    /// The pane must exist; always returns `Pending` and performs no endpoint closure in this call.
+    ///
+    /// # Panics
+    /// Panics if the pane no longer exists.
     pub(super) fn enqueue_pane_lifecycle(
         &mut self,
         key: PaneKey,
+        io: &PaneIo,
         action: PaneCloseAction,
     ) -> PaneLifecycleResult {
         let registry = &mut *self.registry;
@@ -178,10 +211,20 @@ impl<'a> PaneRecordsMut<'a> {
         registry
             .pane_mut(key)
             .expect("lifecycle pane disappeared")
-            .enqueue_lifecycle(action)
+            .enqueue_lifecycle(io, action)
     }
 
-    pub(super) fn take_window_respawn_close(&mut self, key: WindowKey) -> Option<WindowCloseSet> {
+    /// Takes a retained barrier or builds one for the window's current respawn request.
+    /// Returns `None` for no live window/lifecycle/respawn or while independent pane actions remain.
+    /// The caller must restore an unfinished barrier; closure happens after the registry borrow ends.
+    ///
+    /// # Panics
+    /// Panics if lifecycle identity disagrees with the window or an ordered pane is absent.
+    pub(super) fn take_window_respawn_close(
+        &mut self,
+        key: WindowKey,
+        processes: &PaneProcessRegistry,
+    ) -> Option<WindowCloseSet> {
         let registry = &mut *self.registry;
         let pending = registry
             .window(key)?
@@ -198,7 +241,7 @@ impl<'a> PaneRecordsMut<'a> {
         if let Some(close) = pending.take_close() {
             return Some(close);
         }
-        Some(PaneRecords::new(registry).window_close_set(key))
+        Some(PaneRecords::new(registry).window_close_set(key, processes))
     }
 }
 
@@ -215,33 +258,34 @@ mod tests {
             // Given
             let core = crate::app::core::test_support::test_core();
             let (window, left, right) = crate::mux::layout::test_support::split_window(&core, 81, 24);
-            core.with_registry_mut(|registry| {
-                let owner = registry
-                    .window_mut(window)
-                    .unwrap();
-                owner.set_active_key(Some(left));
-                owner.begin_modal(right);
-                owner.set_active_key(Some(right));
+            core.mux_borrow()
+                .with_registry_mut(|registry| {
+                    let owner = registry
+                        .window_mut(window)
+                        .unwrap();
+                    owner.set_active_key(Some(left));
+                    owner.begin_modal(right);
+                    owner.set_active_key(Some(right));
 
-                // When
-                let selected = PaneRecordsMut::new(registry).lose_pane(window, right, None, None);
+                    // When
+                    let selected = PaneRecordsMut::new(registry).lose_pane(window, right, None, None);
 
-                // Then
-                assert_eq!(selected, Some(left), "remembered selection wins");
-                let owner = registry
-                    .window(window)
-                    .unwrap();
-                assert_eq!(owner.active_key(), Some(left), "active selection committed");
-                assert_eq!(owner.modal_key(), None, "lost modal pane cleared");
-                assert!(
-                    registry
-                        .pane(left)
-                        .unwrap()
-                        .flags()
-                        .contains(PaneFlags::CHANGED),
-                    "replacement redraw"
-                );
-            });
+                    // Then
+                    assert_eq!(selected, Some(left), "remembered selection wins");
+                    let owner = registry
+                        .window(window)
+                        .unwrap();
+                    assert_eq!(owner.active_key(), Some(left), "active selection committed");
+                    assert_eq!(owner.modal_key(), None, "lost modal pane cleared");
+                    assert!(
+                        registry
+                            .pane(left)
+                            .unwrap()
+                            .flags()
+                            .contains(PaneFlags::CHANGED),
+                        "replacement redraw"
+                    );
+                });
         }
 
         /// Given a remembered pane lost before the modal pane, when both are lost, then a neighbor is selected.
@@ -250,31 +294,32 @@ mod tests {
             // Given
             let core = crate::app::core::test_support::test_core();
             let (window, left, right) = crate::mux::layout::test_support::split_window(&core, 81, 24);
-            core.with_registry_mut(|registry| {
-                let owner = registry
-                    .window_mut(window)
-                    .unwrap();
-                owner.set_active_key(Some(left));
-                owner.begin_modal(right);
-                owner.set_active_key(Some(right));
+            core.mux_borrow()
+                .with_registry_mut(|registry| {
+                    let owner = registry
+                        .window_mut(window)
+                        .unwrap();
+                    owner.set_active_key(Some(left));
+                    owner.begin_modal(right);
+                    owner.set_active_key(Some(right));
 
-                // When / Then
-                assert_eq!(PaneRecordsMut::new(registry).lose_pane(window, left, None, None), None);
-                assert_eq!(
-                    registry
+                    // When / Then
+                    assert_eq!(PaneRecordsMut::new(registry).lose_pane(window, left, None, None), None);
+                    assert_eq!(
+                        registry
+                            .window(window)
+                            .unwrap()
+                            .modal_key(),
+                        Some(right),
+                        "modal remains"
+                    );
+                    assert_eq!(PaneRecordsMut::new(registry).lose_pane(window, right, None, None), None);
+                    let owner = registry
                         .window(window)
-                        .unwrap()
-                        .modal_key(),
-                    Some(right),
-                    "modal remains"
-                );
-                assert_eq!(PaneRecordsMut::new(registry).lose_pane(window, right, None, None), None);
-                let owner = registry
-                    .window(window)
-                    .unwrap();
-                assert_eq!(owner.active_key(), None, "lost fallback is not resurrected");
-                assert_eq!(owner.modal_key(), None, "modal cleared");
-            });
+                        .unwrap();
+                    assert_eq!(owner.active_key(), None, "lost fallback is not resurrected");
+                    assert_eq!(owner.modal_key(), None, "modal cleared");
+                });
         }
     }
 }

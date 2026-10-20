@@ -1,5 +1,9 @@
-use super::*;
+use super::format_entry::owned_format_value;
+use crate::kernel::error::bytes::{ByteWriter, build_bytes};
+use crate::platform::bytes::c_string_bytes;
+use bstr::BString;
 
+/// Appends decimal digits to a caller-owned list buffer without adding a separator or terminator.
 pub(super) fn append_decimal(buffer: &mut Vec<u8>, value: u32) {
     buffer.extend_from_slice(
         value
@@ -63,54 +67,19 @@ pub(super) fn nonempty_value(buffer: &[u8]) -> Option<BString> {
     }
 }
 
-/// One list value a callback joins item by item in a reusable scratch buffer.
-pub(super) struct JoinedValue {
-    joined: Vec<u8>,
-}
-
-impl JoinedValue {
-    pub(super) fn new() -> Self {
-        Self {
-            joined: Vec::new(),
-        }
-    }
-
-    /// Reserves once for all pieces of an item before appending them in order.
-    pub(super) fn append(&mut self, pieces: &[&[u8]]) {
-        let appended: usize = pieces
-            .iter()
-            .map(|piece| piece.len())
-            .sum();
-        self.joined
-            .reserve(appended);
-        for piece in pieces {
-            self.joined
-                .extend_from_slice(piece);
-        }
-    }
-
-    pub(super) fn into_value(self) -> BString {
-        self.joined
-            .into()
-    }
-
-    /// The joined value with its trailing separator replaced by the terminator,
-    /// C's overwrite of the separator it had appended after the last item.
-    ///
-    /// Only for a non-empty walk, which the empty list's own value covers.
-    pub(super) fn into_value_over_trailing_separator(mut self) -> BString {
-        self.joined
-            .pop();
-        self.into_value()
-    }
+/// Renders a boolean with the format language's numeric truth spelling.
+pub(super) fn bool_value(value: bool) -> BString {
+    BString::from(if value { b"1" } else { b"0" })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{BString, append_decimal, bounded_value, c_string_bytes, composed_value, nonempty_value};
+    use crate::platform::bytes::build_c_string;
+    use bstr::ByteSlice;
 
     mod assembled_values {
-        use super::*;
+        use super::composed_value;
 
         /// Given several raw pieces, when composed, then only the first NUL ends the value.
         #[test]
@@ -124,31 +93,11 @@ mod tests {
             // Then
             assert_eq!(value.as_slice(), b"head\xff:-9223372036854775808");
         }
-
-        /// Given a growing list, when its trailing separator is removed, then all items stay in order.
-        #[test]
-        fn joined_items_survive_repeated_growth() {
-            // Given
-            let mut joined = JoinedValue::new();
-            let mut expected = Vec::new();
-            // When
-            for _ in 0..2049 {
-                joined.append(&[b"\xff", b","]);
-                expected.extend_from_slice(b"\xff,");
-            }
-            expected.pop();
-            // Then
-            assert_eq!(
-                joined
-                    .into_value_over_trailing_separator()
-                    .as_slice(),
-                expected
-            );
-        }
     }
 
     mod account_names {
-        use super::*;
+        use super::BString;
+        use crate::platform::account::user_name;
 
         /// Given the real UID, when its name is read, then libc's raw database bytes are returned.
         #[test]

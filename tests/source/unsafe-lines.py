@@ -3,6 +3,8 @@
 
 Usage: unsafe-lines.py [SRC_DIR] [--files N]
 Test modules follow the census rule: a top-level `#[cfg(test)] [pub(..)] mod x {` up to the next line starting `}`.
+A shared fixture file `test_support.rs` (declared `#[cfg(test)]` by its parent) is test code throughout, the same
+exclusion `check.py` layer-deps uses.
 """
 import collections
 import os
@@ -26,10 +28,15 @@ def kind(stripped, code):
 
 def classify(path):
     """Yields (category, line) for every line of `path` containing `unsafe`."""
+    fixture_file = os.path.basename(path) == "test_support.rs"
     in_test = pending = False
     with open(path, encoding="utf-8", errors="replace") as source:
         for line in source:
             stripped = line.strip()
+            if fixture_file:
+                if "unsafe" in line:
+                    yield kind(stripped, "test"), line
+                continue
             if in_test:
                 if line.startswith("}"):
                     in_test = False

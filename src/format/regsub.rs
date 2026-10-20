@@ -11,6 +11,8 @@ pub(super) fn regex_matches(pattern: &[u8], text: &[u8], case_insensitive: bool)
     regex.exec_at(text, 0, &mut [], false)
 }
 
+/// Appends replacement bytes, expanding backslash-digit references to nonempty capture ranges.
+/// Port of `regsub_expand()`; ranges address `text`, and an absent or empty capture leaves its digit literal.
 fn regsub_expand(output: &mut Vec<u8>, replacement: &[u8], text: &[u8], matches: &[Option<Range<usize>>; 10]) {
     let mut index = 0;
     while index < replacement.len() {
@@ -34,6 +36,9 @@ fn regsub_expand(output: &mut Vec<u8>, replacement: &[u8], text: &[u8], matches:
 }
 
 /// Replace regex matches with optional case folding, preserving tmux's byte-oriented backreference rules.
+/// Port of `regsub()`. Inputs stop at their first NUL; empty pattern or text returns unchanged text.
+/// Returns `None` on compilation failure. Leading `^` limits replacement to the first match,
+/// and empty matches advance by bytes to keep the scan finite.
 pub fn regsub(pattern: &[u8], replacement: &[u8], text: &[u8], case_insensitive: bool) -> Option<BString> {
     let pattern = c_string_bytes(pattern);
     let replacement = c_string_bytes(replacement);
@@ -80,7 +85,7 @@ pub fn regsub(pattern: &[u8], replacement: &[u8], text: &[u8], case_insensitive:
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::regsub;
 
     mod format_modifiers {
         use crate::format::test_support::tree;
@@ -133,7 +138,7 @@ mod tests {
     }
 
     mod byte_inputs {
-        use super::*;
+        use super::regsub;
 
         /// Given raw bytes and C terminators, when replacing matches, then only bytes before NUL participate.
         #[test]

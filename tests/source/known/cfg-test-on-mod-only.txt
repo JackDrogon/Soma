@@ -1,0 +1,50 @@
+# Item-level `#[cfg(test)]` accessors kept after field encapsulation (lead review 2026-10-20,
+# _ref/progress/field-encapsulation/evidence/f2t/T*-report.md). Before the fields became private these tests read them
+# directly from other files. Each entry below had every use checked against the ladder (same-file test -> production API
+# -> move the test into the definition file -> production observation of the same fact) and none fit without weakening
+# an assertion or changing which layer the test exercises. Remove an entry as soon as a production observation exists.
+
+# Boundary states production cannot reach in a test: a generation one short of exhaustion (natural advance is ~2^32
+# reuses), a write sequence at u64::MAX, and Calendar inputs for several fixed locales (the only production constructor
+# reads process-wide LC_* variables).
+src/kernel/slots/generational_slots.rs	item	impl<T> Slot<T> {
+src/kernel/slots/generational_slots.rs	item	pub(crate) fn slots_mut(&mut self) -> &mut Vec<Slot<T>> {
+src/runtime/flow/write_protocol.rs	item	pub(crate) const fn new(sequence: u64) -> Self {
+src/platform/time_locale.rs	item	pub(crate) fn new(locale: Locale) -> Self {
+
+# Lifecycle witnesses: driver tests prove the resource behind one peer stays Active during dispatch and is Closed after
+# retire (no production query maps a peer to its resource); the emulator fixture counts every issued input owner,
+# including orphaned registrations no pane holds.
+src/process/process.rs	item	pub fn into_inner(self) -> ResourceEpoch {
+src/emulator/emulator_state.rs	item	pub(crate) fn next_input_owner(&self) -> u64 {
+
+# Queue ownership witnesses: multi-continuation batches built in one admission (batch-internal order), and proof that
+# the item ownership store itself is empty after completion/drain, not only the order queue.
+src/queue/queue_item_batch.rs	item	pub fn items(&self) -> &VecDeque<Box<QueueItem>> {
+src/queue/queue_item_batch.rs	item	pub fn items_mut(&mut self) -> &mut VecDeque<Box<QueueItem>> {
+src/queue/queue_store.rs	item	use std::cell::{Ref, RefMut};
+src/queue/queue_store.rs	item	pub fn items(&self) -> Ref<'_, BTreeMap<QueueItemId, Box<QueueItem>>> {
+src/queue/queue_store.rs	item	pub fn items_mut(&self) -> RefMut<'_, BTreeMap<QueueItemId, Box<QueueItem>>> {
+
+# Event and monitor witnesses: the registered sink list (order and removal) and a monitor target's recorded history.
+src/events/event_registry.rs	item	pub(super) fn sinks(&self) -> &Vec<EventSink> {
+src/events/monitor/monitor_targets.rs	item	pub(crate) fn entries(&self) -> &Vec<MonitorTarget> {
+
+# Pane close barrier witnesses: the pending close action and whether a window close set has started.
+src/mux/window/pane.rs	item	pub(crate) fn action(&self) -> &Option<PaneCloseAction> {
+src/mux/window/window_close_set.rs	item	pub(crate) fn started(&self) -> bool {
+
+# Tree mode fixtures: a pane-less standalone tree (every production constructor needs a live pane and mode), its
+# geometry/preview/menu set-up, row keys and names, and the fallible model borrow that proves a callback released it.
+src/ui/mode/list/mode_tree.rs	item	pub(crate) fn new(
+src/ui/mode/list/mode_tree.rs	item	pub fn set_menu(&mut self, menu: &'static [(&'static [u8], Key)]) {
+src/ui/mode/list/mode_tree.rs	item	pub fn callbacks_mut(&mut self) -> &mut TreeModeCallbacks {
+src/ui/mode/list/mode_tree.rs	item	pub(crate) fn from_parts(
+src/ui/mode/list/tree_model.rs	item	pub(crate) fn state(&self) -> &Rc<RefCell<ModeTreeState>> {
+src/ui/mode/list/tree_model.rs	item	pub fn set_pane(&mut self, pane: ModePane) {
+src/ui/mode/list/tree_model.rs	item	pub fn set_width(&mut self, width: u32) {
+src/ui/mode/list/tree_model.rs	item	pub(crate) fn set_height(&mut self, height: u32) {
+src/ui/mode/list/tree_model.rs	item	pub(crate) fn prompt_cx(&self) -> u32 {
+src/ui/mode/list/tree_model.rs	item	pub fn set_preview(&mut self, preview: ModeTreePreviewMode) {
+src/ui/mode/list/tree_model.rs	item	pub fn set_key(&mut self, key: Key) {
+src/ui/mode/list/tree_model.rs	item	pub fn set_name(&mut self, name: BString) {

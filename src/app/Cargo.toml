@@ -1,0 +1,44 @@
+[package]
+name = "soma-app"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+# Unit tests run in the root package's `unit` target, which compiles the whole tree as one crate.
+[lib]
+path = "lib.rs"
+test = false
+bench = false
+
+[features]
+usdt-probes = ["soma-runtime/usdt-probes", "soma-process/usdt-probes", "soma-server/usdt-probes", "soma-command/usdt-probes"]
+
+[dependencies]
+soma-text.workspace = true
+soma-kernel.workspace = true
+soma-platform.workspace = true
+soma-runtime.workspace = true
+soma-ipc.workspace = true
+soma-process.workspace = true
+soma-buffer.workspace = true
+soma-language.workspace = true
+soma-queue.workspace = true
+soma-config.workspace = true
+soma-emulator.workspace = true
+soma-mux.workspace = true
+soma-tty.workspace = true
+soma-client.workspace = true
+soma-format.workspace = true
+soma-events.workspace = true
+soma-control.workspace = true
+soma-ui.workspace = true
+soma-server.workspace = true
+soma-command.workspace = true
+bstr.workspace = true
+jiff.workspace = true
+nix.workspace = true
+rustix.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

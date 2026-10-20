@@ -15,6 +15,9 @@ FIXED_TTY_KEYS = (
     / "tmux-source/regress/tty-keys.sh"
 )
 TMP_ROOT = ROOT / "_ref/tmp"
+UPSTREAM_TTY_KEYS = (
+    ROOT / "_ref/progress/upstream-sync/tmux-source-95c1c3d7/regress/tty-keys.sh"
+)
 
 
 FAKE_TMUX = r"""#!/bin/sh
@@ -85,6 +88,23 @@ class AdaptTtyKeysTests(unittest.TestCase):
             ),
             self.source,
         )
+
+    def test_upstream_fixed_source_is_unchanged_and_unknown_edits_are_rejected(self):
+        source = UPSTREAM_TTY_KEYS.read_bytes()
+        self.assertEqual(hashlib.sha256(source).hexdigest(), adapt_tty_keys.UPSTREAM_FIXED_SHA256)
+        self.assertEqual(adapt_tty_keys.transform(source), source)
+        self.assertNotIn(adapt_tty_keys.ADAPTER_BLOCK, source)
+        with tempfile.TemporaryDirectory(dir=TMP_ROOT) as temporary:
+            regress = pathlib.Path(temporary)
+            target = regress / "tty-keys.sh"
+            target.write_bytes(source)
+            adapt_tty_keys.adapt(regress)
+            self.assertEqual(target.read_bytes(), source)
+            changed = source + b"# changed\n"
+            target.write_bytes(changed)
+            with self.assertRaises(ValueError):
+                adapt_tty_keys.adapt(regress)
+            self.assertEqual(target.read_bytes(), changed)
 
     def test_key_cases_comparisons_recursion_and_other_waits_are_preserved(self):
         adapted = adapt_tty_keys.transform(self.source)

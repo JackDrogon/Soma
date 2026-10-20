@@ -25,7 +25,7 @@ HARNESS_SPEC.loader.exec_module(HARNESS)
 
 SESSION = b"identify-lifecycle"
 RUN_LIMIT_SECONDS = 35.0
-PROTOCOL_SOURCE = Path("src/process/proc.rs")
+PROTOCOL_SOURCE = Path("src/process/protocol.rs")
 CODEC_SOURCE = Path("src/ipc/codec.rs")
 HEADER = struct.Struct("=IIII")
 
@@ -67,8 +67,10 @@ class Protocol:
             raise HARNESS.CheckFailure(f"expected one FD mark in {CODEC_SOURCE}")
         self.fd_mark = int(marks[0], 16)
 
-        header_contract = "pub(crate) const WIRE_HEADER_LEN: usize = 4 * size_of::<u32>();"
-        if header_contract not in codec_source or HEADER.size != 16:
+        header_contract = re.compile(
+            r"pub(?:\(crate\))? const WIRE_HEADER_LEN: usize = 4 \* size_of::<u32>\(\);"
+        )
+        if len(header_contract.findall(codec_source)) != 1 or HEADER.size != 16:
             raise HARNESS.CheckFailure("Python wire header does not match src/ipc/codec.rs")
 
         self.sources = {

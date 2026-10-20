@@ -8,26 +8,51 @@ use tokio::runtime::Runtime;
 use tokio::task::{AbortHandle, JoinError, JoinSet, LocalSet};
 use tokio::time::{Instant, timeout_at};
 
-use crate::app::core::{CoreOwner, CoreState, DeferredFree, FormatStartRequest};
-use crate::app::endpoint::{EndpointOwner, EndpointReadyQueue, NativeEndpoint};
-use crate::app::file::{file_dispatch, file_shutdown_begin};
-use crate::app::file_driver::{FileDriverEvent, FileEventReceiver, FileEventSender, file_event_channel};
-use crate::format::{format_job_dispatch, format_shutdown_jobs};
-use crate::ipc::transport::{AcceptedInput, AcceptedInputReceiver, AcceptedInputSender, accepted_input_channel};
-use crate::mux::model::ClientFileKey;
-use crate::process::job::{JobRegistry, JobRequest, job_dispatch, job_kill_all, job_request_dispatch};
-use crate::process::job_driver::{JobDriverEvent, JobEventReceiver, JobEventSender, job_event_channel};
-use crate::process::proc::Process;
+use crate::app::resource_census::visit_owned_endpoints;
+use crate::app::role::client::client_dispatch;
+use crate::app::role::server::server_handle_tidy_due;
+use crate::app::{CoreOwner, core::CoreState};
+use crate::client::file::{
+    ClientFiles, file_retry_pending_pushes, file_service_io, file_shutdown_begin, file_shutdown_completion_ready,
+};
+use crate::client::{ClientTtyEvents, from_terminal};
+use crate::client::{FileDriverEvent, FileEventReceiver, FileEventSender, file_event_channel};
+use crate::command::flow::run_shell::cmd_run_shell_handle_deadline;
+use crate::command::format_jobs::start as format_job_start;
+use crate::command::interaction::key_dispatch::{server_client_click_deadline, server_client_handle_key};
+use crate::command::interaction::mode::copy::window_copy_handle_deadline;
+use crate::command::interaction::mode::panes::window_panes_handle_deadline;
+use crate::command::pane::pipe::pipe_pane_endpoint_event;
+use crate::command::queue::queues::CommandQueues;
+use crate::control::{self, ControlEndpointOutcome};
+use crate::emulator::input::input_handle_deadline;
+use crate::emulator::screen_write::screen_write_handle_synchronized_output_due;
+use crate::format::{FormatStartRequest, format_shutdown_jobs};
+use crate::ipc::{
+    AcceptedInput, AcceptedInputReceiver, AcceptedInputSender, PeerMessage, accepted_input_channel,
+};
+use crate::kernel::DeferredFree;
+use crate::kernel::model_key::{ClientFileKey, ClientKey, WindowKey};
+use crate::mux::window::Panes;
+use crate::platform::log::LogBytes;
+use crate::process::{JobDriverEvent, JobEventReceiver, JobEventSender, ProcessIo, job_event_channel};
+use crate::process::{JobRegistry, JobRequest, apply_job_request, job_kill_all};
+use crate::process::{PeerId, PeerTarget, PeerWrite, Process};
 use crate::runtime::RoleSignalReceivers;
-use crate::runtime::deadline::DueDeadline;
 use crate::runtime::flow::{
     DataEntryReceiver, DataEntrySender, IoTaskExit, ResourceEpoch, TryDataEntry, data_entry,
 };
-use crate::runtime::io::{IoResources, TaskFailure, TaskMetadata, TrackTaskError};
-use crate::runtime::witness::watch;
-use crate::terminal::tty_driver::{
+use crate::runtime::{DeadlineKind, DeadlineOwner, DueDeadline};
+use crate::runtime::{EndpointEvent, EndpointOwner, EndpointReadyQueue};
+use crate::runtime::{IoContext, IoResources, IoTaskKind, TaskFailure, TaskMetadata, TrackTaskError};
+use crate::server::terminal_viewport::screen_write_handle_offset_due;
+use crate::server::{ServerIo, server_client_dispatch, server_client_handle_redraw_due, server_client_lost};
+use crate::tty::TtyOutputCommand;
+use crate::tty::driver::{
     TtyDriverEvent, TtyEventReceiver, TtyEventSender, TtyTerminalCause, tty_event_channel,
 };
+use crate::ui::mode::clock::window_clock_handle_deadline;
+use crate::ui::status::status_handle_deadline;
 
 pub(crate) const SIGNAL_DISPATCH_QUANTUM: usize = 64;
 pub(crate) const DATA_DISPATCH_QUANTUM: usize = 64;
@@ -37,6 +62,12 @@ pub(crate) const PEER_DISPATCH_QUANTUM: usize = 64;
 pub(crate) const PENDING_WORK_DISPATCH_QUANTUM: usize = 64;
 pub(crate) const SHUTDOWN_OWNER_DEADLINE: Duration = Duration::from_secs(5);
 
+/// Synchronous role callback for driver-delivered signal counts, never an OS signal-handler entry point.
+type SignalCallback = fn(&CoreState, i32, &mut IoState);
+
+/// Drives a complete process role on one current-thread runtime and local task set.
+/// Call after bootstrap daemon forks and outside another runtime; runtime construction errors
+/// are returned before the role future is created. The role's own result remains the output.
 pub(crate) fn run_role<R>(role_main: impl FnOnce() -> R) -> io::Result<R::Output>
 where
     R: Future,
@@ -50,6 +81,417 @@ fn build_role_runtime(builder: impl FnOnce() -> io::Result<Runtime>) -> io::Resu
     builder()
 }
 
+/// Driver-owned transport roots, local task supervision, event routes and pending handoffs for one role.
+/// Fused endpoints remain with model owners; their queues store only readiness identities.
+/// Field drop order releases peers, resources, channels and tasks before the final root owner;
+/// dropping this value is not a substitute for the driver's explicit async shutdown.
+pub(crate) struct IoState {
+    // Peers release their socket holds before the resource table drops.
+    process: Process,
+    signal_callback: Option<SignalCallback>,
+    resources: IoResources,
+    data_sender: DataEntrySender,
+    data_receiver: DataEntryReceiver,
+    accepted_input_sender: AcceptedInputSender,
+    accepted_input_receiver: AcceptedInputReceiver,
+    pending_accepted_input: Option<AcceptedInput>,
+    tty_event_sender: TtyEventSender,
+    tty_event_receiver: TtyEventReceiver,
+    pending_tty_event: Option<TtyDriverEvent>,
+    job_event_sender: JobEventSender,
+    job_event_receiver: JobEventReceiver,
+    pending_job_event: Option<JobDriverEvent>,
+    file_event_sender: FileEventSender,
+    file_event_receiver: FileEventReceiver,
+    pending_file_event: Option<FileDriverEvent>,
+    // WP7 owners (pane PTY, pipe-pane, control) have no task: the core does
+    // their I/O itself, for the endpoints whose readiness queued them here.
+    endpoint_ready: Arc<EndpointReadyQueue>,
+    // IPC peer sockets are fused the same way; their service runs dispatch
+    // callbacks that need the whole driver, so they queue separately.
+    peer_ready: Arc<EndpointReadyQueue>,
+    jobs: JobRegistry,
+    tasks: JoinSet<IoTaskExit>,
+    core_turn_requested: bool,
+    // Dropped last so every task, resource, and channel is gone
+    // before its binding is removed and the role root is destroyed.
+    core: CoreOwner,
+}
+
+impl IoState {
+    /// Takes ownership of the root and creates empty transport tables, local tasks and role event routes.
+    pub(super) fn new(core: CoreOwner) -> Self {
+        let (data_sender, data_receiver) = data_entry();
+        let (accepted_input_sender, accepted_input_receiver) = accepted_input_channel();
+        let (tty_event_sender, tty_event_receiver) = tty_event_channel();
+        let (job_event_sender, job_event_receiver) = job_event_channel();
+        let (file_event_sender, file_event_receiver) = file_event_channel();
+        Self {
+            process: Process::default(),
+            signal_callback: None,
+            resources: IoResources::default(),
+            data_sender,
+            data_receiver,
+            accepted_input_sender,
+            accepted_input_receiver,
+            pending_accepted_input: None,
+            tty_event_sender,
+            tty_event_receiver,
+            pending_tty_event: None,
+            job_event_sender,
+            job_event_receiver,
+            pending_job_event: None,
+            file_event_sender,
+            file_event_receiver,
+            pending_file_event: None,
+            endpoint_ready: Arc::default(),
+            peer_ready: Arc::default(),
+            jobs: JobRegistry::default(),
+            tasks: JoinSet::new(),
+            core_turn_requested: false,
+            core,
+        }
+    }
+
+    /// Splits disjoint I/O facilities into a temporary synchronous view without the role root.
+    /// The view borrows this state; it neither transfers resource ownership nor drives async waiting.
+    pub(crate) fn context(&mut self) -> ServerIo<'_> {
+        let io = IoContext::new(
+            &mut self.resources,
+            &mut self.tasks,
+            &self.data_sender,
+            &self.endpoint_ready,
+            &self.peer_ready,
+            &mut self.core_turn_requested,
+        );
+        let process = ProcessIo::new(io, &mut self.process, &mut self.jobs, &self.job_event_sender);
+        ServerIo::new(process, &self.tty_event_sender, &self.file_event_sender)
+    }
+
+    /// Borrows the listener-to-role handoff route without adding it to a domain I/O block.
+    pub(super) fn accepted_input(&self) -> &AcceptedInputSender {
+        &self.accepted_input_sender
+    }
+
+    /// Exclusively borrows the peer table without transferring the role's transport ownership.
+    pub(crate) fn process(&mut self) -> &mut Process {
+        &mut self.process
+    }
+
+    /// Ordinary-build twin; no resource census is evaluated without the probe cfg.
+    #[cfg(not(soma_internal_resource_probe))]
+    pub(crate) fn resource_snapshot(&self) {}
+
+    /// Borrows the real flow queue pair and owners without retaining any resource.
+    #[cfg(soma_internal_resource_probe)]
+    pub(crate) fn resource_snapshot(&self) -> crate::runtime::census::NativeResourceSnapshot {
+        crate::app::resource_census::collect(
+            &self.core,
+            &self.resources,
+            &self.jobs,
+            &self.process,
+            (&self.data_sender, &self.data_receiver),
+        )
+    }
+
+    /// Polls a nonempty join set and immediately observes one completion.
+    /// Unexpected emptiness or join-observation failures are returned as driver errors.
+    fn poll_task_completion(&mut self, context: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
+        match self
+            .tasks
+            .poll_join_next_with_id(context)
+        {
+            Poll::Ready(Some(joined)) => Poll::Ready(self.observe_join(joined)),
+            Poll::Ready(None) => {
+                Poll::Ready(Err(io::Error::other("nonempty JoinSet became empty without a completion")))
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    /// Polls and records one transport progress fact, returning `BrokenPipe` if the data route closed.
+    fn poll_data(&mut self, context: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
+        match self
+            .data_receiver
+            .poll_recv(context)
+        {
+            Poll::Ready(Some(fact)) => {
+                self.observe_data(fact);
+                Poll::Ready(Ok(()))
+            }
+            Poll::Ready(None) => {
+                Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, "native data entry closed")))
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    /// Retains one owned listener handoff for admission after waiting; closed handoff returns `BrokenPipe`.
+    /// A retained connection stops further polling and by itself returns `Pending` here.
+    fn poll_accepted(&mut self, context: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
+        if self
+            .pending_accepted_input
+            .is_some()
+        {
+            return Poll::Pending;
+        }
+        match self
+            .accepted_input_receiver
+            .poll_recv(context)
+        {
+            Poll::Ready(Some(accepted)) => {
+                self.pending_accepted_input = Some(accepted);
+                Poll::Ready(Ok(()))
+            }
+            Poll::Ready(None) => {
+                Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, "listener handoff route closed")))
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    /// Retains one TTY event for synchronous dispatch; an existing event is ready without another receive.
+    /// A closed TTY route returns `BrokenPipe`.
+    fn poll_tty(&mut self, context: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
+        if self
+            .pending_tty_event
+            .is_some()
+        {
+            return Poll::Ready(Ok(()));
+        }
+        match self
+            .tty_event_receiver
+            .poll_recv(context)
+        {
+            Poll::Ready(Some(event)) => {
+                self.pending_tty_event = Some(event);
+                Poll::Ready(Ok(()))
+            }
+            Poll::Ready(None) => {
+                Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, "TTY driver route closed")))
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    /// Retains one owned job event for dispatch, reporting ready while it remains parked.
+    /// A closed job route returns `BrokenPipe`.
+    fn poll_job(&mut self, context: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
+        if self
+            .pending_job_event
+            .is_some()
+        {
+            return Poll::Ready(Ok(()));
+        }
+        match self
+            .job_event_receiver
+            .poll_recv(context)
+        {
+            Poll::Ready(Some(event)) => {
+                self.pending_job_event = Some(event);
+                Poll::Ready(Ok(()))
+            }
+            Poll::Ready(None) => {
+                Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, "job driver route closed")))
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    /// Retains one file event for dispatch, reporting ready while it remains parked.
+    /// A closed file route returns `BrokenPipe`.
+    fn poll_file(&mut self, context: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
+        if self
+            .pending_file_event
+            .is_some()
+        {
+            return Poll::Ready(Ok(()));
+        }
+        match self
+            .file_event_receiver
+            .poll_recv(context)
+        {
+            Poll::Ready(Some(event)) => {
+                self.pending_file_event = Some(event);
+                Poll::Ready(Ok(()))
+            }
+            Poll::Ready(None) => {
+                Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, "file driver route closed")))
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    /// Transfers the parked TTY event before receiving another; empty or closed routes yield `None`.
+    fn take_tty_event(&mut self) -> Option<TtyDriverEvent> {
+        self.pending_tty_event
+            .take()
+            .or_else(|| {
+                self.tty_event_receiver
+                    .try_recv()
+                    .ok()
+            })
+    }
+
+    /// Transfers the parked job event before receiving another; empty or closed routes yield `None`.
+    fn take_job_event(&mut self) -> Option<JobDriverEvent> {
+        self.pending_job_event
+            .take()
+            .or_else(|| {
+                self.job_event_receiver
+                    .try_recv()
+                    .ok()
+            })
+    }
+
+    /// Transfers the parked file event before receiving another; empty or closed routes yield `None`.
+    fn take_file_event(&mut self) -> Option<FileDriverEvent> {
+        self.pending_file_event
+            .take()
+            .or_else(|| {
+                self.file_event_receiver
+                    .try_recv()
+                    .ok()
+            })
+    }
+
+    /// Settles one task's metadata and records its exit fence or cancellation/panic failure.
+    /// Stale epochs cannot fault current resources. A current active-TTY failure is published to
+    /// its owner; missing metadata, failed restoration or failure publication returns an error.
+    /// Protocol validation failures from a successful exit remain recorded in the resource table.
+    /// # Errors
+    /// Reports missing task metadata, failed TTY restoration or failure publication.
+    fn observe_join(
+        &mut self,
+        joined: std::result::Result<(tokio::task::Id, IoTaskExit), JoinError>,
+    ) -> io::Result<()> {
+        // Step 1: settle normal exits before classifying failed task joins.
+        match joined {
+            Ok((task, exit)) => {
+                self.resources
+                    .task_metadata(task)
+                    .ok_or_else(|| io::Error::other("joined task has no metadata"))?;
+                let _ = self
+                    .resources
+                    .observe_task_exit(task, exit);
+            }
+            Err(error) => {
+                self.observe_failed_join(error)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Records failed-task metadata before publishing a current TTY failure.
+    /// Stale epochs do not affect a replacement owner.
+    ///
+    /// # Errors
+    /// Reports missing metadata, failed restoration or an undeliverable TTY failure.
+    fn observe_failed_join(&mut self, error: JoinError) -> io::Result<()> {
+        // Step 1: settle the task obligation even when its owner has already retired.
+        let task = error.id();
+        let task_kind = self
+            .resources
+            .task_metadata(task)
+            .ok_or_else(|| io::Error::other("failed task has no metadata"))?
+            .kind();
+        let failure = if error.is_cancelled() {
+            TaskFailure::Cancelled
+        } else if error.is_panic() {
+            TaskFailure::Panicked
+        } else {
+            TaskFailure::JoinError
+        };
+        let (metadata, stale) = self
+            .resources
+            .observe_task_failure(task, failure)
+            .map_err(|_| io::Error::other("failed task has no metadata"))?;
+        // Step 2: restoration failure is fatal; active TTY failure goes to its owner.
+        if task_kind == IoTaskKind::TtyRestore {
+            return Err(io::Error::other("tracked TTY restoration task failed"));
+        }
+        if task_kind == IoTaskKind::TtyActive && !stale {
+            let event = TtyDriverEvent::Terminal {
+                source: metadata.source(),
+                cause: TtyTerminalCause::Failed(io::ErrorKind::Other, None),
+            };
+            match self
+                .tty_event_sender
+                .try_send(event)
+            {
+                Ok(()) => {}
+                Err(tokio::sync::mpsc::error::TrySendError::Full(event))
+                    if self
+                        .pending_tty_event
+                        .is_none() =>
+                {
+                    self.pending_tty_event = Some(event);
+                }
+                Err(_) => {
+                    return Err(io::Error::other("failed to publish active TTY task failure"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn observe_data(&mut self, fact: crate::runtime::flow::DataFact) {
+        let _ = self
+            .resources
+            .observe_data(fact);
+    }
+
+    /// Records up to `limit` queued progress facts and returns the consumed count.
+    /// Empty entry ends the batch; a closed data route returns `BrokenPipe`.
+    fn dispatch_data_bounded(&mut self, limit: usize) -> io::Result<usize> {
+        let mut dispatched = 0;
+        while dispatched < limit {
+            match self
+                .data_receiver
+                .try_recv_entry()
+            {
+                TryDataEntry::Ready(fact) => {
+                    self.observe_data(fact);
+                    dispatched += 1;
+                }
+                TryDataEntry::Empty => break,
+                TryDataEntry::Closed => {
+                    return Err(io::Error::new(io::ErrorKind::BrokenPipe, "native data entry closed"));
+                }
+            }
+        }
+        Ok(dispatched)
+    }
+
+    /// Observes up to `limit` already completed local tasks without waiting on an empty join set.
+    /// Returns the settled count or the first join-observation failure.
+    fn reap_completed_bounded(&mut self, limit: usize) -> io::Result<usize> {
+        let mut reaped = 0;
+        while reaped < limit
+            && !self
+                .tasks
+                .is_empty()
+        {
+            let Some(joined) = self
+                .tasks
+                .try_join_next_with_id()
+            else {
+                break;
+            };
+            self.observe_join(joined)?;
+            reaped += 1;
+        }
+        Ok(reaped)
+    }
+}
+
+/// Owns one process role's signal receivers, synchronous root and supervised I/O state.
+///
+/// Waiting collects progress without retaining domain borrows; the role then chooses the order
+/// of synchronous, quota-limited dispatch turns and maintenance. Endpoint and peer readiness
+/// queues carry identities for fused core-side I/O, not tasks or byte messages. Other transports
+/// report through channels and a local `JoinSet`. Signals are dropped before the I/O state,
+/// whose root owner outlives its resources; orderly async shutdown is an explicit role operation.
 pub(crate) struct RoleDriver {
     // Signals and every I/O owner drop before `io` releases the role root.
     signals: RoleSignalReceivers,
@@ -57,7 +499,9 @@ pub(crate) struct RoleDriver {
 }
 
 impl RoleDriver {
-    /// Called once after the last non-exec fork, with role signals still blocked.
+    /// Installs role signal receivers after bootstrap daemon forks, with role signals still blocked.
+    /// Must run inside the role runtime; pane and job exec forks may still occur later.
+    /// Returns signal-installation errors before constructing the I/O state around the owned root.
     pub(crate) fn start(core: CoreOwner) -> io::Result<Self> {
         Ok(Self {
             signals: RoleSignalReceivers::install()?,
@@ -65,6 +509,18 @@ impl RoleDriver {
         })
     }
 
+    /// Installs the role process and its app-owned signal callback before any process turn runs.
+    pub(crate) fn install_process(&mut self, process: Process, signal_callback: SignalCallback) {
+        self.io
+            .process = process;
+        self.io
+            .signal_callback = Some(signal_callback);
+    }
+
+    /// Waits for any signal, deadline, queued work, channel input, readiness identity or task exit.
+    /// An explicitly requested turn or queued owner work bypasses waiting. Polling may consume
+    /// one channel item or observe one task exit, retaining owner events for later dispatch.
+    /// Closed routes and join-observation failures propagate; no domain callback runs here.
     pub(crate) async fn wait_for_progress(&mut self) -> io::Result<()> {
         let Self {
             io,
@@ -138,17 +594,21 @@ impl RoleDriver {
         .await
     }
 
+    /// Delivers counted role signals in receiver order up to the signal quantum.
+    /// Each callback borrows the role's I/O owner; remaining counts stay pending.
     pub(crate) fn dispatch_signal_turn(
         &mut self,
-        mut dispatch: impl FnMut(&mut IoContext<'_>, i32),
+        mut dispatch: impl FnMut(&mut IoState, i32),
     ) -> io::Result<usize> {
         let Self {
             io,
             signals,
         } = self;
-        Ok(signals.dispatch_bounded(SIGNAL_DISPATCH_QUANTUM, |signum| dispatch(&mut io.context(), signum)))
+        Ok(signals.dispatch_bounded(SIGNAL_DISPATCH_QUANTUM, |signum| dispatch(io, signum)))
     }
 
+    /// Observes a bounded batch of write-progress facts, then a bounded batch of completed tasks.
+    /// Returns their respective counts; closed data entry or join-observation failures propagate.
     pub(crate) fn dispatch_io_turn(&mut self) -> io::Result<(usize, usize)> {
         let data = self
             .io
@@ -186,9 +646,11 @@ impl RoleDriver {
         dispatched
     }
 
+    /// Transfers queued TTY events to their owner callbacks, up to the data quantum.
+    /// The event retained by the wait phase is delivered before later channel entries.
     pub(crate) fn dispatch_tty_turn(
         &mut self,
-        mut dispatch: impl FnMut(&mut IoContext<'_>, TtyDriverEvent),
+        mut dispatch: impl FnMut(&mut ServerIo<'_>, TtyDriverEvent),
     ) -> usize {
         let mut dispatched = 0;
         while dispatched < DATA_DISPATCH_QUANTUM {
@@ -209,9 +671,51 @@ impl RoleDriver {
         dispatched
     }
 
+    /// Processes the bounded TTY turn in its original input/ack/terminal order.
+    pub(crate) fn dispatch_tty_events(&mut self) {
+        let root = self
+            .io
+            .core
+            .shared_state();
+        let core = root.as_ref();
+        self.dispatch_tty_turn(|_io, event| {
+            ClientTtyEvents::dispatch_event(
+                core.client_borrow()
+                    .clients(),
+                event,
+                |key| Self::next_terminal_key(core, key),
+                |key| {
+                    core.client_borrow()
+                        .output()
+                        .send(key, TtyOutputCommand::Block);
+                },
+                |key| server_client_lost(core.server_borrow(), key),
+            );
+        });
+    }
+
+    /// Routes one prepared terminal key synchronously, releasing all input borrows before command dispatch.
+    fn next_terminal_key(core: &CoreState, client: ClientKey) -> bool {
+        let Some(step) = core
+            .server_borrow()
+            .with_terminal_input(client, |input| input.prepare())
+        else {
+            return false;
+        };
+        let (event, drain) = step.into_parts();
+        if let Some(event) = event {
+            let _ = server_client_handle_key(core.command_borrow(), client, from_terminal(event), None);
+        }
+        core.server_borrow()
+            .with_terminal_input(client, |input| input.finish(drain));
+        true
+    }
+
+    /// Transfers job output, write-progress and terminal events in channel order up to the data quantum.
+    /// Callbacks run synchronously with no channel receiver borrow retained.
     pub(crate) fn dispatch_job_turn(
         &mut self,
-        mut dispatch: impl FnMut(&mut IoContext<'_>, JobDriverEvent),
+        mut dispatch: impl FnMut(&mut ProcessIo<'_>, JobDriverEvent),
     ) -> usize {
         let mut dispatched = 0;
         while dispatched < DATA_DISPATCH_QUANTUM {
@@ -222,14 +726,35 @@ impl RoleDriver {
                 break;
             };
             dispatch(
-                &mut self
-                    .io
-                    .context(),
+                self.io
+                    .context()
+                    .process_io(),
                 event,
             );
             dispatched += 1;
         }
         dispatched
+    }
+
+    /// Delivers transport events before driving a snapshot of live job IDs.
+    /// Each leaf checks for owners removed by reentrant callbacks.
+    pub(crate) fn dispatch_jobs(&mut self) {
+        let root = self
+            .io
+            .core
+            .shared_state();
+        let core = root.as_ref();
+        self.dispatch_job_turn(|io, event| crate::command::jobs::event(core.command_borrow(), io, event));
+        let ids = self
+            .io
+            .jobs
+            .ids();
+        for id in ids {
+            let mut io = self.io_context();
+            if let Some(released) = crate::command::jobs::drive(core.command_borrow(), io.process_io(), id) {
+                crate::command::jobs::release(core.command_borrow(), released);
+            }
+        }
     }
 
     /// Hand each endpoint queued at the start of this turn to `dispatch`, at
@@ -238,7 +763,7 @@ impl RoleDriver {
     /// next turn, so no endpoint is serviced twice in one turn.
     pub(crate) fn dispatch_endpoint_turn(
         &mut self,
-        mut dispatch: impl FnMut(&mut IoContext<'_>, ResourceEpoch),
+        mut dispatch: impl FnMut(&mut IoState, ResourceEpoch),
     ) -> usize {
         let cutoff = self
             .io
@@ -254,12 +779,7 @@ impl RoleDriver {
             else {
                 break;
             };
-            dispatch(
-                &mut self
-                    .io
-                    .context(),
-                source,
-            );
+            dispatch(&mut self.io, source);
             dispatched += 1;
         }
         dispatched
@@ -267,36 +787,70 @@ impl RoleDriver {
 
     /// Services ready owner endpoints before routing events that may re-enter the registry.
     pub(crate) fn dispatch_endpoints(&mut self) {
-        self.dispatch_endpoint_turn(|io, source| {
-            let mut found = None;
-            io.visit_owned_endpoints(|owner, endpoint| {
-                let matched = endpoint.is_source(source);
-                if matched {
-                    found = Some((owner, endpoint.service()));
-                }
-                matched
-            });
-            // A closed endpoint queued earlier may no longer have an owner.
-            let Some((owner, events)) = found else { return };
-            for event in events
-                .into_iter()
-                .flatten()
-            {
-                match owner {
-                    EndpointOwner::Pane(pane) => {
-                        crate::mux::window::window_pane_endpoint_event(io, pane, source, &event);
-                    }
-                    EndpointOwner::Pipe(pane) => {
-                        crate::command::cmd_pipe_pane::pipe_pane_endpoint_event(io, pane, source, &event);
-                    }
-                    EndpointOwner::Control(client) => {
-                        crate::control::control_endpoint_event(io, client, source, &event);
-                    }
-                }
-            }
-        });
+        // Step 1: freeze and consume the same readiness quantum as every endpoint turn.
+        self.dispatch_endpoint_turn(Self::service_endpoint);
     }
 
+    /// Services one readiness identity, then delivers its events outside the owner walk's borrows.
+    /// A retired identity is ignored; callbacks may re-enter model storage.
+    fn service_endpoint(state: &mut IoState, source: ResourceEpoch) {
+        // Step 1: find and service the owner before callbacks can mutate storage.
+        let core: &CoreState = &state.core;
+        let mut found = None;
+        visit_owned_endpoints(core, |owner, endpoint| {
+            let matched = endpoint.is_source(source);
+            if matched {
+                found = Some((owner, endpoint.service()));
+            }
+            matched
+        });
+        // A closed endpoint queued earlier may no longer have an owner.
+        let Some((owner, events)) = found else { return };
+        // Step 2: preserve the endpoint's event order while routing owner effects.
+        for event in events
+            .into_iter()
+            .flatten()
+        {
+            match owner {
+                EndpointOwner::Pane(pane) => {
+                    crate::server::window_pane_endpoint_event(core.server_borrow(), pane, source, &event);
+                }
+                EndpointOwner::Pipe(pane) => {
+                    pipe_pane_endpoint_event(core.command_borrow(), pane, source, &event);
+                }
+                EndpointOwner::Control(client) => {
+                    Self::dispatch_control_endpoint(state, client, source, &event);
+                }
+            }
+        }
+    }
+
+    /// Admits each control line before reading the next, preserving parse side effects and probe order.
+    fn dispatch_control_endpoint(
+        state: &IoState,
+        client: ClientKey,
+        source: ResourceEpoch,
+        event: &EndpointEvent,
+    ) {
+        let core: &CoreState = &state.core;
+        let ControlEndpointOutcome::ReadReady =
+            control::control_endpoint_event(core.control_borrow(), client, source, event)
+        else {
+            return;
+        };
+        while let Some(line) = control::next_control_line(
+            core.client_borrow()
+                .clients(),
+            core.control_borrow()
+                .store(),
+            client,
+            || state.resource_snapshot(),
+        ) {
+            CommandQueues::new(core.command_borrow()).submit_control_line(client, &line);
+        }
+    }
+
+    /// Transfers file-task events in channel order up to the data quantum, including the wait-phase event.
     pub(crate) fn dispatch_file_turn(
         &mut self,
         mut dispatch: impl FnMut(&mut IoContext<'_>, FileDriverEvent),
@@ -310,9 +864,9 @@ impl RoleDriver {
                 break;
             };
             dispatch(
-                &mut self
-                    .io
-                    .context(),
+                self.io
+                    .context()
+                    .io(),
                 event,
             );
             dispatched += 1;
@@ -320,6 +874,48 @@ impl RoleDriver {
         dispatched
     }
 
+    /// Delivers the budgeted completion prefix before transport events, retries
+    /// peer pushes, then services immediate I/O and retired task completions.
+    /// Each key gets a fresh I/O view so callbacks retain no driver borrow.
+    pub(crate) fn dispatch_file_work(&mut self, remaining: &mut usize) {
+        let root = self
+            .io
+            .core
+            .shared_state();
+        let core = root.as_ref();
+        while let Some(key) = self.pop_file_done(remaining) {
+            file_deliver_completion(
+                core,
+                self.io_context()
+                    .io(),
+                key,
+            );
+        }
+
+        self.dispatch_file_turn(|_io, event| dispatch_file_event(core, event));
+
+        let clients = core.client_borrow();
+        file_retry_pending_pushes(clients);
+
+        let keys = clients
+            .files()
+            .with_registry(|registry| {
+                registry
+                    .client_file_keys_all()
+                    .collect::<Vec<_>>()
+            });
+        for key in keys {
+            file_service_io(
+                clients,
+                self.io_context()
+                    .io(),
+                key,
+            );
+        }
+    }
+
+    /// Transfers one accepted connection, preferring the handoff retained by the wait phase.
+    /// Returns `None` when no connection is queued or the receiver is closed; admission is the role's job.
     pub(crate) fn take_accepted(&mut self) -> Option<AcceptedInput> {
         self.io
             .pending_accepted_input
@@ -332,9 +928,11 @@ impl RoleDriver {
             })
     }
 
+    /// Dispatches deadlines due at one sampled instant, up to the deadline quantum.
+    /// Freezes the revision cutoff before callbacks so deadlines armed during dispatch wait for another turn.
     pub(crate) fn dispatch_deadline_turn(
         &mut self,
-        mut dispatch: impl FnMut(&mut IoContext<'_>, DueDeadline),
+        mut dispatch: impl FnMut(&mut ServerIo<'_>, DueDeadline),
     ) -> usize {
         let now = Instant::now();
         let revision_cutoff = self
@@ -361,9 +959,194 @@ impl RoleDriver {
         dispatched
     }
 
+    /// Routes the bounded deadline turn before client maintenance, releasing owner borrows before effects.
+    pub(crate) fn dispatch_client_deadlines(&mut self) {
+        // Step 1: retain the driver's frozen revision cutoff and dispatch quantum.
+        let root = self
+            .io
+            .core
+            .shared_state();
+        self.dispatch_deadline_turn(|io, due| Self::dispatch_owner_deadline(&root, io, due));
+    }
+
+    /// Routes one already-popped deadline; each leaf releases lookup borrows before effects.
+    /// Native deadline owners replace upstream libevent callbacks without changing their turn position.
+    fn dispatch_owner_deadline(core: &CoreState, io: &mut ServerIo<'_>, due: DueDeadline) {
+        // Step 2: resolve the owner at delivery time so retired owners remain inert.
+        let mux = core.mux_borrow();
+        let ui = core.ui_borrow();
+        let server = core.server_borrow();
+        let command = core.command_borrow();
+        match due.owner {
+            DeadlineOwner::Tty {
+                ..
+            } => Self::dispatch_tty_deadline(core, due),
+            DeadlineOwner::Input(_) => {
+                server.with_input(None, |input| input_handle_deadline(input, due));
+            }
+            DeadlineOwner::Client(key) => Self::dispatch_client_deadline(core, key, due),
+            DeadlineOwner::Session(_) => crate::server::session_lock::handle_deadline(server, due),
+            DeadlineOwner::Window(key) => Self::dispatch_window_deadline(core, key, due),
+            DeadlineOwner::Pane(key) => match due.kind {
+                DeadlineKind::PaneResize => mux.with_registry(|registry| {
+                    if let Some(pane) = registry.pane(key) {
+                        crate::log_debug!(
+                            "server_client_handle_resize_due: %{} resize timer expired",
+                            pane.id()
+                                .get()
+                        );
+                    }
+                }),
+                DeadlineKind::PaneSynchronizedOutput => {
+                    ui.with_pane_writer(key, |writer| {
+                        screen_write_handle_synchronized_output_due(writer, key, due);
+                    });
+                }
+                DeadlineKind::PaneScrollbar => {
+                    let exists = mux.with_registry(|registry| {
+                        registry
+                            .pane(key)
+                            .is_some()
+                    });
+                    if exists {
+                        let mut fx = crate::mux::MuxEffects::new();
+                        Panes::new(mux).handle_scrollbar_due(key, due, &mut fx);
+                        crate::server::mux_effects::flush(server, &mut fx);
+                    }
+                }
+                _ => {}
+            },
+            DeadlineOwner::Role if due.kind == DeadlineKind::AlertsDispatch => {
+                crate::server::alerts::handle_dispatch_due(server, due);
+            }
+            DeadlineOwner::Role if due.kind == DeadlineKind::ServerTidy => {
+                server_handle_tidy_due(core);
+            }
+            DeadlineOwner::Role if due.kind == DeadlineKind::Redraw => {
+                server_client_handle_redraw_due(due);
+            }
+            DeadlineOwner::RunShell(_) => {
+                cmd_run_shell_handle_deadline(command, io, due);
+            }
+            DeadlineOwner::Monitor(_) => {
+                crate::server::monitor_reports::handle_deadline(server, due);
+            }
+            DeadlineOwner::UiMode {
+                pane: key,
+                instance,
+            } => {
+                let mode = ui
+                    .with_pane_ui(key, |ui| ui.mode_id(instance))
+                    .flatten();
+                let Some(mode) = mode else { return };
+                match due.kind {
+                    DeadlineKind::WindowClock => window_clock_handle_deadline(ui, mode, due),
+                    DeadlineKind::DisplayPanes => window_panes_handle_deadline(command, mode, due),
+                    DeadlineKind::CopyDrag | DeadlineKind::CopyRefresh => {
+                        window_copy_handle_deadline(command, mode, due)
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Resolves the live TTY by its resource epoch before invoking its timer callback.
+    ///
+    /// # Panics
+    /// Every registered TTY client must carry its registry key.
+    fn dispatch_tty_deadline(core: &CoreState, due: DueDeadline) {
+        let server = core.server_borrow();
+        let client = core
+            .client_borrow()
+            .with_clients(|clients| {
+                clients
+                    .clients()
+                    .find_map(|client| {
+                        let native = client
+                            .tty()
+                            .native();
+                        (native.deadline_owner() == Some(due.owner)).then_some(
+                            client
+                                .key()
+                                .expect("TTY client key"),
+                        )
+                    })
+            });
+        if let Some(client) = client {
+            if due.kind == DeadlineKind::TtyKey {
+                server.with_terminal_input(client, |input| input.set_key_expired(true));
+                while Self::next_terminal_key(core, client) {}
+                server.with_terminal_input(client, |input| input.set_key_expired(false));
+            } else {
+                crate::server::client_terminal::handle_deadline(server, client, due);
+            }
+        }
+    }
+
+    /// Delivers repeat/click/exit, status or format expiry only while the client still exists.
+    fn dispatch_client_deadline(core: &CoreState, key: ClientKey, due: DueDeadline) {
+        let exists = core
+            .client_borrow()
+            .with_clients(|clients| {
+                clients
+                    .client(key)
+                    .is_some()
+            });
+        if !exists {
+            return;
+        }
+        match due.kind {
+            DeadlineKind::ClientKeyRepeat | DeadlineKind::ClientExit => {
+                crate::server::server_client_handle_deadline(core.server_borrow(), key, due)
+            }
+            DeadlineKind::ClientClick => server_client_click_deadline(
+                core.command_borrow(),
+                core.client_borrow()
+                    .clients(),
+                key,
+            ),
+            DeadlineKind::ClientStatus | DeadlineKind::ClientMessage => {
+                status_handle_deadline(core.ui_borrow(), key, due)
+            }
+            DeadlineKind::ClientFormatCycle => {
+                crate::ui::status::format_handle_cycle_due(core.ui_borrow(), key, due)
+            }
+            _ => {}
+        }
+    }
+
+    /// Applies a window-name timer in its lookup borrow, then routes other live-window effects outside it.
+    fn dispatch_window_deadline(core: &CoreState, key: WindowKey, due: DueDeadline) {
+        let exists = core
+            .mux_borrow()
+            .with_registry(|registry| {
+                let Some(window) = registry.window(key) else {
+                    return false;
+                };
+                if due.kind == DeadlineKind::WindowName {
+                    window.handle_name_deadline(due);
+                }
+                true
+            });
+        if !exists {
+            return;
+        }
+        match due.kind {
+            DeadlineKind::WindowSilenceAlert => {
+                crate::mux::alerts::Alerts::new(core.mux_borrow()).handle_silence_due(key, due)
+            }
+            DeadlineKind::WindowOffset => screen_write_handle_offset_due(core.server_borrow(), key, due),
+            _ => {}
+        }
+    }
+
+    /// Delivers FIFO reclamation keys within a frozen, bounded count at a safe turn boundary.
+    /// Reentrant frees wait for a later turn; the caller must invoke this outside owner callbacks.
     pub(crate) fn dispatch_deferred_free_turn(
         &mut self,
-        mut dispatch: impl FnMut(&mut IoContext<'_>, DeferredFree),
+        mut dispatch: impl FnMut(&mut ServerIo<'_>, DeferredFree),
     ) -> usize {
         let mut remaining = self
             .io
@@ -383,46 +1166,48 @@ impl RoleDriver {
 
     /// Reclaims model owners only at the role's bounded turn boundary.
     pub(crate) fn dispatch_deferred_frees(&mut self) {
-        self.dispatch_deferred_free_turn(|io, deferred| match deferred {
+        let root = self
+            .io
+            .core
+            .shared_state();
+        let core = root.as_ref();
+        let server = core.server_borrow();
+        self.dispatch_deferred_free_turn(|_io, deferred| match deferred {
             DeferredFree::Client(key) => {
-                if io
-                    .core()
-                    .with_registry(|registry| {
-                        registry
+                if core
+                    .client_borrow()
+                    .with_clients(|clients| {
+                        clients
                             .client(key)
                             .is_some()
                     })
                 {
-                    crate::app::server_client::ClientView::new(io.core(), key).free_deferred();
+                    crate::server::client_lifecycle::free_deferred(server, key);
                 }
             }
             DeferredFree::Pane(key) => {
-                if io
-                    .core()
+                if core
+                    .mux_borrow()
                     .with_registry(|registry| {
                         registry
                             .pane(key)
                             .is_some()
                     })
                 {
-                    io.core()
-                        .panes()
-                        .reclaim_pane(key);
+                    crate::server::window_lifecycle::reclaim_pane(server, key);
                 }
             }
-            DeferredFree::Session(key) => io
-                .core()
-                .sessions()
-                .reclaim(key),
+            DeferredFree::Session(key) => crate::server::session_lifecycle::reclaim_session(server, key),
             DeferredFree::WinLink(key) => {
-                let owner = io
-                    .core()
+                let owner = core
+                    .mux_borrow()
                     .with_registry_mut(|registry| registry.remove_winlink(key));
                 drop(owner);
             }
         });
     }
 
+    /// Whether root-owned reclamation requests still need a safe-point dispatch.
     pub(crate) fn has_deferred_frees(&self) -> bool {
         self.io
             .core
@@ -438,12 +1223,14 @@ impl RoleDriver {
             .file_done_turn_cutoff(PENDING_WORK_DISPATCH_QUANTUM)
     }
 
+    /// Transfers the next completion within a frozen count, or `None` when the count or queue is exhausted.
     pub(crate) fn pop_file_done(&mut self, remaining: &mut usize) -> Option<ClientFileKey> {
         self.io
             .core
             .pop_file_done(remaining)
     }
 
+    /// Whether any file completion remains, including entries outside the current turn's cutoff.
     pub(crate) fn has_pending_file_done(&self) -> bool {
         self.io
             .core
@@ -458,83 +1245,131 @@ impl RoleDriver {
             .format_start_turn_cutoff(PENDING_WORK_DISPATCH_QUANTUM)
     }
 
+    /// Transfers the next format start within a frozen count; empty or exhausted turns yield `None`.
     pub(crate) fn pop_format_start(&mut self, remaining: &mut usize) -> Option<FormatStartRequest> {
         self.io
             .core
             .pop_format_start(remaining)
     }
 
+    /// Starts queued format jobs within the frozen request budget, consuming stale tickets too.
+    pub(crate) fn dispatch_format_starts(&mut self, remaining: &mut usize) {
+        let root = self
+            .io
+            .core
+            .shared_state();
+        let core = root.as_ref();
+        while let Some(request) = self.pop_format_start(remaining) {
+            let mut io = self.io_context();
+            if let Some(released) = format_job_start(core.command_borrow(), request, &mut io) {
+                crate::command::jobs::release(core.command_borrow(), released);
+            }
+        }
+    }
+
+    /// Whether format starts still require admission, even if the current turn's count is exhausted.
     pub(crate) fn has_pending_format_start(&self) -> bool {
         self.io
             .core
             .has_format_start()
     }
 
+    /// Freezes a bounded count of job operations; operations queued by callbacks wait for another turn.
     pub(crate) fn job_request_turn_cutoff(&self) -> usize {
         self.io
             .core
             .job_request_turn_cutoff(PENDING_WORK_DISPATCH_QUANTUM)
     }
 
+    /// Transfers one owned job operation within the frozen count, or `None` when no eligible work remains.
     pub(crate) fn pop_job_request(&mut self, remaining: &mut usize) -> Option<JobRequest> {
         self.io
             .core
             .pop_job_request(remaining)
     }
 
+    /// Applies queued job requests within the frozen budget; stale targets are ignored by the leaf.
+    pub(crate) fn dispatch_job_requests(&mut self, remaining: &mut usize) {
+        while let Some(request) = self.pop_job_request(remaining) {
+            apply_job_request(
+                &mut self
+                    .io
+                    .jobs,
+                request,
+            );
+        }
+    }
+
+    /// Whether root-owned job operations still need driver dispatch.
     pub(crate) fn has_pending_job_request(&self) -> bool {
         self.io
             .core
             .has_job_request()
     }
 
-    pub(crate) fn io_context(&mut self) -> IoContext<'_> {
+    /// Exclusively borrows this role's I/O facilities for one synchronous operation.
+    pub(crate) fn io_context(&mut self) -> ServerIo<'_> {
         self.io
             .context()
     }
 
+    /// Borrows the role's transport owner without transferring root ownership.
+    pub(super) fn io_state(&mut self) -> &mut IoState {
+        &mut self.io
+    }
+
+    /// Borrows the peer/process table for a synchronous role operation.
     pub(crate) fn process_mut(&mut self) -> &mut Process {
         &mut self
             .io
             .process
     }
 
+    /// Admits one resource task, spawns it locally and records its join obligation before returning.
+    /// Requires the active role `LocalSet`. Invalid, stale or already tracked resource epochs return
+    /// `TrackTaskError` without spawning; the returned handle can abort but does not settle the join.
     pub(crate) fn try_spawn_io_task<F>(
         &mut self,
         metadata: TaskMetadata,
         future: F,
-    ) -> Result<AbortHandle, TrackTaskError>
+    ) -> std::result::Result<AbortHandle, TrackTaskError>
     where
         F: Future<Output = IoTaskExit> + 'static,
     {
-        self.io
-            .resources
-            .try_reserve_task(metadata)?;
-        let handle = self
-            .io
-            .tasks
-            .spawn_local(watch(future));
-        self.io
-            .resources
-            .track_reserved_task(handle.id(), metadata);
-        Ok(handle)
-    }
-
-    pub(crate) async fn close_pending_owners(&mut self) -> io::Result<()> {
-        let core: &CoreState = &self
-            .io
-            .core;
-        core.begin_shutdown();
-        format_shutdown_jobs(core);
-        file_shutdown_begin(
+        IoContext::try_spawn_io_task(
             &mut self
                 .io
-                .context(),
+                .resources,
+            &mut self
+                .io
+                .tasks,
+            metadata,
+            future,
+        )
+    }
+
+    /// Begins shutdown of format, file and job owners, then dispatches their remaining work to closure.
+    /// Rejects new format starts before cancellation and waits outside domain borrows. Event cleanups
+    /// release only after these owners and their pending queues are empty. Propagates driver errors
+    /// or returns `TimedOut` if the owner shutdown deadline expires; it does not join every role task.
+    pub(crate) async fn close_pending_owners(&mut self) -> io::Result<()> {
+        let root = self
+            .io
+            .core
+            .shared_state();
+        let core = root.as_ref();
+        core.begin_shutdown();
+        format_shutdown_jobs(core.format_borrow());
+        file_shutdown_begin(
+            core.client_borrow(),
+            self.io
+                .context()
+                .io(),
         );
         job_kill_all(
             &mut self
                 .io
-                .context(),
+                .jobs,
         );
 
         let deadline = Instant::now() + SHUTDOWN_OWNER_DEADLINE;
@@ -543,10 +1378,10 @@ impl RoleDriver {
             let mut file_remaining = self.file_done_turn_cutoff();
             let mut job_remaining = self.job_request_turn_cutoff();
             self.dispatch_io_turn()?;
-            job_request_dispatch(self, &mut job_remaining);
-            job_dispatch(self);
-            format_job_dispatch(self, &mut format_remaining);
-            file_dispatch(self, &mut file_remaining);
+            self.dispatch_job_requests(&mut job_remaining);
+            self.dispatch_jobs();
+            self.dispatch_format_starts(&mut format_remaining);
+            self.dispatch_file_work(&mut file_remaining);
 
             let core: &CoreState = &self
                 .io
@@ -583,7 +1418,8 @@ impl RoleDriver {
         }
     }
 
-    /// Join every tracked task.
+    /// Aborts and joins every tracked task, observing its exit and draining data facts after each join.
+    /// Join-observation errors propagate; leftover metadata is an error, not proof of clean shutdown.
     ///
     /// Three records bracket the teardown. `before` and `joined` are taken
     /// here, around the joins, and are full censuses because the driver still
@@ -592,12 +1428,10 @@ impl RoleDriver {
     /// "did shutdown release everything" from inside the driver would
     /// photograph the role while it is still holding the answer.
     pub(crate) async fn shutdown(&mut self) -> io::Result<()> {
-        crate::runtime::probe::record_shutdown_phase(
-            "before",
-            &mut self
-                .io
-                .context(),
-        );
+        crate::runtime::probe::record_shutdown_phase("before", || {
+            self.io
+                .resource_snapshot()
+        });
         self.io
             .tasks
             .abort_all();
@@ -631,542 +1465,415 @@ impl RoleDriver {
         self.io
             .core
             .release_event_cleanups();
-        crate::runtime::probe::record_shutdown_phase(
-            "joined",
-            &mut self
+        crate::runtime::probe::record_shutdown_phase("joined", || {
+            self.io
+                .resource_snapshot()
+        });
+        Ok(())
+    }
+
+    /// Publishes output, waits without domain borrows, then services the bounded role stages.
+    /// Errors propagate at their original stage; retirement safe points bracket I/O dispatch.
+    pub(crate) async fn process_turn(&mut self) -> io::Result<()> {
+        self.io
+            .process
+            .drain_outbox();
+        self.wait_for_progress()
+            .await?;
+        if self
+            .io
+            .process
+            .is_initialized()
+        {
+            let callback = self
                 .io
-                .context(),
+                .signal_callback
+                .expect("initialized process has no role signal callback");
+            let root = self
+                .io
+                .core
+                .shared_state();
+            self.dispatch_signal_turn(|io, signum| callback(&root, signum, io))?;
+        }
+        self.dispatch_peer_turn(|driver, source| service_peer(PeerId::new(source), driver));
+        self.retire_peers();
+        self.dispatch_io_turn()?;
+        self.retire_peers();
+        self.io
+            .process
+            .drain_outbox();
+        Ok(())
+    }
+
+    /// Drives `proc_loop()` maintenance after each process turn, unless exit was requested.
+    /// A nonzero callback ends the loop; post-maintenance retirement and outbox drain still run.
+    pub(crate) async fn run_process<F>(&mut self, mut loopcb: F) -> io::Result<()>
+    where
+        F: FnMut(&mut Self) -> i32,
+    {
+        crate::log_debug!(
+            "{} loop enter",
+            LogBytes::new(
+                self.io
+                    .process
+                    .name()
+            )
+        );
+        while !self
+            .io
+            .process
+            .exit_requested()
+        {
+            self.process_turn()
+                .await?;
+            let exit = self
+                .io
+                .process
+                .exit_requested()
+                || loopcb(self) != 0;
+            self.retire_peers();
+            self.io
+                .process
+                .drain_outbox();
+            if exit {
+                break;
+            }
+        }
+        crate::log_debug!(
+            "{} loop exit",
+            LogBytes::new(
+                self.io
+                    .process
+                    .name()
+            )
         );
         Ok(())
     }
-}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum CoreStep {
-    Complete,
-}
-
-pub(crate) struct IoState {
-    // Peers release their socket holds before the resource table drops.
-    process: Process,
-    resources: IoResources,
-    data_sender: DataEntrySender,
-    data_receiver: DataEntryReceiver,
-    accepted_input_sender: AcceptedInputSender,
-    accepted_input_receiver: AcceptedInputReceiver,
-    pending_accepted_input: Option<AcceptedInput>,
-    tty_event_sender: TtyEventSender,
-    tty_event_receiver: TtyEventReceiver,
-    pending_tty_event: Option<TtyDriverEvent>,
-    job_event_sender: JobEventSender,
-    job_event_receiver: JobEventReceiver,
-    pending_job_event: Option<JobDriverEvent>,
-    file_event_sender: FileEventSender,
-    file_event_receiver: FileEventReceiver,
-    pending_file_event: Option<FileDriverEvent>,
-    // WP7 owners (pane PTY, pipe-pane, control) have no task: the core does
-    // their I/O itself, for the endpoints whose readiness queued them here.
-    endpoint_ready: Arc<EndpointReadyQueue>,
-    // IPC peer sockets are fused the same way; their service runs dispatch
-    // callbacks that need the whole driver, so they queue separately.
-    peer_ready: Arc<EndpointReadyQueue>,
-    jobs: JobRegistry,
-    tasks: JoinSet<IoTaskExit>,
-    core_turn_requested: bool,
-    // Dropped last so every task, resource, and channel is gone
-    // before its binding is removed and the role root is destroyed.
-    core: CoreOwner,
-}
-
-impl IoState {
-    fn new(core: CoreOwner) -> Self {
-        let (data_sender, data_receiver) = data_entry();
-        let (accepted_input_sender, accepted_input_receiver) = accepted_input_channel();
-        let (tty_event_sender, tty_event_receiver) = tty_event_channel();
-        let (job_event_sender, job_event_receiver) = job_event_channel();
-        let (file_event_sender, file_event_receiver) = file_event_channel();
-        Self {
-            process: Process::default(),
-            resources: IoResources::default(),
-            data_sender,
-            data_receiver,
-            accepted_input_sender,
-            accepted_input_receiver,
-            pending_accepted_input: None,
-            tty_event_sender,
-            tty_event_receiver,
-            pending_tty_event: None,
-            job_event_sender,
-            job_event_receiver,
-            pending_job_event: None,
-            file_event_sender,
-            file_event_receiver,
-            pending_file_event: None,
-            endpoint_ready: Arc::default(),
-            peer_ready: Arc::default(),
-            jobs: JobRegistry::default(),
-            tasks: JoinSet::new(),
-            core_turn_requested: false,
-            core,
+    /// Drives turns until this peer drains or process exit is requested, with no internal timeout.
+    /// Missing peers and terminal peers with pending output return `BrokenPipe`; exit may leave output.
+    pub(crate) async fn flush_peer(&mut self, id: PeerId) -> io::Result<()> {
+        loop {
+            self.io
+                .process
+                .drain_outbox();
+            let Some(peer) = self
+                .io
+                .process
+                .peer(id)
+            else {
+                return Err(peer_ended_with_output());
+            };
+            if !peer.has_pending_output() {
+                return Ok(());
+            }
+            if peer.is_terminal() {
+                return Err(peer_ended_with_output());
+            }
+            if self
+                .io
+                .process
+                .exit_requested()
+            {
+                return Ok(());
+            }
+            self.process_turn()
+                .await?;
         }
     }
 
-    pub(crate) fn context(&mut self) -> IoContext<'_> {
-        IoContext {
-            process: &mut self.process,
-            resources: &mut self.resources,
-            core: &self.core,
-            data_sender: &self.data_sender,
-            #[cfg(soma_internal_resource_probe)]
-            data_receiver: &self.data_receiver,
-            accepted_input_sender: &self.accepted_input_sender,
-            tty_event_sender: &self.tty_event_sender,
-            job_event_sender: &self.job_event_sender,
-            file_event_sender: &self.file_event_sender,
-            endpoint_ready: &self.endpoint_ready,
-            peer_ready: &self.peer_ready,
-            jobs: &mut self.jobs,
-            tasks: &mut self.tasks,
-            core_turn_requested: &mut self.core_turn_requested,
+    /// Drains accepted frames, then half-closes surviving peers without requesting process exit.
+    /// Turn errors and terminal pending output propagate; half-close errors only notify the owner.
+    pub(crate) async fn shutdown_peers(&mut self) -> io::Result<()> {
+        // Dispatch can remove peers, so recheck the first pending output after every turn.
+        loop {
+            self.io
+                .process
+                .drain_outbox();
+            let Some(peer) = self
+                .io
+                .process
+                .first_pending_peer()
+            else {
+                break;
+            };
+            if peer.is_terminal() {
+                return Err(peer_ended_with_output());
+            }
+            self.process_turn()
+                .await?;
         }
-    }
 
-    fn poll_task_completion(&mut self, context: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
-        match self
-            .tasks
-            .poll_join_next_with_id(context)
+        // Half-close failure dispatch can remove another peer; resolve stable identities each time.
+        for id in self
+            .io
+            .process
+            .peer_ids()
         {
-            Poll::Ready(Some(joined)) => Poll::Ready(self.observe_join(joined)),
-            Poll::Ready(None) => {
-                Poll::Ready(Err(io::Error::other("nonempty JoinSet became empty without a completion")))
-            }
-            Poll::Pending => Poll::Pending,
-        }
-    }
-
-    fn poll_data(&mut self, context: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
-        match self
-            .data_receiver
-            .poll_recv(context)
-        {
-            Poll::Ready(Some(fact)) => {
-                self.observe_data(fact);
-                Poll::Ready(Ok(()))
-            }
-            Poll::Ready(None) => {
-                Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, "native data entry closed")))
-            }
-            Poll::Pending => Poll::Pending,
-        }
-    }
-
-    fn poll_accepted(&mut self, context: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
-        if self
-            .pending_accepted_input
-            .is_some()
-        {
-            return Poll::Pending;
-        }
-        match self
-            .accepted_input_receiver
-            .poll_recv(context)
-        {
-            Poll::Ready(Some(accepted)) => {
-                self.pending_accepted_input = Some(accepted);
-                Poll::Ready(Ok(()))
-            }
-            Poll::Ready(None) => {
-                Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, "listener handoff route closed")))
-            }
-            Poll::Pending => Poll::Pending,
-        }
-    }
-
-    fn poll_tty(&mut self, context: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
-        if self
-            .pending_tty_event
-            .is_some()
-        {
-            return Poll::Ready(Ok(()));
-        }
-        match self
-            .tty_event_receiver
-            .poll_recv(context)
-        {
-            Poll::Ready(Some(event)) => {
-                self.pending_tty_event = Some(event);
-                Poll::Ready(Ok(()))
-            }
-            Poll::Ready(None) => {
-                Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, "TTY driver route closed")))
-            }
-            Poll::Pending => Poll::Pending,
-        }
-    }
-
-    fn poll_job(&mut self, context: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
-        if self
-            .pending_job_event
-            .is_some()
-        {
-            return Poll::Ready(Ok(()));
-        }
-        match self
-            .job_event_receiver
-            .poll_recv(context)
-        {
-            Poll::Ready(Some(event)) => {
-                self.pending_job_event = Some(event);
-                Poll::Ready(Ok(()))
-            }
-            Poll::Ready(None) => {
-                Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, "job driver route closed")))
-            }
-            Poll::Pending => Poll::Pending,
-        }
-    }
-
-    fn poll_file(&mut self, context: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
-        if self
-            .pending_file_event
-            .is_some()
-        {
-            return Poll::Ready(Ok(()));
-        }
-        match self
-            .file_event_receiver
-            .poll_recv(context)
-        {
-            Poll::Ready(Some(event)) => {
-                self.pending_file_event = Some(event);
-                Poll::Ready(Ok(()))
-            }
-            Poll::Ready(None) => {
-                Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, "file driver route closed")))
-            }
-            Poll::Pending => Poll::Pending,
-        }
-    }
-
-    fn take_tty_event(&mut self) -> Option<TtyDriverEvent> {
-        self.pending_tty_event
-            .take()
-            .or_else(|| {
-                self.tty_event_receiver
-                    .try_recv()
-                    .ok()
-            })
-    }
-
-    fn take_job_event(&mut self) -> Option<JobDriverEvent> {
-        self.pending_job_event
-            .take()
-            .or_else(|| {
-                self.job_event_receiver
-                    .try_recv()
-                    .ok()
-            })
-    }
-
-    fn take_file_event(&mut self) -> Option<FileDriverEvent> {
-        self.pending_file_event
-            .take()
-            .or_else(|| {
-                self.file_event_receiver
-                    .try_recv()
-                    .ok()
-            })
-    }
-
-    fn observe_join(&mut self, joined: Result<(tokio::task::Id, IoTaskExit), JoinError>) -> io::Result<()> {
-        match joined {
-            Ok((task, exit)) => {
-                self.resources
-                    .task_metadata(task)
-                    .ok_or_else(|| io::Error::other("joined task has no metadata"))?;
-                let _ = self
-                    .resources
-                    .observe_task_exit(task, exit);
-            }
-            Err(error) => {
-                let task = error.id();
-                let task_kind = self
-                    .resources
-                    .task_metadata(task)
-                    .ok_or_else(|| io::Error::other("failed task has no metadata"))?
-                    .kind();
-                let failure = if error.is_cancelled() {
-                    TaskFailure::Cancelled
-                } else if error.is_panic() {
-                    TaskFailure::Panicked
-                } else {
-                    TaskFailure::JoinError
-                };
-                let (metadata, stale) = self
-                    .resources
-                    .observe_task_failure(task, failure)
-                    .map_err(|_| io::Error::other("failed task has no metadata"))?;
-                if task_kind == crate::runtime::io::IoTaskKind::TtyRestore {
-                    return Err(io::Error::other("tracked TTY restoration task failed"));
-                }
-                if task_kind == crate::runtime::io::IoTaskKind::TtyActive && !stale {
-                    let event = TtyDriverEvent::Terminal {
-                        source: metadata.source(),
-                        cause: TtyTerminalCause::Failed(io::ErrorKind::Other, None),
-                    };
-                    match self
-                        .tty_event_sender
-                        .try_send(event)
-                    {
-                        Ok(()) => {}
-                        Err(tokio::sync::mpsc::error::TrySendError::Full(event))
-                            if self
-                                .pending_tty_event
-                                .is_none() =>
-                        {
-                            self.pending_tty_event = Some(event);
-                        }
-                        Err(_) => {
-                            return Err(io::Error::other("failed to publish active TTY task failure"));
-                        }
-                    }
-                }
+            if self
+                .io
+                .process
+                .shutdown_peer(id)
+                .is_err()
+            {
+                self.dispatch_peer_message(id, None);
             }
         }
         Ok(())
     }
 
-    fn observe_data(&mut self, fact: crate::runtime::flow::DataFact) {
-        let _ = self
-            .resources
-            .observe_data(fact);
-    }
-
-    fn dispatch_data_bounded(&mut self, limit: usize) -> io::Result<usize> {
-        let mut dispatched = 0;
-        while dispatched < limit {
-            match self
-                .data_receiver
-                .try_recv_entry()
-            {
-                TryDataEntry::Ready(fact) => {
-                    self.observe_data(fact);
-                    dispatched += 1;
-                }
-                TryDataEntry::Empty => break,
-                TryDataEntry::Closed => {
-                    return Err(io::Error::new(io::ErrorKind::BrokenPipe, "native data entry closed"));
-                }
-            }
-        }
-        Ok(dispatched)
-    }
-
-    fn reap_completed_bounded(&mut self, limit: usize) -> io::Result<usize> {
-        let mut reaped = 0;
-        while reaped < limit
-            && !self
-                .tasks
-                .is_empty()
+    /// Removes peers whose clients lost their senders, then retires resources outside dispatch.
+    pub(crate) fn retire_peers(&mut self) {
+        let mut index = 0;
+        while let Some(id) = self
+            .io
+            .process
+            .peer_id_at(index)
         {
-            let Some(joined) = self
-                .tasks
-                .try_join_next_with_id()
-            else {
-                break;
-            };
-            self.observe_join(joined)?;
-            reaped += 1;
-        }
-        Ok(reaped)
-    }
-}
-
-pub(crate) struct IoContext<'root> {
-    process: &'root mut Process,
-    resources: &'root mut IoResources,
-    core: &'root CoreState,
-    data_sender: &'root DataEntrySender,
-    /// Read only for the resource census, which needs the queue depth the
-    /// sender cannot distinguish from an outstanding reservation.
-    #[cfg(soma_internal_resource_probe)]
-    data_receiver: &'root DataEntryReceiver,
-    accepted_input_sender: &'root AcceptedInputSender,
-    tty_event_sender: &'root TtyEventSender,
-    job_event_sender: &'root JobEventSender,
-    file_event_sender: &'root FileEventSender,
-    endpoint_ready: &'root Arc<EndpointReadyQueue>,
-    peer_ready: &'root Arc<EndpointReadyQueue>,
-    jobs: &'root mut JobRegistry,
-    tasks: &'root mut JoinSet<IoTaskExit>,
-    core_turn_requested: &'root mut bool,
-}
-
-impl<'root> IoContext<'root> {
-    pub(crate) fn process(&mut self) -> &mut Process {
-        self.process
-    }
-
-    #[cfg(soma_internal_resource_probe)]
-    pub(crate) fn process_state(&self) -> &Process {
-        self.process
-    }
-
-    pub(crate) fn request_core_turn(&mut self) {
-        *self.core_turn_requested = true;
-    }
-
-    pub(crate) fn core(&self) -> &'root CoreState {
-        self.core
-    }
-
-    pub(crate) fn jobs(&self) -> &JobRegistry {
-        self.jobs
-    }
-
-    pub(crate) fn jobs_mut(&mut self) -> &mut JobRegistry {
-        self.jobs
-    }
-
-    /// Visits pane PTY and pipe endpoints before control read/write endpoints; `true` stops the walk.
-    /// The callback runs inside the owner's borrow and may touch only the endpoint it receives.
-    pub(crate) fn visit_owned_endpoints(
-        &self,
-        mut visit: impl FnMut(EndpointOwner, &mut NativeEndpoint) -> bool,
-    ) {
-        let stopped = self
-            .core
-            .with_registry_mut(|registry| {
-                for pane in registry.panes_mut() {
-                    let key = pane.model_key();
-                    if let Some(endpoint) = pane.endpoint_mut()
-                        && visit(EndpointOwner::Pane(key), endpoint)
-                    {
-                        return true;
-                    }
-                    if let Some(endpoint) = pane.pipe_endpoint_mut()
-                        && visit(EndpointOwner::Pipe(key), endpoint)
-                    {
-                        return true;
-                    }
-                }
-                false
-            });
-        if stopped {
-            return;
-        }
-        let clients = self
-            .core
-            .with_registry(|registry| registry.client_keys());
-        for key in clients {
-            let stopped = self
-                .core
-                .with_registry(|registry| {
-                    let Some(state) = registry
-                        .active_client(key)
-                        .and_then(|client| client.control_state())
-                    else {
-                        return false;
-                    };
-                    state.visit_endpoints(|endpoint| visit(EndpointOwner::Control(key), endpoint))
-                });
-            if stopped {
-                return;
+            // Removal swap-fills this slot, so only surviving peers advance the cursor.
+            if !self.remove_if_client_lost(id) {
+                index += 1;
             }
         }
-    }
-
-    pub(crate) const fn resources(&self) -> &IoResources {
-        self.resources
-    }
-
-    /// Report the shared data entry: the one pool only the driver can see both
-    /// ends of.
-    ///
-    /// Live tasks are not reported here. The `JoinSet` length counts unreaped
-    /// slots, and a task that has finished has already dropped its future, so
-    /// the length would call a settled task live; the task witnesses answer
-    /// that question instead.
-    #[cfg(soma_internal_resource_probe)]
-    pub(crate) fn census_flow(&self, census: &mut crate::runtime::census::ResourceCensus) {
-        use crate::runtime::census::OwnerFamily;
-
-        self.data_sender
-            .census(
-                census,
-                self.data_receiver
-                    .queued(),
+        self.io
+            .process
+            .retire_peers(
+                &mut self
+                    .io
+                    .resources,
             );
-        census.cover(OwnerFamily::PublicFlow);
     }
 
-    pub(crate) fn resources_mut(&mut self) -> &mut IoResources {
-        self.resources
+    /// `ClientView::lost` revokes its sender; remove that peer before its next service or retirement.
+    fn remove_if_client_lost(&mut self, id: PeerId) -> bool {
+        let Some(client) = self
+            .io
+            .process
+            .peer_client(id)
+        else {
+            return false;
+        };
+        let clients = self
+            .io
+            .core
+            .client_borrow();
+        let held = clients.with_clients(|clients| {
+            clients
+                .client(client)
+                .is_some_and(|client| client.peer_id() == Some(id))
+        });
+        if !held {
+            self.io
+                .process
+                .remove_peer(id);
+        }
+        !held
     }
 
-    pub(crate) fn data_entry(&self) -> DataEntrySender {
-        self.data_sender
-            .clone()
-    }
-
-    pub(crate) fn accepted_input(&self) -> AcceptedInputSender {
-        self.accepted_input_sender
-            .clone()
-    }
-
-    pub(crate) fn tty_events(&self) -> TtyEventSender {
-        self.tty_event_sender
-            .clone()
-    }
-
-    pub(crate) fn job_events(&self) -> JobEventSender {
-        self.job_event_sender
-            .clone()
-    }
-
-    pub(crate) fn file_events(&self) -> FileEventSender {
-        self.file_event_sender
-            .clone()
-    }
-
-    /// The queue a fused endpoint's readiness waker reports to.
-    pub(crate) fn endpoint_ready(&self) -> &Arc<EndpointReadyQueue> {
-        self.endpoint_ready
-    }
-
-    /// The queue a fused IPC peer's readiness waker reports to.
-    pub(crate) fn peer_ready(&self) -> &Arc<EndpointReadyQueue> {
-        self.peer_ready
-    }
-
-    pub(crate) fn try_spawn_io_task<F>(
-        &mut self,
-        metadata: TaskMetadata,
-        future: F,
-    ) -> Result<AbortHandle, TrackTaskError>
-    where
-        F: Future<Output = IoTaskExit> + 'static,
-    {
-        self.resources
-            .try_reserve_task(metadata)?;
-        let handle = self
-            .tasks
-            .spawn_local(watch(future));
-        self.resources
-            .track_reserved_task(handle.id(), metadata);
-        Ok(handle)
+    /// Takes the target around synchronous role dispatch and restores it only to the surviving epoch.
+    fn dispatch_peer_message(&mut self, id: PeerId, message: Option<&mut PeerMessage>) {
+        let Some(target) = self
+            .io
+            .process
+            .begin_dispatch(id)
+        else {
+            return;
+        };
+        match &target {
+            PeerTarget::Client => {
+                let root = self
+                    .io
+                    .core
+                    .shared_state();
+                client_dispatch(&root, message, self);
+            }
+            PeerTarget::ServerClient(client) => {
+                let root = self
+                    .io
+                    .core
+                    .shared_state();
+                let mut io = self.io_context();
+                dispatch_server_client_frame(&root, *client, message, io.process_io());
+            }
+        }
+        self.io
+            .process
+            .finish_dispatch(id, target);
+        self.remove_if_client_lost(id);
     }
 }
 
-#[cfg(test)]
-pub(crate) mod test_support {
-    #![cfg(soma_internal_resource_probe)]
+/// Dispatches one server-client frame and immediately executes decoded command-layer work.
+/// Identify completion reaches startup before another frame, peer restoration or any driver effects.
+pub(crate) fn dispatch_server_client_frame(
+    core: &CoreState,
+    key: ClientKey,
+    message: Option<&mut PeerMessage>,
+    io: &mut ProcessIo<'_>,
+) {
+    // Step 1: finish server/client decoding at the original peer dispatch point.
+    let handoff = server_client_dispatch(core.server_borrow(), key, message, io);
+    // Step 2: route the decoded value without adding a queue or an event-loop turn.
+    match handoff {
+        Some(crate::client::CommandHandoff::Incoming(command)) => {
+            CommandQueues::new(core.command_borrow()).submit_incoming(command);
+        }
+        Some(crate::client::CommandHandoff::StartConfig) => {
+            crate::command::configuration::start_cfg(core.command_borrow());
+        }
+        Some(crate::client::CommandHandoff::FileData(file)) => {
+            crate::command::file_operations::deliver_data(core.command_borrow(), file);
+        }
+        None => {}
+    }
+}
 
-    use super::IoState;
+/// Waits for shutdown resource retirement before delivering the terminal command continuation.
+pub(crate) fn file_deliver_completion(core: &CoreState, io: &mut IoContext<'_>, key: ClientFileKey) {
+    if !file_shutdown_completion_ready(
+        core.client_borrow()
+            .files(),
+        io.resources_mut(),
+        key,
+    ) {
+        core.enqueue_file_done(key);
+        return;
+    }
+    crate::command::file_operations::deliver_completion(core.command_borrow(), key);
+}
 
-    /// A driver I/O owner constructed around an isolated production role root.
-    pub(crate) fn io_state() -> IoState {
-        IoState::new(crate::app::core::test_support::test_core())
+/// Routes epoch-matched file events without postponing write-progress business effects.
+pub(crate) fn dispatch_file_event(core: &CoreState, event: FileDriverEvent) {
+    let source = match &event {
+        FileDriverEvent::Data {
+            source,
+            ..
+        }
+        | FileDriverEvent::WriteProgress {
+            source,
+            ..
+        }
+        | FileDriverEvent::Done {
+            source,
+            ..
+        } => *source,
+    };
+    let files = ClientFiles::new(core.client_borrow());
+    let Some(key) = files.key_for_source(source) else {
+        return;
+    };
+    match event {
+        FileDriverEvent::Data {
+            bytes,
+            ..
+        } => files.forward_read(key, &bytes),
+        FileDriverEvent::WriteProgress {
+            bytes,
+            ..
+        } => {
+            crate::command::file_operations::deliver_write_progress(core.command_borrow(), key, bytes);
+        }
+        FileDriverEvent::Done {
+            result,
+            ..
+        } => files.transport_done(key, result),
+    }
+}
+
+fn peer_ended_with_output() -> io::Error {
+    io::Error::new(io::ErrorKind::BrokenPipe, "peer ended with pending output")
+}
+
+/// One queued peer's share of a turn, in upstream `proc_event_cb` order: one
+/// read and every frame it completed, then one write -- which also carries
+/// what those dispatches queued -- and a bad peer whose output has drained is
+/// ended.
+///
+/// Any dispatch may remove, kill or end this peer, so each step re-checks.
+pub(crate) fn service_peer(id: PeerId, driver: &mut RoleDriver) {
+    if driver.remove_if_client_lost(id) {
+        return;
+    }
+    let Some(peer) = driver
+        .process_mut()
+        .peer(id)
+    else {
+        return;
+    };
+    if peer.is_terminal() {
+        return;
+    }
+    // Step 1: a bad peer reads nothing more.
+    if !peer.is_bad() && !read_peer(id, driver) {
+        return end_peer(id, driver);
+    }
+    driver
+        .process_mut()
+        .drain_outbox();
+    // Step 2: one write, then end a bad peer only after its output drains.
+    match driver
+        .process_mut()
+        .write_peer(id)
+    {
+        Ok(PeerWrite::Continue) => {}
+        Ok(PeerWrite::End) | Err(_) => end_peer(id, driver),
+    }
+}
+
+/// Read once, then dispatch every frame the read completed while the peer
+/// still takes input. Returns `false` when the peer has to end: EOF, an I/O
+/// failure or a malformed frame, each of which upstream answers with a `NULL`
+/// dispatch.
+pub(crate) fn read_peer(id: PeerId, driver: &mut RoleDriver) -> bool {
+    use crate::ipc::PeerRead;
+
+    match driver
+        .process_mut()
+        .read_peer(id)
+    {
+        Ok(PeerRead::NotReady) => return true,
+        Ok(PeerRead::Received) => {}
+        Ok(PeerRead::Eof) | Err(_) => return false,
+    }
+    loop {
+        match driver
+            .process_mut()
+            .next_frame(id)
+        {
+            Ok(Some(message)) => dispatch_owned_message(id, message, driver),
+            Ok(None) => break,
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+/// Offer one received message to this peer's dispatcher.
+///
+/// The role owns the message for exactly the length of the dispatch. A
+/// consumer that keeps the descriptor it carried takes the witness out of the
+/// message; whatever is still in the message when this returns belonged to
+/// nobody, so dropping it here is the one real close.
+/// Version checking precedes dispatch, as in upstream `proc_event_cb()`; rejected frames drop here too.
+fn dispatch_owned_message(id: PeerId, mut message: PeerMessage, driver: &mut RoleDriver) {
+    let header = message.header();
+    crate::log_debug!("peer {id:?} message {}", header.message_type);
+    if !driver
+        .process_mut()
+        .check_version(id, header)
+    {
+        return;
+    }
+    driver.dispatch_peer_message(id, Some(&mut message));
+}
+
+/// The peer stops for good; its owner hears about it through a `None` dispatch.
+fn end_peer(id: PeerId, driver: &mut RoleDriver) {
+    if driver
+        .process_mut()
+        .end_peer(id)
+    {
+        driver.dispatch_peer_message(id, None);
     }
 }
 
@@ -1188,8 +1895,13 @@ mod tests {
     use tokio::time::timeout;
 
     use super::*;
+    use crate::control::ControlClients;
+    use crate::kernel::identity::JobId;
+    use crate::runtime::TaskFailure;
+    use crate::runtime::flow::data_entry;
     use crate::runtime::flow::{DATA_ENTRY_MESSAGE_CAPACITY, ResourceFlowProducer, TerminalCause};
-    use crate::runtime::io::{
+    use crate::runtime::test_support::pending_endpoint;
+    use crate::runtime::{
         IoTaskKind, ModelLink, QuiesceIntent, QuiesceOutcome, ResourceFault, ResourceLifecycle,
         ResourceOperationError, UnregisteredResource,
     };
@@ -1198,6 +1910,1181 @@ mod tests {
     const SIGNAL_CHILD_TEST: &str = "app::driver::tests::role_driver_signal_child";
     const SUPERVISION_CHILD_ENV: &str = "SOMA_WP3C_SUPERVISION_CHILD";
     const SUPERVISION_CHILD_TEST: &str = "app::driver::tests::role_driver_supervision_child";
+
+    /// Losing a job client during synchronous formatting keeps storage until the driver's safe point.
+    #[test]
+    fn format_tree_does_not_change_lost_client_deferred_reclamation() {
+        use crate::client::test_support::create_client_from_fd;
+        use crate::format::{FormatFlags, FormatTag, FormatTree};
+
+        let runtime = crate::runtime::build_current_thread().unwrap();
+        let _entered = runtime.enter();
+        let owner = crate::app::core::test_support::test_core();
+        let core = owner.shared_state();
+        crate::command::test_support::initialize_options(&core);
+        let mut driver = RoleDriver::start(owner).unwrap();
+        driver.install_process(
+            Process::start(b"", b"format-client-loss", nix::sys::signal::SigSet::empty()),
+            |_, _, _| {},
+        );
+        let clients = core.client_borrow();
+        let baseline_clients = clients.with_clients(|clients| {
+            clients
+                .clients()
+                .count()
+        });
+        #[cfg(soma_internal_resource_probe)]
+        let mut no_tree_census = None;
+
+        for with_tree in [false, true] {
+            let (socket, _remote) = StdUnixStream::pair().unwrap();
+            let key = create_client_from_fd(&core, socket.into(), &mut driver.io_context());
+            let mut tree = with_tree.then(|| {
+                FormatTree::new_no_jobs(
+                    core.format_borrow(),
+                    Some(key),
+                    None,
+                    FormatTag::None,
+                    FormatFlags::NO_JOBS,
+                )
+            });
+            server_client_lost(core.server_borrow(), key);
+            server_client_lost(core.server_borrow(), key);
+            assert!(clients.with_clients(|clients| {
+                clients
+                    .active_client(key)
+                    .is_none()
+            }));
+            assert!(
+                clients.with_clients(|clients| clients
+                    .client(key)
+                    .is_some()),
+                "storage reclaimed inside lost"
+            );
+            assert_eq!(
+                clients.with_clients(|clients| clients
+                    .clients()
+                    .count()),
+                baseline_clients + 1
+            );
+            if let Some(tree) = &mut tree {
+                assert_eq!(tree.expand(b"still-live"), b"still-live");
+            }
+            drop(tree);
+            driver.retire_peers();
+            assert!(
+                clients.with_clients(|clients| clients
+                    .client(key)
+                    .is_some()),
+                "storage reclaimed before the boundary"
+            );
+            assert_eq!(core.deferred_free_turn_cutoff(2), 1, "client must be queued exactly once");
+
+            driver.dispatch_deferred_frees();
+
+            assert!(clients.with_clients(|clients| {
+                clients
+                    .client(key)
+                    .is_none()
+            }));
+            assert_eq!(
+                clients.with_clients(|clients| clients
+                    .clients()
+                    .count()),
+                baseline_clients
+            );
+            assert_eq!(driver.dispatch_deferred_free_turn(|_, _| panic!("client reclaimed twice")), 0);
+            #[cfg(soma_internal_resource_probe)]
+            {
+                let census = driver
+                    .io
+                    .resource_snapshot();
+                assert_eq!(census.faults, 0);
+                if with_tree {
+                    assert_eq!(Some(census), no_tree_census, "tree changed the post-reclamation census");
+                } else {
+                    no_tree_census = Some(census);
+                }
+            }
+        }
+    }
+
+    mod peer_contracts {
+        use std::io::IoSlice;
+        use std::mem::MaybeUninit;
+        use std::os::fd::AsFd;
+
+        use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
+
+        use super::*;
+        use crate::client::file::{ClientFileEvent, FileAdmission};
+        use crate::client::{Client, ClientView};
+        use crate::command::file_operations::probe::{self, FileProbe};
+        use crate::ipc::AcceptedConnection;
+        use crate::ipc::codec::{IMSG_FD_MARK, WIRE_HEADER_LEN};
+        use crate::kernel::client_flags::ClientFlags;
+        use crate::process::{MessageType, PROTOCOL_VERSION, PeerSender};
+        use crate::server::client_lifecycle::create as create_client;
+
+        /// Real server-side client and peer; only the remote socket belongs to the fixture.
+        struct ConnectedClient<'a> {
+            driver: &'a mut RoleDriver,
+            core: Arc<CoreState>,
+            sender: PeerSender,
+            client: ClientKey,
+            remote: StdUnixStream,
+        }
+
+        impl<'a> ConnectedClient<'a> {
+            async fn new(driver: &'a mut RoleDriver) -> Self {
+                let core = driver
+                    .io
+                    .core
+                    .shared_state();
+                driver.install_process(
+                    Process::start(b"", b"peer-contract", nix::sys::signal::SigSet::empty()),
+                    |_, _, _| {},
+                );
+                let (stream, remote) = StdUnixStream::pair().unwrap();
+                remote
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let stream = tokio_stream(stream);
+                stream
+                    .writable()
+                    .await
+                    .unwrap();
+                let client = create_client(
+                    core.server_borrow(),
+                    AcceptedConnection::new(stream),
+                    driver
+                        .io_context()
+                        .process_io(),
+                );
+                let view = ClientView::new(core.client_borrow(), client);
+                view.retain();
+                let sender = view
+                    .read(Client::peer_sender)
+                    .unwrap();
+                Self {
+                    driver,
+                    core,
+                    sender,
+                    client,
+                    remote,
+                }
+            }
+
+            async fn send(&mut self, bytes: &[u8], descriptor: Option<OwnedFd>) {
+                // Arm the fused link's own read waker before sending; do not borrow its socket twice.
+                self.driver
+                    .dispatch_peer_turn(|driver, source| service_peer(PeerId::new(source), driver));
+                if let Some(descriptor) = descriptor {
+                    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+                    let mut ancillary = SendAncillaryBuffer::new(&mut space);
+                    let descriptors = [descriptor.as_fd()];
+                    assert!(ancillary.push(SendAncillaryMessage::ScmRights(&descriptors)));
+                    assert_eq!(
+                        sendmsg(&self.remote, &[IoSlice::new(bytes)], &mut ancillary, SendFlags::empty())
+                            .unwrap(),
+                        bytes.len()
+                    );
+                } else {
+                    self.remote
+                        .write_all(bytes)
+                        .unwrap();
+                }
+                timeout(
+                    Duration::from_secs(2),
+                    self.driver
+                        .wait_for_progress(),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            }
+
+            /// Opens the ordinary remote stdin protocol and reads its actual allocated stream number.
+            async fn open_read(&mut self, callback: FileProbe) -> i32 {
+                let admission = ClientFiles::new(
+                    self.core
+                        .client_borrow(),
+                )
+                .read(Some(self.client), b"-", true);
+                let FileAdmission::Admitted {
+                    file,
+                    cancellable,
+                } = admission
+                else {
+                    panic!("remote stdin was refused")
+                };
+                assert!(cancellable);
+                probe::register(
+                    self.core
+                        .command_borrow(),
+                    file,
+                    callback,
+                );
+                self.driver
+                    .flush_peer(
+                        self.sender
+                            .id(),
+                    )
+                    .await
+                    .unwrap();
+                let mut header = [0; WIRE_HEADER_LEN];
+                self.remote
+                    .read_exact(&mut header)
+                    .unwrap();
+                assert_eq!(
+                    u32::from_ne_bytes(
+                        header[..4]
+                            .try_into()
+                            .unwrap()
+                    ),
+                    u32::from(MessageType::MSG_READ_OPEN)
+                );
+                let length = u32::from_ne_bytes(
+                    header[4..8]
+                        .try_into()
+                        .unwrap(),
+                ) as usize;
+                let mut payload = vec![0; length - WIRE_HEADER_LEN];
+                self.remote
+                    .read_exact(&mut payload)
+                    .unwrap();
+                i32::from_ne_bytes(
+                    payload[..4]
+                        .try_into()
+                        .unwrap(),
+                )
+            }
+
+            fn assert_live(&self) {
+                let view = ClientView::new(
+                    self.core
+                        .client_borrow(),
+                    self.client,
+                );
+                assert!(
+                    !view
+                        .read(Client::flags)
+                        .contains(ClientFlags::DEAD)
+                );
+                assert_eq!(
+                    view.read(Client::peer_id),
+                    Some(
+                        self.sender
+                            .id()
+                    )
+                );
+            }
+
+            /// Peer removal makes another terminal delivery impossible, not merely harmless to a dead owner.
+            fn assert_ended_once(&mut self) {
+                let clients = self
+                    .core
+                    .client_borrow();
+                let view = ClientView::new(clients, self.client);
+                assert!(
+                    view.read(Client::flags)
+                        .contains(ClientFlags::DEAD)
+                );
+                assert_eq!(view.read(Client::peer_id), None);
+                assert!(
+                    self.driver
+                        .process_mut()
+                        .peer(
+                            self.sender
+                                .id()
+                        )
+                        .is_none()
+                );
+                let pins = clients.with_clients(|clients| clients.client_pins(self.client));
+                for _ in 0..2 {
+                    service_peer(
+                        self.sender
+                            .id(),
+                        self.driver,
+                    );
+                    assert_eq!(clients.with_clients(|clients| clients.client_pins(self.client)), pins);
+                    assert!(
+                        self.driver
+                            .process_mut()
+                            .peer(
+                                self.sender
+                                    .id()
+                            )
+                            .is_none()
+                    );
+                }
+                assert!(
+                    self.sender
+                        .send(MessageType::MSG_IDENTIFY_DONE, &[], None)
+                        .is_err()
+                );
+            }
+
+            async fn finish(self) {
+                let view = ClientView::new(
+                    self.core
+                        .client_borrow(),
+                    self.client,
+                );
+                if !view
+                    .read(Client::flags)
+                    .contains(ClientFlags::DEAD)
+                {
+                    server_client_lost(
+                        self.core
+                            .server_borrow(),
+                        self.client,
+                    );
+                }
+                self.driver
+                    .retire_peers();
+                assert!(matches!(
+                    self.driver
+                        .io
+                        .resources
+                        .lifecycle(
+                            self.sender
+                                .id()
+                                .into_inner()
+                                .resource()
+                        ),
+                    Ok(ResourceLifecycle::Closed)
+                ));
+                let mut remaining = self
+                    .driver
+                    .file_done_turn_cutoff();
+                self.driver
+                    .dispatch_file_work(&mut remaining);
+                view.release();
+                self.driver
+                    .dispatch_deferred_frees();
+            }
+        }
+
+        fn start_driver() -> RoleDriver {
+            let owner = crate::app::core::test_support::test_core();
+            let definition = crate::config::options::OptionDef::find(b"extended-keys").unwrap();
+            let globals = owner
+                .mux_borrow()
+                .globals();
+            globals
+                .global_options()
+                .borrow_mut()
+                .set_default(definition, None);
+            RoleDriver::start(owner).unwrap()
+        }
+
+        /// A real role signal commits an owner-visible marker before peer delivery.
+        fn mark_signal(core: &CoreState, signum: i32, _io: &mut IoState) {
+            assert_eq!(signum, Signal::SIGUSR1 as i32);
+            let key = core
+                .client_borrow()
+                .with_clients(|clients| clients.client_keys()[0]);
+            ClientView::new(core.client_borrow(), key).update(|client| {
+                client.apply_flags(ClientFlags::READ_ONLY, ClientFlags::empty());
+            });
+        }
+
+        fn frame(kind: MessageType, version: u32, payload: &[u8], descriptor: bool) -> Vec<u8> {
+            let length = (WIRE_HEADER_LEN + payload.len()) as u32 | if descriptor { IMSG_FD_MARK } else { 0 };
+            [u32::from(kind), length, version, 0]
+                .into_iter()
+                .flat_map(u32::to_ne_bytes)
+                .chain(
+                    payload
+                        .iter()
+                        .copied(),
+                )
+                .collect()
+        }
+
+        fn read_frame(stream: i32, bytes: &[u8]) -> Vec<u8> {
+            frame(
+                MessageType::MSG_READ,
+                PROTOCOL_VERSION,
+                &[
+                    stream
+                        .to_ne_bytes()
+                        .as_slice(),
+                    bytes,
+                ]
+                .concat(),
+                false,
+            )
+        }
+
+        fn sent(kind: MessageType, payload: &[u8]) -> Vec<u8> {
+            let mut bytes = frame(kind, PROTOCOL_VERSION, payload, false);
+            bytes[12..16].copy_from_slice(&std::process::id().to_ne_bytes());
+            bytes
+        }
+
+        fn run_case<F: Future<Output = ()>>(name: &str, check: impl FnOnce() -> F) {
+            const ENV: &str = "SOMA_DRIVER_PEER_CONTRACT_CHILD";
+            if std::env::var_os(ENV).is_none() {
+                run_isolated_child(ENV, &format!("app::driver::tests::peer_contracts::{name}"));
+                return;
+            }
+            eprintln!("TRACE peer contract: {name}");
+            run_role(check).unwrap();
+        }
+
+        #[test]
+        fn each_frame_commits_and_releases_its_descriptor_before_the_next_frame() {
+            run_case("each_frame_commits_and_releases_its_descriptor_before_the_next_frame", || async {
+                let mut driver = start_driver();
+                for keep in [false, true] {
+                    let mut fixture = ConnectedClient::new(&mut driver).await;
+                    let (descriptor, mut probe) = StdUnixStream::pair().unwrap();
+                    probe
+                        .set_read_timeout(Some(Duration::from_secs(2)))
+                        .unwrap();
+                    let calls = Rc::new(Cell::new(0));
+                    let observed = calls.clone();
+                    let client = fixture.client;
+                    // MSG_READ is a real synchronous file delivery, after the identify frame in the same read.
+                    let stream = fixture
+                        .open_read(Box::new(move |core, key, event| {
+                            let ClientFileEvent::Data {
+                                bytes,
+                            } = event
+                            else {
+                                return 0;
+                            };
+                            assert_eq!(key, Some(client));
+                            let view = ClientView::new(core.clients(), client);
+                            match observed.get() {
+                                0 => {
+                                    assert_eq!(bytes, b"second");
+                                    if keep {
+                                        let kept = view
+                                            .update(|client| {
+                                                client
+                                                    .identified()
+                                                    .take_stdin()
+                                            })
+                                            .expect("identify did not commit its FD");
+                                        let mut kept = StdUnixStream::from(kept.release_ownership());
+                                        kept.write_all(b"owned")
+                                            .unwrap();
+                                        let mut received = [0; 5];
+                                        probe
+                                            .read_exact(&mut received)
+                                            .unwrap();
+                                        assert_eq!(&received, b"owned");
+                                    } else {
+                                        assert_eq!(
+                                            view.read(|client| client
+                                                .pid()
+                                                .as_raw()),
+                                            317,
+                                            "previous frame did not commit"
+                                        );
+                                        assert_eq!(
+                                            probe
+                                                .read(&mut [0])
+                                                .unwrap(),
+                                            0,
+                                            "previous message still owns its FD"
+                                        );
+                                    }
+                                }
+                                1 => {
+                                    assert_eq!(bytes, b"third");
+                                    assert_eq!(
+                                        probe
+                                            .read(&mut [0])
+                                            .unwrap(),
+                                        0,
+                                        "consumer did not release its FD"
+                                    );
+                                }
+                                _ => panic!("unexpected extra file delivery"),
+                            }
+                            observed.set(observed.get() + 1);
+                            bytes.len()
+                        }))
+                        .await;
+                    let first = if keep {
+                        frame(MessageType::MSG_IDENTIFY_STDIN, PROTOCOL_VERSION, &[], true)
+                    } else {
+                        frame(
+                            MessageType::MSG_IDENTIFY_CLIENTPID,
+                            PROTOCOL_VERSION,
+                            &317_i32.to_ne_bytes(),
+                            true,
+                        )
+                    };
+                    fixture
+                        .send(
+                            &[first, read_frame(stream, b"second"), read_frame(stream, b"third")].concat(),
+                            Some(descriptor.into()),
+                        )
+                        .await;
+                    assert!(read_peer(
+                        fixture
+                            .sender
+                            .id(),
+                        fixture.driver
+                    ));
+                    assert_eq!(calls.get(), 2, "one read did not synchronously dispatch every frame");
+                    assert!(
+                        fixture
+                            .driver
+                            .process_mut()
+                            .next_frame(
+                                fixture
+                                    .sender
+                                    .id()
+                            )
+                            .unwrap()
+                            .is_none()
+                    );
+                    fixture.assert_live();
+                    fixture
+                        .finish()
+                        .await;
+                }
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            });
+        }
+
+        #[test]
+        fn version_rejection_closes_the_frame_fd_then_drains_before_none() {
+            run_case("version_rejection_closes_the_frame_fd_then_drains_before_none", || async {
+                let mut driver = start_driver();
+                let mut fixture = ConnectedClient::new(&mut driver).await;
+                let (descriptor, mut probe) = StdUnixStream::pair().unwrap();
+                probe
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let bytes = [
+                    frame(
+                        MessageType::MSG_IDENTIFY_CLIENTPID,
+                        PROTOCOL_VERSION - 1,
+                        &317_i32.to_ne_bytes(),
+                        true,
+                    ),
+                    frame(MessageType::MSG_IDENTIFY_CLIENTPID, PROTOCOL_VERSION, &111_i32.to_ne_bytes(), false),
+                ]
+                .concat();
+                fixture
+                    .send(&bytes, Some(descriptor.into()))
+                    .await;
+                for _ in 0..32 {
+                    fixture
+                        .sender
+                        .send(MessageType::MSG_IDENTIFY_DONE, &[], None)
+                        .unwrap();
+                }
+                service_peer(
+                    fixture
+                        .sender
+                        .id(),
+                    fixture.driver,
+                );
+                let peer = fixture
+                    .driver
+                    .process_mut()
+                    .peer(
+                        fixture
+                            .sender
+                            .id(),
+                    )
+                    .unwrap();
+                assert!(peer.is_bad() && !peer.is_terminal() && peer.has_pending_output());
+                fixture.assert_live();
+                assert_eq!(
+                    ClientView::new(
+                        fixture
+                            .core
+                            .client_borrow(),
+                        fixture.client
+                    )
+                    .read(|client| client
+                        .pid()
+                        .as_raw()),
+                    0
+                );
+                assert!(
+                    fixture
+                        .sender
+                        .send(MessageType::MSG_IDENTIFY_DONE, &[], None)
+                        .is_err()
+                );
+                assert_eq!(
+                    probe
+                        .read(&mut [0])
+                        .unwrap(),
+                    0
+                );
+
+                service_peer(
+                    fixture
+                        .sender
+                        .id(),
+                    fixture.driver,
+                );
+                fixture.assert_ended_once();
+                let mut received = vec![0; 33 * WIRE_HEADER_LEN];
+                fixture
+                    .remote
+                    .read_exact(&mut received)
+                    .unwrap();
+                assert_eq!(
+                    received,
+                    [
+                        vec![sent(MessageType::MSG_IDENTIFY_DONE, &[]); 32].concat(),
+                        sent(MessageType::MSG_VERSION, &[])
+                    ]
+                    .concat()
+                );
+                fixture
+                    .finish()
+                    .await;
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            });
+        }
+
+        #[test]
+        fn callback_removal_stops_the_same_read_and_retires_after_return() {
+            run_case("callback_removal_stops_the_same_read_and_retires_after_return", || async {
+                let mut driver = start_driver();
+                let mut fixture = ConnectedClient::new(&mut driver).await;
+                let called = Rc::new(Cell::new(0));
+                let observed = called.clone();
+                let sender = fixture
+                    .sender
+                    .clone();
+                let mut probe = fixture
+                    .remote
+                    .try_clone()
+                    .unwrap();
+                probe
+                    .set_nonblocking(true)
+                    .unwrap();
+                let stream = fixture
+                    .open_read(Box::new(move |core, key, event| {
+                        let ClientFileEvent::Data {
+                            bytes,
+                        } = event
+                        else {
+                            return 0;
+                        };
+                        assert_eq!(bytes, b"remove");
+                        let view = ClientView::new(core.clients(), key.unwrap());
+                        assert!(
+                            view.read(Client::flags)
+                                .contains(ClientFlags::READ_ONLY),
+                            "peer dispatch overtook the signal stage"
+                        );
+                        server_client_lost(core.server(), key.unwrap());
+                        assert_eq!(view.read(Client::peer_id), None);
+                        assert!(
+                            sender
+                                .send(MessageType::MSG_IDENTIFY_DONE, &[], None)
+                                .is_err()
+                        );
+                        assert_eq!(
+                            probe
+                                .read(&mut [0])
+                                .unwrap_err()
+                                .kind(),
+                            ErrorKind::WouldBlock,
+                            "socket retired inside dispatch"
+                        );
+                        observed.set(observed.get() + 1);
+                        bytes.len()
+                    }))
+                    .await;
+                fixture
+                    .send(
+                        &[
+                            read_frame(stream, b"remove"),
+                            frame(
+                                MessageType::MSG_IDENTIFY_CLIENTPID,
+                                PROTOCOL_VERSION,
+                                &111_i32.to_ne_bytes(),
+                                false,
+                            ),
+                        ]
+                        .concat(),
+                        None,
+                    )
+                    .await;
+                let resource = fixture
+                    .sender
+                    .id()
+                    .into_inner()
+                    .resource();
+                assert!(matches!(
+                    fixture
+                        .driver
+                        .io
+                        .resources
+                        .lifecycle(resource),
+                    Ok(ResourceLifecycle::Active)
+                ));
+                // One real turn delivers the signal, removes the owner, retires, then reaches I/O.
+                fixture
+                    .driver
+                    .io
+                    .signal_callback = Some(mark_signal);
+                raise(Signal::SIGUSR1).unwrap();
+                // Collect the delivered count before the requested turn bypasses polling.
+                fixture
+                    .driver
+                    .wait_for_progress()
+                    .await
+                    .unwrap();
+                let (sender, receiver) = data_entry();
+                drop(sender);
+                fixture
+                    .driver
+                    .io
+                    .data_receiver = receiver;
+                fixture
+                    .driver
+                    .io
+                    .core_turn_requested = true;
+                let error = fixture
+                    .driver
+                    .process_turn()
+                    .await
+                    .unwrap_err();
+                assert_eq!(error.to_string(), "native data entry closed");
+                assert_eq!(called.get(), 1);
+                assert_eq!(
+                    ClientView::new(
+                        fixture
+                            .core
+                            .client_borrow(),
+                        fixture.client
+                    )
+                    .read(|client| client
+                        .pid()
+                        .as_raw()),
+                    0,
+                    "read continued after callback removed its owner"
+                );
+                fixture.assert_ended_once();
+                assert!(matches!(
+                    fixture
+                        .driver
+                        .io
+                        .resources
+                        .lifecycle(resource),
+                    Ok(ResourceLifecycle::Closed)
+                ));
+                fixture
+                    .remote
+                    .set_nonblocking(false)
+                    .unwrap();
+                assert_eq!(
+                    fixture
+                        .remote
+                        .read(&mut [0])
+                        .unwrap(),
+                    0
+                );
+                // Restore a live route for the fixture's ordinary owner shutdown.
+                let (sender, receiver) = data_entry();
+                fixture
+                    .driver
+                    .io
+                    .data_sender = sender;
+                fixture
+                    .driver
+                    .io
+                    .data_receiver = receiver;
+                fixture
+                    .finish()
+                    .await;
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            });
+        }
+
+        #[test]
+        fn flush_shutdown_and_turn_errors_keep_their_distinct_contracts() {
+            run_case("flush_shutdown_and_turn_errors_keep_their_distinct_contracts", || async {
+                let mut driver = start_driver();
+                let mut fixture = ConnectedClient::new(&mut driver).await;
+                fixture
+                    .sender
+                    .send(MessageType::MSG_IDENTIFY_DONE, b"ordinary", None)
+                    .unwrap();
+                fixture
+                    .driver
+                    .flush_peer(
+                        fixture
+                            .sender
+                            .id(),
+                    )
+                    .await
+                    .unwrap();
+                let mut ordinary = vec![0; WIRE_HEADER_LEN + b"ordinary".len()];
+                fixture
+                    .remote
+                    .read_exact(&mut ordinary)
+                    .unwrap();
+                assert_eq!(ordinary, sent(MessageType::MSG_IDENTIFY_DONE, b"ordinary"));
+                assert!(
+                    !fixture
+                        .driver
+                        .process_mut()
+                        .peer(
+                            fixture
+                                .sender
+                                .id()
+                        )
+                        .unwrap()
+                        .has_pending_output()
+                );
+                fixture.assert_live();
+                fixture
+                    .sender
+                    .send(MessageType::MSG_IDENTIFY_DONE, b"queued", None)
+                    .unwrap();
+                fixture
+                    .driver
+                    .process_mut()
+                    .request_exit();
+                fixture
+                    .driver
+                    .io
+                    .core_turn_requested = true;
+                fixture
+                    .driver
+                    .flush_peer(
+                        fixture
+                            .sender
+                            .id(),
+                    )
+                    .await
+                    .unwrap();
+                assert!(
+                    fixture
+                        .driver
+                        .io
+                        .core_turn_requested,
+                    "exit flush entered a turn"
+                );
+                assert!(
+                    fixture
+                        .driver
+                        .process_mut()
+                        .peer(
+                            fixture
+                                .sender
+                                .id()
+                        )
+                        .unwrap()
+                        .has_pending_output()
+                );
+                // Shutdown deliberately ignores process exit and still flushes the pending frame.
+                fixture
+                    .driver
+                    .shutdown_peers()
+                    .await
+                    .unwrap();
+                let mut received = Vec::new();
+                fixture
+                    .remote
+                    .read_to_end(&mut received)
+                    .unwrap();
+                assert_eq!(received, sent(MessageType::MSG_IDENTIFY_DONE, b"queued"));
+                fixture.assert_live();
+                assert!(
+                    fixture
+                        .driver
+                        .process_mut()
+                        .peer(
+                            fixture
+                                .sender
+                                .id()
+                        )
+                        .unwrap()
+                        .is_terminal()
+                );
+                fixture
+                    .driver
+                    .process_mut()
+                    .remove_peer(
+                        fixture
+                            .sender
+                            .id(),
+                    );
+                let error = fixture
+                    .driver
+                    .flush_peer(
+                        fixture
+                            .sender
+                            .id(),
+                    )
+                    .await
+                    .unwrap_err();
+                assert_eq!(error.kind(), ErrorKind::BrokenPipe);
+                assert_eq!(error.to_string(), "peer ended with pending output");
+                fixture
+                    .finish()
+                    .await;
+
+                for shutdown in [false, true] {
+                    let fixture = ConnectedClient::new(&mut driver).await;
+                    fixture
+                        .sender
+                        .send(MessageType::MSG_IDENTIFY_DONE, b"pending", None)
+                        .unwrap();
+                    fixture
+                        .driver
+                        .process_mut()
+                        .drain_outbox();
+                    fixture
+                        .driver
+                        .process_mut()
+                        .shutdown_peer(
+                            fixture
+                                .sender
+                                .id(),
+                        )
+                        .unwrap();
+                    let error = if shutdown {
+                        fixture
+                            .driver
+                            .shutdown_peers()
+                            .await
+                            .unwrap_err()
+                    } else {
+                        fixture
+                            .driver
+                            .flush_peer(
+                                fixture
+                                    .sender
+                                    .id(),
+                            )
+                            .await
+                            .unwrap_err()
+                    };
+                    assert_eq!(error.kind(), ErrorKind::BrokenPipe);
+                    assert_eq!(error.to_string(), "peer ended with pending output");
+                    fixture.assert_live();
+                    fixture
+                        .finish()
+                        .await;
+                }
+
+                for fail_in_io in [false, true] {
+                    let fixture = ConnectedClient::new(&mut driver).await;
+                    fixture
+                        .sender
+                        .send(MessageType::MSG_IDENTIFY_DONE, b"pending", None)
+                        .unwrap();
+                    fixture
+                        .driver
+                        .io
+                        .signal_callback = Some(mark_signal);
+                    raise(Signal::SIGUSR1).unwrap();
+                    fixture
+                        .driver
+                        .wait_for_progress()
+                        .await
+                        .unwrap();
+                    let (sender, receiver) = data_entry();
+                    drop(sender);
+                    fixture
+                        .driver
+                        .io
+                        .data_receiver = receiver;
+                    fixture
+                        .driver
+                        .io
+                        .core_turn_requested = fail_in_io;
+                    let error = fixture
+                        .driver
+                        .flush_peer(
+                            fixture
+                                .sender
+                                .id(),
+                        )
+                        .await
+                        .unwrap_err();
+                    assert_eq!(error.kind(), ErrorKind::BrokenPipe);
+                    assert_eq!(error.to_string(), "native data entry closed");
+                    assert_eq!(
+                        ClientView::new(
+                            fixture
+                                .core
+                                .client_borrow(),
+                            fixture.client
+                        )
+                        .read(Client::flags)
+                        .contains(ClientFlags::READ_ONLY),
+                        fail_in_io,
+                        "signal service crossed the wait failure or failed to precede I/O"
+                    );
+                    assert_eq!(
+                        fixture
+                            .driver
+                            .process_mut()
+                            .peer(
+                                fixture
+                                    .sender
+                                    .id()
+                            )
+                            .unwrap()
+                            .has_pending_output(),
+                        !fail_in_io,
+                        "peer service crossed the wait failure or failed to precede I/O"
+                    );
+                    fixture.assert_live();
+                    fixture
+                        .driver
+                        .dispatch_signal_turn(|_, _| {})
+                        .unwrap();
+                    let (sender, receiver) = data_entry();
+                    fixture
+                        .driver
+                        .io
+                        .data_sender = sender;
+                    fixture
+                        .driver
+                        .io
+                        .data_receiver = receiver;
+                    fixture
+                        .finish()
+                        .await;
+                }
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            });
+        }
+
+        #[test]
+        fn malformed_read_and_write_errors_notify_once() {
+            run_case("malformed_read_and_write_errors_notify_once", || async {
+                let mut driver = start_driver();
+                for malformed in [true, false] {
+                    let mut fixture = ConnectedClient::new(&mut driver).await;
+                    if malformed {
+                        let mut bytes = frame(MessageType::MSG_IDENTIFY_DONE, PROTOCOL_VERSION, &[], false);
+                        bytes[4..8].copy_from_slice(&1_u32.to_ne_bytes());
+                        fixture
+                            .send(&bytes, None)
+                            .await;
+                    } else {
+                        rustix::net::shutdown(&fixture.remote, rustix::net::Shutdown::Read).unwrap();
+                        fixture
+                            .sender
+                            .send(MessageType::MSG_IDENTIFY_DONE, b"write-error", None)
+                            .unwrap();
+                    }
+                    service_peer(
+                        fixture
+                            .sender
+                            .id(),
+                        fixture.driver,
+                    );
+                    fixture.assert_ended_once();
+                    assert!(
+                        matches!(
+                            fixture
+                                .driver
+                                .io
+                                .resources
+                                .lifecycle(
+                                    fixture
+                                        .sender
+                                        .id()
+                                        .into_inner()
+                                        .resource()
+                                ),
+                            Ok(ResourceLifecycle::Active)
+                        ),
+                        "retired inside the dispatch"
+                    );
+                    fixture
+                        .finish()
+                        .await;
+                }
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            });
+        }
+    }
+
+    #[cfg(soma_internal_resource_probe)]
+    mod tty_census {
+        use super::IoState;
+        use crate::app::core::test_support::test_core;
+        use crate::client::test_support::register_test_client;
+
+        /// Given no active clients, when a detached client retains input, then its terminal still reports.
+        #[test]
+        fn empty_and_detached_clients_keep_tty_coverage_complete() {
+            // Given
+            let state = IoState::new(test_core());
+            let baseline = state.resource_snapshot();
+            // Without an installed process role, only the peer family is deliberately unreported.
+            assert!(
+                baseline
+                    .fields()
+                    .contains("coverage=peer faults=0"),
+                "{}",
+                baseline.fields()
+            );
+            let input = b"retained-\xff";
+            let core = &state.core;
+            let clients = core.client_borrow();
+            let key = register_test_client(core, b"detached-census");
+            clients.with_clients_mut(|clients| {
+                let client = clients
+                    .client_mut(key)
+                    .unwrap();
+                client
+                    .tty_mut()
+                    .feed_input(input);
+            });
+            let active = state.resource_snapshot();
+            assert_eq!(active.payload_bytes - baseline.payload_bytes, input.len());
+
+            // When
+            clients.with_clients_mut(|clients| {
+                assert!(clients.detach_client(key));
+                assert!(
+                    clients
+                        .client_keys()
+                        .is_empty()
+                );
+            });
+
+            // Then
+            assert_eq!(state.resource_snapshot(), active);
+            let removed = clients.with_clients_mut(|clients| {
+                assert_eq!(clients.unpin_client(key), Ok(0));
+                clients.remove_client(key)
+            });
+            drop(removed.expect("detached unpinned client is removed"));
+            assert_eq!(state.resource_snapshot(), baseline);
+        }
+    }
 
     fn tokio_stream(stream: StdUnixStream) -> UnixStream {
         stream
@@ -1212,7 +3099,7 @@ mod tests {
     }
 
     fn run_isolated_child(environment: &str, test: &str) {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = Path::new(env!("SOMA_REPO_ROOT"));
         let executable = std::env::current_exe().expect("missing unit-test executable");
         let status = Command::new("/usr/bin/timeout")
             .args([
@@ -1265,6 +3152,7 @@ mod tests {
         let mut io = IoState::new(crate::app::core::test_support::test_core());
         {
             let mut context = io.context();
+            let context = context.io();
             assert_eq!(
                 context
                     .resources()
@@ -1279,7 +3167,8 @@ mod tests {
             );
         }
 
-        let context = io.context();
+        let mut context = io.context();
+        let context = context.io();
         assert_eq!(
             context
                 .resources()
@@ -1288,9 +3177,388 @@ mod tests {
         );
     }
 
+    /// Lock orchestration without adding observer callbacks to the production turn.
+    #[test]
+    fn role_turn_stage_order_is_frozen() {
+        fn assert_stages(source: &str, start: &str, end: &str, expected: &[&str]) {
+            let body = source
+                .split_once(start)
+                .unwrap()
+                .1
+                .split_once(end)
+                .unwrap()
+                .0;
+            let mut trace = Vec::new();
+            for &stage in expected {
+                if trace
+                    .iter()
+                    .any(|(_, seen)| *seen == stage)
+                {
+                    continue;
+                }
+                trace.extend(
+                    body.match_indices(stage)
+                        .map(|(offset, _)| (offset, stage)),
+                );
+            }
+            trace.sort_by_key(|(offset, _)| *offset);
+            assert_eq!(
+                trace
+                    .into_iter()
+                    .map(|(_, stage)| stage)
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
+
+        assert_stages(
+            include_str!("driver.rs"),
+            "pub(crate) async fn process_turn(",
+            "/// Drives `proc_loop()`",
+            &[
+                ".drain_outbox()",
+                ".wait_for_progress()",
+                ".dispatch_signal_turn(",
+                ".dispatch_peer_turn(",
+                ".retire_peers()",
+                ".dispatch_io_turn()",
+                ".retire_peers()",
+                ".drain_outbox()",
+            ],
+        );
+        assert_stages(
+            include_str!("driver.rs"),
+            "pub(crate) async fn run_process<F>",
+            "/// Drives turns until",
+            &[".process_turn()", "loopcb(self)", ".retire_peers()", ".drain_outbox()"],
+        );
+        assert_stages(
+            include_str!("role/server.rs"),
+            "fn server_loop(",
+            "/// Handles a standard signal",
+            &[
+                ".format_start_turn_cutoff()",
+                ".file_done_turn_cutoff()",
+                ".job_request_turn_cutoff()",
+                ".dispatch_deferred_frees()",
+                "Timestamp::now()",
+                ".dispatch_tty_events()",
+                ".dispatch_job_requests(",
+                ".dispatch_jobs();",
+                ".dispatch_endpoints()",
+                "pane_lifecycle::dispatch_lifecycle(",
+                ".dispatch_format_starts(",
+                ".dispatch_file_work(",
+                "cmdq_next(core.command_borrow(), None",
+                "cmdq_next(core.command_borrow(), Some",
+                ".dispatch_client_deadlines()",
+                "server_client_loop(core.server_borrow(), &mut driver.io_context())",
+                "pane_lifecycle::dispatch_lifecycle(",
+                "control_lifecycle_dispatch(",
+                ".dispatch();",
+                ".request_core_turn()",
+                "let exit_empty",
+            ],
+        );
+    }
+
+    #[test]
+    fn endpoint_walk_keeps_per_pane_slots_then_shared_control_and_stops_early() {
+        use crate::client::test_support::register_test_client_with_flags;
+        use crate::kernel::client_flags::ClientFlags;
+        use crate::kernel::geometry::Size;
+        use crate::runtime::witness::Descriptor;
+
+        let state = IoState::new(crate::app::core::test_support::test_core());
+        let core = &state.core;
+        let size = Size {
+            width: 80,
+            height: 24,
+        };
+        let panes = [crate::mux::test_support::pane(core, size), crate::mux::test_support::pane(core, size)];
+        let mut peers = Vec::new();
+        core.mux_borrow()
+            .with_registry_and_pane_process_mut(|_, processes| {
+                for key in panes {
+                    let io = processes
+                        .get_mut(key)
+                        .unwrap()
+                        .io_mut();
+                    let (pty, peer) = StdUnixStream::pair().unwrap();
+                    peers.push(peer);
+                    io.install_endpoint(*pending_endpoint(pty.into(), false, false));
+                    let (pipe, peer) = StdUnixStream::pair().unwrap();
+                    peers.push(peer);
+                    io.start_pipe(*pending_endpoint(pipe.into(), false, false));
+                }
+            });
+        let client = register_test_client_with_flags(
+            core,
+            b"shared-control-walk",
+            ClientFlags::CONTROL | ClientFlags::CONTROL_CONTROL,
+        );
+        let (stdin, peer) = StdUnixStream::pair().unwrap();
+        peers.push(peer);
+        core.client_borrow()
+            .with_clients_mut(|clients| {
+                clients
+                    .client_mut(client)
+                    .unwrap()
+                    .identified()
+                    .replace_stdin(Some(Descriptor::owned(stdin.into())));
+            });
+        ControlClients::new(core.control_borrow())
+            .context(client)
+            .start();
+        let expected = [
+            EndpointOwner::Pane(panes[0]),
+            EndpointOwner::Pipe(panes[0]),
+            EndpointOwner::Pane(panes[1]),
+            EndpointOwner::Pipe(panes[1]),
+            EndpointOwner::Control(client),
+        ];
+        let mut trace = Vec::new();
+        visit_owned_endpoints(core, |owner, _| {
+            trace.push(owner);
+            false
+        });
+        assert_eq!(trace, expected, "shared -CC endpoint must be visited once");
+        for stop in 0..expected.len() {
+            trace.clear();
+            visit_owned_endpoints(core, |owner, _| {
+                trace.push(owner);
+                owner == expected[stop]
+            });
+            assert_eq!(trace, expected[..=stop]);
+        }
+    }
+
+    #[test]
+    fn peer_quota_leaves_backlog_while_endpoint_work_still_runs() {
+        run_role(|| async {
+            let mut driver = RoleDriver::start(crate::app::core::test_support::test_core()).unwrap();
+            let mut endpoints = Vec::new();
+            let mut peers = Vec::new();
+            let mut sources = Vec::new();
+            for _ in 0..PEER_DISPATCH_QUANTUM + 2 {
+                let (stream, peer) = StdUnixStream::pair().unwrap();
+                peers.push(peer);
+                let mut endpoint = pending_endpoint(stream.into(), true, true);
+                let mut io = driver.io_context();
+                let (resources, ready) = io
+                    .io()
+                    .resources_and_endpoint_ready();
+                endpoint.open(resources, ready);
+                let source = endpoint
+                    .source()
+                    .unwrap();
+                driver
+                    .io
+                    .peer_ready
+                    .waker(source)
+                    .wake_by_ref();
+                sources.push(source);
+                endpoints.push(endpoint);
+            }
+            let queue = Arc::clone(
+                &driver
+                    .io
+                    .peer_ready,
+            );
+            let mut trace = Vec::new();
+            assert_eq!(
+                driver.dispatch_peer_turn(|_, source| {
+                    trace.push(source);
+                    queue
+                        .waker(source)
+                        .wake_by_ref();
+                }),
+                PEER_DISPATCH_QUANTUM
+            );
+            assert_eq!(trace, sources[..PEER_DISPATCH_QUANTUM]);
+            assert_eq!(queue.len(), sources.len(), "requeued peers belong to the next turn");
+            let mut endpoint_trace = Vec::new();
+            assert!(driver.dispatch_endpoint_turn(|_, source| endpoint_trace.push(source)) > 0);
+            assert_eq!(endpoint_trace[0], sources[0], "peer backlog starved endpoint work");
+            trace.clear();
+            assert_eq!(driver.dispatch_peer_turn(|_, source| trace.push(source)), PEER_DISPATCH_QUANTUM);
+            let expected: Vec<_> = sources[PEER_DISPATCH_QUANTUM..]
+                .iter()
+                .chain(&sources[..PEER_DISPATCH_QUANTUM - 2])
+                .copied()
+                .collect();
+            assert_eq!(trace, expected, "backlog must precede callback requeues");
+            for endpoint in &mut endpoints {
+                crate::runtime::begin_close_set(
+                    driver
+                        .io_context()
+                        .io()
+                        .resources_mut(),
+                    &mut [endpoint.as_mut()],
+                )
+                .unwrap();
+            }
+            driver
+                .shutdown()
+                .await
+                .unwrap();
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn peer_and_endpoint_cutoffs_defer_requeues_and_ignore_stale_owners() {
+        run_role(|| async {
+            let mut driver = RoleDriver::start(crate::app::core::test_support::test_core()).unwrap();
+            let (stream, _peer) = StdUnixStream::pair().unwrap();
+            let mut endpoint = pending_endpoint(stream.into(), true, true);
+            let mut io = driver.io_context();
+            let (resources, ready) = io
+                .io()
+                .resources_and_endpoint_ready();
+            endpoint.open(resources, ready);
+            let source = endpoint
+                .source()
+                .unwrap();
+            let peer_queue = Arc::clone(
+                &driver
+                    .io
+                    .peer_ready,
+            );
+            let endpoint_queue = Arc::clone(
+                &driver
+                    .io
+                    .endpoint_ready,
+            );
+            peer_queue
+                .waker(source)
+                .wake_by_ref();
+            let mut trace = Vec::new();
+            assert_eq!(
+                driver.dispatch_peer_turn(|_, ready| {
+                    assert_eq!(ready, source);
+                    trace.push("peer");
+                    peer_queue
+                        .waker(source)
+                        .wake_by_ref();
+                }),
+                1
+            );
+            assert_eq!(
+                driver.dispatch_endpoint_turn(|_, ready| {
+                    assert_eq!(ready, source);
+                    trace.push("endpoint");
+                    endpoint_queue
+                        .waker(source)
+                        .wake_by_ref();
+                }),
+                1
+            );
+            assert_eq!(trace, ["peer", "endpoint"]);
+            assert_eq!(peer_queue.len(), 1);
+            assert_eq!(endpoint_queue.len(), 1);
+            assert_eq!(driver.dispatch_peer_turn(|_, _| trace.push("next peer")), 1);
+            crate::runtime::begin_close_set(
+                driver
+                    .io_context()
+                    .io()
+                    .resources_mut(),
+                &mut [endpoint.as_mut()],
+            )
+            .unwrap();
+            // The closed, ownerless identity still consumes its cutoff slot without routing a callback.
+            driver.dispatch_endpoints();
+            assert_eq!(endpoint_queue.len(), 0);
+            assert_eq!(endpoint.pending_write_bytes(), 0);
+            driver
+                .shutdown()
+                .await
+                .unwrap();
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn deadline_callback_can_rearm_and_release_a_parser_before_the_next_turn() {
+        use crate::emulator::input::{InputOwner, InputParserHandle};
+        use crate::runtime::{DeadlineKind, DeadlineOwner};
+
+        run_role(|| async {
+            let mut driver = RoleDriver::start(crate::app::core::test_support::test_core()).unwrap();
+            let root = driver
+                .io
+                .core
+                .shared_state();
+            let core = root.as_ref();
+            let mut parser = Some(
+                core.server_borrow()
+                    .with_input(None, |input| InputParserHandle::new(input, InputOwner::default())),
+            );
+            let parser_owner = DeadlineOwner::Input(
+                parser
+                    .as_ref()
+                    .unwrap()
+                    .owner(),
+            );
+            let mux = core.mux_borrow();
+            let order = mux
+                .deadlines()
+                .new_deadline_order();
+            let now = Instant::now();
+            mux.deadlines()
+                .arm(DeadlineOwner::Role, DeadlineKind::ServerTidy, order, now);
+            mux.deadlines()
+                .arm(
+                    parser_owner,
+                    DeadlineKind::InputGround,
+                    mux.deadlines()
+                        .new_deadline_order(),
+                    now,
+                );
+            let mut trace = Vec::new();
+            assert_eq!(
+                driver.dispatch_deadline_turn(|_io, due| {
+                    trace.push(due.kind);
+                    assert_eq!(due.kind, DeadlineKind::ServerTidy);
+                    mux.deadlines()
+                        .arm(DeadlineOwner::Role, due.kind, order, now);
+                    core.server_borrow()
+                        .with_input(None, |input| {
+                            parser
+                                .take()
+                                .unwrap()
+                                .release(input)
+                        });
+                    assert_eq!(crate::emulator::test_support::input::registered_parser_count(core), 0);
+                    assert!(
+                        !mux.deadlines()
+                            .is_armed(parser_owner, DeadlineKind::InputGround)
+                    );
+                }),
+                1
+            );
+            assert_eq!(
+                driver.dispatch_deadline_turn(|_io, due| {
+                    trace.push(due.kind);
+                    assert!(
+                        !mux.deadlines()
+                            .disarm(due.owner, due.kind)
+                    );
+                }),
+                1
+            );
+            assert_eq!(trace, [DeadlineKind::ServerTidy, DeadlineKind::ServerTidy]);
+            driver
+                .shutdown()
+                .await
+                .unwrap();
+        })
+        .unwrap();
+    }
+
     mod job_registry {
         use super::*;
-        use crate::runtime::identity::JobId;
+        use crate::kernel::identity::JobId;
         use tokio::sync::mpsc::error::TrySendError;
 
         /// Given no jobs, when a context queries or mutates a missing job, then the registry stays empty.
@@ -1303,12 +3571,10 @@ mod tests {
 
             // When
             let mut context = state.context();
+            let context = context.process_io();
             context
                 .jobs_mut()
                 .close(missing);
-            context
-                .jobs_mut()
-                .resize(missing, 80, 24);
             let result = context
                 .jobs_mut()
                 .write(missing, bytes);
@@ -1344,6 +3610,7 @@ mod tests {
             assert!(
                 state
                     .context()
+                    .process_io()
                     .jobs()
                     .is_empty()
             );
@@ -1361,15 +3628,16 @@ mod tests {
             return Ok(());
         }
 
-        let signals = crate::runtime::bootstrap::BootstrapSignals::block()?;
+        use crate::runtime::BootstrapSignals;
+        let signals = BootstrapSignals::block()?;
         run_role(|| async {
             let owner = crate::app::core::test_support::test_core();
             let expected_core = owner.handle();
             let mut driver = RoleDriver::start(owner)?;
             assert_eq!(
                 driver
-                    .io_context()
-                    .core()
+                    .io
+                    .core
                     .handle(),
                 expected_core
             );
@@ -1465,20 +3733,24 @@ mod tests {
     /// reads itself once its readiness queues it: ingress here is native data
     /// progress, not a test-only activation.
     async fn prove_signal_and_endpoint_fairness(driver: &mut RoleDriver) -> io::Result<()> {
-        use crate::app::endpoint::begin_close_set;
+        use crate::runtime::begin_close_set;
 
         const ROUNDS: usize = 3;
         const TURN_LIMIT: usize = 16;
         const CHUNK: &[u8] = b"native endpoint progress";
 
-        let baseline_tasks = driver
-            .io_context()
+        let mut context = driver.io_context();
+        let baseline_tasks = context
+            .io()
             .resources()
             .tracked_task_count();
         let (endpoint_stream, mut peer) = StdUnixStream::pair()?;
-        let mut endpoint =
-            crate::app::endpoint::test_support::pending_endpoint(OwnedFd::from(endpoint_stream), true, true);
-        endpoint.open(&mut driver.io_context());
+        let mut endpoint = pending_endpoint(OwnedFd::from(endpoint_stream), true, true);
+        let mut io = driver.io_context();
+        let (resources, ready) = io
+            .io()
+            .resources_and_endpoint_ready();
+        endpoint.open(resources, ready);
         // Opening queues the endpoint once so that its first service arms the
         // readiness waker. With nothing to read yet, that service reads nothing.
         timeout(Duration::from_millis(250), driver.wait_for_progress())
@@ -1562,20 +3834,24 @@ mod tests {
         // The native owner really retires: with no task to join the close set
         // completes at once, its root is gone, no task was ever tracked, and
         // the peer sees EOF rather than a parked descriptor.
-        assert_eq!(
-            begin_close_set(&mut driver.io_context(), &mut [endpoint.as_mut()])
-                .expect("failed to close native endpoint"),
-            CoreStep::Complete
-        );
+        begin_close_set(
+            driver
+                .io_context()
+                .io()
+                .resources_mut(),
+            &mut [endpoint.as_mut()],
+        )
+        .expect("failed to close native endpoint");
         assert!(
             endpoint
                 .source()
                 .is_none(),
             "closed endpoint kept a native source"
         );
+        let mut context = driver.io_context();
         assert_eq!(
-            driver
-                .io_context()
+            context
+                .io()
                 .resources()
                 .tracked_task_count(),
             baseline_tasks,
@@ -1606,7 +3882,8 @@ mod tests {
             return Ok(());
         }
 
-        let signals = crate::runtime::bootstrap::BootstrapSignals::block()?;
+        use crate::runtime::BootstrapSignals;
+        let signals = BootstrapSignals::block()?;
         run_role(|| async {
             let mut driver = RoleDriver::start(crate::app::core::test_support::test_core())?;
             signals.restore()?;
@@ -1621,6 +3898,7 @@ mod tests {
             let (stream, _peer) = StdUnixStream::pair()?;
             let source = {
                 let mut context = driver.io_context();
+                let context = context.io();
                 let resource = context
                     .resources_mut()
                     .try_register(UnregisteredResource::stream(tokio_stream(stream)), ModelLink::Role)
@@ -1653,11 +3931,12 @@ mod tests {
             let (stream, _peer) = StdUnixStream::pair()?;
             let (resource, source, lease, entry) = {
                 let mut context = driver.io_context();
+                let context = context.io();
                 let resource = context
                     .resources_mut()
                     .try_register(
                         UnregisteredResource::stream(tokio_stream(stream)),
-                        ModelLink::Job(crate::runtime::identity::JobId::new(90).unwrap()),
+                        ModelLink::Job(JobId::new(90).unwrap()),
                     )
                     .expect("failed to register saturated job stream");
                 let source = context
@@ -1700,7 +3979,8 @@ mod tests {
             let (data, joined) = driver.dispatch_io_turn()?;
             assert_eq!(data, DATA_ENTRY_MESSAGE_CAPACITY - 1);
             assert_eq!(joined, 0);
-            let resources = driver.io_context();
+            let mut context = driver.io_context();
+            let resources = context.io();
             assert!(
                 !resources
                     .resources()
@@ -1717,11 +3997,12 @@ mod tests {
             let (stream, _peer) = StdUnixStream::pair()?;
             let (resource, source, lease) = {
                 let mut context = driver.io_context();
+                let context = context.io();
                 let resource = context
                     .resources_mut()
                     .try_register(
                         UnregisteredResource::stream(tokio_stream(stream)),
-                        ModelLink::Job(crate::runtime::identity::JobId::new(91).unwrap()),
+                        ModelLink::Job(JobId::new(91).unwrap()),
                     )
                     .unwrap();
                 let source = context
@@ -1766,11 +4047,12 @@ mod tests {
             let (stream, _peer) = StdUnixStream::pair()?;
             let (resource, source, lease) = {
                 let mut context = driver.io_context();
+                let context = context.io();
                 let resource = context
                     .resources_mut()
                     .try_register(
                         UnregisteredResource::stream(tokio_stream(stream)),
-                        ModelLink::Job(crate::runtime::identity::JobId::new(96).unwrap()),
+                        ModelLink::Job(JobId::new(96).unwrap()),
                     )
                     .unwrap();
                 let source = context
@@ -1812,11 +4094,12 @@ mod tests {
             let (stream, _peer) = StdUnixStream::pair()?;
             let (resource, source, lease) = {
                 let mut context = driver.io_context();
+                let context = context.io();
                 let resource = context
                     .resources_mut()
                     .try_register(
                         UnregisteredResource::stream(tokio_stream(stream)),
-                        ModelLink::Job(crate::runtime::identity::JobId::new(92).unwrap()),
+                        ModelLink::Job(JobId::new(92).unwrap()),
                     )
                     .unwrap();
                 let source = context
@@ -1837,16 +4120,15 @@ mod tests {
                     task_exit(source)
                 })
                 .unwrap_or_else(|_| panic!("failed to spawn lease fixture"));
-            driver
-                .io_context()
-                .resources_mut()
+            let mut context = driver.io_context();
+            let resources = context
+                .io()
+                .resources_mut();
+            resources
                 .begin_quiesce(resource, QuiesceIntent::Close)
                 .unwrap();
             assert!(matches!(
-                driver
-                    .io_context()
-                    .resources_mut()
-                    .finish_quiesce(resource),
+                resources.finish_quiesce(resource),
                 Err(ResourceOperationError::TaskBarrierPending)
             ));
             release
@@ -1862,9 +4144,10 @@ mod tests {
                     .wait_for_progress()
                     .await?;
             }
+            let mut context = driver.io_context();
             assert!(matches!(
-                driver
-                    .io_context()
+                context
+                    .io()
                     .resources_mut()
                     .finish_quiesce(resource),
                 Ok(QuiesceOutcome::Closed)
@@ -1874,6 +4157,7 @@ mod tests {
             descriptor.set_nonblocking(true)?;
             let (resource, source, registration) = {
                 let mut context = driver.io_context();
+                let context = context.io();
                 let resource = context
                     .resources_mut()
                     .try_register(UnregisteredResource::fd(OwnedFd::from(descriptor)), ModelLink::Role)
@@ -1908,9 +4192,10 @@ mod tests {
                     .wait_for_progress()
                     .await?;
             }
+            let mut context = driver.io_context();
             assert!(matches!(
-                driver
-                    .io_context()
+                context
+                    .io()
                     .resources_mut()
                     .finish_quiesce(resource),
                 Ok(QuiesceOutcome::Suspended)
@@ -1932,9 +4217,11 @@ mod tests {
                         );
                     self.runtime_present
                         .set(tokio::runtime::Handle::try_current().is_ok());
-                    self.root
+                    let root = self
+                        .root
                         .upgrade()
-                        .expect("role root dropped before its tasks")
+                        .expect("role root dropped before its tasks");
+                    root.mux_borrow()
                         .with_registry(|_| {
                             self.model_accesses
                                 .set(
@@ -1950,36 +4237,43 @@ mod tests {
             let runtime_present = Rc::new(Cell::new(false));
             let model_accesses = Rc::new(Cell::new(0));
             let model = driver
-                .io_context()
-                .core()
+                .io
+                .core
                 .handle();
-            let model_address = driver
-                .io_context()
-                .core()
-                .with_registry_mut(std::ptr::from_mut);
+            let model_address = {
+                let mux = driver
+                    .io
+                    .core
+                    .mux_borrow();
+                mux.with_registry_mut(std::ptr::from_mut)
+            };
             driver = std::hint::black_box(driver);
             let moved_model = driver
-                .io_context()
-                .core()
+                .io
+                .core
                 .handle();
             assert_eq!(model, moved_model, "driver move changed the model handle");
             assert_eq!(
                 model_address,
-                driver
-                    .io_context()
-                    .core()
-                    .with_registry_mut(std::ptr::from_mut),
+                {
+                    let mux = driver
+                        .io
+                        .core
+                        .mux_borrow();
+                    mux.with_registry_mut(std::ptr::from_mut)
+                },
                 "driver move changed the boxed registry address"
             );
             for model_id in [94, 95] {
                 let (stream, _peer) = StdUnixStream::pair()?;
                 let (source, lease) = {
                     let mut context = driver.io_context();
+                    let context = context.io();
                     let resource = context
                         .resources_mut()
                         .try_register(
                             UnregisteredResource::stream(tokio_stream(stream)),
-                            ModelLink::Job(crate::runtime::identity::JobId::new(model_id).unwrap()),
+                            ModelLink::Job(JobId::new(model_id).unwrap()),
                         )
                         .unwrap();
                     let source = context
@@ -1995,10 +4289,12 @@ mod tests {
                 let probe = RuntimeDropProbe {
                     drops: Rc::clone(&drops),
                     runtime_present: Rc::clone(&runtime_present),
-                    root: driver
-                        .io_context()
-                        .core()
-                        .cleanup_token(),
+                    root: Arc::downgrade(
+                        &driver
+                            .io
+                            .core
+                            .shared_state(),
+                    ),
                     model_accesses: Rc::clone(&model_accesses),
                 };
                 driver
@@ -2033,7 +4329,7 @@ mod tests {
             "app::driver::tests::core_turn::requested_core_turn_is_consumed_once_child";
 
         fn run_isolated_child(environment: &str, test: &str) {
-            let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+            let root = Path::new(env!("SOMA_REPO_ROOT"));
             let executable = std::env::current_exe().expect("missing unit-test executable");
             let status = Command::new("/usr/bin/timeout")
                 .args([
@@ -2086,6 +4382,7 @@ mod tests {
                     .expect("failed to start role driver");
                 driver
                     .io_context()
+                    .io()
                     .request_core_turn();
 
                 timeout(Duration::from_millis(20), driver.wait_for_progress())

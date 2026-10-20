@@ -5,7 +5,7 @@
 //! signatures, so call sites need no cfg; inputs that cost something to read
 //! are passed as closures, which the empty twin never calls.
 
-pub(crate) use imp::{
+pub use imp::{
     answer_request, measure, observe_control_decision, observe_control_queue, observe_pane_maintenance,
     observe_pipe_before_drop, observe_pipe_enqueue, observe_pipe_queue, record_shutdown_completed,
     record_shutdown_phase,
@@ -13,7 +13,7 @@ pub(crate) use imp::{
 
 /// Why a control client's pane read was allowed or held back.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ControlDecisionReason {
+pub enum ControlDecisionReason {
     NoOutput,
     MissingPane,
     Paused,
@@ -22,28 +22,47 @@ pub(crate) enum ControlDecisionReason {
     QueueBelowThreshold,
 }
 
+impl ControlDecisionReason {
+    /// Stable scalar label used in diagnostic control-decision records.
+    #[cfg(soma_internal_resource_probe)]
+    const fn name(self) -> &'static str {
+        match self {
+            Self::NoOutput => "nooutput",
+            Self::MissingPane => "missing_pane",
+            Self::Paused => "paused",
+            Self::PaneOff => "pane_off",
+            Self::QueueThreshold => "queue_threshold",
+            Self::QueueBelowThreshold => "queue_below_threshold",
+        }
+    }
+}
+
+/// A queue depth that was never read.
+#[cfg(not(soma_internal_resource_probe))]
+#[derive(Clone, Copy, Debug)]
+pub struct Measured;
+
 #[cfg(not(soma_internal_resource_probe))]
 mod imp {
     use super::ControlDecisionReason;
-    use crate::app::driver::IoContext;
+    use crate::runtime::probe::Measured;
 
-    /// A queue depth that was never read.
-    #[derive(Clone, Copy, Debug)]
-    pub(crate) struct Measured;
-
-    pub(crate) fn measure(_read: impl FnOnce() -> usize) -> Measured {
+    /// Produce an empty measurement without evaluating the supplied queue-reading closure.
+    pub fn measure(_read: impl FnOnce() -> usize) -> Measured {
         Measured
     }
 
-    pub(crate) fn answer_request(
-        _io: &mut IoContext<'_>,
+    /// Leave every control line to ordinary command handling; never invoke the ingress-release closure.
+    pub fn answer_request<S>(
         _line: &[u8],
         _release_idle_ingress: impl FnOnce(),
+        _collect_snapshot: impl FnOnce() -> S,
     ) -> Option<String> {
         None
     }
 
-    pub(crate) fn observe_control_queue(
+    /// Ordinary-build no-op; the post-operation queue-reading closure is not evaluated.
+    pub fn observe_control_queue(
         _client_pid: i32,
         _stage: &'static str,
         _before: Measured,
@@ -51,7 +70,8 @@ mod imp {
     ) {
     }
 
-    pub(crate) fn observe_control_decision(
+    /// Ordinary-build no-op that neither records nor changes a control read decision.
+    pub fn observe_control_decision(
         _pane: u32,
         _client_pid: i32,
         _queue: usize,
@@ -60,7 +80,8 @@ mod imp {
     ) {
     }
 
-    pub(crate) fn observe_pane_maintenance(
+    /// Ordinary-build no-op; input/pipe queue closures are never evaluated.
+    pub fn observe_pane_maintenance(
         _pane: u32,
         _attached_clients: u32,
         _off: bool,
@@ -68,25 +89,24 @@ mod imp {
     ) {
     }
 
-    pub(crate) fn observe_pipe_enqueue(
-        _pane: u32,
-        _bytes: usize,
-        _before: Measured,
-        _after: impl FnOnce() -> usize,
-    ) {
-    }
+    /// Ordinary-build no-op; queued-byte measurement is not read and no output is consumed.
+    pub fn observe_pipe_enqueue(_pane: u32, _bytes: usize, _before: Measured, _after: impl FnOnce() -> usize) {}
 
-    pub(crate) fn observe_pipe_queue(_pane: u32, _stage: &'static str, _queue: impl FnOnce() -> Option<usize>) {}
+    /// Ordinary-build no-op that never evaluates the optional pipe-queue measurement.
+    pub fn observe_pipe_queue(_pane: u32, _stage: &'static str, _queue: impl FnOnce() -> Option<usize>) {}
 
-    pub(crate) fn observe_pipe_before_drop(_pane: u32, _queue: impl FnOnce() -> usize) {}
+    /// Ordinary-build no-op that never reads the queue at the owner's drop boundary.
+    pub fn observe_pipe_before_drop(_pane: u32, _queue: impl FnOnce() -> usize) {}
 
-    pub(crate) fn record_shutdown_phase(_phase: &str, _io: &mut IoContext<'_>) {}
+    /// Ordinary-build no-op; it takes no census and does not affect shutdown ordering.
+    pub fn record_shutdown_phase<S>(_phase: &str, _collect_snapshot: impl FnOnce() -> S) {}
 
-    pub(crate) fn record_shutdown_completed() {}
+    /// Ordinary-build no-op with no post-owner lifetime accounting.
+    pub fn record_shutdown_completed() {}
 }
 
 #[cfg(soma_internal_resource_probe)]
-mod imp {
+pub(super) mod imp {
     use std::cell::RefCell;
     use std::env;
     use std::fmt;
@@ -95,14 +115,95 @@ mod imp {
     use std::path::PathBuf;
 
     use super::ControlDecisionReason;
-    use crate::app::driver::IoContext;
-    use crate::runtime::census::{NativeResourceSnapshot, collect, collect_after_owners};
+    use crate::runtime::census::{NativeResourceSnapshot, collect_after_owners};
 
-    const REQUEST_PREFIX: &[u8] = b"__soma-resource-probe-v1";
-    const SNAPSHOT_PREFIX: &[u8] = b"__soma-resource-probe-v1 snapshot ";
+    /// Pane public ID and client PID whose control-pressure evidence is selected for observation.
+    /// These are labels only; the probe does not keep either owner alive.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    struct ControlTarget {
+        pane: u32,
+        client_pid: i32,
+    }
+
     const TRACE_PATH_ENV: &str = "SOMA_INTERNAL_RESOURCE_PROBE_FILE";
-    const MAX_TRACE_EVENTS: usize = 16_384;
 
+    /// Accumulated queue/maintenance evidence for the selected control pane and client.
+    /// The 512-byte low-water and 8192-byte refill observations describe existing domain policy,
+    /// not hard queue limits. A pending decision applies only to the next maintenance observation.
+    #[derive(Default)]
+    struct ControlSummary {
+        write_line_calls: u64,
+        flush_all_blocks_calls: u64,
+        write_data_calls: u64,
+        max_queue: usize,
+        saw_refill_8192: bool,
+        saw_off_at_or_above_512: bool,
+        saw_on_below_512_after_off: bool,
+        target: Option<ControlTarget>,
+        last_target_decision: Option<(usize, bool, ControlDecisionReason)>,
+        pending_target_decision: Option<(usize, bool, ControlDecisionReason)>,
+        last_target_maintenance: Option<bool>,
+        threshold_off: Option<(usize, u32)>,
+        recovery: Option<(usize, u32)>,
+    }
+
+    impl ControlSummary {
+        /// Consumes exactly the immediately preceding decision, even when this maintenance is not selected.
+        /// Threshold/recovery evidence requires the selected pane and one attached client; no owner is changed.
+        fn observe_maintenance(&mut self, pane: u32, attached_clients: u32, off: bool) {
+            // Step 1: spend the pending decision before filtering, so rejected observations cannot lend it onward.
+            let decision = self
+                .pending_target_decision
+                .take();
+            if self
+                .target
+                .map(|target| target.pane)
+                != Some(pane)
+                || attached_clients != 1
+            {
+                return;
+            }
+            let Some((queue, decision_off, reason)) = decision else {
+                return;
+            };
+
+            // Step 2: latch the first threshold stop before accepting recovery evidence from a later observation.
+            if off && decision_off && reason == ControlDecisionReason::QueueThreshold && queue >= 512 {
+                self.threshold_off
+                    .get_or_insert((queue, attached_clients));
+                self.saw_off_at_or_above_512 = true;
+            }
+            if !off
+                && !decision_off
+                && reason == ControlDecisionReason::QueueBelowThreshold
+                && queue < 512
+                && self
+                    .threshold_off
+                    .is_some()
+            {
+                self.recovery
+                    .get_or_insert((queue, attached_clients));
+                self.saw_on_below_512_after_off = true;
+            }
+        }
+    }
+
+    /// Observed pipe backlog totals and the explicit before-drop boundary for a capture.
+    /// Queue decreases estimate consumption; reaching zero alone is not evidence that the owner freed it.
+    #[derive(Default)]
+    struct PipeSummary {
+        pane: Option<u32>,
+        enqueued: u64,
+        consumed: u64,
+        max_queue: usize,
+        current_queue: usize,
+        maintenance_off: u64,
+        before_free_queue: Option<usize>,
+        last_maintenance_trace: Option<(u32, usize, bool)>,
+    }
+
+    /// Internal diagnostic request or trace-file failure, converted to a sanitized control response.
+    /// Owned path/I/O errors retain details until formatting; these do not redefine product I/O policy.
     #[derive(Debug)]
     enum ProbeError {
         TracePathMissing,
@@ -124,6 +225,7 @@ mod imp {
     }
 
     impl fmt::Display for ProbeError {
+        /// Format the specific request or trace I/O failure before response sanitization.
         fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
             match self {
                 Self::TracePathMissing => write!(out, "missing {TRACE_PATH_ENV}"),
@@ -146,6 +248,8 @@ mod imp {
         }
     }
 
+    /// Selected diagnostic capture scenario, reset explicitly by an internal control request.
+    /// This labels recorded evidence and owns no pane, client, or transport resource.
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     enum Scenario {
         Lifecycle,
@@ -153,26 +257,8 @@ mod imp {
         Pipe,
     }
 
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    struct ControlTarget {
-        pane: u32,
-        client_pid: i32,
-    }
-
-    impl ControlDecisionReason {
-        const fn name(self) -> &'static str {
-            match self {
-                Self::NoOutput => "nooutput",
-                Self::MissingPane => "missing_pane",
-                Self::Paused => "paused",
-                Self::PaneOff => "pane_off",
-                Self::QueueThreshold => "queue_threshold",
-                Self::QueueBelowThreshold => "queue_below_threshold",
-            }
-        }
-    }
-
     impl Scenario {
+        /// Recognize one supported scenario label; unknown or nonmatching bytes return `None`.
         fn parse(value: &[u8]) -> Option<Self> {
             match value {
                 b"lifecycle" => Some(Self::Lifecycle),
@@ -182,6 +268,7 @@ mod imp {
             }
         }
 
+        /// Stable scenario label shared by trace lines and request responses.
         const fn name(self) -> &'static str {
             match self {
                 Self::Lifecycle => "lifecycle",
@@ -191,6 +278,8 @@ mod imp {
         }
     }
 
+    /// One bounded, scalar-only observation awaiting a report write, ordered by capture sequence.
+    /// Queue values are byte lengths rather than ownership or physical write acknowledgements.
     #[derive(Clone, Copy, Debug)]
     enum TraceEvent {
         ControlQueue {
@@ -227,6 +316,8 @@ mod imp {
     }
 
     impl TraceEvent {
+        /// Encode one observation with its selected scenario into the resource trace line format.
+        /// Formatting does not read terminal payload or mutate the observed owners.
         fn line(self, scenario: Scenario) -> String {
             match self {
                 Self::ControlQueue {
@@ -280,35 +371,13 @@ mod imp {
         }
     }
 
-    #[derive(Default)]
-    struct ControlSummary {
-        write_line_calls: u64,
-        flush_all_blocks_calls: u64,
-        write_data_calls: u64,
-        max_queue: usize,
-        saw_refill_8192: bool,
-        saw_off_at_or_above_512: bool,
-        saw_on_below_512_after_off: bool,
-        target: Option<ControlTarget>,
-        last_target_decision: Option<(usize, bool, ControlDecisionReason)>,
-        pending_target_decision: Option<(usize, bool, ControlDecisionReason)>,
-        last_target_maintenance: Option<bool>,
-        threshold_off: Option<(usize, u32)>,
-        recovery: Option<(usize, u32)>,
-    }
+    const REQUEST_PREFIX: &[u8] = b"__soma-resource-probe-v1";
+    const SNAPSHOT_PREFIX: &[u8] = b"__soma-resource-probe-v1 snapshot ";
+    const MAX_TRACE_EVENTS: usize = 16_384;
 
-    #[derive(Default)]
-    struct PipeSummary {
-        pane: Option<u32>,
-        enqueued: u64,
-        consumed: u64,
-        max_queue: usize,
-        current_queue: usize,
-        maintenance_off: u64,
-        before_free_queue: Option<usize>,
-        last_maintenance_trace: Option<(u32, usize, bool)>,
-    }
-
+    /// Role-thread diagnostic state owning an optional trace writer and bounded pending observations.
+    /// Explicit reset selects a scenario and restarts capture; report stops capture and drains events.
+    /// No domain owner or resource lease is retained by these scalar summaries.
     struct ProbeState {
         writer: Option<BufWriter<File>>,
         scenario: Option<Scenario>,
@@ -321,6 +390,7 @@ mod imp {
     }
 
     impl Default for ProbeState {
+        /// Start disarmed with no active scenario, writer, or captured events.
         fn default() -> Self {
             Self {
                 writer: None,
@@ -336,7 +406,9 @@ mod imp {
     }
 
     impl ProbeState {
-        fn arm(&mut self) -> Result<(), ProbeError> {
+        /// Open and truncate the configured trace file on first arm, retaining a buffered writer.
+        /// An existing writer is reused; absent path or open failure leaves this state disarmed.
+        fn arm(&mut self) -> std::result::Result<(), ProbeError> {
             if self
                 .writer
                 .is_some()
@@ -359,16 +431,19 @@ mod imp {
             Ok(())
         }
 
+        /// Arm the writer, clear prior evidence, and emit a flushed scenario-reset record.
+        /// Arm errors leave the previous state unchanged; a write/flush failure occurs after reset.
         fn reset(
             &mut self,
             scenario: Scenario,
             control_target: Option<ControlTarget>,
-        ) -> Result<(), ProbeError> {
+        ) -> std::result::Result<(), ProbeError> {
             self.arm()?;
             self.clear_scenario(scenario, control_target);
             self.write_line(&format!("SOMA_RESOURCE_REPORT schema=1 kind=reset scenario={}", scenario.name()))
         }
 
+        /// Replace scenario selection, enable capture, and clear event/summary state without reopening the file.
         fn clear_scenario(&mut self, scenario: Scenario, control_target: Option<ControlTarget>) {
             self.scenario = Some(scenario);
             self.capture = true;
@@ -382,6 +457,8 @@ mod imp {
             self.pipe = PipeSummary::default();
         }
 
+        /// Capture a sequenced event only while enabled and below the fixed event-count limit.
+        /// Disabled/full capture never evaluates the constructor; full capture counts the omitted event.
         fn push(&mut self, event: impl FnOnce(u64) -> TraceEvent) {
             if !self.capture {
                 return;
@@ -400,6 +477,8 @@ mod imp {
                 .push(event(seq));
         }
 
+        /// Select the first observed pipe pane, then track only that pane's current/max byte backlog.
+        /// A decrease adds to observed consumption without asserting a physical write or owner drop.
         fn observe_pipe_queue(&mut self, pane: u32, queue: usize) {
             if let Some(active_pane) = self
                 .pipe
@@ -432,7 +511,9 @@ mod imp {
                 .max(queue);
         }
 
-        fn write_line(&mut self, line: &str) -> Result<(), ProbeError> {
+        /// Append one newline-terminated record and immediately flush the retained writer.
+        /// Disarmed state, write, and flush failures remain distinct diagnostic errors.
+        fn write_line(&mut self, line: &str) -> std::result::Result<(), ProbeError> {
             let writer = self
                 .writer
                 .as_mut()
@@ -443,7 +524,14 @@ mod imp {
                 .map_err(ProbeError::TraceFlush)
         }
 
-        fn write_report(&mut self) -> Result<String, ProbeError> {
+        /// Stop capture, drain pending observations to the file, and return the control summary line.
+        /// Requires an active scenario and armed writer. I/O failure propagates after capture stops
+        /// and the event queue has been taken; unwritten events are not replayed by a later report.
+        ///
+        /// # Errors
+        /// Returns `NoScenario` before changing capture, or propagates trace write/flush errors after draining starts.
+        fn write_report(&mut self) -> std::result::Result<String, ProbeError> {
+            // Step 1: stop capture and take the queue before writing, so failed output never replays events.
             let scenario = self
                 .scenario
                 .ok_or(ProbeError::NoScenario)?;
@@ -452,6 +540,16 @@ mod imp {
             for event in events {
                 self.write_line(&event.line(scenario))?;
             }
+
+            // Step 2: format the frozen scalar summary, then flush the same bytes without the control prefix.
+            let line = self.summary_line(scenario);
+            self.write_line(line.trim_start_matches('%'))?;
+            Ok(line)
+        }
+
+        /// Formats the summary's stable field table after event draining, without reading owners or doing I/O.
+        /// Missing observations retain their literal sentinel rather than becoming inferred zeroes.
+        fn summary_line(&self, scenario: Scenario) -> String {
             let before_free_queue = self
                 .pipe
                 .before_free_queue
@@ -483,7 +581,7 @@ mod imp {
                 .map_or(("missing", "missing".to_string(), "missing".to_string()), |(queue, clients)| {
                     ("queue_below_threshold", queue.to_string(), clients.to_string())
                 });
-            let line = format!(
+            format!(
                 "%soma-resource-probe-v1 kind=summary schema=2 scenario={} dropped={} control_target_pane={} control_target_client_pid={} control_write_line_calls={} control_flush_all_blocks_calls={} control_write_data_calls={} control_max_queue={} control_refill_8192={} control_off_at_or_above_512={} control_on_below_512_after_off={} control_threshold_off_reason={} control_threshold_off_queue={} control_threshold_off_attached_clients={} control_recovery_reason={} control_recovery_queue={} control_recovery_attached_clients={} pipe_enqueued={} pipe_consumed={} pipe_max_queue={} pipe_current_queue={} pipe_before_free_queue={} pipe_maintenance_off={}",
                 scenario.name(),
                 self.dropped_events,
@@ -526,9 +624,7 @@ mod imp {
                 before_free_queue,
                 self.pipe
                     .maintenance_off,
-            );
-            self.write_line(line.trim_start_matches('%'))?;
-            Ok(line)
+            )
         }
     }
 
@@ -536,10 +632,12 @@ mod imp {
         static STATE: RefCell<ProbeState> = RefCell::new(ProbeState::default());
     }
 
+    /// Claim only the exact internal request prefix or that prefix followed by a space.
     fn is_request(line: &[u8]) -> bool {
         line == REQUEST_PREFIX || line.starts_with(&[REQUEST_PREFIX, b" "].concat())
     }
 
+    /// Recognize the snapshot prefix before request parsing so spare ingress is released first.
     fn is_snapshot_request(line: &[u8]) -> bool {
         line.starts_with(SNAPSHOT_PREFIX)
     }
@@ -547,10 +645,10 @@ mod imp {
     /// Answer a probe request that arrived as a control line; `None` means the line
     /// is an ordinary command. A snapshot first returns the reader's spare ingress
     /// capacity so the report does not count it.
-    pub(crate) fn answer_request(
-        io: &mut IoContext<'_>,
+    pub fn answer_request(
         line: &[u8],
         release_idle_ingress: impl FnOnce(),
+        collect_snapshot: impl FnOnce() -> NativeResourceSnapshot,
     ) -> Option<String> {
         if !is_request(line) {
             return None;
@@ -558,11 +656,12 @@ mod imp {
         if is_snapshot_request(line) {
             release_idle_ingress();
         }
-        Some(handle_request(io, line))
+        Some(handle_request(line, collect_snapshot))
     }
 
-    fn handle_request(io: &mut IoContext<'_>, line: &[u8]) -> String {
-        match handle_request_inner(io, line) {
+    /// Handle a claimed diagnostic line, converting failures into sanitized internal control error responses.
+    fn handle_request(line: &[u8], collect_snapshot: impl FnOnce() -> NativeResourceSnapshot) -> String {
+        match handle_request_inner(line, collect_snapshot) {
             Ok(response) => response,
             Err(error) => {
                 format!("%soma-resource-probe-v1 kind=error schema=1 message={}", sanitize(&error.to_string()))
@@ -570,7 +669,13 @@ mod imp {
         }
     }
 
-    fn handle_request_inner(io: &mut IoContext<'_>, line: &[u8]) -> Result<String, ProbeError> {
+    /// Parse reset/snapshot/report requests and perform their diagnostic state or file operations.
+    /// Invalid fields return specific request errors; snapshots collect current resources and
+    /// write them through the armed probe, while resets select fresh capture and reports drain it.
+    fn handle_request_inner(
+        line: &[u8],
+        collect_snapshot: impl FnOnce() -> NativeResourceSnapshot,
+    ) -> std::result::Result<String, ProbeError> {
         let fields: Vec<&[u8]> = line
             .split(|byte| *byte == b' ')
             .collect();
@@ -615,7 +720,7 @@ mod imp {
                 let label = std::str::from_utf8(label).map_err(|_| ProbeError::SnapshotLabelInvalid)?;
                 let response = format!(
                     "%soma-resource-probe-v1 kind=resource schema=4 label={label} {}",
-                    collect(io).fields()
+                    collect_snapshot().fields()
                 );
                 STATE.with(|state| {
                     state
@@ -633,7 +738,9 @@ mod imp {
         }
     }
 
-    fn parse_pane_id(value: &[u8]) -> Result<u32, ProbeError> {
+    /// Parse a public pane ID with the required percent prefix, allowing zero.
+    /// Missing prefix is distinct from malformed UTF-8, invalid numeric text, or u32 overflow.
+    fn parse_pane_id(value: &[u8]) -> std::result::Result<u32, ProbeError> {
         let digits = value
             .strip_prefix(b"%")
             .ok_or(ProbeError::PanePrefixMissing)?;
@@ -643,7 +750,8 @@ mod imp {
             .map_err(|_| ProbeError::PaneInvalid)
     }
 
-    fn parse_positive_i32(value: &[u8], label: &'static str) -> Result<i32, ProbeError> {
+    /// Parse a strictly positive diagnostic number, preserving its field label on any parse/range failure.
+    fn parse_positive_i32(value: &[u8], label: &'static str) -> std::result::Result<i32, ProbeError> {
         let value = std::str::from_utf8(value).map_err(|_| ProbeError::PositiveNumberInvalid(label))?;
         let value = value
             .parse()
@@ -654,6 +762,7 @@ mod imp {
         Ok(value)
     }
 
+    /// Replace characters outside the diagnostic error field's ASCII token alphabet with underscores.
     fn sanitize(message: &str) -> String {
         message
             .chars()
@@ -668,11 +777,14 @@ mod imp {
     }
 
     /// Read a queue depth before the operation an `observe_*` call reports on.
-    pub(crate) fn measure(read: impl FnOnce() -> usize) -> usize {
+    pub fn measure(read: impl FnOnce() -> usize) -> usize {
         read()
     }
 
-    pub(crate) fn observe_control_queue(
+    /// Measure post-operation byte backlog and update evidence only for the selected client PID.
+    /// Refill, low-water crossings, and new maxima determine trace sampling; this does not limit
+    /// the queue or advance source/physical offsets. The measurement closure is always evaluated.
+    pub fn observe_control_queue(
         client_pid: i32,
         stage: &'static str,
         before: usize,
@@ -737,7 +849,9 @@ mod imp {
         });
     }
 
-    pub(crate) fn observe_control_decision(
+    /// Retain the selected pane/client's decision for the immediately following maintenance call.
+    /// Changed decisions also produce scalar trace evidence; identical ones still refresh the pending decision.
+    pub fn observe_control_decision(
         pane: u32,
         client_pid: i32,
         queue: usize,
@@ -788,15 +902,20 @@ mod imp {
     }
 
     /// `queues` reads the pane's input queue, whether it has a pipe, and the pipe's queue.
-    pub(crate) fn observe_pane_maintenance(
+    /// Consumes the pending control decision even for a rejected observation, so later maintenance
+    /// cannot reuse it. Threshold/recovery evidence requires the selected pane and exactly one
+    /// attached client; observers never change the owner's read gate or consume buffered bytes.
+    pub fn observe_pane_maintenance(
         pane: u32,
         attached_clients: u32,
         off: bool,
         queues: impl FnOnce() -> (usize, bool, usize),
     ) {
+        // Step 1: sample owner queues before borrowing the probe, keeping observation closures re-entrant.
         let (input_queue, pipe_present, pipe_queue) = queues();
         STATE.with(|state| {
             let mut state = state.borrow_mut();
+            // Step 2: account pipe backlog before consuming the paired control decision at this boundary.
             if pipe_present {
                 state.observe_pipe_queue(pane, pipe_queue);
             }
@@ -805,48 +924,11 @@ mod imp {
                     .pipe
                     .maintenance_off += 1;
             }
-            // A decision belongs only to the immediately following maintenance call.
-            // Consume even a rejected observation so another client cannot reuse it.
-            let decision = state
+            state
                 .control
-                .pending_target_decision
-                .take();
-            if state
-                .control
-                .target
-                .map(|target| target.pane)
-                == Some(pane)
-                && attached_clients == 1
-            {
-                if let Some((queue, decision_off, reason)) = decision {
-                    if off && decision_off && reason == ControlDecisionReason::QueueThreshold && queue >= 512 {
-                        state
-                            .control
-                            .threshold_off
-                            .get_or_insert((queue, attached_clients));
-                        state
-                            .control
-                            .saw_off_at_or_above_512 = true;
-                    }
-                    if !off
-                        && !decision_off
-                        && reason == ControlDecisionReason::QueueBelowThreshold
-                        && queue < 512
-                        && state
-                            .control
-                            .threshold_off
-                            .is_some()
-                    {
-                        state
-                            .control
-                            .recovery
-                            .get_or_insert((queue, attached_clients));
-                        state
-                            .control
-                            .saw_on_below_512_after_off = true;
-                    }
-                }
-            }
+                .observe_maintenance(pane, attached_clients, off);
+
+            // Step 3: emit only changed gate/backlog evidence, after all summary counters reflect this observation.
             let control_changed = state
                 .control
                 .target
@@ -886,7 +968,9 @@ mod imp {
         });
     }
 
-    pub(crate) fn observe_pipe_enqueue(pane: u32, bytes: usize, before: usize, after: impl FnOnce() -> usize) {
+    /// Measure backlog before/after owner enqueue and record accepted bytes separately from consumption.
+    /// The measurement closure always runs; this observation neither writes the fd nor changes its queue.
+    pub fn observe_pipe_enqueue(pane: u32, bytes: usize, before: usize, after: impl FnOnce() -> usize) {
         let after = after();
         STATE.with(|state| {
             let mut state = state.borrow_mut();
@@ -906,7 +990,8 @@ mod imp {
     }
 
     /// `queue` is `None` when the pane has no pipe, which records nothing.
-    pub(crate) fn observe_pipe_queue(pane: u32, stage: &'static str, queue: impl FnOnce() -> Option<usize>) {
+    /// An observed backlog change emits a stage-tagged record without inferring owner destruction.
+    pub fn observe_pipe_queue(pane: u32, stage: &'static str, queue: impl FnOnce() -> Option<usize>) {
         let Some(queue) = queue() else {
             return;
         };
@@ -928,7 +1013,9 @@ mod imp {
         });
     }
 
-    pub(crate) fn observe_pipe_before_drop(pane: u32, queue: impl FnOnce() -> usize) {
+    /// Observe retained backlog at the owner's actual before-drop boundary and record that boundary.
+    /// Unlike a drained-queue observation, this explicitly sets before-free evidence; it closes no fd itself.
+    pub fn observe_pipe_before_drop(pane: u32, queue: impl FnOnce() -> usize) {
         let queue = queue();
         STATE.with(|state| {
             let mut state = state.borrow_mut();
@@ -954,8 +1041,8 @@ mod imp {
     /// the driver and the role process have been dropped; nothing is left to
     /// interrogate there, which is exactly why it reports the lifetime witnesses
     /// alone. No snapshot can therefore be taken early enough to hide an owner.
-    pub(crate) fn record_shutdown_phase(phase: &str, io: &mut IoContext<'_>) {
-        write_shutdown_phase(phase, collect(io));
+    pub fn record_shutdown_phase(phase: &str, collect_snapshot: impl FnOnce() -> NativeResourceSnapshot) {
+        write_shutdown_phase(phase, collect_snapshot());
     }
 
     /// Record what the role still owns once its driver and its process are gone.
@@ -964,10 +1051,12 @@ mod imp {
     /// `RoleDriver::shutdown`. It has to run from the role epilogue: the driver
     /// owns the resource table, so "did shutdown release everything" cannot be
     /// answered until the driver itself has been dropped.
-    pub(crate) fn record_shutdown_completed() {
+    pub fn record_shutdown_completed() {
         write_shutdown_phase("after", collect_after_owners());
     }
 
+    /// Emit a flushed shutdown census if the trace is armed, otherwise do nothing.
+    /// An armed writer failure panics so diagnostic shutdown evidence cannot silently disappear.
     fn write_shutdown_phase(phase: &str, snapshot: NativeResourceSnapshot) {
         STATE.with(|state| {
             let mut state = state.borrow_mut();
@@ -989,8 +1078,56 @@ mod imp {
     }
 
     #[cfg(test)]
-    mod tests {
+    pub(in crate::runtime) mod tests {
         use super::*;
+
+        pub(in crate::runtime) fn arm_test_trace(name: &str) -> PathBuf {
+            let path = PathBuf::from(env!("SOMA_REPO_ROOT"))
+                .join("_ref/tmp")
+                .join(format!("p3-io-{name}-{}.log", std::process::id()));
+            STATE.with(|state| {
+                *state.borrow_mut() = ProbeState {
+                    writer: Some(BufWriter::new(File::create(&path).unwrap())),
+                    ..ProbeState::default()
+                };
+            });
+            path
+        }
+
+        pub(in crate::runtime) fn disarm_test_trace() {
+            STATE.with(|state| *state.borrow_mut() = ProbeState::default());
+        }
+
+        #[test]
+        fn snapshot_releases_idle_ingress_before_sampling_and_other_requests_do_not() {
+            use crate::runtime::flow::TransitBytes;
+
+            let path = arm_test_trace("snapshot");
+            assert!(
+                answer_request(
+                    b"display-message ordinary",
+                    || panic!("ordinary release"),
+                    || panic!("ordinary census")
+                )
+                .is_none()
+            );
+            let _ = answer_request(
+                b"__soma-resource-probe-v1 report",
+                || panic!("report release"),
+                || panic!("report census"),
+            );
+            let held = TransitBytes::hold(b"spare-reader-storage".to_vec());
+            let response = answer_request(
+                b"__soma-resource-probe-v1 snapshot released",
+                || drop(held),
+                collect_after_owners,
+            )
+            .unwrap();
+            assert!(response.contains("kind=resource"), "{response}");
+            assert!(response.contains("payload_bytes=0 payload_storage=0"), "{response}");
+            STATE.with(|state| *state.borrow_mut() = ProbeState::default());
+            std::fs::remove_file(path).unwrap();
+        }
 
         mod failures {
             use super::*;
@@ -1250,5 +1387,24 @@ mod imp {
                 )
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(not(soma_internal_resource_probe))]
+    #[test]
+    fn ordinary_probe_does_not_read_or_release_owner_state() {
+        assert!(
+            super::answer_request(
+                b"__soma-resource-probe-v1 snapshot ignored",
+                || panic!("ordinary probe released ingress"),
+                || panic!("ordinary probe sampled a census")
+            )
+            .is_none()
+        );
+        let _ = super::measure(|| panic!("ordinary probe sampled a queue"));
+        super::record_shutdown_phase("before", || panic!("ordinary probe sampled shutdown"));
+        super::record_shutdown_completed();
     }
 }

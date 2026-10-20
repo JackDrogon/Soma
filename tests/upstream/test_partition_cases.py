@@ -14,9 +14,43 @@ FIXED_REGRESS = (
     / "tmux-source/regress"
 )
 TMP_ROOT = ROOT / "_ref/tmp"
+UPSTREAM_REGRESS = ROOT / "_ref/progress/upstream-sync/tmux-source-95c1c3d7/regress"
 
 
 class PartitionCasesTests(unittest.TestCase):
+    def test_upstream_sources_reconstruct_with_the_same_complete_scenario_groups(self):
+        with tempfile.TemporaryDirectory(dir=TMP_ROOT) as temporary:
+            regress = pathlib.Path(temporary)
+            for case_name in partition_cases.CASES:
+                (regress / case_name).write_bytes((UPSTREAM_REGRESS / case_name).read_bytes())
+            partition_cases.adapt(regress)
+            for case_name, original_case in partition_cases.CASES.items():
+                with self.subTest(case=case_name):
+                    source = (UPSTREAM_REGRESS / case_name).read_bytes()
+                    case = partition_cases.case_for_source(case_name, source)
+                    common, groups, footer = partition_cases.split(source, case)
+                    self.assertEqual(common + b"".join(body for _, body in groups) + footer, source)
+                    self.assertEqual([name for name, _ in groups], [group.name for group in original_case.groups])
+                    for name, body in groups:
+                        generated = regress / f".{case_name[:-3]}-groups" / f"{name}.sh"
+                        self.assertEqual(generated.read_bytes(), common + body + footer)
+                    if case_name == "alerts.sh":
+                        body = b"".join(body for _, body in groups)
+                        self.assertEqual(common.count(b"assert_session_flag()"), 1)
+                        self.assertEqual(len(re.findall(rb"^assert_session_flag ", body, re.MULTILINE)), 11)
+                        self.assertEqual(len(re.findall(rb"^(?:assert_unchanged|assert_fmt_unchanged) ", body, re.MULTILINE)), 14)
+                        self.assertEqual(common.count(b"sleep 0.5"), 4)
+                        self.assertEqual(body.count(b"sleep 3"), 1)
+
+    def test_upstream_marker_changes_and_unknown_line_counts_are_rejected(self):
+        source = (UPSTREAM_REGRESS / "alerts.sh").read_bytes()
+        case = partition_cases.case_for_source("alerts.sh", source)
+        changed = source.replace(case.groups[1].marker, b"# changed marker\n")
+        with self.assertRaisesRegex(ValueError, "activity marker"):
+            partition_cases.split(changed, case)
+        with self.assertRaisesRegex(ValueError, "line count"):
+            partition_cases.case_for_source("alerts.sh", source + b"# changed\n")
+
     def test_fixed_sources_reconstruct_and_groups_keep_every_line(self):
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
         for case_name, case in partition_cases.CASES.items():

@@ -3,15 +3,14 @@
 //! Entry order is part of the user-visible contract: `show-options`, option prefix matching and
 //! customize mode walk the table in this order, as they walked the C table.
 
-use super::schema::{OptionDef, OptionFlags, OptionKind, OptionScope};
-use crate::config::key_string::{Key, KeyModifiers};
-use crate::mux::alerts::{AlertAction, VisualAlert};
-use crate::mux::resize::WindowSizePolicy;
-use crate::mux::window::{BORDER_COLOUR_INDICATOR, PaneBorderLines};
+use super::{OptionDef, OptionEffects, OptionFlags, OptionKind, OptionScope};
+use crate::kernel::border::{BoxLines, PaneBorderLines};
+use crate::kernel::input_limit::INPUT_BUF_DEFAULT_SIZE;
+use crate::kernel::key::{Key, KeyModifiers};
+use crate::kernel::option_choices::{
+    AlertAction, BORDER_COLOUR_INDICATOR, ModeKeys, VisualAlert, WindowSizePolicy,
+};
 use crate::platform::PATH_BSHELL;
-use crate::terminal::input::INPUT_BUF_DEFAULT_SIZE;
-use crate::terminal::screen::ModeKeys;
-use crate::ui::menu::BoxLines;
 
 // Stored choice and number defaults, spelled as tmux names them.
 const TMUX_MOUSE: i64 = 1;
@@ -47,8 +46,7 @@ const PANE_STATUS_CHOICES: &[&str] = &["off", "top", "bottom", "top-floating", "
 const PANE_BORDER_INDICATORS_CHOICES: &[&str] = &["off", "colour", "arrows", "both"];
 const PANE_BORDER_LINES_CHOICES: &[&str] =
     &["single", "double", "heavy", "simple", "number", "spaces", "none", "rounded"];
-const POPUP_BORDER_LINES_CHOICES: &[&str] =
-    &["single", "double", "heavy", "simple", "rounded", "padded", "none"];
+const MENU_BORDER_LINES_CHOICES: &[&str] = &["single", "double", "heavy", "simple", "rounded", "padded", "none"];
 const SET_CLIPBOARD_CHOICES: &[&str] = &["off", "external", "on"];
 const GET_CLIPBOARD_CHOICES: &[&str] = &["off", "buffer", "request", "both"];
 const WINDOW_SIZE_CHOICES: &[&str] = &["largest", "smallest", "manual", "latest"];
@@ -64,8 +62,8 @@ const COPY_MODE_LINE_NUMBERS_CHOICES: &[&str] = &["off", "default", "absolute", 
 /// Default `status-format` lines: the window list, the pane list and the session list.
 const STATUS_FORMAT_DEFAULT: &[&str] = &[
     "#[align=left range=left #{E:status-left-style}]#[push-default]#{T;=/#{status-left-length}:status-left}#[pop-default]#[norange default]#[list=on align=#{status-justify}]#[list=left-marker]<#[list=right-marker]>#[list=on]#{W:#[range=window|#{window_index} #{E:window-status-style}#{?#{&&:#{window_last_flag},#{!=:#{E:window-status-last-style},default}}, #{E:window-status-last-style},}#{?#{&&:#{window_bell_flag},#{!=:#{E:window-status-bell-style},default}}, #{E:window-status-bell-style},#{?#{&&:#{||:#{window_activity_flag},#{window_silence_flag}},#{!=:#{E:window-status-activity-style},default}}, #{E:window-status-activity-style},}}]#[push-default]#{T:window-status-format}#[pop-default]#[norange default]#{?loop_last_flag,,#{E:window-status-separator}},#[range=window|#{window_index} list=focus #{?#{!=:#{E:window-status-current-style},default},#{E:window-status-current-style},#{E:window-status-style}}#{?#{&&:#{window_last_flag},#{!=:#{E:window-status-last-style},default}}, #{E:window-status-last-style},}#{?#{&&:#{window_bell_flag},#{!=:#{E:window-status-bell-style},default}}, #{E:window-status-bell-style},#{?#{&&:#{||:#{window_activity_flag},#{window_silence_flag}},#{!=:#{E:window-status-activity-style},default}}, #{E:window-status-activity-style},}}]#[push-default]#{T:window-status-current-format}#[pop-default]#[norange list=on default]#{?loop_last_flag,,#{E:window-status-separator}}}#[nolist align=right range=right #{E:status-right-style}]#[push-default]#{T;=/#{status-right-length}:status-right}#[pop-default]#[norange default]",
-    "#[align=left]#{R: ,#{n:#{session_name}}}P: #[norange default]#[list=on align=#{status-justify}]#[list=left-marker]<#[list=right-marker]>#[list=on]#{P:#[range=pane|#{pane_id} #{E:pane-status-style}]#[push-default]#{T:window-pane-status-format}#[pop-default]#[norange list=on default]  ,#[range=pane|#{pane_id} list=focus #{?#{!=:#{E:pane-status-current-style},default},#{E:pane-status-current-style},#{E:pane-status-style}}]#[push-default]#{T:window-pane-current-status-format}#[pop-default]#[norange list=on default] }",
-    "#[align=left]#{R: ,#{n:#{session_name}}}S: #[norange default]#[list=on align=#{status-justify}]#[list=left-marker]<#[list=right-marker]>#[list=on]#{S:#[range=session|#{session_id} #{E:session-status-style}]#[push-default]#S#{session_alert}#[pop-default]#[norange list=on default]  ,#[range=session|#{session_id} list=focus #{?#{!=:#{E:session-status-current-style},default},#{E:session-status-current-style},#{E:session-status-style}}]#[push-default]#S*#{session_alert}#[pop-default]#[norange list=on default] }",
+    "#[align=left]#{R: ,#{e|-:#{w;T;=/#{status-left-length}:status-left},3}}P: #[norange default]#[list=on align=#{status-justify}]#[list=left-marker]<#[list=right-marker]>#[list=on]#{P:#[range=pane|#{pane_id} #{E:pane-status-style}]#[push-default]#{T:window-pane-status-format}#[pop-default]#[norange list=on default]#{?loop_last_flag,,#{E:window-status-separator}},#[range=pane|#{pane_id} list=focus #{?#{!=:#{E:pane-status-current-style},default},#{E:pane-status-current-style},#{E:pane-status-style}}]#[push-default]#{T:window-pane-current-status-format}#[pop-default]#[norange list=on default]#{?loop_last_flag,,#{E:window-status-separator}}}",
+    "#[align=left]#{R: ,#{e|-:#{w;T;=/#{status-left-length}:status-left},3}}S: #[norange default]#[list=on align=#{status-justify}]#[list=left-marker]<#[list=right-marker]>#[list=on]#{S:#[range=session|#{session_id} #{E:session-status-style}]#[push-default]#S#{q/h:session_alert}#[pop-default]#[norange list=on default]  ,#[range=session|#{session_id} list=focus #{?#{!=:#{E:session-status-current-style},default},#{E:session-status-current-style},#{E:session-status-style}}]#[push-default]#S*#{q/h:session_alert}#[pop-default]#[norange list=on default] }",
 ];
 
 /// Old option names, the American spellings, accepted in place of the current name.
@@ -83,6 +81,7 @@ pub static OPTION_NAME_ALIASES: &[(&str, &str)] = &[
 pub static OPTIONS_TABLE: &[OptionDef] = &[
     OptionDef {
         name: "backspace",
+        effects: OptionEffects::EMULATOR_SETTINGS,
         kind: OptionKind::Key,
         scope: OptionScope::SERVER,
         default_number: 0x7f,
@@ -91,6 +90,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "buffer-limit",
+        effects: OptionEffects::EMULATOR_SETTINGS,
         kind: OptionKind::Number,
         scope: OptionScope::SERVER,
         minimum: 1,
@@ -113,7 +113,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
         scope: OptionScope::SERVER,
         flags: OptionFlags::ARRAY,
         default_string: Some(
-            "split-pane=split-window,splitp=split-window,server-info=show-messages -JT,info=show-messages -JT,choose-window=choose-tree -w,choose-session=choose-tree -s",
+            "split-pane=split-window,splitp=split-window,server-info=show-messages -JT,info=show-messages -JT,choose-window=choose-tree -w,choose-session=choose-tree -s,help=list-commands -h",
         ),
         separator: Some(","),
         text: "Array of command aliases. Each entry is an alias and a command separated by '='.",
@@ -121,6 +121,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "codepoint-widths",
+        effects: OptionEffects::CODEPOINT_WIDTHS,
         kind: OptionKind::String,
         scope: OptionScope::SERVER,
         flags: OptionFlags::ARRAY,
@@ -139,6 +140,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "cursor-colour",
+        effects: OptionEffects::CURSOR_DEFAULTS,
         kind: OptionKind::String,
         scope: OptionScope::WINDOW.union(OptionScope::PANE),
         flags: OptionFlags::COLOUR,
@@ -148,6 +150,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "cursor-style",
+        effects: OptionEffects::CURSOR_DEFAULTS.union(OptionEffects::EMULATOR_SETTINGS),
         kind: OptionKind::Choice,
         scope: OptionScope::WINDOW.union(OptionScope::PANE),
         choices: CURSOR_STYLE_CHOICES,
@@ -208,6 +211,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "extended-keys",
+        effects: OptionEffects::EMULATOR_SETTINGS,
         kind: OptionKind::Choice,
         scope: OptionScope::SERVER,
         choices: EXTENDED_KEYS_CHOICES,
@@ -217,6 +221,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "extended-keys-format",
+        effects: OptionEffects::EMULATOR_SETTINGS,
         kind: OptionKind::Choice,
         scope: OptionScope::SERVER,
         choices: EXTENDED_KEYS_FORMAT_CHOICES,
@@ -234,6 +239,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "get-clipboard",
+        effects: OptionEffects::EMULATOR_SETTINGS,
         kind: OptionKind::Choice,
         scope: OptionScope::SERVER,
         choices: GET_CLIPBOARD_CHOICES,
@@ -251,6 +257,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "input-buffer-size",
+        effects: OptionEffects::INPUT_BUFFER_SIZE,
         kind: OptionKind::Number,
         scope: OptionScope::SERVER,
         minimum: INPUT_BUF_DEFAULT_SIZE as u32,
@@ -293,7 +300,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
         name: "menu-border-lines",
         kind: OptionKind::Choice,
         scope: OptionScope::WINDOW,
-        choices: POPUP_BORDER_LINES_CHOICES,
+        choices: MENU_BORDER_LINES_CHOICES,
         default_number: BoxLines::BOX_LINES_SINGLE.choice(),
         text: "Type of characters used to draw menu border lines. Some of these are only supported on terminals with UTF-8 support.",
         ..OptionDef::UNSPECIFIED
@@ -331,6 +338,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "set-clipboard",
+        effects: OptionEffects::EMULATOR_SETTINGS,
         kind: OptionKind::Choice,
         scope: OptionScope::SERVER,
         choices: SET_CLIPBOARD_CHOICES,
@@ -360,6 +368,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "theme",
+        effects: OptionEffects::THEME_COLOURS,
         kind: OptionKind::Choice,
         scope: OptionScope::SERVER,
         choices: THEME_CHOICES,
@@ -369,6 +378,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "dark-theme-black",
+        effects: OptionEffects::THEME_COLOURS,
         kind: OptionKind::String,
         scope: OptionScope::SERVER,
         flags: OptionFlags::COLOUR,
@@ -378,6 +388,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "dark-theme-white",
+        effects: OptionEffects::THEME_COLOURS,
         kind: OptionKind::String,
         scope: OptionScope::SERVER,
         flags: OptionFlags::COLOUR,
@@ -387,6 +398,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "dark-theme-light-grey",
+        effects: OptionEffects::THEME_COLOURS,
         kind: OptionKind::String,
         scope: OptionScope::SERVER,
         flags: OptionFlags::COLOUR,
@@ -396,6 +408,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "dark-theme-dark-grey",
+        effects: OptionEffects::THEME_COLOURS,
         kind: OptionKind::String,
         scope: OptionScope::SERVER,
         flags: OptionFlags::COLOUR,
@@ -405,6 +418,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "dark-theme-green",
+        effects: OptionEffects::THEME_COLOURS,
         kind: OptionKind::String,
         scope: OptionScope::SERVER,
         flags: OptionFlags::COLOUR,
@@ -414,6 +428,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "dark-theme-yellow",
+        effects: OptionEffects::THEME_COLOURS,
         kind: OptionKind::String,
         scope: OptionScope::SERVER,
         flags: OptionFlags::COLOUR,
@@ -423,6 +438,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "dark-theme-red",
+        effects: OptionEffects::THEME_COLOURS,
         kind: OptionKind::String,
         scope: OptionScope::SERVER,
         flags: OptionFlags::COLOUR,
@@ -432,6 +448,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "dark-theme-blue",
+        effects: OptionEffects::THEME_COLOURS,
         kind: OptionKind::String,
         scope: OptionScope::SERVER,
         flags: OptionFlags::COLOUR,
@@ -441,6 +458,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "dark-theme-cyan",
+        effects: OptionEffects::THEME_COLOURS,
         kind: OptionKind::String,
         scope: OptionScope::SERVER,
         flags: OptionFlags::COLOUR,
@@ -450,6 +468,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "dark-theme-magenta",
+        effects: OptionEffects::THEME_COLOURS,
         kind: OptionKind::String,
         scope: OptionScope::SERVER,
         flags: OptionFlags::COLOUR,
@@ -459,6 +478,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "light-theme-black",
+        effects: OptionEffects::THEME_COLOURS,
         kind: OptionKind::String,
         scope: OptionScope::SERVER,
         flags: OptionFlags::COLOUR,
@@ -468,6 +488,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "light-theme-white",
+        effects: OptionEffects::THEME_COLOURS,
         kind: OptionKind::String,
         scope: OptionScope::SERVER,
         flags: OptionFlags::COLOUR,
@@ -477,6 +498,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "light-theme-light-grey",
+        effects: OptionEffects::THEME_COLOURS,
         kind: OptionKind::String,
         scope: OptionScope::SERVER,
         flags: OptionFlags::COLOUR,
@@ -486,6 +508,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "light-theme-dark-grey",
+        effects: OptionEffects::THEME_COLOURS,
         kind: OptionKind::String,
         scope: OptionScope::SERVER,
         flags: OptionFlags::COLOUR,
@@ -495,6 +518,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "light-theme-green",
+        effects: OptionEffects::THEME_COLOURS,
         kind: OptionKind::String,
         scope: OptionScope::SERVER,
         flags: OptionFlags::COLOUR,
@@ -504,6 +528,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "light-theme-yellow",
+        effects: OptionEffects::THEME_COLOURS,
         kind: OptionKind::String,
         scope: OptionScope::SERVER,
         flags: OptionFlags::COLOUR,
@@ -513,6 +538,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "light-theme-red",
+        effects: OptionEffects::THEME_COLOURS,
         kind: OptionKind::String,
         scope: OptionScope::SERVER,
         flags: OptionFlags::COLOUR,
@@ -522,6 +548,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "light-theme-blue",
+        effects: OptionEffects::THEME_COLOURS,
         kind: OptionKind::String,
         scope: OptionScope::SERVER,
         flags: OptionFlags::COLOUR,
@@ -531,6 +558,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "light-theme-cyan",
+        effects: OptionEffects::THEME_COLOURS,
         kind: OptionKind::String,
         scope: OptionScope::SERVER,
         flags: OptionFlags::COLOUR,
@@ -540,6 +568,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "light-theme-magenta",
+        effects: OptionEffects::THEME_COLOURS,
         kind: OptionKind::String,
         scope: OptionScope::SERVER,
         flags: OptionFlags::COLOUR,
@@ -549,6 +578,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "user-keys",
+        effects: OptionEffects::USER_KEYS,
         kind: OptionKind::String,
         scope: OptionScope::SERVER,
         flags: OptionFlags::ARRAY,
@@ -559,6 +589,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "variation-selector-always-wide",
+        effects: OptionEffects::EMULATOR_SETTINGS,
         kind: OptionKind::Flag,
         scope: OptionScope::SERVER,
         default_number: 1,
@@ -671,6 +702,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "history-limit",
+        effects: OptionEffects::HISTORY_LIMIT,
         kind: OptionKind::Number,
         scope: OptionScope::SESSION,
         minimum: 0,
@@ -693,6 +725,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "key-table",
+        effects: OptionEffects::KEY_TABLE,
         kind: OptionKind::String,
         scope: OptionScope::SESSION,
         default_string: Some("root"),
@@ -831,6 +864,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "status",
+        effects: OptionEffects::STATUS_TIMERS.union(OptionEffects::REDRAW_SCENES),
         kind: OptionKind::Choice,
         scope: OptionScope::SESSION,
         choices: STATUS_CHOICES,
@@ -865,6 +899,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "status-interval",
+        effects: OptionEffects::STATUS_TIMERS,
         kind: OptionKind::Number,
         scope: OptionScope::SESSION,
         minimum: 0,
@@ -922,6 +957,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "status-position",
+        effects: OptionEffects::REDRAW_SCENES,
         kind: OptionKind::Choice,
         scope: OptionScope::SESSION,
         choices: STATUS_POSITION_CHOICES,
@@ -1101,6 +1137,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "allow-passthrough",
+        effects: OptionEffects::EMULATOR_SETTINGS,
         kind: OptionKind::Choice,
         scope: OptionScope::WINDOW.union(OptionScope::PANE),
         choices: ALLOW_PASSTHROUGH_CHOICES,
@@ -1110,6 +1147,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "allow-rename",
+        effects: OptionEffects::EMULATOR_SETTINGS,
         kind: OptionKind::Flag,
         scope: OptionScope::WINDOW.union(OptionScope::PANE),
         default_number: 0,
@@ -1118,6 +1156,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "allow-set-title",
+        effects: OptionEffects::EMULATOR_SETTINGS,
         kind: OptionKind::Flag,
         scope: OptionScope::WINDOW.union(OptionScope::PANE),
         default_number: 1,
@@ -1126,6 +1165,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "alternate-screen",
+        effects: OptionEffects::EMULATOR_SETTINGS,
         kind: OptionKind::Flag,
         scope: OptionScope::WINDOW.union(OptionScope::PANE),
         default_number: 1,
@@ -1134,6 +1174,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "automatic-rename",
+        effects: OptionEffects::AUTOMATIC_RENAME,
         kind: OptionKind::Flag,
         scope: OptionScope::WINDOW,
         default_number: 1,
@@ -1248,7 +1289,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
         kind: OptionKind::String,
         scope: OptionScope::WINDOW.union(OptionScope::PANE),
         default_string: Some(
-            "#[align=right]#{t/p:top_line_time}#{?#{e|>:#{top_line_time},0}, ,}[#{copy_position}/#{copy_position_limit}]#{?search_timed_out, (timed out),#{?search_count, (#{search_count}#{?search_count_partial,+,} results),}}",
+            "#[align=right]#{t/p:top_line_time}#{?#{e|>:#{top_line_time},0}, ,}[#{copy_position}/#{copy_position_limit}]#{?search_timed_out, (timed out),#{?search_count_present, (#{?#{==:#{search_count},0},0 matches,#{?search_count_partial,#{search_count}+ matches,#{?#{==:#{search_count},1},1 of 1 match,#{?search_count_current,#{search_count_current} of #{search_count} matches,#{search_count} matches}}}}),}}",
         ),
         text: "Format of the position indicator in copy mode.",
         ..OptionDef::UNSPECIFIED
@@ -1314,6 +1355,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "fill-character",
+        effects: OptionEffects::FILL_CELLS,
         kind: OptionKind::String,
         scope: OptionScope::WINDOW,
         default_string: Some("#{?is_inside,#[bg=themedarkgrey] ,#[fg=themelightgrey]#[acs]~}"),
@@ -1373,6 +1415,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "monitor-silence",
+        effects: OptionEffects::SILENCE_ALERTS,
         kind: OptionKind::Number,
         scope: OptionScope::WINDOW,
         minimum: 0,
@@ -1431,6 +1474,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "pane-border-indicators",
+        effects: OptionEffects::REDRAW_SCENES,
         kind: OptionKind::Choice,
         scope: OptionScope::WINDOW,
         choices: PANE_BORDER_INDICATORS_CHOICES,
@@ -1440,6 +1484,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "pane-border-lines",
+        effects: OptionEffects::REDRAW_SCENES,
         kind: OptionKind::Choice,
         scope: OptionScope::WINDOW.union(OptionScope::PANE),
         choices: PANE_BORDER_LINES_CHOICES,
@@ -1449,6 +1494,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "pane-border-status",
+        effects: OptionEffects::REDRAW_SCENES.union(OptionEffects::SCROLLBAR_LAYOUT),
         kind: OptionKind::Choice,
         scope: OptionScope::WINDOW.union(OptionScope::PANE),
         choices: PANE_STATUS_CHOICES,
@@ -1468,6 +1514,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "pane-colours",
+        effects: OptionEffects::PANE_PALETTE,
         kind: OptionKind::Colour,
         scope: OptionScope::WINDOW.union(OptionScope::PANE),
         flags: OptionFlags::ARRAY,
@@ -1477,6 +1524,9 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "pane-scrollbars",
+        effects: OptionEffects::REDRAW_SCENES
+            .union(OptionEffects::SCROLLBAR_LAYOUT)
+            .union(OptionEffects::SCROLLBAR_VISIBILITY),
         kind: OptionKind::Choice,
         scope: OptionScope::WINDOW,
         choices: PANE_SCROLLBARS_CHOICES,
@@ -1486,6 +1536,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "pane-scrollbars-timeout",
+        effects: OptionEffects::REDRAW_SCENES,
         kind: OptionKind::Number,
         scope: OptionScope::WINDOW,
         minimum: 0,
@@ -1497,6 +1548,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "pane-scrollbars-style",
+        effects: OptionEffects::REDRAW_SCENES.union(OptionEffects::SCROLLBAR_STYLE),
         kind: OptionKind::String,
         scope: OptionScope::WINDOW.union(OptionScope::PANE),
         flags: OptionFlags::STYLE,
@@ -1507,40 +1559,12 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "pane-scrollbars-position",
+        effects: OptionEffects::REDRAW_SCENES.union(OptionEffects::SCROLLBAR_LAYOUT),
         kind: OptionKind::Choice,
         scope: OptionScope::WINDOW,
         choices: PANE_SCROLLBARS_POSITION_CHOICES,
         default_number: 0,
         text: "Pane scrollbar position.",
-        ..OptionDef::UNSPECIFIED
-    },
-    OptionDef {
-        name: "popup-style",
-        kind: OptionKind::String,
-        scope: OptionScope::WINDOW,
-        flags: OptionFlags::STYLE,
-        default_string: Some("bg=themedarkgrey,fg=themewhite"),
-        separator: Some(","),
-        text: "Default style of popups.",
-        ..OptionDef::UNSPECIFIED
-    },
-    OptionDef {
-        name: "popup-border-style",
-        kind: OptionKind::String,
-        scope: OptionScope::WINDOW,
-        flags: OptionFlags::STYLE,
-        default_string: Some("bg=themedarkgrey,fg=themelightgrey"),
-        separator: Some(","),
-        text: "Default style of popup borders.",
-        ..OptionDef::UNSPECIFIED
-    },
-    OptionDef {
-        name: "popup-border-lines",
-        kind: OptionKind::Choice,
-        scope: OptionScope::WINDOW,
-        choices: POPUP_BORDER_LINES_CHOICES,
-        default_number: BoxLines::BOX_LINES_SINGLE.choice(),
-        text: "Type of characters used to draw popup border lines. Some of these are only supported on terminals with UTF-8 support.",
         ..OptionDef::UNSPECIFIED
     },
     OptionDef {
@@ -1564,6 +1588,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "scroll-on-clear",
+        effects: OptionEffects::EMULATOR_SETTINGS,
         kind: OptionKind::Flag,
         scope: OptionScope::WINDOW.union(OptionScope::PANE),
         default_number: 1,
@@ -1640,12 +1665,21 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "window-active-style",
+        effects: OptionEffects::PANE_STYLE,
         kind: OptionKind::String,
         scope: OptionScope::WINDOW.union(OptionScope::PANE),
         flags: OptionFlags::STYLE,
         default_string: Some("default"),
         separator: Some(","),
         text: "Default style of the active pane.",
+        ..OptionDef::UNSPECIFIED
+    },
+    OptionDef {
+        name: "window-default-command",
+        kind: OptionKind::String,
+        scope: OptionScope::WINDOW,
+        default_string: Some(""),
+        text: "Default command to run in new panes. If set, overrides 'default-command'.",
         ..OptionDef::UNSPECIFIED
     },
     OptionDef {
@@ -1675,6 +1709,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
     },
     OptionDef {
         name: "window-style",
+        effects: OptionEffects::PANE_STYLE,
         kind: OptionKind::String,
         scope: OptionScope::WINDOW.union(OptionScope::PANE),
         flags: OptionFlags::STYLE,
@@ -1964,6 +1999,73 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    /// Schema effects match the fixed upstream change rules, with no effects on unrelated entries.
+    #[test]
+    fn effects_match_upstream_change_rules() {
+        let expected = [
+            ("theme", OptionEffects::THEME_COLOURS),
+            ("automatic-rename", OptionEffects::AUTOMATIC_RENAME),
+            ("cursor-colour", OptionEffects::CURSOR_DEFAULTS),
+            ("cursor-style", OptionEffects::CURSOR_DEFAULTS | OptionEffects::EMULATOR_SETTINGS),
+            ("backspace", OptionEffects::EMULATOR_SETTINGS),
+            ("buffer-limit", OptionEffects::EMULATOR_SETTINGS),
+            ("extended-keys", OptionEffects::EMULATOR_SETTINGS),
+            ("extended-keys-format", OptionEffects::EMULATOR_SETTINGS),
+            ("get-clipboard", OptionEffects::EMULATOR_SETTINGS),
+            ("set-clipboard", OptionEffects::EMULATOR_SETTINGS),
+            ("variation-selector-always-wide", OptionEffects::EMULATOR_SETTINGS),
+            ("allow-passthrough", OptionEffects::EMULATOR_SETTINGS),
+            ("allow-rename", OptionEffects::EMULATOR_SETTINGS),
+            ("allow-set-title", OptionEffects::EMULATOR_SETTINGS),
+            ("alternate-screen", OptionEffects::EMULATOR_SETTINGS),
+            ("scroll-on-clear", OptionEffects::EMULATOR_SETTINGS),
+            ("fill-character", OptionEffects::FILL_CELLS),
+            ("key-table", OptionEffects::KEY_TABLE),
+            ("user-keys", OptionEffects::USER_KEYS),
+            ("status", OptionEffects::STATUS_TIMERS | OptionEffects::REDRAW_SCENES),
+            ("status-interval", OptionEffects::STATUS_TIMERS),
+            ("status-position", OptionEffects::REDRAW_SCENES),
+            ("pane-border-indicators", OptionEffects::REDRAW_SCENES),
+            ("pane-border-lines", OptionEffects::REDRAW_SCENES),
+            ("pane-border-status", OptionEffects::REDRAW_SCENES | OptionEffects::SCROLLBAR_LAYOUT),
+            (
+                "pane-scrollbars",
+                OptionEffects::REDRAW_SCENES
+                    | OptionEffects::SCROLLBAR_LAYOUT
+                    | OptionEffects::SCROLLBAR_VISIBILITY,
+            ),
+            ("pane-scrollbars-timeout", OptionEffects::REDRAW_SCENES),
+            ("pane-scrollbars-position", OptionEffects::REDRAW_SCENES | OptionEffects::SCROLLBAR_LAYOUT),
+            ("pane-scrollbars-style", OptionEffects::REDRAW_SCENES | OptionEffects::SCROLLBAR_STYLE),
+            ("monitor-silence", OptionEffects::SILENCE_ALERTS),
+            ("window-style", OptionEffects::PANE_STYLE),
+            ("window-active-style", OptionEffects::PANE_STYLE),
+            ("pane-colours", OptionEffects::PANE_PALETTE),
+            ("codepoint-widths", OptionEffects::CODEPOINT_WIDTHS),
+            ("input-buffer-size", OptionEffects::INPUT_BUFFER_SIZE),
+            ("history-limit", OptionEffects::HISTORY_LIMIT),
+        ];
+        for (name, effects) in expected {
+            let definition = OptionDef::find(name.as_bytes()).expect("change rule needs a schema entry");
+            assert_eq!(definition.effects, effects, "{name}");
+        }
+        for definition in OPTIONS_TABLE {
+            let name = definition.name;
+            let effects = if name.starts_with("dark-theme-") || name.starts_with("light-theme-") {
+                OptionEffects::THEME_COLOURS
+            } else {
+                match expected
+                    .iter()
+                    .find(|(expected_name, _)| *expected_name == name)
+                {
+                    Some((_, effects)) => *effects,
+                    None => OptionEffects::empty(),
+                }
+            };
+            assert_eq!(definition.effects, effects, "{name}");
+        }
+    }
 
     #[test]
     fn names_and_aliases_are_unique_and_resolve() {

@@ -1,0 +1,6 @@
+//! Resumable command-language parsing, with caller-owned evaluation and output boundaries.
+
+pub mod context;
+pub mod grammar;
+pub mod lexer;
+pub mod parse_tree;

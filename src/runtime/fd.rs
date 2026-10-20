@@ -8,21 +8,30 @@ const LINUX_NULL_MINOR: u32 = 3;
 const LINUX_ZERO_MINOR: u32 = 5;
 const LINUX_FULL_MINOR: u32 = 7;
 
+/// Whether a borrowed descriptor uses reactor readiness or direct synchronous I/O.
+/// Classification neither owns the descriptor nor proves that an I/O call cannot block.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum FdClass {
+pub enum FdClass {
     Pollable,
     Immediate(ImmediateKind),
 }
 
+/// File and Linux memory-device classes served without an `AsyncFd` registration.
+/// These describe I/O behavior, not ownership; the caller still owns and closes the fd.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ImmediateKind {
+pub enum ImmediateKind {
     RegularFile,
     Null,
     Full,
     Zero,
 }
 
-pub(crate) fn classify(descriptor: BorrowedFd<'_>) -> io::Result<FdClass> {
+/// Inspect descriptor metadata without changing its ownership or status flags.
+///
+/// Regular files and Linux null/full/zero devices are immediate; every other class is
+/// treated as pollable. An `fstat` failure is propagated, and pollability is not tested
+/// by attempting a reactor registration here.
+pub fn classify(descriptor: BorrowedFd<'_>) -> io::Result<FdClass> {
     let metadata = fstat(descriptor)?;
     let file_type = FileType::from_raw_mode(metadata.st_mode);
 
@@ -117,17 +126,9 @@ mod tests {
     }
 
     fn owned_pty_remains_pollable() -> io::Result<()> {
-        let pty = crate::platform::pty::open_pty(None, None)?;
-        assert_class_preserves_status_flags(
-            pty.master
-                .as_fd(),
-            FdClass::Pollable,
-        );
-        assert_class_preserves_status_flags(
-            pty.master
-                .as_fd(),
-            FdClass::Pollable,
-        );
+        let (master, _slave) = crate::platform::pty::open_pty(None, None)?.into_parts();
+        assert_class_preserves_status_flags(master.as_fd(), FdClass::Pollable);
+        assert_class_preserves_status_flags(master.as_fd(), FdClass::Pollable);
         Ok(())
     }
 
@@ -203,7 +204,7 @@ exec "${SANDBOX_BWRAP[@]}" --setenv SOMA_FD_CLASS_CASE "$3" \
 "#,
                     "fd-contract",
                 ])
-                .arg(env!("CARGO_MANIFEST_DIR"))
+                .arg(env!("SOMA_REPO_ROOT"))
                 .arg(&executable)
                 .arg(case)
                 .arg(child_name)

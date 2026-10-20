@@ -1,0 +1,5 @@
+# DDD P3 baseline (2026-10-16): impls in a third file, neither the target type's file nor the trait's file.
+# Identity: impl file<TAB>impl Type | impl Trait for Type (no line numbers). Ratchet only shrinks; the
+# remedy is a dedicated adapter type or moving the rule home, not relocating impls into core.rs.
+# 2026-10-19 MA-P: the two root conversions in src/app/*_ports.rs became root assembly methods (core.rs) and their files were deleted.
+# 2026-10-19 MA-END: `impl From<CopyJump> for CopySearchOrJump` moved to the target type's file (ui/mode/copy/interaction.rs). List empty.

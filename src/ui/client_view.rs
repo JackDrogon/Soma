@@ -1,0 +1,359 @@
+//! Presentation state of a server-side client: status line, message, prompt,
+//! redraw cache and title. The UI companion store owns this state.
+//! Callback owners held by prompts must be taken out of the registry guard
+//! before their callbacks are run or the owners are closed or dropped.
+
+use crate::emulator::screen::{ProgressBar, ProgressBarState};
+use crate::platform::bytes::build_c_string;
+use crate::runtime::DeadlineDispatchOrder;
+use crate::ui::prompt::Prompt;
+use crate::ui::redraw::RedrawScene;
+use crate::ui::status::StatusLine;
+use bstr::{BStr, BString};
+use std::ffi::CString;
+use std::mem;
+
+/// UI-owned client presentation state without terminal I/O or callback orchestration.
+pub struct ClientViewState {
+    title: Option<BString>,
+    progress_bar: ProgressBar,
+    redraw_scene: Option<Box<RedrawScene>>,
+    status: StatusLine,
+    status_deadline_order: Option<DeadlineDispatchOrder>,
+    message_ignore_keys: bool,
+    message_ignore_styles: bool,
+    /// The status-line message this client is showing, owned here for as long
+    /// as it is shown. `None` is "no message", which is what the status line
+    /// tests before drawing; a message that happens to be empty is still a
+    /// message, so it is `Some` with empty contents.
+    message_string: Option<BString>,
+    message_deadline_order: Option<DeadlineDispatchOrder>,
+    prompt: Option<Box<Prompt>>,
+}
+
+impl Default for ClientViewState {
+    /// Preserves empty client presentation values; status initialization stays in client creation.
+    fn default() -> Self {
+        Self {
+            title: None,
+            progress_bar: ProgressBar {
+                state: ProgressBarState::PROGRESS_BAR_HIDDEN,
+                progress: 0,
+            },
+            redraw_scene: None,
+            status: StatusLine::default(),
+            status_deadline_order: None,
+            message_ignore_keys: false,
+            message_ignore_styles: false,
+            message_string: None,
+            message_deadline_order: None,
+            prompt: None,
+        }
+    }
+}
+
+impl ClientViewState {
+    /// Commits changed title bytes and returns their terminal string, without emitting output.
+    pub fn commit_title(&mut self, title: BString) -> Option<CString> {
+        if self.title() == Some(BStr::new(title.as_slice())) {
+            return None;
+        }
+        let title = self.set_title(title);
+        Some(build_c_string(|writer| writer.bytes(title)))
+    }
+
+    /// Borrows the cached terminal title; expansion and output remain the caller's responsibility.
+    pub(crate) fn title(&self) -> Option<&BStr> {
+        self.title
+            .as_ref()
+            .map(|title| BStr::new(title.as_slice()))
+    }
+
+    /// Commits expanded title bytes and borrows them for the caller's terminal output.
+    pub(crate) fn set_title(&mut self, title: BString) -> &BStr {
+        BStr::new(
+            self.title
+                .insert(title)
+                .as_slice(),
+        )
+    }
+
+    /// Forgets the cached title without emitting a terminal title update.
+    pub fn clear_title(&mut self) {
+        self.title = None;
+    }
+
+    /// Copies the last reported progress state, including its hidden sentinel.
+    pub fn progress_bar(&self) -> ProgressBar {
+        self.progress_bar
+    }
+
+    /// Commits the pane's progress snapshot without issuing terminal output.
+    pub fn set_progress_bar(&mut self, progress: ProgressBar) {
+        self.progress_bar = progress;
+    }
+
+    /// Borrows the cached redraw scene without exposing its owned allocation.
+    pub fn redraw_scene(&self) -> Option<&RedrawScene> {
+        self.redraw_scene
+            .as_deref()
+    }
+
+    /// Detaches the cached scene for use outside the client registry borrow.
+    pub fn take_redraw_scene(&mut self) -> Option<Box<RedrawScene>> {
+        self.redraw_scene
+            .take()
+    }
+
+    /// Replaces the cached scene after redraw has resolved the current layout.
+    pub(crate) fn cache_redraw_scene(&mut self, scene: Box<RedrawScene>) {
+        self.redraw_scene = Some(scene);
+    }
+
+    /// Borrows status storage for a non-reentrant read while this view remains borrowed.
+    pub fn status_line(&self) -> &StatusLine {
+        &self.status
+    }
+
+    /// Lends status storage for mutation without running callbacks through the client.
+    pub fn status_line_mut(&mut self) -> &mut StatusLine {
+        &mut self.status
+    }
+
+    /// Detaches status storage so drawing can proceed after the registry guard ends.
+    pub(crate) fn take_status(&mut self) -> StatusLine {
+        mem::take(&mut self.status)
+    }
+
+    /// Restores the detached status storage after its writer has finished and been dropped.
+    pub(crate) fn restore_status(&mut self, status: StatusLine) {
+        self.status = status;
+    }
+
+    /// Borrows the active status message without conflating an empty message
+    /// with `None` (no message); storage remains owned by the client.
+    pub fn message_string(&self) -> Option<&BStr> {
+        self.message_string
+            .as_ref()
+            .map(|message| BStr::new(message.as_slice()))
+    }
+
+    /// Whether the active message is drawn literally rather than interpreting styles.
+    pub(crate) fn message_ignore_styles(&self) -> bool {
+        self.message_ignore_styles
+    }
+
+    /// Whether key input must leave the active message visible.
+    pub fn message_ignore_keys(&self) -> bool {
+        self.message_ignore_keys
+    }
+
+    /// Shows a status message; `None` keeps the key policy of a message that waits for a key press.
+    pub(crate) fn show_message(&mut self, text: BString, ignore_keys: Option<bool>, ignore_styles: bool) {
+        self.message_string = Some(text);
+        if let Some(ignore_keys) = ignore_keys {
+            self.message_ignore_keys = ignore_keys;
+        }
+        self.message_ignore_styles = ignore_styles;
+    }
+
+    /// Releases the shown message, reporting whether there was one.
+    pub fn clear_message(&mut self) -> bool {
+        self.message_string
+            .take()
+            .is_some()
+    }
+
+    /// Borrows the active status prompt without exposing its owned allocation.
+    pub fn prompt(&self) -> Option<&Prompt> {
+        self.prompt
+            .as_deref()
+    }
+
+    /// Mutably borrows the active status prompt for one non-reentrant operation.
+    pub(crate) fn prompt_mut(&mut self) -> Option<&mut Prompt> {
+        self.prompt
+            .as_deref_mut()
+    }
+
+    /// Owns the prepared prompt; callers must detach any old callback owner before replacement.
+    pub(crate) fn install_prompt(&mut self, prompt: Box<Prompt>) {
+        self.prompt = Some(prompt);
+    }
+
+    /// Detaches the prompt so its callbacks and destruction can run outside the registry guard.
+    pub(crate) fn take_prompt(&mut self) -> Option<Box<Prompt>> {
+        self.prompt
+            .take()
+    }
+
+    /// Stable tie-break order for status deadlines, absent before registration.
+    pub(crate) fn status_deadline_order(&self) -> Option<DeadlineDispatchOrder> {
+        self.status_deadline_order
+    }
+
+    /// Records the registered status deadline's order without arming it.
+    pub fn set_status_deadline_order(&mut self, order: DeadlineDispatchOrder) {
+        self.status_deadline_order = Some(order);
+    }
+
+    /// Stable tie-break order for message expiry, absent before registration.
+    pub(crate) fn message_deadline_order(&self) -> Option<DeadlineDispatchOrder> {
+        self.message_deadline_order
+    }
+
+    /// Records the message deadline's order without changing message visibility.
+    pub fn set_message_deadline_order(&mut self, order: DeadlineDispatchOrder) {
+        self.message_deadline_order = Some(order);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ClientViewState;
+    use crate::emulator::screen::ProgressBarState;
+    use crate::runtime::DeadlineDispatchOrder;
+    use bstr::{BStr, BString};
+
+    #[test]
+    fn default_matches_empty_client_presentation_state() {
+        let view = ClientViewState::default();
+
+        assert_eq!(view.title(), None);
+        assert_eq!(
+            view.progress_bar()
+                .state,
+            ProgressBarState::PROGRESS_BAR_HIDDEN
+        );
+        assert_eq!(
+            view.progress_bar()
+                .progress,
+            0
+        );
+        assert!(
+            view.redraw_scene()
+                .is_none()
+        );
+        assert!(
+            view.status_line()
+                .is_base_screen_active()
+        );
+        assert_eq!(
+            view.status_line()
+                .prompt_column(),
+            0
+        );
+        assert_eq!(view.status_deadline_order(), None);
+        assert!(!view.message_ignore_keys());
+        assert!(!view.message_ignore_styles());
+        assert_eq!(view.message_string(), None);
+        assert_eq!(view.message_deadline_order(), None);
+        assert!(
+            view.prompt()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn deadline_orders_round_trip_without_arming_timers() {
+        let mut view = ClientViewState::default();
+        let [status, message] = [1, 3].map(|rank| DeadlineDispatchOrder::new(rank).unwrap());
+
+        view.set_status_deadline_order(status);
+        view.set_message_deadline_order(message);
+
+        assert_eq!(view.status_deadline_order(), Some(status));
+        assert_eq!(view.message_deadline_order(), Some(message));
+    }
+
+    #[test]
+    fn message_preserves_empty_presence_and_unspecified_key_policy() {
+        let mut view = ClientViewState::default();
+
+        view.show_message(BString::from(b"message\xff"), Some(true), true);
+        assert_eq!(view.message_string(), Some(BStr::new(b"message\xff")));
+        assert!(view.message_ignore_keys());
+        assert!(view.message_ignore_styles());
+
+        view.show_message(BString::default(), None, false);
+        assert_eq!(view.message_string(), Some(BStr::new(b"")));
+        assert!(view.message_ignore_keys());
+        assert!(!view.message_ignore_styles());
+        assert!(view.clear_message());
+        assert_eq!(view.message_string(), None);
+        assert!(view.message_ignore_keys());
+        assert!(!view.clear_message());
+
+        view.show_message(BString::default(), Some(false), true);
+        assert!(!view.message_ignore_keys());
+        assert!(view.clear_message());
+        assert!(view.message_ignore_styles());
+    }
+
+    #[test]
+    fn absent_prompt_access_and_take_remain_empty() {
+        let mut view = ClientViewState::default();
+
+        assert!(
+            view.prompt()
+                .is_none()
+        );
+        assert!(
+            view.prompt_mut()
+                .is_none()
+        );
+        assert!(
+            view.take_prompt()
+                .is_none()
+        );
+        assert!(
+            view.take_prompt()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn absent_redraw_scene_access_and_take_remain_empty() {
+        let mut view = ClientViewState::default();
+
+        assert!(
+            view.redraw_scene()
+                .is_none()
+        );
+        assert!(
+            view.take_redraw_scene()
+                .is_none()
+        );
+        assert!(
+            view.take_redraw_scene()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn status_take_leaves_default_and_restore_preserves_detached_changes() {
+        let mut view = ClientViewState::default();
+        view.status_line_mut()
+            .record_prompt_column(17);
+
+        let mut status = view.take_status();
+        assert_eq!(status.prompt_column(), 17);
+        assert_eq!(
+            view.status_line()
+                .prompt_column(),
+            0
+        );
+        assert!(
+            view.status_line()
+                .is_base_screen_active()
+        );
+        status.record_prompt_column(29);
+        view.restore_status(status);
+
+        assert_eq!(
+            view.status_line()
+                .prompt_column(),
+            29
+        );
+    }
+}

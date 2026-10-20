@@ -27,31 +27,53 @@
 
 //! Rust-owned byte storage derived from libevent 2.1.13 `buffer.c` semantics.
 //!
-//! This isolated slice has no C buffer handle or production event wiring.
-//! Token/handle allocation and translation into C facade results belong to a
-//! later integration slice.
+//! Endpoint ingress and control input retain raw bytes here without a C buffer
+//! handle; line extraction preserves the upstream EOL consumption rules.
 
-use super::BufferLineEnding;
+/// Line terminator selection for [`Buffer::take_line_bytes`].
+///
+/// These are wire-protocol styles, not backend handles: control mode and the
+/// peer protocols still need the exact upstream end-of-line semantics.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BufferLineEnding(u32);
 
+impl BufferLineEnding {
+    pub const EVBUFFER_EOL_ANY: Self = Self(0);
+    pub const EVBUFFER_EOL_CRLF: Self = Self(1);
+    pub const EVBUFFER_EOL_CRLF_STRICT: Self = Self(2);
+    pub const EVBUFFER_EOL_LF: Self = Self(3);
+    pub const EVBUFFER_EOL_NUL: Self = Self(4);
+}
+
+/// Owns a contiguous byte queue with an already-consumed prefix.
+///
+/// Mirrors libevent's `evbuffer` byte-storage role: `front` never exceeds the
+/// initialized storage length, and only `storage[front..]` remains readable.
 #[derive(Default)]
-pub(crate) struct Buffer {
+pub struct Buffer {
     storage: Vec<u8>,
     front: usize,
 }
 
 impl Buffer {
-    pub(crate) fn new() -> Self {
+    /// Creates an empty byte queue without allocating backing storage.
+    pub fn new() -> Self {
         Self::default()
     }
 
+    /// Number of unread bytes, excluding the already-consumed storage prefix.
     pub(crate) fn len(&self) -> usize {
         self.storage
             .len()
             - self.front
     }
 
+    /// Appends raw bytes using the `evbuffer_add()` byte-preservation semantics.
+    ///
+    /// May compact or grow storage. An empty append to unallocated storage still
+    /// reserves space, but never changes the readable bytes.
     #[inline(always)]
-    pub(crate) fn append(&mut self, bytes: &[u8]) {
+    pub fn append(&mut self, bytes: &[u8]) {
         let required = if bytes.is_empty()
             && self
                 .storage
@@ -72,6 +94,10 @@ impl Buffer {
         }
     }
 
+    /// Reserves tail space without appending or changing the readable bytes.
+    ///
+    /// Compacts only when tail space is insufficient and the consumed prefix is
+    /// at least as large as the live suffix; zero required space is a no-op.
     #[inline(always)]
     fn reserve_append(&mut self, required: usize) {
         if required == 0 {
@@ -99,7 +125,11 @@ impl Buffer {
             .reserve(required);
     }
 
-    pub(crate) fn drain(&mut self, length: usize) {
+    /// Discards up to `length` readable bytes, following `evbuffer_drain()` semantics.
+    ///
+    /// A full drain of nonempty input releases storage; an already-empty buffer
+    /// is left untouched, including any capacity reserved by an empty append.
+    pub fn drain(&mut self, length: usize) {
         let available = self.len();
         if available == 0 {
             return;
@@ -113,23 +143,35 @@ impl Buffer {
     }
 
     /// Returns the next complete line as Rust-owned bytes, consuming its terminator.
-    pub(crate) fn take_line_bytes(&mut self, style: BufferLineEnding) -> Option<Vec<u8>> {
+    ///
+    /// Port of `evbuffer_readln()` line extraction, without a trailing C NUL.
+    /// Binary bytes in the line and following suffix are preserved. No matching
+    /// terminator or an unsupported style returns `None` without consuming input.
+    pub fn take_line_bytes(&mut self, style: BufferLineEnding) -> Option<Vec<u8>> {
         let bounds = find_line_bounds(self.as_bytes(), style)?;
         let line = self.as_bytes()[..bounds.line_length].to_vec();
         self.drain(bounds.consumed_length);
         Some(line)
     }
 
-    pub(crate) fn as_bytes(&self) -> &[u8] {
+    /// Borrows unread binary bytes until the next mutation; consumed storage is excluded.
+    pub fn as_bytes(&self) -> &[u8] {
         &self.storage[self.front..]
     }
 }
 
+/// Describes a complete line and the prefix to consume from the same byte slice.
+///
+/// `consumed_length` includes the terminator and is bounded by the slice length;
+/// `line_length` excludes the terminator and may be zero for an empty line.
 struct LineBounds {
     line_length: usize,
     consumed_length: usize,
 }
 
+/// Computes the copy and drain lengths used by `evbuffer_readln()` without mutation.
+///
+/// Returns `None` when no terminator matches or the style is unsupported.
 fn find_line_bounds(bytes: &[u8], style: BufferLineEnding) -> Option<LineBounds> {
     let (line_length, terminator_length) = find_eol(bytes, style)?;
     Some(LineBounds {
@@ -138,46 +180,49 @@ fn find_line_bounds(bytes: &[u8], style: BufferLineEnding) -> Option<LineBounds>
     })
 }
 
+/// Port of `evbuffer_search_eol()`, returning the first terminator's offset and length.
+///
+/// ANY includes the entire currently buffered CR/LF run; CRLF accepts a bare LF,
+/// while STRICT requires an adjacent CR/LF pair. LF and NUL consume one byte.
+/// Returns `None` for an absent terminator or unsupported style; never mutates input.
 fn find_eol(bytes: &[u8], style: BufferLineEnding) -> Option<(usize, usize)> {
-    if style == BufferLineEnding::EVBUFFER_EOL_ANY {
-        let start = bytes
-            .iter()
-            .position(|byte| matches!(byte, b'\r' | b'\n'))?;
-        let length = bytes[start..]
-            .iter()
-            .take_while(|byte| matches!(byte, b'\r' | b'\n'))
-            .count();
-        return Some((start, length));
-    }
-    if style == BufferLineEnding::EVBUFFER_EOL_CRLF {
-        let lf = bytes
-            .iter()
-            .position(|byte| *byte == b'\n')?;
-        return if lf != 0 && bytes[lf - 1] == b'\r' {
-            Some((lf - 1, 2))
-        } else {
-            Some((lf, 1))
-        };
-    }
-    if style == BufferLineEnding::EVBUFFER_EOL_CRLF_STRICT {
-        let start = bytes
-            .windows(2)
-            .position(|pair| pair == b"\r\n")?;
-        return Some((start, 2));
-    }
-    if style == BufferLineEnding::EVBUFFER_EOL_LF {
-        return bytes
+    match style {
+        BufferLineEnding::EVBUFFER_EOL_ANY => {
+            let start = bytes
+                .iter()
+                .position(|byte| matches!(byte, b'\r' | b'\n'))?;
+            let length = bytes[start..]
+                .iter()
+                .take_while(|byte| matches!(byte, b'\r' | b'\n'))
+                .count();
+            Some((start, length))
+        }
+        BufferLineEnding::EVBUFFER_EOL_CRLF => {
+            let lf = bytes
+                .iter()
+                .position(|byte| *byte == b'\n')?;
+            if lf != 0 && bytes[lf - 1] == b'\r' {
+                Some((lf - 1, 2))
+            } else {
+                Some((lf, 1))
+            }
+        }
+        BufferLineEnding::EVBUFFER_EOL_CRLF_STRICT => {
+            let start = bytes
+                .windows(2)
+                .position(|pair| pair == b"\r\n")?;
+            Some((start, 2))
+        }
+        BufferLineEnding::EVBUFFER_EOL_LF => bytes
             .iter()
             .position(|byte| *byte == b'\n')
-            .map(|start| (start, 1));
-    }
-    if style == BufferLineEnding::EVBUFFER_EOL_NUL {
-        return bytes
+            .map(|start| (start, 1)),
+        BufferLineEnding::EVBUFFER_EOL_NUL => bytes
             .iter()
             .position(|byte| *byte == 0)
-            .map(|start| (start, 1));
+            .map(|start| (start, 1)),
+        _ => None,
     }
-    None
 }
 
 #[cfg(test)]

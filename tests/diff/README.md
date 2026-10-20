@@ -1,9 +1,22 @@
 # 冻结 Soma 基线差分工具
 
 这些入口对照显式提供的冻结 baseline 与 candidate，保留迁移前工具的案例、生成器、
-比较字段和归一化规则。基线是 **Rust 构建的迁移前 Soma**，不是固定 C tmux；目前保存于
-`_ref/baseline/pre-idiom/tmux`（SHA-256 `b70634f808b99d8aef0b0c9bfea77e279e9302d07274ba4f9445b9d32b0de6b4`）。
+比较字段和归一化规则。基线是 **Rust 构建的冻结 Soma**，不是固定 C tmux；用途是守护后续重构不改变行为，
+与固定 C 的兼容性由上游回归（`tests/upstream/`）单独验证。当前基线是上游同步到 `95c1c3d7` 后的源码快照
+`_ref/tmp/p3-w1-base/` 加 2026-10-15 用户授权的 SGR58 输出修复构建，保存于
+`_ref/baseline/sync-95c1c3d7-sgr58/tmux`
+（SHA-256 `db3da5a9e5573d0b64216e5666901af380ab2f4888ffda0d312797f466b2d71d`）；构建来源与产品补丁见该目录的
+`README.md`、`product.patch`。2026-10-13 同步验收时的旧基线 `_ref/baseline/sync-95c1c3d7/tmux`
+（SHA-256 `7dda042f5841eebec436919e37e441cc9d3d9be041ad6ec4314f46d48df60a0a`）保持不变、仅用于追溯；原惯用化前基线
+`_ref/baseline/pre-idiom/tmux`（SHA-256 `b70634f8…`）仍保留，但 popup 改浮动 pane、damage rectangles、默认按键
+绑定等上游改动使它与现行行为按设计不同，只用于追溯。
 测试源码留在本目录，只有每次运行的产物写入 `_ref/tmp/`。通过不表示完整 tmux 兼容性。
+
+同步验收时还用目标 C 二进制（经一个设置库路径后 `exec` 的 wrapper 作为 baseline，harness 不需要改动）做过一次性
+对照：format、cmd、smoke、list-order、preview-format 全部 SAME，screenwriter-golden 11/11 SAME，terminal-diff quick
+149/150；唯一不一致是固定 C 在 `SGR 58;5;N`（下划线色）写入后 resize + copy-mode 时在状态行多输出一个残留的
+下划线色序列，用旧 C 对照同步前的 Soma 也有同样差异，属于下文已描述的 C 端 `tty_colours_us()` 状态脱节。
+这是修复前的历史观察；Soma 现已显式跟踪 palette/RGB us，复位与行合批也纳入 us，授权边界见 `DIFF.md`。
 
 ## 统一 CLI 与结果
 
@@ -20,9 +33,9 @@ Python 入口用 `python3`，shell 入口用 `bash`，例如：
 
 ```bash
 timeout 235 python3 tests/diff/terminal-diff.py \
-  --binary "$PWD/target/debug/tmux" --baseline "$PWD/_ref/baseline/pre-idiom/tmux"
+  --binary "$PWD/target/debug/tmux" --baseline "$PWD/_ref/baseline/sync-95c1c3d7-sgr58/tmux"
 timeout 215 bash tests/diff/cmd-compare.sh \
-  --binary "$PWD/target/debug/tmux" --baseline "$PWD/_ref/baseline/pre-idiom/tmux" --group all
+  --binary "$PWD/target/debug/tmux" --baseline "$PWD/_ref/baseline/sync-95c1c3d7-sgr58/tmux" --group all
 ```
 
 公开调用的最后一行 stdout 固定为：
@@ -109,8 +122,9 @@ popup 命令先发 `wait-for -S`，确认 overlay 已安装才继续；显示失
 **只有渲染不同**时原样重跑最多两次，任一次一致就列为 `render-flaky`、保留首轮证据但不计
 mismatch。两次均不同才计 mismatch；不新增基线抖动过滤。
 固定 tmux 的 tty 属性/超链接状态与实际终端可能脱节：`tty_hyperlink()` 在无 hyperlinks 上下文
-只改状态不输出，`tty_colours_us()` 的调色板下划线色输出不记录状态，折行也取决于之前 tty 光标
-是否停在右边缘。因此稳定输入仍可能有时序相关渲染差异；不能用完整重绘替换增量比较来掩盖它。
+只改状态不输出，`tty_colours_us()` 的调色板下划线色输出不记录状态。Soma 在 2026-10-15 授权修复后已跟踪 us，
+并在复位、行合批与空白 erase 边界检查 us；新冻结基线包含同一修复。OSC 8 在 border 后的超链接变体未修复，
+折行也仍取决于之前 tty 光标是否停在右边缘。因此稳定输入仍可能有时序相关渲染差异；不能用完整重绘替换增量比较来掩盖它。
 
 `failures/<seed>/` 保存 `case.json`、转义 `stream.txt`、`stream.hex`、双方文本、`diff.txt` 和复现
 命令。前两个失败在 `min/` 依次截断到首处差异、ddmin 删步骤/删 token、缩 CSI 参数到 0/1/2。
@@ -164,6 +178,15 @@ run-shell、wait-for、格式、swap/kill/rename 与 list/buffer 输出。保留
 每条 client 与 server 仍有原 10 秒限制，整体 90 秒。证据包括两边文本、`server.out/err`、
 `runner.log` 与 `diff.txt`；不连接宿主 server。
 
+创建 session/window/split 后，在后续 layout/resize/mode 操作前等待新 active pane 的 shell command
+与自动窗口名均为 `sh`，且屏幕已出现 `$` prompt；关联 session 不创建 pane，因此不等待。
+原因是冻结 baseline 的五次自比较已有窗口名 3/5、pane history 1/5 不一致，仅等 socket 就绪
+不能确定 shell 初始输出与几何变化的顺序。同步最多轮询 50 次、间隔 50 ms，仍受原有时间上限约束，
+失败返回 ERROR/2，原始状态保存于 `evidence/readiness.log`；比较命令、字段、归一化及错误输出均不变，
+不重试到绿。第二个同步点仅在第 29 条 `list-windows -a` 前，以相同的有界轮询等待 `a:1` 的
+`#{pane_in_mode}|#{window_name}` 为 `1|[tmux]`：第 25 条 `swap-window` 后该窗口仍处于 `options-mode`，
+旧名称 `sh` 与 500 ms 自动改名间隔存在两份 binary 共有的采样竞态。此同步不改变被比较的命令、字段或归一化规则。
+
 ## cmd-compare.sh：命令目标与错误输出
 
 额外参数 `--group NAME|all`，默认 `all`；可选 `targets`、`float`、`layout`、`spawn`、`session`、
@@ -174,6 +197,13 @@ run-shell、wait-for、格式、swap/kill/rename 与 list/buffer 输出。保留
 每组两边分别用 foreground server 与私有 socket；每条 client 上限 10 秒，每边 90 秒、全组
 整体 210 秒。`<group>/<side>/evidence/<index>.{command,stdout,stderr,exit}` 保存逐条证据；
 同时保留 server 与 runner stdout/stderr。环境错误优先于差异，all 模式仍遍历所有组。
+
+`spawn` 组最后一条 `list-windows` 输出自动窗口名，而自动改名取 pane 前台进程名：shell 尚未 exec
+时该进程就是 server 二进制本身，采样过早会读到 `tmux` 而不是 `sh`，冻结 baseline 自比也会出现
+（2026-10-09 三次自比两次不一致）。因此第 11 条命令前以同一 `list-windows -a -F
+'#{window_name}|#{pane_current_command}'` 有界轮询（最多 50 次、间隔 50 ms），等到每个 pane 的
+当前命令为 `sh`、自动窗口名追上（`sh|sh`、`w1|sh`）再执行；超时返回 ERROR/2，轮询记录在
+`evidence/readiness.log`。被比较的命令、字段与归一化规则不变，与 smoke-compare 的同步同一口径。
 
 ## preview-format.sh：渲染预览
 

@@ -1,34 +1,38 @@
-//! Assembling one complete byte message before handing it to a sink.
-//!
-//! tmux builds a user-visible message with `xvasprintf` before handing it to a
-//! sink: the whole message exists first rather than a half-written line. This
-//! module keeps one owned buffer per message, produced by [`build_bytes`].
-//! Allocation failure takes Rust's default out-of-memory path.
-//!
-//! It is deliberately not a `printf` engine. Raw bytes (the old `%s`, `%c`)
-//! go through the byte methods, which accept non-UTF-8 and embedded NUL
-//! unchanged; only literals and numbers go through `write!`, where Rust's
-//! integer formatting matches C for the widths the callers actually pass.
+//! Adapting complete byte messages to platform C-string sinks and OS error text.
 
+use crate::kernel::error::bytes::{ByteWriter, build_bytes};
+use bstr::BString;
 use std::ffi::CString;
-use std::{fmt, io};
-
-/// Builds one complete message. Allocation failure takes Rust's default
-/// out-of-memory path (abort), like every other allocation in the process.
-pub(crate) fn build_bytes(build: impl FnOnce(&mut ByteWriter)) -> Vec<u8> {
-    let mut writer = ByteWriter {
-        message: Vec::new(),
-    };
-    build(&mut writer);
-    writer.message
-}
+use std::io;
 
 /// Builds one complete message as a C string ended at its first NUL.
-pub(crate) fn build_c_string(build: impl FnOnce(&mut ByteWriter)) -> CString {
+pub fn build_c_string(build: impl FnOnce(&mut ByteWriter)) -> CString {
     let mut message = build_bytes(build);
     let end = c_string_bytes(&message).len();
     message.truncate(end);
     CString::new(message).expect("the message was cut at its first NUL")
+}
+
+/// Builds the byte value exposed by one complete C-string message.
+pub fn built_bytes(build: impl FnOnce(&mut ByteWriter)) -> BString {
+    build_c_string(build)
+        .into_bytes()
+        .into()
+}
+
+/// The `strerror` text tmux prints for `error`.
+pub fn error_text(error: &io::Error) -> BString {
+    // tmux reads errno, so an error without an OS code reads as EINVAL.
+    let fallback = io::Error::from(rustix::io::Errno::INVAL);
+    let error = if error
+        .raw_os_error()
+        .is_some()
+    {
+        error
+    } else {
+        &fallback
+    };
+    built_bytes(|message| message.os_error(error))
 }
 
 /// The part of `message` that a C string exposes: everything before the first
@@ -37,80 +41,13 @@ pub(crate) fn build_c_string(build: impl FnOnce(&mut ByteWriter)) -> CString {
 /// `xvasprintf` produced a C string, so every sink that took its result already
 /// ended the message here. Sinks that keep that contract apply this rule
 /// explicitly instead of relying on a later `CStr` conversion.
-pub(crate) fn c_string_bytes(message: &[u8]) -> &[u8] {
+pub fn c_string_bytes(message: &[u8]) -> &[u8] {
     match message
         .iter()
         .position(|&byte| byte == 0)
     {
         Some(end) => &message[..end],
         None => message,
-    }
-}
-
-/// Accumulates one message; see the module documentation for the contract.
-pub(crate) struct ByteWriter {
-    message: Vec<u8>,
-}
-
-impl ByteWriter {
-    /// Appends raw bytes. Non-UTF-8 and embedded NUL are kept as-is; deciding
-    /// where the message ends belongs to the sink, not here.
-    pub(crate) fn bytes(&mut self, bytes: &[u8]) {
-        self.message
-            .extend_from_slice(bytes);
-    }
-
-    /// Appends at most `precision` leading raw bytes. A negative precision
-    /// keeps the complete slice, matching C `%.*s`.
-    pub(crate) fn bytes_precision(&mut self, bytes: &[u8], precision: i32) {
-        let taken = if precision < 0 {
-            bytes.len()
-        } else {
-            bytes
-                .len()
-                .min(precision as usize)
-        };
-        self.bytes(&bytes[..taken]);
-    }
-
-    /// Appends the C library's description of `error` ("No such file or
-    /// directory"), the reason tmux prints after a failed operation.
-    pub(crate) fn os_error(&mut self, error: &io::Error) {
-        // std renders an OS error as "<C library description> (os error N)".
-        let text = error.to_string();
-        let suffix = format!(
-            " (os error {})",
-            error
-                .raw_os_error()
-                .unwrap_or_default()
-        );
-        let description = text
-            .strip_suffix(suffix.as_str())
-            .unwrap_or(&text);
-        self.bytes(description.as_bytes());
-    }
-
-    /// Appends one byte narrowed from an integer, the old `%c`. This is C's
-    /// conversion to `unsigned char`, not a Rust `char`.
-    pub(crate) fn narrow_char(&mut self, value: i32) {
-        // C `%c` keeps the low 8 bits, the same conversion as `unsigned char`.
-        self.bytes(&[value as u8]);
-    }
-
-    /// Formats literals and numbers. Raw bytes must use [`Self::bytes`],
-    /// because `fmt::Arguments` can only carry UTF-8.
-    ///
-    /// This shadows [`fmt::Write::write_fmt`] so `write!` call sites read as
-    /// appends rather than as results that must be handled one by one.
-    pub(crate) fn write_fmt(&mut self, arguments: fmt::Arguments<'_>) {
-        let _ = fmt::Write::write_fmt(self, arguments);
-    }
-}
-
-impl fmt::Write for ByteWriter {
-    fn write_str(&mut self, text: &str) -> fmt::Result {
-        self.bytes(text.as_bytes());
-        Ok(())
     }
 }
 
@@ -123,40 +60,22 @@ mod tests {
     //! the migrated `cmdq_print` and `cmdq_error` callers use is therefore compared
     //! against frozen C-library outputs from the original format strings and
     //! arguments, without a live variadic formatting oracle.
+    //! Latin-1 café fixtures use byte escapes so text tooling does not reinterpret their spelling.
 
     use std::ffi::CString;
     use std::io;
 
-    use crate::platform::bytes::{build_bytes, build_c_string, c_string_bytes};
+    use crate::kernel::error::bytes::{ByteWriter, build_bytes};
+    use crate::platform::bytes::{build_c_string, c_string_bytes};
 
     /// Builds a message and returns it as the sink would see it.
-    fn built(build: impl FnOnce(&mut crate::platform::bytes::ByteWriter)) -> Vec<u8> {
+    fn built(build: impl FnOnce(&mut ByteWriter)) -> Vec<u8> {
         let message = build_bytes(build);
         c_string_bytes(&message).to_vec()
     }
 
     mod complete_messages {
         use super::*;
-
-        /// Given repeated raw appends and numbers, when the buffer grows, then their order and bytes are retained.
-        #[test]
-        fn growth_preserves_raw_bytes_and_formatted_suffixes() {
-            // Given
-            let chunk = [0xff; 257];
-            let mut expected = chunk.repeat(8);
-            expected.extend_from_slice(b"\0tail -2147483648 4294967295");
-            // When
-            let message = build_bytes(|writer| {
-                for _ in 0..8 {
-                    writer.bytes(&chunk);
-                }
-                writer.narrow_char(0);
-                writer.bytes(b"tail");
-                write!(writer, " {} {}", i32::MIN, u32::MAX);
-            });
-            // Then
-            assert_eq!(message, expected);
-        }
 
         /// Given an empty or NUL-leading message, when built as a C string, then only its terminator is exposed.
         #[test]
@@ -174,11 +93,11 @@ mod tests {
         #[test]
         fn raw_c_string_bytes_have_one_trailing_terminator() {
             // Given
-            let input = b"caf\xe9\xff";
+            let input = b"\x63\x61\x66\xe9\xff";
             // When
             let message = build_c_string(|writer| writer.bytes(input));
             // Then
-            assert_eq!(message.as_bytes_with_nul(), b"caf\xe9\xff\0");
+            assert_eq!(message.as_bytes_with_nul(), b"\x63\x61\x66\xe9\xff\0");
         }
     }
 
@@ -221,11 +140,11 @@ mod tests {
 
     #[test]
     fn plain_string_keeps_non_utf8_bytes() {
-        let value = CString::new(b"caf\xe9 \xff".as_slice()).unwrap();
+        let value = CString::new(b"\x63\x61\x66\xe9 \xff".as_slice()).unwrap();
 
         let native = built(|writer| writer.bytes(value.as_bytes()));
 
-        assert_eq!(native, b"caf\xe9 \xff");
+        assert_eq!(native, b"\x63\x61\x66\xe9 \xff");
     }
 
     #[test]
@@ -275,10 +194,10 @@ mod tests {
 
     #[test]
     fn byte_precision_keeps_raw_bytes_within_the_limit() {
-        let value = b"caf\xe9\0tail";
+        let value = b"\x63\x61\x66\xe9\0tail";
 
         assert_eq!(built(|writer| writer.bytes_precision(b"", 3)), b"");
-        assert_eq!(built(|writer| writer.bytes_precision(value, 4)), b"caf\xe9");
+        assert_eq!(built(|writer| writer.bytes_precision(value, 4)), b"\x63\x61\x66\xe9");
         assert_eq!(build_bytes(|writer| writer.bytes_precision(value, -1)), value,);
     }
 
@@ -598,5 +517,27 @@ mod tests {
         let native = built(|writer| writer.bytes(b"\n"));
 
         assert_eq!(native, b"\n");
+    }
+
+    mod error_messages {
+        use crate::platform::bytes::error_text;
+        use std::io;
+
+        /// Given OS and non-OS errors, when formatted, then glibc's wording is kept and non-OS errors read as EINVAL.
+        #[test]
+        fn errors_keep_libc_wording() {
+            // Given
+            let cases: &[(io::Error, &[u8])] = &[
+                (io::Error::from(rustix::io::Errno::LOOP), b"Too many levels of symbolic links"),
+                (io::Error::from(rustix::io::Errno::NOENT), b"No such file or directory"),
+                (io::Error::other("not an OS error"), b"Invalid argument"),
+            ];
+            for (error, expected) in cases {
+                // When
+                let message = error_text(error);
+                // Then
+                assert_eq!(&message[..], *expected, "{error}");
+            }
+        }
     }
 }

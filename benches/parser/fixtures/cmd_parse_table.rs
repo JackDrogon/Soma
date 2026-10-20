@@ -1,23 +1,25 @@
 use crate::app::core::CoreState;
-use crate::app::log::LogBytes;
-use crate::command::arguments::ArgValue;
-use crate::command::cmd::{CmdList, CmdListPrint, Command, cmd_get_alias};
-use crate::command::cmd_find::FindFlags;
-pub use crate::command::cmd_find::FindState;
-use crate::command::cmd_queue::{QueueItemId, QueueState, cmdq_get_command};
-use crate::command::command_queues::CommandQueues;
-use crate::error::{CommandError, Error, Message};
+use crate::command::queue::queues::CommandQueues;
+use crate::command::table::cmd_get_alias;
+use crate::command::target::FindFlags;
+pub use crate::command::target::FindState;
 use crate::format::{FormatFlags, FormatTag, FormatTree, format_true};
+use crate::kernel::error::{CommandError, Error, Message};
+use crate::kernel::model_key::ClientKey;
+use crate::kernel::queue_item::QueueItemId;
+use crate::language::ArgValue;
+use crate::language::{CmdList, CmdListPrint, Command};
 use crate::platform::account;
 use crate::platform::bytes::c_string_bytes;
-use crate::terminal::utf8::Utf8Char;
+use crate::platform::log::LogBytes;
+use crate::queue::{QueueState, cmdq_get_command};
+use crate::text::utf8::Utf8Char;
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::mem;
 use std::rc::Rc;
 
-use crate::mux::model::ClientKey;
 use bstr::BString;
 use smallvec::SmallVec;
 
@@ -30,7 +32,8 @@ pub(crate) fn capitalized_message(error: &Error) -> Vec<u8> {
     message
 }
 
-pub(crate) use crate::command::parser::{CmdParseFlags, CommandParseInput};
+pub(crate) use crate::command::parser::CommandParseInput;
+pub(crate) use crate::language::CmdParseFlags;
 
 #[path = "../table.rs"]
 pub(crate) mod benchmark;
@@ -270,16 +273,19 @@ impl ParserInput<'_> {
             return;
         }
         let printed = list.print(CmdListPrint::empty());
-        CommandQueues::new(self.core())
-            .item(item)
-            .print_fmt(|message| {
-                if let Some(file) = self.file {
-                    message.bytes(file);
-                    message.bytes(b":");
-                }
-                write!(message, "{}: ", self.line);
-                message.bytes(c_string_bytes(&printed));
-            });
+        CommandQueues::new(
+            self.core()
+                .command_borrow(),
+        )
+        .item(item)
+        .print_fmt(|message| {
+            if let Some(file) = self.file {
+                message.bytes(file);
+                message.bytes(b":");
+            }
+            write!(message, "{}: ", self.line);
+            message.bytes(c_string_bytes(&printed));
+        });
     }
 }
 pub const YYFINAL: i32 = 20;
@@ -301,7 +307,7 @@ impl<'a, 'input> ParseContext<'a, 'input> {
     fn parse(
         source: ParseSource<'a>,
         input: &'a mut ParserInput<'input>,
-    ) -> crate::error::Result<Vec<ParseCommand>> {
+    ) -> crate::kernel::error::Result<Vec<ParseCommand>> {
         let mut context = Self::new(source, input);
         if !context.parse_tokens() {
             // Every path that rejects the input records a diagnostic first.
@@ -337,8 +343,8 @@ fn cmd_parse_log_commands(commands: &[ParseCommand], prefix: &[u8]) {
                 ParseArgument::String(string) => {
                     crate::log_debug!(
                         "{} {command_index}:{argument_index}: {}",
-                        LogBytes(prefix),
-                        LogBytes(string)
+                        LogBytes::new(prefix),
+                        LogBytes::new(string)
                     );
                 }
                 ParseArgument::Commands(block) => {
@@ -348,8 +354,8 @@ fn cmd_parse_log_commands(commands: &[ParseCommand], prefix: &[u8]) {
                 ParseArgument::ParsedCommands(list) => {
                     crate::log_debug!(
                         "{} {command_index}:{argument_index}: {}",
-                        LogBytes(prefix),
-                        LogBytes(&list.print(CmdListPrint::empty()))
+                        LogBytes::new(prefix),
+                        LogBytes::new(&list.print(CmdListPrint::empty()))
                     );
                 }
             }
@@ -370,23 +376,39 @@ static YYPGOTO: [i8; 22] =
 /// The alias is parsed on its own; the command's other words are added to
 /// its last command, and aliases are not expanded again inside it.
 impl ParseCommand {
-    fn expand_alias(&mut self, input: &mut ParserInput<'_>) -> Option<crate::error::Result<CmdList>> {
+    fn expand_alias(&mut self, input: &mut ParserInput<'_>) -> Option<crate::kernel::error::Result<CmdList>> {
         if !(input.flags & CmdParseFlags::NO_ALIAS).is_empty() {
             return None;
         }
+        let mux = input
+            .core()
+            .mux_borrow();
         // A command without a name word builds to nothing.
         let Some(ParseArgument::String(name)) = self
             .arguments
             .first()
         else {
-            return Some(Ok(CmdList::new(input.core())));
+            let clients = input
+                .core()
+                .client_borrow();
+            return Some(Ok(CmdList::new(
+                clients
+                    .queue()
+                    .list_groups(),
+                mux.widths(),
+            )));
         };
-        let alias_text = cmd_get_alias(input.core(), name)?;
+        let globals = mux.globals();
+        let aliases = globals
+            .global_options()
+            .borrow()
+            .array_items(b"command-alias");
+        let alias_text = cmd_get_alias(aliases, name)?;
         crate::log_debug!(
             "cmd_parse_expand_alias: {} alias {} = {}",
             input.line,
-            LogBytes(name),
-            LogBytes(&alias_text)
+            LogBytes::new(name),
+            LogBytes::new(&alias_text)
         );
         let parsed = ParseContext::parse(
             ParseSource::Buffer {
@@ -400,7 +422,15 @@ impl ParseCommand {
             Err(error) => return Some(Err(error)),
         };
         let Some(last) = commands.last_mut() else {
-            return Some(Ok(CmdList::new(input.core())));
+            let clients = input
+                .core()
+                .client_borrow();
+            return Some(Ok(CmdList::new(
+                clients
+                    .queue()
+                    .list_groups(),
+                mux.widths(),
+            )));
         };
         last.arguments
             .extend(
@@ -434,7 +464,7 @@ static YYR1: [i8; 48] = [
 /// The list holding `command` (or what its alias expands to), with each
 /// `{ }` argument built into a list of its own.
 impl ParseCommand {
-    fn build(mut self, input: &mut ParserInput<'_>) -> crate::error::Result<CmdList> {
+    fn build(mut self, input: &mut ParserInput<'_>) -> crate::kernel::error::Result<CmdList> {
         if let Some(expanded) = self.expand_alias(input) {
             return expanded;
         }
@@ -451,18 +481,26 @@ impl ParseCommand {
         }
         let file = input.file;
         let shared_file = file.map(|file| Rc::from(c_string_bytes(file)));
-        let parsed = match crate::command::cmd::test_support::parse_command(
-            &mut values,
-            shared_file,
-            input.line,
-            input.flags,
-        ) {
-            Ok(parsed) => parsed,
-            Err(cause) => {
-                return Err(cmd_parse_get_error(file, input.line, cause));
-            }
-        };
-        let mut list = CmdList::new(input.core());
+        let parsed =
+            match crate::command::test_support::parse_command(&mut values, shared_file, input.line, input.flags)
+            {
+                Ok(parsed) => parsed,
+                Err(cause) => {
+                    return Err(cmd_parse_get_error(file, input.line, cause));
+                }
+            };
+        let clients = input
+            .core()
+            .client_borrow();
+        let mut list = CmdList::new(
+            clients
+                .queue()
+                .list_groups(),
+            input
+                .core()
+                .mux_borrow()
+                .widths(),
+        );
         list.append(parsed);
         Ok(list)
     }
@@ -473,12 +511,28 @@ static YYR2: [i8; 48] = [
 ];
 /// Builds one list, grouping by source line unless `CmdParseFlags::ONE_GROUP` is set.
 impl ParserInput<'_> {
-    fn build_commands(&mut self, commands: Vec<ParseCommand>) -> crate::error::Result<CmdList> {
+    fn build_commands(&mut self, commands: Vec<ParseCommand>) -> crate::kernel::error::Result<CmdList> {
+        let clients = self
+            .core()
+            .client_borrow();
+        let mux = self
+            .core()
+            .mux_borrow();
         if commands.is_empty() {
-            return Ok(CmdList::new(self.core()));
+            return Ok(CmdList::new(
+                clients
+                    .queue()
+                    .list_groups(),
+                mux.widths(),
+            ));
         }
         cmd_parse_log_commands(&commands, b"cmd_parse_build_commands");
-        let mut result = CmdList::new(self.core());
+        let mut result = CmdList::new(
+            clients
+                .queue()
+                .list_groups(),
+            mux.widths(),
+        );
         // The line being built and the commands read from it so far.
         let mut line = None;
         let mut current: Option<CmdList> = None;
@@ -489,9 +543,20 @@ impl ParserInput<'_> {
             {
                 self.print_commands(&finished);
                 result.append_all(&mut finished);
-                result.start_group(self.core());
+                result.start_group(
+                    clients
+                        .queue()
+                        .list_groups(),
+                );
             }
-            let group = current.get_or_insert_with(|| CmdList::new(self.core()));
+            let group = current.get_or_insert_with(|| {
+                CmdList::new(
+                    clients
+                        .queue()
+                        .list_groups(),
+                    mux.widths(),
+                )
+            });
             self.line = command.line;
             line = Some(command.line);
             group.append_all(&mut command.build(self)?);
@@ -499,11 +564,15 @@ impl ParserInput<'_> {
         if let Some(mut finished) = current {
             self.print_commands(&finished);
             result.append_all(&mut finished);
-            result.start_group(self.core());
+            result.start_group(
+                clients
+                    .queue()
+                    .list_groups(),
+            );
         }
         crate::log_debug!(
             "cmd_parse_build_commands: {}",
-            LogBytes(c_string_bytes(&result.print(CmdListPrint::empty())))
+            LogBytes::new(c_string_bytes(&result.print(CmdListPrint::empty())))
         );
         Ok(result)
     }
@@ -514,7 +583,7 @@ pub(crate) fn cmd_parse_from_file(
     core: &CoreState,
     file: File,
     input: &mut CommandParseInput,
-) -> crate::error::Result<Rc<CmdList>> {
+) -> crate::kernel::error::Result<Rc<CmdList>> {
     with_input(core, Some(input), |input| {
         let commands = ParseContext::parse(ParseSource::File(&mut FileInput::new(file)), input)?;
         Ok(Rc::new(input.build_commands(commands)?))
@@ -547,7 +616,7 @@ impl TableCmdList {
         core: &CoreState,
         text: &[u8],
         input: Option<&mut CommandParseInput>,
-    ) -> crate::error::Result<Rc<CmdList>> {
+    ) -> crate::kernel::error::Result<Rc<CmdList>> {
         let text = c_string_bytes(text);
         with_input(core, input, |input| {
             input.flags |= CmdParseFlags::ONE_GROUP;
@@ -565,12 +634,17 @@ pub(crate) fn cmd_parse_and_append(
     input: Option<&mut CommandParseInput>,
     client: Option<ClientKey>,
     state: Option<Rc<QueueState>>,
-) -> crate::error::Result<()> {
+) -> crate::kernel::error::Result<()> {
     let text = c_string_bytes(text);
     with_input(core, input, |input| {
         input.flags |= CmdParseFlags::ONE_GROUP;
         let list = input.parse_buffer(text)?;
-        CommandQueues::new(input.core()).append(client, cmdq_get_command(list, state));
+        let clients = input
+            .core()
+            .client_borrow();
+        clients
+            .admission()
+            .append(client, cmdq_get_command(list, state));
         Ok(())
     })
 }
@@ -581,14 +655,24 @@ pub(crate) fn cmd_parse_from_buffer(
     core: &CoreState,
     bytes: &[u8],
     input: &mut CommandParseInput,
-) -> crate::error::Result<Rc<CmdList>> {
+) -> crate::kernel::error::Result<Rc<CmdList>> {
     with_input(core, Some(input), |input| input.parse_buffer(bytes))
 }
 
 impl ParserInput<'_> {
-    fn parse_buffer(&mut self, bytes: &[u8]) -> crate::error::Result<Rc<CmdList>> {
+    fn parse_buffer(&mut self, bytes: &[u8]) -> crate::kernel::error::Result<Rc<CmdList>> {
         if bytes.is_empty() {
-            return Ok(Rc::new(CmdList::new(self.core())));
+            let clients = self
+                .core()
+                .client_borrow();
+            return Ok(Rc::new(CmdList::new(
+                clients
+                    .queue()
+                    .list_groups(),
+                self.core()
+                    .mux_borrow()
+                    .widths(),
+            )));
         }
         let commands = ParseContext::parse(
             ParseSource::Buffer {
@@ -1200,23 +1284,32 @@ impl<'a, 'input> ParseContext<'a, 'input> {
         let input_target = &self
             .input
             .target;
-        let target = if input_target.is_valid(core) {
+        let target = if input_target.is_valid(core.command_borrow()) {
             input_target
         } else {
-            found.fill_from_client(
-                core,
-                self.input
-                    .client,
-                FindFlags::empty(),
-            );
+            core.mux_borrow()
+                .with_registry_and_pane_process(|models, processes| {
+                    core.client_borrow()
+                        .with_clients(|clients| {
+                            found.fill_from_client(models, processes, clients, client, FindFlags::empty())
+                        })
+                });
             &found
         };
         let mut tree = match self
             .input
             .queue_item
         {
-            Some(item) => FormatTree::new(core, client, item, FormatTag::None, FormatFlags::NO_JOBS),
-            None => FormatTree::new_no_jobs(core, client, None, FormatTag::None, FormatFlags::NO_JOBS),
+            Some(item) => {
+                FormatTree::new(core.format_borrow(), client, item, FormatTag::None, FormatFlags::NO_JOBS)
+            }
+            None => FormatTree::new_no_jobs(
+                core.format_borrow(),
+                client,
+                None,
+                FormatTag::None,
+                FormatFlags::NO_JOBS,
+            ),
         };
         tree.defaults(client, target.session_key(), target.winlink_key(), target.pane_key());
         let expanded = tree.expand(format);
@@ -1241,7 +1334,10 @@ impl<'a, 'input> ParseContext<'a, 'input> {
             let state = self
                 .input
                 .core();
-            state
+            let globals = state
+                .mux_borrow()
+                .globals();
+            globals
                 .global_environment()
                 .borrow_mut()
                 .put(&variable, hidden);
@@ -1263,7 +1359,7 @@ pub(crate) fn cmd_parse_from_arguments(
     core: &CoreState,
     values: &[ArgValue],
     input: Option<&mut CommandParseInput>,
-) -> crate::error::Result<Rc<CmdList>> {
+) -> crate::kernel::error::Result<Rc<CmdList>> {
     with_input(core, input, |input| {
         let commands = cmd_parse_split_arguments(values, input.line);
         Ok(Rc::new(input.build_commands(commands)?))
@@ -1511,7 +1607,7 @@ impl ParseContext<'_, '_> {
         }
         self.push_back(character);
         let word = token_from_bytes(word);
-        crate::log_debug!("yylex_get_word: {}", LogBytes(&word));
+        crate::log_debug!("yylex_get_word: {}", LogBytes::new(&word));
         word
     }
 
@@ -1547,7 +1643,7 @@ impl ParseContext<'_, '_> {
             format.push(character);
         }
         let format = token_from_bytes(format);
-        crate::log_debug!("yylex_format: {}", LogBytes(&format));
+        crate::log_debug!("yylex_format: {}", LogBytes::new(&format));
         Ok(format)
     }
 
@@ -1661,7 +1757,10 @@ impl ParseContext<'_, '_> {
             let state = self
                 .input
                 .core();
-            let environment = state
+            let globals = state
+                .mux_borrow()
+                .globals();
+            let environment = globals
                 .global_environment()
                 .borrow();
             environment
@@ -1669,7 +1768,7 @@ impl ParseContext<'_, '_> {
                 .and_then(|entry| entry.value())
         };
         if let Some(value) = value {
-            crate::log_debug!("yylex_token_variable: {} -> {}", LogBytes(&name), LogBytes(&value));
+            crate::log_debug!("yylex_token_variable: {} -> {}", LogBytes::new(&name), LogBytes::new(&value));
             token.extend_from_slice(&value);
         }
         Ok(())
@@ -1695,7 +1794,10 @@ impl ParseContext<'_, '_> {
             let core = self
                 .input
                 .core();
-            let environment = core
+            let globals = core
+                .mux_borrow()
+                .globals();
+            let environment = globals
                 .global_environment()
                 .borrow();
             environment
@@ -1716,7 +1818,7 @@ impl ParseContext<'_, '_> {
                 home
             }
         };
-        crate::log_debug!("yylex_token_tilde: ~{} -> {}", LogBytes(&name), LogBytes(&home));
+        crate::log_debug!("yylex_token_tilde: ~{} -> {}", LogBytes::new(&name), LogBytes::new(&home));
         token.extend_from_slice(&home);
         Ok(())
     }
@@ -1759,7 +1861,7 @@ impl ParseContext<'_, '_> {
                 break;
             }
             if state == QuoteState::None && matches!(byte, b';' | b'}') {
-                crate::log_debug!("yylex_token: end at {}", LogBytes(&[byte]));
+                crate::log_debug!("yylex_token: end at {}", LogBytes::new(&[byte]));
                 break;
             }
             if byte == b'\n' {
@@ -1819,7 +1921,7 @@ impl ParseContext<'_, '_> {
         }
         self.push_back(character);
         let token = token_from_bytes(token);
-        crate::log_debug!("yylex_token: {}", LogBytes(&token));
+        crate::log_debug!("yylex_token: {}", LogBytes::new(&token));
         Ok(token)
     }
 }

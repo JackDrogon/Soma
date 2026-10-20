@@ -9,8 +9,11 @@
 
 仓库内的纯 lexer + grammar + AST Criterion 基准见 [`benches/README.md`](../benches/README.md)：
 `just bench-parser` 对比冻结 OLD 与当前 parser，计时排除 CmdList 构建和返回 AST 的 Drop，保留普通日志检查。
+命令解析器的性能工作（递归下降重写、深树栈安全、流水线优化）的结论、方法、维护须知与路线图见
+[`parser-perf/README.md`](parser-perf/README.md)，证据与脚本归档在 [`scripts/perf/parser-pipeline/`](../scripts/perf/parser-pipeline/README.md)。
 
-**验收**用无插桩 `[profile.release]`（`opt-level = 3`、thin LTO、`codegen-units = 1`）。
+**验收**用无插桩 `[profile.release]`（`opt-level = 3`、fat LTO、`codegen-units = 1`；按上下文拆成多 crate 后 thin LTO
+丢掉跨 crate 内联，2026-10-20 改为 fat，证据见 DDD 主题 `evidence/p4/cost-gate/`）。
 **诊断**可用 `[profile.profiling]`（继承 release，强制 frame pointer 与 unwind tables，保留 DWARF）
 以及可选 `--features usdt-probes`。插桩或 profiling 构建不得冒充无插桩验收。
 不在本文写入运行 hash、成绩表或“零告警”承诺。一次成功构建不等于零告警。

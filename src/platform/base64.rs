@@ -11,7 +11,7 @@
 // Copyright (c) 1996 by Internet Software Consortium.
 // Portions Copyright (c) 1995 by International Business Machines, Inc.
 
-use crate::platform::is_c_space;
+use crate::text::is_c_space;
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const PAD: u8 = b'=';
@@ -38,7 +38,7 @@ fn sextet(byte: u8) -> Option<u8> {
 /// Returns the encoded length without the NUL, or `None` when `target` is too
 /// small for the text plus terminator (the C `-1`).
 #[must_use]
-pub(crate) fn b64_ntop(src: &[u8], target: &mut [u8]) -> Option<usize> {
+pub fn b64_ntop(src: &[u8], target: &mut [u8]) -> Option<usize> {
     let mut length = 0;
     let (chunks, rest) = src.as_chunks::<3>();
     for chunk in chunks {
@@ -87,7 +87,7 @@ pub(crate) fn b64_ntop(src: &[u8], target: &mut [u8]) -> Option<usize> {
 /// Returns the decoded length, or `None` for malformed input or when the
 /// output does not fit in `target` (the C `-1`).
 #[must_use]
-pub(crate) fn b64_pton(src: &[u8], target: &mut [u8]) -> Option<usize> {
+pub fn b64_pton(src: &[u8], target: &mut [u8]) -> Option<usize> {
     let text = src
         .split(|&b| b == 0)
         .next()

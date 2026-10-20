@@ -1,15 +1,28 @@
-use super::*;
-use crate::platform::time::{self as platform_time, Calendar, TimeLocale};
+use super::value::composed_value;
+use crate::platform::time as platform_time;
+use crate::platform::{Calendar, TimeLocale};
+use bstr::BString;
+use std::ffi::CStr;
 
 /// A local calendar kept behind the byte-oriented formatting boundary.
+/// Owns a converted calendar and locale snapshot; does not retain a borrowed formatting buffer.
 #[derive(Clone, Copy)]
 pub(super) struct LocalTime(Calendar, TimeLocale);
 
 impl LocalTime {
+    /// Returns the converted calendar without changing the retained locale.
+    pub(crate) fn calendar(&self) -> Calendar {
+        self.0
+    }
+
+    /// Converts Unix seconds using the platform's local timezone and retains the requested locale.
     pub(super) fn new(timestamp: i64, locale: TimeLocale) -> Self {
         Self(platform_time::localtime(timestamp), locale)
     }
 
+    /// Writes locale-aware strftime bytes into the caller's NUL-terminated destination.
+    /// Returns the byte count excluding NUL, or zero for an unavailable calendar, empty format or
+    /// insufficient buffer. Failure may leave an already-written prefix in the destination.
     pub(super) fn write(&self, output: &mut [u8], format: &CStr) -> usize {
         self.0
             .format_into(format.to_bytes(), self.1, output)
@@ -25,81 +38,8 @@ pub(super) fn clock_string(timestamp: i64) -> BString {
     BString::from(output)
 }
 
-/// A timestamp displayed using tmux's age-dependent local date format.
-pub struct PrettyTime {
-    timestamp: i64,
-    seconds: bool,
-}
-
-impl PrettyTime {
-    pub fn new(timestamp: i64, seconds: bool) -> Self {
-        Self {
-            timestamp,
-            seconds,
-        }
-    }
-
-    /// Formats owned locale bytes, including seconds only for dates less than a day old.
-    pub(crate) fn format(&self, locale: TimeLocale) -> BString {
-        let mut buffer = [0u8; 9];
-        let now = jiff::Timestamp::now()
-            .as_second()
-            .max(self.timestamp);
-        let age = now - self.timestamp;
-        let current = LocalTime::new(now, locale);
-        let calendar = LocalTime::new(self.timestamp, locale);
-        let format = if age < 86400 {
-            if self.seconds { c"%H:%M:%S" } else { c"%H:%M" }
-        } else if calendar
-            .0
-            .year()
-            == current
-                .0
-                .year()
-            && calendar
-                .0
-                .month()
-                == current
-                    .0
-                    .month()
-            || age < 28 * 86400
-        {
-            c"%a%d"
-        } else if calendar
-            .0
-            .year()
-            == current
-                .0
-                .year()
-            && calendar
-                .0
-                .month()
-                < current
-                    .0
-                    .month()
-            || calendar
-                .0
-                .year()
-                == current
-                    .0
-                    .year()
-                    - 1
-                && calendar
-                    .0
-                    .month()
-                    > current
-                        .0
-                        .month()
-        {
-            c"%d%b"
-        } else {
-            c"%h%y"
-        };
-        calendar.write(&mut buffer, format);
-        copied_value(&buffer)
-    }
-}
-
+/// Port of `format_relative_time()`: formats elapsed Unix seconds using at most two leading units.
+/// Equal timestamps yield `0s`; a future timestamp returns `None` without reading the clock.
 pub(super) fn relative_time(t: i64, now: i64) -> Option<BString> {
     if t > now {
         return None;
@@ -136,142 +76,83 @@ pub(super) fn relative_time(t: i64, now: i64) -> Option<BString> {
     Some(text)
 }
 
+/// Formats the signed difference in Unix seconds; future timestamps produce negative values.
+/// Port of `format_time_difference()` with an explicit current-time snapshot.
 pub(super) fn time_difference(t: i64, now: i64) -> BString {
     composed_value(|message| write!(message, "{}", now - t))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{BString, clock_string, relative_time};
+    use super::{LocalTime, TimeLocale};
+    use std::ffi::CString;
+
+    /// Given signed timestamps, when converted and formatted, then libc preserves seconds and raw bytes.
+    #[test]
+    fn signed_timestamps_and_non_utf8_formats_survive() {
+        // Given
+        for timestamp in [-2208988800, -1, 0, 951782400, 2147483648] {
+            let calendar = LocalTime::new(timestamp, TimeLocale::POSIX);
+            let mut output = [0u8; 64];
+            let format = CString::new(b"%s-%%-\xff".as_slice()).unwrap();
+            // When
+            let length = calendar.write(&mut output, &format);
+            // Then
+            let mut expected = timestamp
+                .to_string()
+                .into_bytes();
+            expected.extend_from_slice(b"-%-\xff");
+            assert_eq!(&output[..length], expected, "timestamp={timestamp}");
+        }
+    }
+
+    /// Given an empty or undersized destination, when formatting, then strftime reports zero.
+    #[test]
+    fn empty_formats_and_exact_buffer_bounds_are_preserved() {
+        // Given
+        let calendar = LocalTime::new(0, TimeLocale::POSIX);
+        let mut output = [0u8; 5];
+        // When / Then
+        assert_eq!(calendar.write(&mut [], c"x"), 0);
+        assert_eq!(calendar.write(&mut output, c""), 0);
+        assert_eq!(calendar.write(&mut output, c"12345"), 0);
+        assert_eq!(calendar.write(&mut output, c"1234"), 4);
+        assert_eq!(&output, b"1234\0");
+    }
 
     mod calendar_bytes {
-        use super::*;
-
-        /// Given signed timestamps, when converted and formatted, then libc preserves seconds and raw bytes.
-        #[test]
-        fn signed_timestamps_and_non_utf8_formats_survive() {
-            // Given
-            for timestamp in [-2208988800, -1, 0, 951782400, 2147483648] {
-                let calendar = LocalTime::new(timestamp, TimeLocale::POSIX);
-                let mut output = [0u8; 64];
-                let format = CString::new(b"%s-%%-\xff".as_slice()).unwrap();
-                // When
-                let length = calendar.write(&mut output, &format);
-                // Then
-                let mut expected = timestamp
-                    .to_string()
-                    .into_bytes();
-                expected.extend_from_slice(b"-%-\xff");
-                assert_eq!(&output[..length], expected, "timestamp={timestamp}");
-            }
-        }
-
-        /// Given an empty or undersized destination, when formatting, then strftime reports zero.
-        #[test]
-        fn empty_formats_and_exact_buffer_bounds_are_preserved() {
-            // Given
-            let calendar = LocalTime::new(0, TimeLocale::POSIX);
-            let mut output = [0u8; 5];
-            // When / Then
-            assert_eq!(calendar.write(&mut [], c"x"), 0);
-            assert_eq!(calendar.write(&mut output, c""), 0);
-            assert_eq!(calendar.write(&mut output, c"12345"), 0);
-            assert_eq!(calendar.write(&mut output, c"1234"), 4);
-            assert_eq!(&output, b"1234\0");
-        }
+        use super::clock_string;
 
         /// Given a pre-epoch or leap-day timestamp, when ctime is displayed, then its English bytes lose only LF.
         #[test]
         fn ctime_keeps_its_fixed_english_layout_without_a_newline() {
-            // Given
-            for timestamp in [-1, 0, 951782400] {
-                let mut command = std::process::Command::new("/usr/bin/timeout");
-                command
-                    .args(["2", "/bin/date", "--date"])
-                    .arg(format!("@{timestamp}"))
-                    .arg("+%a %b %e %H:%M:%S %Y");
-                command.env("LC_ALL", "C");
-                let output = command
-                    .output()
-                    .expect("date oracle starts");
-                assert!(
-                    output
-                        .status
-                        .success(),
-                    "date oracle failed: {output:?}"
-                );
-                // When / Then
+            let Some(zone) = crate::format::test_support::timezone_test(
+                "format::time::tests::calendar_bytes::ctime_keeps_its_fixed_english_layout_without_a_newline",
+                &["UTC", "America/New_York"],
+            ) else {
+                return;
+            };
+            let expected = if zone == "UTC" {
+                ["Wed Dec 31 23:59:59 1969", "Thu Jan  1 00:00:00 1970", "Tue Feb 29 00:00:00 2000"]
+            } else {
+                ["Wed Dec 31 18:59:59 1969", "Wed Dec 31 19:00:00 1969", "Mon Feb 28 19:00:00 2000"]
+            };
+            for (timestamp, expected) in [-1, 0, 951782400]
+                .into_iter()
+                .zip(expected)
+            {
                 assert_eq!(
                     clock_string(timestamp).as_slice(),
-                    output
-                        .stdout
-                        .strip_suffix(b"\n")
-                        .unwrap()
+                    expected.as_bytes(),
+                    "{zone}: timestamp={timestamp}"
                 );
             }
-        }
-    }
-
-    mod pretty {
-        use super::*;
-
-        /// GNU date supplies an independent locale-byte oracle without raw libc access in tests.
-        fn date_bytes(timestamp: i64, format: &str) -> BString {
-            let output = std::process::Command::new("/usr/bin/timeout")
-                .args(["2", "/bin/date", "--date"])
-                .arg(format!("@{timestamp}"))
-                .arg(format!("+{format}"))
-                .env("LC_ALL", "C")
-                .output()
-                .expect("date oracle starts");
-            assert!(
-                output
-                    .status
-                    .success(),
-                "date oracle failed: {output:?}"
-            );
-            BString::from(
-                output
-                    .stdout
-                    .strip_suffix(b"\n")
-                    .expect("date ends with LF"),
-            )
-        }
-
-        /// Given a future timestamp, when displayed, then its own clock is used with optional seconds.
-        #[test]
-        fn future_dates_use_their_clock_without_an_age_label() {
-            // Given
-            let timestamp = jiff::Timestamp::now().as_second() + 86400;
-            for (seconds, format) in [(false, "%H:%M"), (true, "%H:%M:%S")] {
-                let expected = date_bytes(timestamp, format);
-
-                // When
-                let actual = Some(PrettyTime::new(timestamp, seconds).format(TimeLocale::POSIX));
-
-                // Then
-                assert_eq!(actual, Some(expected), "seconds={seconds}");
-            }
-        }
-
-        /// Given a timestamp from 1970, when displayed, then the locale's abbreviated month and year survive.
-        #[test]
-        fn old_dates_keep_the_locale_month_and_year_bytes() {
-            // Given
-            let timestamp = 86400i64;
-            let expected = date_bytes(timestamp, "%h%y");
-
-            // When
-            let core = crate::app::core::test_support::test_core();
-            let actual = Some(PrettyTime::new(timestamp, true).format(core.time_locale()));
-
-            // Then
-            assert_eq!(actual, Some(expected));
         }
     }
 
     mod relative {
-        use super::*;
+        use super::{BString, relative_time};
 
         /// Given elapsed times at unit boundaries, when formatted, then only the two leading units are kept.
         #[test]

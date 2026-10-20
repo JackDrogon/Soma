@@ -1,0 +1,28 @@
+[package]
+name = "soma-process"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+# Unit tests run in the root package's `unit` target, which compiles the whole tree as one crate.
+[lib]
+path = "lib.rs"
+test = false
+bench = false
+
+[features]
+usdt-probes = ["soma-runtime/usdt-probes"]
+
+[dependencies]
+soma-kernel.workspace = true
+soma-platform.workspace = true
+soma-runtime.workspace = true
+soma-ipc.workspace = true
+bitflags.workspace = true
+bstr.workspace = true
+nix.workspace = true
+rustix.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

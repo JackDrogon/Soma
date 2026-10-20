@@ -17,140 +17,55 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  ****************************************************************************/
 
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-
-use crate::ipc::owned::{PeerMessage, PeerMessageHeader};
+use super::{EncodedPeerFrame, ReceivedDescriptors};
+use crate::ipc::{PeerMessage, PeerMessageHeader};
 use crate::runtime::witness::{Descriptor, Payload};
+use std::os::fd::OwnedFd;
 
-pub(crate) const WIRE_HEADER_LEN: usize = 4 * size_of::<u32>();
-pub(crate) const MAX_IMSGSIZE: i32 = 16_384;
+pub const WIRE_HEADER_LEN: usize = 4 * size_of::<u32>();
+pub const MAX_IMSGSIZE: i32 = 16_384;
+/// High bit of the imsg length field, reserved for an attached descriptor rather than frame size.
 pub(crate) const IMSG_FD_MARK: u32 = 0x80000000;
 
+/// Refusal to configure a frame bound that cannot contain a header or overlaps the descriptor marker.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CodecConfigurationError {
     InvalidMaximumFrameLength,
 }
 
+/// Wire-header validation failure; message types and payload bytes are not validated by the codec.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DecodeErrorKind {
     MalformedLength,
 }
 
+/// A malformed frame's reason and the bytes consumed from the current read before rejecting its header.
+/// No descriptor is bound on this error, and the codec is ready for a new header.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct DecodeError {
     kind: DecodeErrorKind,
     consumed: usize,
 }
 
-#[derive(Debug)]
-pub(crate) struct DecodeProgress {
-    consumed: usize,
-    message: Option<PeerMessage>,
-}
-
-impl DecodeProgress {
-    pub(crate) const fn consumed(&self) -> usize {
-        self.consumed
-    }
-
-    pub(crate) fn into_message(self) -> Option<PeerMessage> {
-        self.message
-    }
-}
-
+/// The rejected message, returned with its payload and descriptor ownership intact.
 pub(crate) type EncodeError = PeerMessage;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct FrameProgressError;
-
-/// One message serialized for the wire, owned by its peer's write queue alone.
-///
-/// Encoding consumes the message the role queued, so from here on nothing the
-/// census can walk to describes these bytes; the witness reports the unwritten
-/// tail over the whole frame allocation, which a partial write shortens without
-/// giving any of the allocation back.
+/// Stateful imsg framing for one peer: a bounded split header and at most one assembling body.
+/// Mirrors the framing state of `struct imsgbuf` and its `msgbuf` reader; it owns no socket or read batch.
 #[derive(Debug)]
-pub(crate) struct EncodedPeerFrame {
-    bytes: Vec<u8>,
-    written: usize,
-    descriptor: Option<Descriptor<OwnedFd>>,
-    witness: Payload,
-}
-
-impl EncodedPeerFrame {
-    pub(crate) fn remaining_bytes(&self) -> &[u8] {
-        &self.bytes[self.written..]
-    }
-
-    pub(crate) fn descriptor_for_next_write(&self) -> Option<BorrowedFd<'_>> {
-        self.descriptor
-            .as_ref()
-            .map(|descriptor| descriptor.as_fd())
-    }
-
-    pub(crate) fn advance(&mut self, written: usize) -> Result<(), FrameProgressError> {
-        if written
-            > self
-                .remaining_bytes()
-                .len()
-        {
-            return Err(FrameProgressError);
-        }
-        if written != 0 {
-            // The first byte that reaches the peer carries the descriptor with
-            // it, and the kernel gave the peer its own copy. Dropping ours here
-            // is therefore a real close, not a handover, which is exactly what
-            // the census should see.
-            self.descriptor = None;
-        }
-        self.written += written;
-        self.witness
-            .reshape(
-                self.remaining_bytes()
-                    .len(),
-                self.bytes
-                    .capacity(),
-            );
-        Ok(())
-    }
-
-    pub(crate) fn is_complete(&self) -> bool {
-        self.written
-            == self
-                .bytes
-                .len()
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct ReceivedDescriptors {
-    descriptor: Option<Descriptor<OwnedFd>>,
-}
-
-impl ReceivedDescriptors {
-    /// Keep the one descriptor a frame can bind and close the rest, which is
-    /// the existing wire behavior. The surplus descriptors are dropped as
-    /// carriers, so each one is counted from the moment the role acquired it
-    /// until this close, instead of disappearing untracked.
-    pub(crate) fn new(descriptors: impl IntoIterator<Item = Descriptor<OwnedFd>>) -> Self {
-        let mut descriptors = descriptors.into_iter();
-        let descriptor = descriptors.next();
-        drop(descriptors);
-        Self {
-            descriptor,
-        }
-    }
-
-    fn take(&mut self) -> Option<Descriptor<OwnedFd>> {
-        self.descriptor
-            .take()
-    }
+pub(crate) struct PeerMessageCodec {
+    max_frame_len: u32,
+    header: [u8; WIRE_HEADER_LEN],
+    header_len: usize,
+    body: Option<PartialBody>,
 }
 
 /// A frame body the codec is still assembling out of successive reads.
 ///
 /// The allocation is reserved in full when the header arrives, so the witness
 /// reports a payload that grows towards a storage size that does not move.
+/// Mirrors the body assembly role of `msgbuf::rpmsg`; bytes never exceed the validated body length.
+/// The descriptor follows the completed message, but the payload witness ends with this assembly state.
 #[derive(Debug)]
 struct PartialBody {
     header: PeerMessageHeader,
@@ -160,12 +75,51 @@ struct PartialBody {
     witness: Payload,
 }
 
+impl PartialBody {
+    /// Fills only the remaining body space and returns the copied byte count and completion flag.
+    /// Port of the bounded copy in `ibuf_read_process()`, with accounting reshaped after the copy.
+    /// The header already reserved the full body capacity, so appending does not grow storage.
+    fn append(&mut self, source: &[u8]) -> (usize, bool) {
+        let remaining = self.expected_len
+            - self
+                .bytes
+                .len();
+        let copied = remaining.min(source.len());
+        self.bytes
+            .extend_from_slice(&source[..copied]);
+        self.witness
+            .reshape(
+                self.bytes
+                    .len(),
+                self.bytes
+                    .capacity(),
+            );
+        let complete = self
+            .bytes
+            .len()
+            == self.expected_len;
+        (copied, complete)
+    }
+}
+
+/// Progress through one read, yielding at most one owned message and leaving following bytes to the caller.
+/// An incomplete header or body remains in the codec when `message` is `None`.
 #[derive(Debug)]
-pub(crate) struct PeerMessageCodec {
-    max_frame_len: u32,
-    header: [u8; WIRE_HEADER_LEN],
-    header_len: usize,
-    body: Option<PartialBody>,
+pub(crate) struct DecodeProgress {
+    consumed: usize,
+    message: Option<PeerMessage>,
+}
+
+impl DecodeProgress {
+    /// Bytes consumed from this read; the caller must retain any following bytes for the next decode.
+    pub(crate) const fn consumed(&self) -> usize {
+        self.consumed
+    }
+
+    /// Transfers a completed message, or yields `None` while the codec retains a partial frame.
+    pub(crate) fn into_message(self) -> Option<PeerMessage> {
+        self.message
+    }
 }
 
 impl Default for PeerMessageCodec {
@@ -175,7 +129,9 @@ impl Default for PeerMessageCodec {
 }
 
 impl PeerMessageCodec {
-    pub(crate) fn with_max_frame_len(max_frame_len: u32) -> Result<Self, CodecConfigurationError> {
+    /// Creates an empty codec with a total-frame bound, including the header.
+    /// Rejects bounds shorter than the header or containing `IMSG_FD_MARK`, before allocating body storage.
+    pub(crate) fn with_max_frame_len(max_frame_len: u32) -> std::result::Result<Self, CodecConfigurationError> {
         if max_frame_len < WIRE_HEADER_LEN as u32 || max_frame_len & IMSG_FD_MARK != 0 {
             return Err(CodecConfigurationError::InvalidMaximumFrameLength);
         }
@@ -187,7 +143,10 @@ impl PeerMessageCodec {
         })
     }
 
-    pub(crate) fn encode(&self, message: PeerMessage) -> Result<EncodedPeerFrame, EncodeError> {
+    /// Serializes explicit header fields in host byte order and replaces the caller's encoded length.
+    /// Port of the framing in `imsg_compose()` and `imsg_close()`; the write queue receives the descriptor.
+    /// An overflowing or oversized frame returns the original message without losing its descriptor.
+    pub(crate) fn encode(&self, message: PeerMessage) -> std::result::Result<EncodedPeerFrame, EncodeError> {
         let (header, payload, descriptor) = message.into_parts();
         let Some(frame_len) = WIRE_HEADER_LEN.checked_add(payload.len()) else {
             return Err(PeerMessage::from_parts(header, payload, descriptor));
@@ -208,19 +167,21 @@ impl PeerMessageCodec {
         append_host_u32(&mut bytes, header.process_id);
         bytes.extend_from_slice(&payload);
 
-        Ok(EncodedPeerFrame {
-            witness: Payload::hold(bytes.len(), bytes.capacity()),
-            bytes,
-            written: 0,
-            descriptor,
-        })
+        let witness = Payload::hold(bytes.len(), bytes.capacity());
+        Ok(EncodedPeerFrame::new(bytes, 0, descriptor, witness))
     }
 
+    /// Assembles at most one frame, preserving split headers and bodies across reads.
+    /// Port of `imsg_parse_hdr()` and `ibuf_read_process()`, without buffering bytes of following frames.
+    /// A malformed length resets the header before returning the current read's consumed count.
+    /// Only a validated complete marked header binds this read batch's descriptor; an empty body completes
+    /// immediately without a payload witness. A completed nonempty body is taken before constructing
+    /// the message, releasing its payload accounting while preserving descriptor ownership.
     pub(crate) fn decode(
         &mut self,
         source: &[u8],
         descriptors: &mut ReceivedDescriptors,
-    ) -> Result<DecodeProgress, DecodeError> {
+    ) -> std::result::Result<super::DecodeProgress, DecodeError> {
         let mut consumed = 0;
 
         loop {
@@ -228,27 +189,10 @@ impl PeerMessageCodec {
                 .body
                 .as_mut()
             {
-                let remaining = body.expected_len
-                    - body
-                        .bytes
-                        .len();
-                let copied = remaining.min(source.len() - consumed);
-                body.bytes
-                    .extend_from_slice(&source[consumed..consumed + copied]);
-                body.witness
-                    .reshape(
-                        body.bytes
-                            .len(),
-                        body.bytes
-                            .capacity(),
-                    );
+                let (copied, complete) = body.append(&source[consumed..]);
                 consumed += copied;
 
-                if body
-                    .bytes
-                    .len()
-                    != body.expected_len
-                {
+                if !complete {
                     return Ok(DecodeProgress {
                         consumed,
                         message: None,
@@ -327,6 +271,7 @@ fn append_host_u32(bytes: &mut Vec<u8>, value: u32) {
     bytes.extend_from_slice(&value.to_ne_bytes());
 }
 
+/// Reads one host-order imsg header field; callers must supply at least four validated header bytes.
 fn read_host_u32(bytes: &[u8]) -> u32 {
     u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
 }
@@ -342,7 +287,7 @@ mod tests {
         CodecConfigurationError, DecodeErrorKind, IMSG_FD_MARK, MAX_IMSGSIZE, PeerMessageCodec,
         ReceivedDescriptors, WIRE_HEADER_LEN,
     };
-    use crate::ipc::owned::{PeerMessage, PeerMessageHeader};
+    use crate::ipc::{PeerMessage, PeerMessageHeader};
     use crate::runtime::witness::Descriptor;
     #[cfg(soma_internal_resource_probe)]
     use crate::runtime::witness::live_counts;
@@ -462,7 +407,10 @@ mod tests {
             .expect("frame remained partial")
     }
 
-    fn try_enqueue(slot: &mut Option<PeerMessage>, message: PeerMessage) -> Result<(), PeerMessage> {
+    fn try_enqueue(
+        slot: &mut Option<PeerMessage>,
+        message: PeerMessage,
+    ) -> std::result::Result<(), PeerMessage> {
         if slot.is_some() {
             return Err(message);
         }
@@ -644,18 +592,21 @@ mod tests {
             .remaining_bytes()
             .to_vec();
         let (descriptor, _peer) = owned_descriptor();
-        let raw_fd = descriptor.as_raw_fd();
         let second = PeerMessageCodec::default()
             .encode(message(b"second", Some(descriptor)))
             .unwrap();
-        let super::EncodedPeerFrame {
-            bytes: second,
-            descriptor,
-            ..
-        } = second;
+        let descriptor = Descriptor::owned(
+            second
+                .descriptor_for_next_write()
+                .unwrap()
+                .try_clone_to_owned()
+                .unwrap(),
+        );
+        let raw_fd = descriptor.as_raw_fd();
         let mut chunk = first.clone();
-        chunk.extend_from_slice(&second);
-        let mut descriptors = ReceivedDescriptors::new([descriptor.unwrap()]);
+        chunk.extend_from_slice(second.remaining_bytes());
+        drop(second);
+        let mut descriptors = ReceivedDescriptors::new([descriptor]);
         let mut codec = PeerMessageCodec::default();
 
         let first_progress = codec
@@ -669,11 +620,9 @@ mod tests {
                 .take_descriptor()
                 .is_none()
         );
-        assert!(
-            descriptors
-                .descriptor
-                .is_some()
-        );
+        let pending = descriptors.take();
+        assert!(pending.is_some());
+        let mut descriptors = ReceivedDescriptors::new(pending);
 
         let mut second_message = decode_one(&mut codec, &chunk[first.len()..], &mut descriptors);
         assert_eq!(second_message.payload(), b"second");
@@ -686,7 +635,7 @@ mod tests {
         );
         assert!(
             descriptors
-                .descriptor
+                .take()
                 .is_none()
         );
     }
@@ -748,7 +697,7 @@ mod tests {
         );
         assert!(
             descriptors
-                .descriptor
+                .take()
                 .is_none()
         );
         assert_descriptor_open(&mut partial_peer);

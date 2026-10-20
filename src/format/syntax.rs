@@ -1,18 +1,20 @@
-/// Whether `text` contains a format expression that needs expansion.
-#[inline]
-pub(crate) fn has_format(text: &[u8]) -> bool {
-    text.windows(2)
-        .any(|pair| pair == b"#{")
-}
+use super::Expander;
+use crate::platform::bytes::c_string_bytes;
 
-use super::*;
-
+/// Port of `format_skip()`: finds a delimiter outside nested formats and hash escapes.
+/// Starts at a byte offset; returns `None` when no delimiter is found or the optional expander's
+/// time budget expires. Budget checks may log diagnostics but this scan does not expand values.
 pub(crate) fn format_skip_bytes(
     mut state: Option<&mut Expander<'_, '_>>,
     input: &[u8],
     mut offset: usize,
     end: &[u8],
 ) -> Option<usize> {
+    if let Some(state) = state.as_deref_mut()
+        && !state.check_time(None)
+    {
+        return None;
+    }
     let mut brackets = 0;
     let mut check = 0;
     while offset < input.len() {
@@ -44,6 +46,7 @@ pub(crate) fn format_skip_bytes(
 }
 
 /// Tests the byte value using tmux's format truth rule.
+/// Port of `format_true()`: only empty bytes or exactly `0` before the first NUL are false.
 pub fn format_true(value: &[u8]) -> bool {
     let value = c_string_bytes(value);
     !value.is_empty() && value != b"0"
@@ -51,7 +54,22 @@ pub fn format_true(value: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{format_skip_bytes, format_true};
+
+    #[test]
+    fn expired_budget_rejects_even_an_immediate_delimiter() {
+        use crate::format::FORMAT_TIME_LIMIT;
+        use crate::format::expander::{ExpandFlags, Expander};
+
+        let core = crate::app::core::test_support::test_core();
+        let mut tree = crate::format::test_support::tree(&core);
+        let mut state = Expander::new(&mut tree, ExpandFlags::empty()).state();
+        state.start_time -= FORMAT_TIME_LIMIT;
+        let mut expander = Expander::with_state(&mut tree, state);
+        assert_eq!(format_skip_bytes(Some(&mut expander), b",tail", 0, b","), None);
+        assert_eq!(format_skip_bytes(Some(&mut expander), b"a,b", 0, b","), None);
+        assert_eq!(format_skip_bytes(None, b",tail", 0, b","), Some(0));
+    }
 
     #[test]
     fn byte_truth_rule_cuts_at_nul() {

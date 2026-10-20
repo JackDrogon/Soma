@@ -1,14 +1,51 @@
-use super::theme::ColourComponent;
-use super::*;
-use crate::app::server_client::ClientFlags;
-use crate::geometry::{Point, Size};
-use crate::mux::model::ModelRegistry;
+use super::Screen;
+use super::pane_close_set::{PaneCloseAction, PaneCloseSet};
+use super::{
+    LayoutTree, PaneFlags, PaneLifecycleResult, PaneStatus, ScrollbarMode, ScrollbarPosition, Window,
+    WindowFlags,
+};
+use crate::config::options::{OptionScope, OptionStore};
+use crate::emulator::PaneScreens;
+use crate::emulator::input::{InputOwner, InputParserHandle};
+use crate::emulator::input_borrow::InputBorrow;
+use crate::emulator::pane_screens::ScreenFlags;
+use crate::emulator::pane_settings::PaneSettings;
+use crate::kernel::border::PaneBorderLines;
+use crate::kernel::cell::Cell;
+use crate::kernel::client_flags::ClientFlags;
+use crate::kernel::geometry::{Point, Rect, Size};
+use crate::kernel::model_key::{LayoutNodeKey, PaneKey, SessionKey, WindowKey};
+use crate::kernel::mouse::MouseEvent;
+use crate::kernel::pane_id::PaneId;
+use crate::kernel::queue_item::QueueItemId;
+use crate::kernel::style::Style;
+use crate::kernel::theme::ClientTheme;
+use crate::mux::ModelRegistry;
 use crate::platform::bytes::c_string_bytes;
+use crate::platform::fnmatch;
+use crate::platform::log::LogBytes;
 use crate::platform::posix_regex::PosixRegex;
-use crate::terminal::input::InputParserHandle;
-use bstr::BStr;
-use std::os::fd::BorrowedFd;
+use crate::process::PaneIo;
+use crate::process::PaneProcess;
+use crate::process::PaneResize;
+use crate::runtime::{DeadlineDispatchOrder, ModelLink, NativeEndpoint};
+use bstr::BString;
+use std::collections::VecDeque;
+use std::os::fd::OwnedFd;
 
+/// Only the client-owned values read by the pane focus rule, in accept order.
+#[derive(Clone, Copy)]
+pub struct PaneClientFacts {
+    pub session: Option<SessionKey>,
+    pub flags: ClientFlags,
+}
+
+/// Terminal-pane aggregate mirroring tmux's `struct window_pane` in `window.c`.
+/// Registry-owned and initially pinned, with options and model geometry.
+/// Screen, process and presentation state belong to companions; parent/layout keys are non-owning.
+/// Public identity can detach before endpoint closure and final pin release reclaim storage.
+/// The base screen may temporarily belong to a writer and must be restored to its exact owner.
+/// Zoom visibility depends on a current layout cell, not on whether the pane storage still exists.
 pub struct Pane {
     id: PaneId,
     key: Option<PaneKey>,
@@ -23,80 +60,138 @@ pub struct Pane {
     xoff: i32,
     yoff: i32,
     flags: PaneFlags,
-    sync_dirty: Vec<bool>,
-    sb_slider_y: u32,
-    sb_slider_h: u32,
-    sb_auto_visible: bool,
-    sb_auto_hover: bool,
-    scrollbar_deadline_order: Option<DeadlineDispatchOrder>,
-    argv: Vec<BString>,
-    shell: Option<BString>,
-    cwd: Option<BString>,
-    pid: i32,
-    tty: BString,
-    status: i32,
-    dead_time: Option<i64>,
-    wait_item: Option<QueueItemId>,
-    editor: Option<Box<SpawnEditorState>>,
-    output_generation: u64,
-    last_output_time: i64,
-    last_prompt_time: i64,
-    cmd_start_time: i64,
-    cmd_end_time: i64,
-    command_status: Option<u8>,
-    endpoint: Option<NativeEndpoint>,
-    offset: PaneBufferOffset,
-    base_offset: usize,
-    resizes: PaneResizes,
-    resize_deadline_order: Option<DeadlineDispatchOrder>,
-    sync_deadline_order: Option<DeadlineDispatchOrder>,
-    ictx: Option<InputParserHandle>,
-    cached_gc: Cell,
-    cached_active_gc: Cell,
-    cached_dim: u32,
-    cached_active_dim: u32,
-    palette: ColourPalette,
-    last_theme: ClientTheme,
-    border_status_line: StyleLine,
-    pipe_pid: Option<nix::unistd::Pid>,
-    pipe_endpoint: Option<NativeEndpoint>,
-    pipe_offset: PaneBufferOffset,
-    base: Option<Box<Screen>>,
-    status_screen: Screen,
-    mode_order: Vec<ModeId>,
-    mode_entries: BTreeMap<ModeId, Box<WindowModeEntry>>,
-    searchstr: Option<BString>,
-    searchregex: bool,
-    prompt: Option<Box<Prompt>>,
-    prompt_data: Option<Rc<PanePrompt>>,
-    prompt_cx: u32,
-    border_gc: Option<Cell>,
-    active_border_gc: Option<Cell>,
-    /// Colours a control client reported for this pane (`refresh-client -r`).
-    control_bg: Option<Colour>,
-    control_fg: Option<Colour>,
     scrollbar_style: Style,
+    scrollbar_order: Option<DeadlineDispatchOrder>,
+    scrollbar_facts: ScrollbarFacts,
+    scrollbar_mode: PaneScrollbarMode,
+}
+
+/// Scrollbar state shared by geometry, redraw and mouse policy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScrollbarFacts {
+    pub visible: bool,
+    pub hovered: bool,
+}
+
+/// Geometry-relevant admission supplied when the UI changes the current mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PaneScrollbarMode {
+    pub hides: bool,
+    pub copy_or_view: bool,
+}
+
+/// Current pane admission combined with the active pane's scrollbar suppression.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PaneScrollbarModes {
+    pub active_hides: bool,
+    pub copy_or_view: bool,
+}
+
+/// Pane-owned current close barrier/continuation plus later actions in arrival order.
+/// The current action and barrier may be temporarily taken for dispatch; queued requests retain
+/// ownership until completion or explicit cancellation, and advancement snapshots remaining endpoints.
+pub(super) struct PanePendingLifecycle {
+    close: Option<PaneCloseSet>,
+    action: Option<PaneCloseAction>,
+    queued: VecDeque<PaneCloseAction>,
+}
+
+impl PanePendingLifecycle {
+    /// Borrows the action retained behind the current barrier.
+    #[cfg(test)]
+    pub(crate) fn action(&self) -> &Option<PaneCloseAction> {
+        &self.action
+    }
+
+    /// Transfers later lifecycle actions, leaving an empty FIFO.
+    pub(crate) fn take_queued(&mut self) -> VecDeque<PaneCloseAction> {
+        std::mem::take(&mut self.queued)
+    }
+
+    /// Installs the first owned action with an unstarted endpoint snapshot and an empty FIFO.
+    fn new(pane: &Pane, io: &PaneIo, action: PaneCloseAction) -> Self {
+        Self {
+            close: Some(action.close_set(pane, io)),
+            action: Some(action),
+            queued: VecDeque::new(),
+        }
+    }
+
+    /// Retains a later action until the current close barrier completes.
+    fn enqueue(&mut self, action: PaneCloseAction) {
+        self.queued
+            .push_back(action);
+    }
+
+    /// Transfers the next queued lifecycle action without starting its barrier.
+    pub(super) fn next_action(&mut self) -> Option<PaneCloseAction> {
+        self.queued
+            .pop_front()
+    }
+
+    /// Only owner-field reads occur during advancement; the same allocation keeps the remaining queue.
+    fn advance(mut self: Box<Self>, pane: &Pane, io: &PaneIo) -> Option<Box<Self>> {
+        let action = self.next_action()?;
+        self.close = Some(action.close_set(pane, io));
+        self.action = Some(action);
+        Some(self)
+    }
+
+    /// Transfers the current barrier for dispatch; an active lifecycle must have one to take.
+    /// Restore it on failure before returning control to the owner.
+    pub(super) fn take_close(&mut self) -> PaneCloseSet {
+        self.close
+            .take()
+            .expect("active pane lifecycle must retain its close set")
+    }
+
+    /// Returns an unfinished barrier to the current action before dispatch resumes.
+    pub(super) fn restore_close(&mut self, close: PaneCloseSet) {
+        self.close = Some(close);
+    }
+
+    /// Transfers the current continuation after the barrier completes, leaving later actions queued.
+    pub(super) fn take_action(&mut self) -> PaneCloseAction {
+        self.action
+            .take()
+            .expect("completed pane lifecycle lost its action")
+    }
 }
 
 impl Pane {
-    pub(super) fn new(core: &CoreState, window: WindowKey, width: u32, height: u32) -> Self {
+    /// Ports owner initialization in `window_pane_create()` without registry insertion or PTY spawning.
+    /// Records the parent and cell size, allocating resize/sync/scrollbar deadline orders in that order.
+    /// Returns screen ownership and resize/scrollbar ranks for same-generation companion registration.
+    pub(crate) fn new(
+        input: crate::mux::MuxBorrow<'_>,
+        window: WindowKey,
+        width: u32,
+        height: u32,
+        settings: PaneSettings,
+    ) -> (Self, PaneScreens, DeadlineDispatchOrder, DeadlineDispatchOrder) {
         let mut pane = Self::empty();
         pane.window = Some(window);
-        pane.resize_deadline_order = Some(core.new_deadline_order());
-        pane.sync_deadline_order = Some(core.new_deadline_order());
-        pane.scrollbar_deadline_order = Some(core.new_deadline_order());
-        pane.flags = PaneFlags::STYLECHANGED;
-        pane.command_status = None;
+        let resize_order = input
+            .deadlines()
+            .new_deadline_order();
+        let mut screens = PaneScreens::new(settings);
+        screens.set_sync_deadline_order(
+            input
+                .deadlines()
+                .new_deadline_order(),
+        );
+        let scrollbar_order = input
+            .deadlines()
+            .new_deadline_order();
+        pane.scrollbar_order = Some(scrollbar_order);
+        screens.insert_flags(ScreenFlags::STYLECHANGED);
         pane.sx = width;
         pane.sy = height;
-        pane
+        (pane, screens, resize_order, scrollbar_order)
     }
 
-    pub(super) fn scrollbar_deadline_order(&self) -> DeadlineDispatchOrder {
-        self.scrollbar_deadline_order
-            .expect("registered pane has no scrollbar deadline order")
-    }
-
+    /// Builds an unregistered, parentless model owner without companion allocation.
+    /// Construction/registration must supply identity, dimensions and deadline orders before normal dispatch.
     pub(crate) fn empty() -> Self {
         Self {
             id: PaneId::new(0),
@@ -112,279 +207,81 @@ impl Pane {
             xoff: 0,
             yoff: 0,
             flags: PaneFlags::empty(),
-            sync_dirty: Vec::new(),
-            sb_slider_y: 0,
-            sb_slider_h: 0,
-            sb_auto_visible: false,
-            sb_auto_hover: false,
-            scrollbar_deadline_order: None,
-            argv: Vec::new(),
-            shell: None,
-            cwd: None,
-            pid: 0,
-            tty: BString::default(),
-            status: 0,
-            dead_time: None,
-            wait_item: None,
-            editor: None,
-            output_generation: 0,
-            last_output_time: 0,
-            last_prompt_time: 0,
-            cmd_start_time: 0,
-            cmd_end_time: 0,
-            command_status: Some(0),
-            endpoint: None,
-            offset: PaneBufferOffset {
-                used: 0,
-            },
-            base_offset: 0,
-            resizes: PaneResizes::default(),
-            resize_deadline_order: None,
-            sync_deadline_order: None,
-            ictx: None,
-            cached_gc: Cell::ZEROED,
-            cached_active_gc: Cell::ZEROED,
-            cached_dim: 0,
-            cached_active_dim: 0,
-            palette: ColourPalette::default(),
-            last_theme: ClientTheme::THEME_UNKNOWN,
-            border_status_line: StyleLine::default(),
-            pipe_pid: None,
-            pipe_endpoint: None,
-            pipe_offset: PaneBufferOffset {
-                used: 0,
-            },
-            base: Some(Box::default()),
-            status_screen: Screen::default(),
-            mode_order: Vec::new(),
-            mode_entries: BTreeMap::new(),
-            searchstr: None,
-            searchregex: false,
-            prompt: None,
-            prompt_data: None,
-            prompt_cx: 0,
-            border_gc: None,
-            active_border_gc: None,
-            control_bg: None,
-            control_fg: None,
             scrollbar_style: Style::default(),
+            scrollbar_order: None,
+            scrollbar_facts: ScrollbarFacts::default(),
+            scrollbar_mode: PaneScrollbarMode::default(),
         }
     }
 
-    pub(crate) fn base(&self) -> &Screen {
-        self.base
-            .as_deref()
-            .expect("pane screen is with its writer")
-    }
-
-    pub(crate) fn base_mut(&mut self) -> &mut Screen {
-        self.base
-            .as_deref_mut()
-            .expect("pane screen is with its writer")
-    }
-
-    /// Transfers the screen to its writer until that writer restores it.
-    pub(crate) fn take_base(&mut self) -> Box<Screen> {
-        self.base
-            .take()
-            .expect("pane screen is with its writer")
-    }
-
-    pub(crate) fn restore_base(&mut self, screen: Box<Screen>) {
-        debug_assert!(
-            self.base
-                .is_none(),
-            "pane screen was not taken by its writer"
-        );
-        self.base = Some(screen);
-    }
-
-    pub(crate) fn has_mode_screen(&self) -> bool {
-        self.visible_mode()
-            .is_some()
-    }
-
-    /// Reads the visible screen while retaining its pane or mode-state borrow.
-    /// The callback must not re-enter the registry, options, modes, formatting or I/O.
-    pub(crate) fn with_screen<R>(&self, read: impl FnOnce(&Screen) -> R) -> R {
-        match self.visible_mode() {
-            Some(mode) => mode.with_screen(read),
-            None => read(self.base()),
-        }
-    }
-
-    /// Writes the visible screen under the same non-reentrant callback contract as `with_screen`.
-    pub(crate) fn with_screen_mut<R>(&mut self, write: impl FnOnce(&mut Screen) -> R) -> R {
-        match self.visible_mode() {
-            Some(mode) => mode.with_screen_mut(write),
-            None => write(self.base_mut()),
-        }
-    }
-
-    /// Transfers the visible screen and retains the exact mode owner even if the stack changes.
-    pub(crate) fn take_visible_screen(&mut self) -> (Box<Screen>, Option<ModeState>) {
-        if let Some(mode) = self.visible_mode() {
-            return (mode.take_screen(), Some(mode.clone()));
-        }
-        (self.take_base(), None)
-    }
-
-    fn visible_mode(&self) -> Option<&ModeState> {
-        self.mode_order
-            .iter()
-            .find_map(|id| {
-                self.mode_entry(*id)
-                    .visible_state()
-            })
-    }
-
+    /// Current cell in the owning window's layout, absent while hidden by zoom.
     #[inline]
-    pub(crate) fn layout_cell(&self) -> Option<LayoutNodeKey> {
+    pub fn layout_cell(&self) -> Option<LayoutNodeKey> {
         self.layout_cell
     }
 
+    /// Commits a cell issued by this pane's owning window layout.
     #[inline]
-    pub(crate) fn set_layout_cell(&mut self, cell: Option<LayoutNodeKey>) {
+    pub fn set_layout_cell(&mut self, cell: Option<LayoutNodeKey>) {
         self.layout_cell = cell;
     }
 
+    /// Layout cell retained while zoom hides the current cell.
     #[inline]
-    pub(crate) fn saved_layout_cell(&self) -> Option<LayoutNodeKey> {
+    pub fn saved_layout_cell(&self) -> Option<LayoutNodeKey> {
         self.saved_layout_cell
     }
 
+    /// Replaces the non-owning zoom snapshot without changing current visibility.
     #[inline]
-    pub(crate) fn set_saved_layout_cell(&mut self, cell: Option<LayoutNodeKey>) {
+    pub fn set_saved_layout_cell(&mut self, cell: Option<LayoutNodeKey>) {
         self.saved_layout_cell = cell;
     }
 
     /// Returns the stored parent-window key without checking whether it still resolves.
     #[inline]
-    pub(crate) fn window_key(&self) -> Option<WindowKey> {
+    pub fn window_key(&self) -> Option<WindowKey> {
         self.window
     }
 
     /// Internal identity of a registered pane, distinct from its public pane number.
     #[inline]
-    pub(crate) fn model_key(&self) -> PaneKey {
+    pub fn model_key(&self) -> PaneKey {
         self.key
             .expect("registered pane must have a key")
     }
 
-    #[inline]
-    pub(crate) fn current_mode_id(&self) -> Option<ModeId> {
-        self.mode_order
-            .first()
-            .copied()
-    }
-
-    /// How many modes are stacked on this pane.
-    pub(crate) fn mode_count(&self) -> usize {
-        self.mode_order
-            .len()
-    }
-
-    /// The descriptor of the active mode, which identifies its kind.
-    pub(crate) fn current_mode_descriptor(&self) -> Option<&'static WindowModeDescriptor> {
-        let id = self.current_mode_id()?;
-        Some(self.mode_entries[&id].descriptor())
-    }
-
-    pub(crate) fn mode_id(&self, instance: ModeInstance) -> Option<ModeId> {
-        self.mode_order
-            .iter()
-            .copied()
-            .find(|id| id.instance == instance)
-    }
-
-    pub(super) fn mode_entry(&self, id: ModeId) -> &WindowModeEntry {
-        &self.mode_entries[&id]
-    }
-
-    pub(super) fn insert_mode_entry(&mut self, index: usize, entry: Box<WindowModeEntry>) -> ModeId {
-        let id = entry.id();
-        let _ = self
-            .mode_entries
-            .insert(id, entry);
-        self.mode_order
-            .insert(index, id);
-        id
-    }
-
-    pub(super) fn move_mode_to_front(&mut self, index: usize) -> ModeId {
-        self.mode_order[..=index].rotate_right(1);
-        self.mode_order[0]
-    }
-
-    pub(super) fn remove_mode_from_stack(&mut self, index: usize) -> ModeId {
-        self.mode_order
-            .remove(index)
-    }
-
-    pub(super) fn take_mode_entry(&mut self, id: ModeId) -> Box<WindowModeEntry> {
-        self.mode_entries
-            .remove(&id)
-            .expect("registered mode entry disappeared")
-    }
-
-    pub(super) fn queue_resize(&mut self, width: u32, height: u32) -> PaneResize {
+    /// Ports the size commit in `window_pane_resize()`; queues old/new dimensions before updating cell size.
+    /// Returns the same transition for notification payloads; screen reflow and PTY ioctl happen elsewhere.
+    pub(super) fn queue_resize(&mut self, io: &mut PaneIo, width: u32, height: u32) -> PaneResize {
         let resize = PaneResize::new(width, height, self.sx, self.sy);
-        self.resizes
-            .push(resize);
+        io.queue_resize(resize);
         self.sx = width;
         self.sy = height;
         resize
     }
-
-    /// Whether this pane has a size transition waiting for the PTY.
-    #[inline]
-    pub(crate) fn has_pending_resizes(&self) -> bool {
-        !self
-            .resizes
-            .is_empty()
-    }
-
-    /// Iterates over pending PTY size transitions in arrival order.
-    #[inline]
-    pub(crate) fn pending_resizes(&self) -> impl Iterator<Item = &PaneResize> {
-        self.resizes
-            .iter()
-    }
-
-    /// Discards all pending PTY size transitions.
-    #[inline]
-    pub(crate) fn clear_pending_resizes(&mut self) {
-        self.resizes
-            .clear();
-    }
-
-    /// Returns the next PTY size and whether the final resize needs a follow-up check after 10 ms.
-    pub(crate) fn take_pending_resize(&mut self) -> Option<(PaneResize, bool)> {
-        self.resizes
-            .take_next()
-    }
-}
-
-impl Pane {
     /// Whether exit status, PTY data and pipe output allow this pane to be destroyed.
-    pub(crate) fn is_destroy_ready(&self) -> bool {
+    /// Port of `window_pane_destroy_ready()`; queries pending kernel PTY bytes and requires wait/editor
+    /// exit status when needed. The caller supplies the process companion's pending wait/editor facts.
+    /// Unsupported pending-data queries do not prevent destruction.
+    pub fn is_destroy_ready(&self, io: &PaneIo, wait_item: Option<QueueItemId>, editor_pending: bool) -> bool {
         crate::runtime::probe::observe_pipe_queue(
             self.id
                 .get(),
             "destroy_ready",
             || {
-                self.pipe_descriptor()?;
-                Some(self.pipe_queue())
+                io.pipe_descriptor()?;
+                Some(io.pipe_queue())
             },
         );
-        if self
+        if io
             .pipe_descriptor()
             .is_some()
-            && self.pipe_queue() != 0
+            && io.pipe_queue() != 0
         {
             return false;
         }
-        if self
+        if io
             .descriptor()
             .is_some_and(crate::platform::osdep_linux::has_pending_data)
         {
@@ -396,18 +293,14 @@ impl Pane {
         {
             return false;
         }
-        if self
-            .wait_item
-            .is_some()
+        if wait_item.is_some()
             && !self
                 .flags
                 .contains(PaneFlags::STATUSREADY)
         {
             return false;
         }
-        if self
-            .editor
-            .is_some()
+        if editor_pending
             && !self
                 .flags
                 .contains(PaneFlags::STATUSREADY)
@@ -417,10 +310,12 @@ impl Pane {
         true
     }
 
-    pub(crate) fn has_exited(&self) -> bool {
+    /// Port of `window_pane_exited()`; true for the exit flag or an absent/retired PTY descriptor.
+    /// Does not imply buffered output is drained or child wait status is available.
+    pub fn has_exited(&self, io: &PaneIo) -> bool {
         self.flags
             .contains(PaneFlags::EXITED)
-            || self
+            || io
                 .endpoint()
                 .is_none_or(|endpoint| {
                     endpoint
@@ -429,14 +324,18 @@ impl Pane {
                 })
     }
 
-    pub(crate) fn is_floating(&self, layout: &LayoutTree) -> bool {
+    /// Port of `window_pane_is_floating()`; an absent current layout cell is not floating.
+    /// The supplied tree must be the parent window's tree that issued the cell key.
+    pub fn is_floating(&self, layout: &LayoutTree) -> bool {
         match self.layout_cell() {
             Some(cell) => layout.is_floating(cell),
             None => false,
         }
     }
 
-    pub(crate) fn is_visible(&self, window: &Window) -> bool {
+    /// Port of `window_pane_is_visible()`; all panes are visible when unzoomed, otherwise only current cells.
+    /// The window must be this pane's parent; visibility does not test geometry, overlap or destruction.
+    pub fn is_visible(&self, window: &Window) -> bool {
         !window
             .flags()
             .contains(WindowFlags::ZOOMED)
@@ -445,12 +344,9 @@ impl Pane {
                 .is_some()
     }
 
-    pub(super) fn palette(&self, colour: Colour) -> Option<Colour> {
-        self.palette
-            .get(colour)
-    }
-
-    pub(crate) fn printable_flags(&self, window: &Window) -> BString {
+    /// Port of `window_pane_printable_flags()`; emits active, MRU, zoomed, floating, overlay and modal markers.
+    /// Requires a registered pane and its owning window/layout; returns owned bytes without a NUL terminator.
+    pub fn printable_flags(&self, window: &Window) -> BString {
         let key = self.model_key();
         let mut flags = Vec::with_capacity(6);
         if window.active_key() == Some(key) {
@@ -484,7 +380,40 @@ impl Pane {
         flags.into()
     }
 
-    pub(crate) fn status_range(&self, column: u32, row: u32, status: PaneStatus) -> Option<StyleRange> {
+    /// Translates the current or previous mouse report into coordinates inside the pane.
+    /// Port of `cmd_mouse_at()`: returns `None` outside its bounds and only logs the lookup.
+    pub fn mouse_position(&self, mouse: &MouseEvent, last: bool) -> Option<(u32, u32)> {
+        let (x, y) = if last {
+            (mouse.last_x, mouse.last_y)
+        } else {
+            (mouse.x, mouse.y)
+        };
+        // Terminal reports can use any unsigned position, including one whose viewport offset wraps.
+        let x = x.wrapping_add(mouse.offset_x);
+        let mut y = y.wrapping_add(mouse.offset_y);
+        crate::log_debug!("cmd_mouse_at: x={}, y={}{}", x, y, if last { " (last)" } else { "" });
+        if mouse.status_at == Some(0) && y >= mouse.status_lines {
+            y -= mouse.status_lines;
+        }
+
+        // C compared the positions as `int`; inside the pane they are at least
+        // its offset, so the differences below are the positions in the pane.
+        let (x, y) = (x as i32, y as i32);
+        let position = self.position();
+        let size = self.size();
+        if x < position.x || x >= position.x + size.width as i32 {
+            return None;
+        }
+        if y < position.y || y >= position.y + size.height as i32 {
+            return None;
+        }
+        Some(((x - position.x) as u32, (y - position.y) as u32))
+    }
+
+    /// Ports `window_pane_status_get_range()` with a pre-resolved border-status policy.
+    /// Resolves the text column only on the status row, subtracting the two-cell text inset.
+    /// The caller queries presentation ranges after ending its model borrow.
+    pub fn status_text_column(&self, column: u32, row: u32, status: PaneStatus) -> Option<u32> {
         let status_row = match status {
             PaneStatus::Off => return None,
             PaneStatus::Top => (self.yoff - 1) as u32,
@@ -497,42 +426,40 @@ impl Pane {
         let column = column
             .wrapping_sub(self.xoff as u32)
             .wrapping_sub(2);
-        self.border_status_line
-            .ranges()
-            .get_range(column)
-            .copied()
+        Some(column)
     }
 
-    pub(super) fn should_focus(&self, registry: &ModelRegistry) -> bool {
+    /// Ports eligibility in `window_pane_update_focus()` without writing focus bytes or changing flags.
+    /// Requires this registered pane's retained parent: it must be active and the caller must report no window menu.
+    /// A focused attached client must currently show the window without an overlay.
+    pub fn should_focus<I>(&self, models: &ModelRegistry, has_menu: bool, clients: impl FnOnce() -> I) -> bool
+    where
+        I: Iterator<Item = PaneClientFacts>,
+    {
         let window_key = self
             .window_key()
             .expect("pane has no window");
-        let window = registry
+        let window = models
             .window_storage(window_key)
             .expect("pane window disappeared");
-        if window.active_key() != Some(self.model_key())
-            || window
-                .menu()
-                .is_some()
-        {
+        if window.active_key() != Some(self.model_key()) || has_menu {
             return false;
         }
-        for key in registry.client_keys() {
-            let client = registry
-                .client(key)
-                .expect("active client disappeared");
-            let Some(session) = registry.client_session(key) else {
+        for client in clients() {
+            let Some(session) = client
+                .session
+                .and_then(|key| models.session(key))
+            else {
                 continue;
             };
             let current = session
                 .current_key()
-                .and_then(|key| registry.winlink(key));
+                .and_then(|key| models.winlink(key));
             if session.attached() != 0
                 && client
-                    .flags()
+                    .flags
                     .contains(ClientFlags::FOCUSED)
                 && current.is_some_and(|link| link.window_key() == Some(window_key))
-                && !client.has_overlay()
             {
                 return true;
             }
@@ -540,59 +467,17 @@ impl Pane {
         false
     }
 
-    pub(super) fn redraw_active_style(&mut self) {
-        if !self
-            .cached_gc
-            .looks_like(&self.cached_active_gc)
-            || self.cached_dim != self.cached_active_dim
-            || self.palette(
-                self.cached_gc
-                    .foreground,
-            ) != self.palette(
-                self.cached_active_gc
-                    .foreground,
-            )
-            || self.palette(
-                self.cached_gc
-                    .background,
-            ) != self.palette(
-                self.cached_active_gc
-                    .background,
-            )
+    /// Ports the style comparison in `window_redraw_active_switch()`; marks redraw on any visual difference.
+    /// Compares cached active/inactive cells, dim levels and palette mappings without changing selection.
+    pub(super) fn redraw_active_style(&self, screens: &mut PaneScreens, styles: [(Cell, u32); 2]) {
+        let [(cell, dim), (active_cell, active_dim)] = styles;
+        if !cell.looks_like(&active_cell)
+            || dim != active_dim
+            || screens.palette(cell.foreground) != screens.palette(active_cell.foreground)
+            || screens.palette(cell.background) != screens.palette(active_cell.background)
         {
-            self.flags
-                .insert(PaneFlags::REDRAW);
+            screens.insert_flags(ScreenFlags::REDRAW);
         }
-    }
-
-    fn attached_clients<'a>(&self, registry: &'a ModelRegistry) -> impl Iterator<Item = &'a Client> {
-        let window = self
-            .window_key()
-            .expect("pane has no window");
-        registry
-            .client_keys()
-            .into_iter()
-            .filter_map(move |key| {
-                let client = registry
-                    .client(key)
-                    .expect("active client disappeared");
-                let session = registry.client_session(key)?;
-                if client
-                    .flags()
-                    .intersects(ClientFlags::UNATTACHED)
-                    || !registry
-                        .session_records()
-                        .has_window(
-                            session
-                                .key()
-                                .expect("registered session has no key"),
-                            window,
-                        )
-                {
-                    return None;
-                }
-                Some(client)
-            })
     }
 
     /// A floating overlay may retain its own layout above a zoomed pane.
@@ -602,64 +487,9 @@ impl Pane {
             && self.is_floating(layout)
     }
 
-    pub(super) fn control_colour(&self, registry: &ModelRegistry, component: ColourComponent) -> Option<Colour> {
-        let colour = match component {
-            ColourComponent::Foreground => self.control_fg?,
-            ColourComponent::Background => self.control_bg?,
-        };
-        let has_control_client = registry
-            .client_keys()
-            .into_iter()
-            .any(|key| {
-                registry
-                    .client(key)
-                    .expect("active client disappeared")
-                    .flags()
-                    .contains(ClientFlags::CONTROL)
-            });
-        has_control_client.then_some(colour)
-    }
-
-    pub(super) fn client_colour(&self, registry: &ModelRegistry, component: ColourComponent) -> Option<Colour> {
-        for client in self.attached_clients(registry) {
-            let (foreground, background) = client
-                .tty()
-                .reported_colours();
-            let colour = match component {
-                ColourComponent::Foreground => foreground,
-                ColourComponent::Background => background,
-            };
-            if colour.is_some() {
-                return colour;
-            }
-        }
-        None
-    }
-
-    pub(super) fn client_theme(&self, registry: &ModelRegistry) -> Option<ClientTheme> {
-        let mut light = false;
-        let mut dark = false;
-        for client in self.attached_clients(registry) {
-            match client.theme() {
-                ClientTheme::THEME_LIGHT => light = true,
-                ClientTheme::THEME_DARK => dark = true,
-                _ => {}
-            }
-        }
-        match (light, dark) {
-            (true, false) => Some(ClientTheme::THEME_LIGHT),
-            (false, true) => Some(ClientTheme::THEME_DARK),
-            _ => None,
-        }
-    }
-
-    pub(super) fn send_theme_update(&mut self, theme: ClientTheme) {
-        if theme == self.last_theme {
-            return;
-        }
-        self.last_theme = theme;
-        self.flags
-            .remove(PaneFlags::THEMECHANGED);
+    /// Ports the flag/write phase after the caller records a changed theme through the presentation port.
+    /// Queues the light/dark reply after the caller clears the screen's theme invalidation.
+    pub(super) fn send_theme_update(&mut self, io: &mut PaneIo, theme: ClientTheme) {
         match theme {
             ClientTheme::THEME_LIGHT => {
                 crate::log_debug!(
@@ -667,7 +497,7 @@ impl Pane {
                     self.id
                         .get()
                 );
-                self.write(b"\x1B[?997;2n");
+                io.write(b"\x1B[?997;2n");
             }
             ClientTheme::THEME_DARK => {
                 crate::log_debug!(
@@ -675,7 +505,7 @@ impl Pane {
                     self.id
                         .get()
                 );
-                self.write(b"\x1B[?997;1n");
+                io.write(b"\x1B[?997;1n");
             }
             ClientTheme::THEME_UNKNOWN => {
                 crate::log_debug!(
@@ -688,217 +518,244 @@ impl Pane {
         }
     }
 
-    pub(crate) fn shows_scrollbar(&self, window: &Window, registry: &ModelRegistry) -> bool {
-        if self
-            .base()
-            .saved_grid()
-            .is_some()
-        {
+    /// Registration order used to break ties between scrollbar deadlines; empty fixtures have no order.
+    pub(crate) fn scrollbar_deadline_order(&self) -> Option<DeadlineDispatchOrder> {
+        self.scrollbar_order
+    }
+
+    /// Reads the model's auto-hide latch and hover state without borrowing presentation storage.
+    pub fn scrollbar_facts(&self) -> ScrollbarFacts {
+        self.scrollbar_facts
+    }
+
+    /// Commits visibility without effects; hiding also clears hover, even if already hidden.
+    pub(crate) fn set_scrollbar_visible(&mut self, visible: bool) -> bool {
+        let changed = self
+            .scrollbar_facts
+            .visible
+            != visible;
+        self.scrollbar_facts
+            .visible = visible;
+        if !visible {
+            self.scrollbar_facts
+                .hovered = false;
+        }
+        changed
+    }
+
+    /// Records mouse hover independently of the visibility latch and deadline.
+    pub(crate) fn set_scrollbar_hover(&mut self, hovered: bool) {
+        self.scrollbar_facts
+            .hovered = hovered;
+    }
+
+    /// Updates geometry admission before mode initialization, teardown or layout can query it.
+    pub fn set_scrollbar_mode(&mut self, mode: PaneScrollbarMode) {
+        self.scrollbar_mode = mode;
+    }
+
+    /// Current mode's geometry admission, independent of UI identity and dispatch storage.
+    pub fn scrollbar_mode(&self) -> PaneScrollbarMode {
+        self.scrollbar_mode
+    }
+
+    /// Combines model facts at the geometry read point; no active pane means no suppression.
+    pub fn scrollbar_modes(&self, registry: &ModelRegistry, window: &Window) -> PaneScrollbarModes {
+        let active = window
+            .active_key()
+            .and_then(|key| registry.pane(key));
+        PaneScrollbarModes {
+            active_hides: active.is_some_and(|pane| {
+                pane.scrollbar_mode
+                    .hides
+            }),
+            copy_or_view: self
+                .scrollbar_mode
+                .copy_or_view,
+        }
+    }
+
+    /// Port of `window_pane_show_scrollbar()`; tests policy eligibility, not current auto-hide visibility.
+    /// Alternate base screens suppress scrollbars, as does the active mode's hide flag while zoomed.
+    /// Modal policy allows only copy/view modes; the supplied parent and active pane must resolve.
+    pub(crate) fn shows_scrollbar(&self, window: &Window, modes: PaneScrollbarModes, alternate: bool) -> bool {
+        if alternate {
             return false;
         }
         if window
             .flags()
             .contains(WindowFlags::ZOOMED)
-            && let Some(active) = window
-                .active_key()
-                .and_then(|key| registry.pane(key))
-            && let Some(mode) = active.current_mode_descriptor()
-            && mode
-                .flags
-                .contains(crate::ui::window_panes::WindowPanesFlags::HIDE_SCROLLBARS)
+            && modes.active_hides
         {
             return false;
         }
         let (policy, _) = window.scrollbar();
         policy == ScrollbarMode::On
             || policy == ScrollbarMode::AutoHide
-            || policy == ScrollbarMode::Modal
-                && self
-                    .current_mode_descriptor()
-                    .is_some_and(|mode| ptr::eq(mode, &WINDOW_COPY_MODE) || ptr::eq(mode, &WINDOW_VIEW_MODE))
+            || policy == ScrollbarMode::Modal && modes.copy_or_view
     }
 
-    pub(crate) fn reserves_scrollbar(&self, window: &Window, registry: &ModelRegistry) -> bool {
+    /// Port of `window_pane_scrollbar_reserve()`; only an eligible always-on scrollbar consumes layout width.
+    pub fn reserves_scrollbar(&self, window: &Window, active_hides: bool, alternate: bool) -> bool {
         window
             .scrollbar()
             .0
             == ScrollbarMode::On
-            && self.shows_scrollbar(window, registry)
+            && self.shows_scrollbar(
+                window,
+                PaneScrollbarModes {
+                    active_hides,
+                    copy_or_view: false,
+                },
+                alternate,
+            )
     }
 
-    pub(crate) fn scrollbar_overlay(&self, window: &Window, registry: &ModelRegistry) -> bool {
-        window.scrollbar_auto_hides() && self.shows_scrollbar(window, registry)
-    }
-
-    pub(crate) fn scrollbar_visible(&self, window: &Window, registry: &ModelRegistry) -> bool {
-        self.shows_scrollbar(window, registry) && (!window.scrollbar_auto_hides() || self.sb_auto_visible)
-    }
-
-    pub(super) fn set_scrollbar_visible(&mut self, visible: bool) -> bool {
-        let changed = self.sb_auto_visible != visible;
-        self.sb_auto_visible = visible;
-        if !visible {
-            self.sb_auto_hover = false;
+    /// Reserved scrollbar columns, including padding; alternate screens reserve none.
+    /// Port of the scrollbar-width phase of `window_pane_full_size_offset()`.
+    pub fn reserved_scrollbar_width(&self, window: &Window, active_hides: bool, alternate: bool) -> i32 {
+        if !self.reserves_scrollbar(window, active_hides, alternate) {
+            return 0;
         }
-        changed
+        self.scrollbar_style
+            .scrollbar_width()
+            + self
+                .scrollbar_style
+                .scrollbar_pad()
     }
 
-    pub(super) fn mark_scrollbar_redraw(&mut self, overlay: bool) {
-        self.flags
-            .insert(if overlay {
-                PaneFlags::REDRAW
-            } else {
-                PaneFlags::REDRAWSCROLLBAR
-            });
+    /// Port of `window_pane_scrollbar_overlay()`; eligible modal/auto-hide scrollbars overlay pane cells.
+    pub fn scrollbar_overlay(&self, window: &Window, modes: PaneScrollbarModes, alternate: bool) -> bool {
+        window.scrollbar_auto_hides() && self.shows_scrollbar(window, modes, alternate)
     }
 
-    pub(super) fn advance_lifecycle(&mut self) {
+    /// Port of `window_pane_scrollbar_visible()`; combines eligibility with the auto-hide visibility latch.
+    pub fn scrollbar_visible(
+        &self,
+        window: &Window,
+        modes: PaneScrollbarModes,
+        auto_visible: bool,
+        alternate: bool,
+    ) -> bool {
+        self.shows_scrollbar(window, modes, alternate) && (!window.scrollbar_auto_hides() || auto_visible)
+    }
+
+    /// Replaces a completed lifecycle with its next FIFO action, or clears exhausted state.
+    /// Captures remaining endpoint slots only; does not close resources or execute continuations.
+    pub(super) fn advance_lifecycle(&mut self, io: &PaneIo) {
         self.pending_lifecycle = self
             .take_pending_lifecycle()
-            .and_then(|pending| pending.advance(self));
+            .and_then(|pending| pending.advance(self, io));
     }
 
-    pub(super) fn respawn_needs_close(&self) -> bool {
+    /// Tests owner-local pending work and endpoint presence, even if a descriptor already retired.
+    /// Parent-window lifecycle checks are added by the registry query view.
+    pub(super) fn respawn_needs_close(&self, io: &PaneIo) -> bool {
         self.pending_lifecycle
             .is_some()
-            || self
-                .endpoint
+            || io
+                .endpoint()
                 .is_some()
-            || self
-                .pipe_endpoint
+            || io
+                .pipe_endpoint()
                 .is_some()
     }
 
-    pub(super) fn enqueue_lifecycle(&mut self, action: PaneCloseAction) -> PaneLifecycleResult {
+    /// Owns an action in the existing FIFO or creates the first unstarted endpoint close barrier.
+    /// Always returns `Pending`; root orchestration dispatches the barrier and continuation later.
+    pub(super) fn enqueue_lifecycle(&mut self, io: &PaneIo, action: PaneCloseAction) -> PaneLifecycleResult {
         match self
             .pending_lifecycle
             .as_mut()
         {
             Some(pending) => pending.enqueue(action),
-            None => self.pending_lifecycle = Some(Box::new(PanePendingLifecycle::new(self, action))),
+            None => self.pending_lifecycle = Some(Box::new(PanePendingLifecycle::new(self, io, action))),
         }
         PaneLifecycleResult::Pending
     }
-}
-
-impl Pane {
-    pub(crate) fn id(&self) -> PaneId {
+    /// Public pane number, distinct from the generation-checked storage key.
+    pub fn id(&self) -> PaneId {
         self.id
     }
 
-    pub(crate) fn key(&self) -> Option<PaneKey> {
+    /// Storage identity, absent until registration binds this owner.
+    pub fn key(&self) -> Option<PaneKey> {
         self.key
     }
 
+    /// Binds public identity and a non-owning storage key before the pane ID index is published.
     pub(crate) fn bind(&mut self, id: PaneId, key: PaneKey) {
         self.id = id;
         self.key = Some(key);
     }
 
-    pub(crate) fn move_to_window(&mut self, key: WindowKey) {
+    /// Changes only the parent key; the caller repairs pane orders, options and layout relationships.
+    pub fn move_to_window(&mut self, key: WindowKey) {
         self.window = Some(key);
     }
 
-    pub(crate) fn size(&self) -> Size {
+    /// Snapshots committed cell dimensions, which may precede application of queued PTY resizes.
+    pub fn size(&self) -> Size {
         Size {
             width: self.sx,
             height: self.sy,
         }
     }
 
-    pub(crate) fn position(&self) -> Point<i32> {
+    /// Snapshots window-relative cell offsets; floating panes may have negative coordinates.
+    pub fn position(&self) -> Point<i32> {
         Point {
             x: self.xoff,
             y: self.yoff,
         }
     }
 
-    pub(crate) fn set_position(&mut self, position: Point<i32>) {
+    /// Commits signed cell offsets within the owning window.
+    pub fn set_position(&mut self, position: Point<i32>) {
         self.xoff = position.x;
         self.yoff = position.y;
     }
 
-    pub(crate) fn flags(&self) -> PaneFlags {
+    /// Current lifecycle, input and pending redraw flags.
+    pub fn flags(&self) -> PaneFlags {
         self.flags
     }
 
-    pub(crate) fn insert_flags(&mut self, flags: PaneFlags) {
+    /// Marks model effects without clearing other pending work.
+    pub fn insert_flags(&mut self, flags: PaneFlags) {
         self.flags
             .insert(flags);
     }
 
-    pub(crate) fn remove_flags(&mut self, flags: PaneFlags) {
+    /// Acknowledges only the supplied lifecycle or effect bits.
+    pub fn remove_flags(&mut self, flags: PaneFlags) {
         self.flags
             .remove(flags);
     }
 
-    pub(crate) fn set_flags(&mut self, flags: PaneFlags, enabled: bool) {
+    /// Changes the supplied bits together without altering other model flags.
+    pub fn set_flags(&mut self, flags: PaneFlags, enabled: bool) {
         self.flags
             .set(flags, enabled);
     }
 
-    pub(crate) fn input_parser_owner(&self) -> Option<crate::runtime::deadline::InputDeadlineOwner> {
-        self.ictx
-            .as_ref()
-            .map(InputParserHandle::owner)
-    }
-
-    /// Detaches the parser so it can be dropped after the registry borrow ends (respawn, destroy).
-    pub(crate) fn take_input_parser(&mut self) -> Option<InputParserHandle> {
-        self.ictx
-            .take()
-    }
-
-    pub(crate) fn options(&self) -> &OptionStore {
+    /// Local window-scope option overrides; inherited reads use the option access boundary.
+    pub fn options(&self) -> &OptionStore {
         &self.options
     }
 
-    pub(crate) fn options_mut(&mut self) -> &mut OptionStore {
+    /// Mutates local overrides without resolving inherited options or dispatching changes.
+    pub fn options_mut(&mut self) -> &mut OptionStore {
         &mut self.options
     }
 
-    pub(crate) fn colour_palette(&self) -> &ColourPalette {
-        &self.palette
-    }
-
-    pub(crate) fn colour_palette_mut(&mut self) -> &mut ColourPalette {
-        &mut self.palette
-    }
-
-    pub(crate) fn status_screen(&self) -> &Screen {
-        &self.status_screen
-    }
-
-    pub(crate) fn status_screen_mut(&mut self) -> &mut Screen {
-        &mut self.status_screen
-    }
-
-    pub(crate) fn install_input_parser(&mut self, parser: InputParserHandle) {
-        self.ictx = Some(parser);
-    }
-
-    pub(crate) fn install_endpoint(&mut self, endpoint: NativeEndpoint) {
-        self.endpoint = Some(endpoint);
-    }
-
-    pub(crate) fn take_endpoint(&mut self) -> Option<NativeEndpoint> {
-        self.endpoint
-            .take()
-    }
-
-    pub(crate) fn editor_mut(&mut self) -> &mut Option<Box<SpawnEditorState>> {
-        &mut self.editor
-    }
-
-    pub(crate) fn install_editor(&mut self, state: Box<SpawnEditorState>) {
-        self.editor = Some(state);
-    }
-
+    /// Current close barrier, continuation and queued later actions.
     pub(super) fn pending_lifecycle(&self) -> Option<&PanePendingLifecycle> {
         self.pending_lifecycle
             .as_deref()
     }
 
+    /// Mutates the retained lifecycle without dispatching its continuation.
     pub(super) fn pending_lifecycle_mut(&mut self) -> Option<&mut PanePendingLifecycle> {
         self.pending_lifecycle
             .as_deref_mut()
@@ -910,93 +767,29 @@ impl Pane {
             .take()
     }
 
-    pub(crate) fn argv(&self) -> &[BString] {
-        &self.argv
-    }
-
-    pub(crate) fn shell(&self) -> Option<&BStr> {
-        self.shell
-            .as_ref()
-            .map(|shell| BStr::new(shell.as_slice()))
-    }
-
-    pub(crate) fn cwd(&self) -> Option<&BStr> {
-        self.cwd
-            .as_ref()
-            .map(|cwd| BStr::new(cwd.as_slice()))
-    }
-
-    pub(crate) fn pid(&self) -> i32 {
-        self.pid
-    }
-
-    pub(crate) fn tty(&self) -> &BStr {
-        BStr::new(
-            self.tty
-                .as_slice(),
-        )
-    }
-
-    pub(crate) fn exit_status(&self) -> i32 {
-        self.status
-    }
-
-    pub(crate) fn dead_time(&self) -> Option<i64> {
-        self.dead_time
-    }
-
     /// Stores the raw wait status before making it available to exit handlers.
-    pub(crate) fn record_exit_status(&mut self, status: i32) {
-        self.status = status;
+    /// Registered callers commit both stores in one joint borrow, before running handlers.
+    pub fn record_exit_status(&mut self, process: &mut PaneProcess, status: i32) {
+        process.record_exit_status(status);
         self.flags
             .insert(PaneFlags::STATUSREADY | PaneFlags::EXITED);
     }
 
     /// Remain-on-exit drawing is distinct from receiving the child's wait status.
-    pub(crate) fn mark_dead(&mut self, now: i64) {
+    /// Registered callers mark both stores in one joint borrow before the first draw.
+    pub fn mark_dead(&mut self, process: &mut PaneProcess, now: i64) {
         self.flags
             .insert(PaneFlags::STATUSDRAWN);
-        self.dead_time = Some(now);
+        process.mark_dead(now);
     }
 
-    pub(crate) fn take_wait_item(&mut self) -> Option<QueueItemId> {
-        self.wait_item
-            .take()
-    }
-
-    pub(crate) fn set_wait_item(&mut self, item: Option<QueueItemId>) {
-        self.wait_item = item;
-    }
-
-    pub(crate) fn output_offset(&self) -> &PaneBufferOffset {
-        &self.offset
-    }
-
-    pub(crate) fn output_offset_mut(&mut self) -> &mut PaneBufferOffset {
-        &mut self.offset
-    }
-
-    pub(crate) fn base_offset(&self) -> usize {
-        self.base_offset
-    }
-
-    pub(crate) fn set_base_offset(&mut self, offset: usize) {
-        self.base_offset = offset;
-    }
-
-    pub(crate) fn output_generation(&self) -> u64 {
-        self.output_generation
-    }
-
-    pub(crate) fn last_output_time(&self) -> i64 {
-        self.last_output_time
-    }
-
+    /// Ports pane snapshotting in `window_zoom()`; saves the current cell and clears zoom visibility.
     pub(crate) fn save_layout_cell(&mut self) {
         self.saved_layout_cell = self.layout_cell;
         self.layout_cell = None;
     }
 
+    /// Ports pane restoration in `window_unzoom()`; consumes the saved cell and clears only `ZOOMED`.
     pub(crate) fn restore_layout_cell(&mut self) {
         self.layout_cell = self
             .saved_layout_cell
@@ -1005,495 +798,31 @@ impl Pane {
             .remove(PaneFlags::ZOOMED);
     }
 
+    /// Pane's most recent window-local activity rank.
     pub(crate) fn active_point(&self) -> u32 {
         self.active_point
     }
 
+    /// Commits an activity rank allocated by the owning window.
     pub(crate) fn set_active_point(&mut self, point: u32) {
         self.active_point = point;
     }
 
-    pub(crate) fn search(&self) -> (Option<&BStr>, bool) {
-        let text = self
-            .searchstr
-            .as_ref()
-            .map(|text| BStr::new(text.as_slice()));
-        (text, self.searchregex)
-    }
-
-    pub(crate) fn set_search(&mut self, text: Option<BString>, regex: bool) {
-        self.searchstr = text;
-        self.searchregex = regex;
-    }
-
-    pub(crate) fn set_last_theme(&mut self, theme: ClientTheme) {
-        self.last_theme = theme;
-    }
-
-    pub(crate) fn control_colours(&self) -> (Option<Colour>, Option<Colour>) {
-        (self.control_bg, self.control_fg)
-    }
-
-    pub(crate) fn set_control_colours(&mut self, background: Option<Colour>, foreground: Option<Colour>) {
-        self.control_bg = background;
-        self.control_fg = foreground;
-    }
-
-    pub(crate) fn resize_deadline_order(&self) -> Option<DeadlineDispatchOrder> {
-        self.resize_deadline_order
-    }
-
-    pub(crate) fn sync_deadline_order(&self) -> Option<DeadlineDispatchOrder> {
-        self.sync_deadline_order
-    }
-
-    pub(crate) fn scrollbar_style(&self) -> &Style {
+    /// Cached scrollbar width, padding and appearance used by model geometry.
+    pub fn scrollbar_style(&self) -> &Style {
         &self.scrollbar_style
     }
 
-    pub(crate) fn set_scrollbar_style(&mut self, style: Style) {
+    /// Replaces the cached scrollbar style after inherited style expansion has finished.
+    pub fn set_scrollbar_style(&mut self, style: Style) {
         self.scrollbar_style = style;
     }
 
-    /// The slider's top row and height from the last scrollbar draw.
-    pub(crate) fn scrollbar_slider(&self) -> (u32, u32) {
-        (self.sb_slider_y, self.sb_slider_h)
-    }
-
-    pub(crate) fn set_scrollbar_slider(&mut self, top: u32, height: u32) {
-        self.sb_slider_y = top;
-        self.sb_slider_h = height;
-    }
-
-    pub(crate) fn set_scrollbar_hover(&mut self, hovered: bool) {
-        self.sb_auto_hover = hovered;
-    }
-
-    pub(crate) fn prompt(&self) -> Option<&Prompt> {
-        self.prompt
-            .as_deref()
-    }
-
-    /// Whether input is currently routed through a pane prompt.
-    pub(crate) fn has_prompt(&self) -> bool {
-        self.prompt
-            .is_some()
-    }
-
-    /// The cursor column of the pane prompt as last drawn.
-    pub(crate) fn prompt_column(&self) -> u32 {
-        self.prompt_cx
-    }
-
-    pub(crate) fn set_prompt_column(&mut self, column: u32) {
-        self.prompt_cx = column;
-    }
-
-    pub(crate) fn last_prompt_time(&self) -> i64 {
-        self.last_prompt_time
-    }
-
-    /// OSC 133 `A`: a shell prompt was shown.
-    pub(crate) fn mark_prompt(&mut self, now: i64) {
-        self.last_prompt_time = now;
-    }
-
-    pub(crate) fn command_start_time(&self) -> i64 {
-        self.cmd_start_time
-    }
-
-    pub(crate) fn command_end_time(&self) -> i64 {
-        self.cmd_end_time
-    }
-
-    pub(crate) fn command_status(&self) -> Option<u8> {
-        self.command_status
-    }
-
-    /// OSC 133 `C`: a command started; the previous end time and status are forgotten.
-    pub(crate) fn start_command(&mut self, now: i64) {
-        self.cmd_start_time = now;
-        self.cmd_end_time = 0;
-        self.flags
-            .insert(PaneFlags::CMDRUNNING);
-        self.command_status = None;
-    }
-
-    /// OSC 133 `D`: the running command finished with `status`.
-    pub(crate) fn finish_command(&mut self, now: i64, status: u8) {
-        self.cmd_end_time = now;
-        self.flags
-            .remove(PaneFlags::CMDRUNNING);
-        self.command_status = Some(status);
-    }
-
-    pub(crate) fn pipe_pid(&self) -> Option<nix::unistd::Pid> {
-        self.pipe_pid
-    }
-
-    pub(crate) fn set_pipe_pid(&mut self, pid: Option<nix::unistd::Pid>) {
-        self.pipe_pid = pid;
-    }
-
-    pub(crate) fn pipe_offset(&self) -> &PaneBufferOffset {
-        &self.pipe_offset
-    }
-
-    /// Starts piping from the current output position (C `cmd_pipe_pane_exec`).
-    pub(crate) fn start_pipe(&mut self, endpoint: NativeEndpoint) {
-        self.pipe_offset = self.offset;
-        self.pipe_endpoint = Some(endpoint);
-    }
-
-    /// Respawn starts the pane, buffer base and pipe at the beginning of the new output.
-    pub(crate) fn reset_output_offsets(&mut self) {
-        self.offset
-            .used = 0;
-        self.base_offset = 0;
-        self.pipe_offset
-            .used = 0;
-    }
-
-    pub(crate) fn border_status_line_mut(&mut self) -> &mut StyleLine {
-        &mut self.border_status_line
-    }
-
-    /// The border cell cached for the active or inactive style, if computed since the last reset.
-    pub(crate) fn cached_border_cell(&self, active: bool) -> Option<Cell> {
-        if active { self.active_border_gc } else { self.border_gc }
-    }
-
-    pub(crate) fn cache_border_cell(&mut self, active: bool, cell: Cell) {
-        if active {
-            self.active_border_gc = Some(cell);
-        } else {
-            self.border_gc = Some(cell);
-        }
-    }
-
-    /// Forgets both cached border cells so the next draw recomputes them.
-    pub(crate) fn clear_border_cells(&mut self) {
-        self.border_gc = None;
-        self.active_border_gc = None;
-    }
-
-    /// The cached `window-active-style` or `window-style` cell and its dim level.
-    pub(crate) fn cached_window_cell(&self, active: bool) -> (Cell, u32) {
-        if active {
-            (self.cached_active_gc, self.cached_active_dim)
-        } else {
-            (self.cached_gc, self.cached_dim)
-        }
-    }
-
-    pub(crate) fn set_cached_window_cell(&mut self, active: bool, cell: Cell) {
-        if active {
-            self.cached_active_gc = cell;
-        } else {
-            self.cached_gc = cell;
-        }
-    }
-
-    pub(crate) fn set_cached_window_dim(&mut self, active: bool, dim: u32) {
-        if active {
-            self.cached_active_dim = dim;
-        } else {
-            self.cached_dim = dim;
-        }
-    }
-
-    pub(crate) fn sync_dirty_rows_mut(&mut self) -> &mut Vec<bool> {
-        &mut self.sync_dirty
-    }
-
-    // Spawn commits process data in the order C's `spawn_pane` assigns it: command and cwd while
-    // preparing, the shell once chosen, the pid right after fork (-1 on failure), the tty name last.
-    pub(crate) fn set_argv(&mut self, argv: Vec<BString>) {
-        self.argv = argv;
-    }
-
-    pub(crate) fn set_cwd(&mut self, cwd: BString) {
-        self.cwd = Some(cwd);
-    }
-
-    pub(crate) fn set_shell(&mut self, shell: BString) {
-        self.shell = Some(shell);
-    }
-
-    pub(crate) fn set_pid(&mut self, pid: i32) {
-        self.pid = pid;
-    }
-
-    pub(crate) fn set_tty(&mut self, tty: BString) {
-        self.tty = tty;
-    }
-
-    /// A PTY read produced bytes (C `window_pane_read_callback` stamps the time).
-    pub(crate) fn record_output_time(&mut self, now: i64) {
-        self.last_output_time = now;
-    }
-
-    /// One parse of new output (C `input_parse_buffer` bumps the generation).
-    pub(crate) fn bump_output_generation(&mut self) {
-        self.output_generation += 1;
-    }
-
-    pub(crate) fn scrollbar_auto_visible(&self) -> bool {
-        self.sb_auto_visible
-    }
-
-    pub(crate) fn take_pipe_endpoint(&mut self) -> Option<NativeEndpoint> {
-        self.pipe_endpoint
-            .take()
-    }
-
-    /// Both endpoints at once, PTY first, for a close barrier that walks them together.
-    pub(crate) fn endpoints_mut(&mut self) -> [Option<&mut NativeEndpoint>; 2] {
-        [
-            self.endpoint
-                .as_mut(),
-            self.pipe_endpoint
-                .as_mut(),
-        ]
-    }
-
-    pub(super) fn find_mode_entry(&self, id: ModeId) -> Option<&WindowModeEntry> {
-        self.mode_entries
-            .get(&id)
-            .map(|entry| &**entry)
-    }
-
-    pub(super) fn mode_entry_mut(&mut self, id: ModeId) -> Option<&mut WindowModeEntry> {
-        self.mode_entries
-            .get_mut(&id)
-            .map(|entry| &mut **entry)
-    }
-
-    /// Mode identities in stack order, current first.
-    pub(super) fn mode_ids(&self) -> &[ModeId] {
-        &self.mode_order
-    }
-
-    pub(crate) fn prompt_mut(&mut self) -> Option<&mut Prompt> {
-        self.prompt
-            .as_deref_mut()
-    }
-
-    pub(super) fn prompt_data(&self) -> Option<&Rc<PanePrompt>> {
-        self.prompt_data
-            .as_ref()
-    }
-
-    /// Installs a prompt with its shared identity, returning the prompt it replaces.
-    pub(super) fn install_prompt(&mut self, prompt: Box<Prompt>, data: Rc<PanePrompt>) -> Option<Box<Prompt>> {
-        let replaced = self
-            .prompt
-            .replace(prompt);
-        self.prompt_data = Some(data);
-        replaced
-    }
-
-    /// Takes the prompt and its identity together; the identity is absent only for a prompt without one.
-    pub(super) fn take_prompt(&mut self) -> Option<(Box<Prompt>, Option<Rc<PanePrompt>>)> {
-        let prompt = self
-            .prompt
-            .take()?;
-        Some((
-            prompt,
-            self.prompt_data
-                .take(),
-        ))
-    }
-
-    /// Forgets the prompt identity only if it is still `data` (a newer prompt may have replaced it).
-    pub(super) fn forget_prompt_data(&mut self, data: &Rc<PanePrompt>) {
-        if self
-            .prompt_data
-            .as_ref()
-            .is_some_and(|current| Rc::ptr_eq(current, data))
-        {
-            self.prompt_data = None;
-        }
-    }
-
-    /// Borrow the PTY descriptor for no longer than the pane endpoint borrow.
-    pub(crate) fn descriptor(&self) -> Option<BorrowedFd<'_>> {
-        self.endpoint()?
-            .descriptor()
-    }
-
-    pub(crate) fn pipe_descriptor(&self) -> Option<BorrowedFd<'_>> {
-        self.pipe_endpoint()?
-            .descriptor()
-    }
-
-    /// Native endpoint of the pane PTY, if the pane has one.
-    pub(crate) fn endpoint(&self) -> Option<&NativeEndpoint> {
-        self.endpoint
-            .as_ref()
-    }
-
-    /// Mutable native endpoint of the pane PTY, if the pane has one.
-    pub(crate) fn endpoint_mut(&mut self) -> Option<&mut NativeEndpoint> {
-        self.endpoint
-            .as_mut()
-    }
-
-    pub(crate) fn pipe_endpoint(&self) -> Option<&NativeEndpoint> {
-        self.pipe_endpoint
-            .as_ref()
-    }
-
-    pub(crate) fn pipe_endpoint_mut(&mut self) -> Option<&mut NativeEndpoint> {
-        self.pipe_endpoint
-            .as_mut()
-    }
-
-    /// Bytes read from the PTY and not yet drained by the minimum consumer.
-    pub(crate) fn input_len(&self) -> usize {
-        match self.endpoint() {
-            Some(endpoint) => endpoint
-                .ingress()
-                .len(),
-            None => 0,
-        }
-    }
-
-    pub(crate) fn drain_input(&mut self, length: usize) {
-        if let Some(endpoint) = self.endpoint_mut() {
-            endpoint.consume_ingress(length);
-        }
-    }
-
-    pub(crate) fn set_read_enabled(&mut self, enabled: bool) {
-        if let Some(endpoint) = self.endpoint_mut() {
-            endpoint.set_read_enabled(enabled);
-        }
-    }
-
-    /// Queue bytes for the pane PTY.
-    pub fn write(&mut self, bytes: &[u8]) {
-        if let Some(endpoint) = self.endpoint_mut() {
-            endpoint.write(bytes);
-        }
-    }
-
-    /// Bytes queued for the pipe-pane child but not yet written.
-    pub(crate) fn pipe_queue(&self) -> usize {
-        match self.pipe_endpoint() {
-            Some(endpoint) => endpoint.pending_write_bytes(),
-            None => 0,
-        }
-    }
-
-    pub fn new_data(&self, offset: PaneBufferOffset) -> &[u8] {
-        let Some(endpoint) = self.endpoint() else {
-            return &[];
-        };
-        let input_length = endpoint
-            .ingress()
-            .len();
-        let consumed = Self::consumed_input(self.base_offset(), offset, input_length);
-        &endpoint.ingress()[consumed..]
-    }
-
-    /// Reads the consumed prefix from a buffer snapshot without retaining the pane borrow.
-    pub(crate) fn consumed_input(base_offset: usize, offset: PaneBufferOffset, input_length: usize) -> usize {
-        // Absolute PTY byte counters can wrap while a consumer's relative offset remains valid.
-        offset
-            .used
-            .wrapping_sub(base_offset)
-            .min(input_length)
-    }
-
-    pub(crate) fn unread_len(&self, offset: PaneBufferOffset) -> usize {
-        // Keep the same modulo byte accounting as the absolute consumer and base counters.
-        let consumed = offset
-            .used
-            .wrapping_sub(self.base_offset());
-        self.input_len()
-            .wrapping_sub(consumed)
-    }
-
-    fn enqueue_new_pipe_data(&mut self) {
-        let (Some(endpoint), Some(pipe)) = (&self.endpoint, &mut self.pipe_endpoint) else {
-            return;
-        };
-        let consumed = Self::consumed_input(
-            self.base_offset,
-            self.pipe_offset,
-            endpoint
-                .ingress()
-                .len(),
-        );
-        pipe.write(&endpoint.ingress()[consumed..]);
-    }
-
-    /// Forward pipe input while borrowing both endpoints in place, preserving the pipe's read allocation.
-    pub(crate) fn forward_pipe_input(&mut self) {
-        let Some(pipe) = &mut self.pipe_endpoint else {
-            return;
-        };
-        // Endpoint writes only enqueue bytes and wake the role; they do not re-enter the pane.
-        if let Some(endpoint) = &mut self.endpoint {
-            endpoint.write(pipe.ingress());
-        }
-        pipe.consume_ingress(
-            pipe.ingress()
-                .len(),
-        );
-    }
-
-    /// Copies unread PTY output to the pipe-pane child and logs what stays buffered.
-    pub(super) fn forward_output_to_pipe(&mut self) {
-        let has_pipe_descriptor = self
-            .pipe_descriptor()
-            .is_some();
-        if has_pipe_descriptor {
-            let new_size = self
-                .new_data(*self.pipe_offset())
-                .len();
-            if new_size > 0 {
-                let probe_pipe_before = crate::runtime::probe::measure(|| self.pipe_queue());
-                self.enqueue_new_pipe_data();
-                crate::runtime::probe::observe_pipe_enqueue(
-                    self.id()
-                        .get(),
-                    new_size,
-                    probe_pipe_before,
-                    || self.pipe_queue(),
-                );
-                let unread = self.unread_len(*self.pipe_offset());
-                self.pipe_offset
-                    .advance(unread, new_size);
-            }
-        }
-        crate::log_debug!(
-            "%{} has {} bytes",
-            self.id()
-                .get(),
-            self.input_len()
-        );
-    }
-
-    /// Classifies the current descriptor as copy, view or another mode.
-    pub(crate) fn mode(&self) -> i32 {
-        if let Some(descriptor) = self.current_mode_descriptor() {
-            if ptr::eq(descriptor, &WINDOW_COPY_MODE) {
-                return WINDOW_PANE_COPY_MODE;
-            }
-            if ptr::eq(descriptor, &WINDOW_VIEW_MODE) {
-                return WINDOW_PANE_VIEW_MODE;
-            }
-        }
-        WINDOW_PANE_NO_MODE
-    }
-
     /// Returns the first matching visible base-screen line, one-based, or zero when no line matches.
-    pub(crate) fn search_visible_line(&self, term: &[u8], regex: bool, ignore_case: bool) -> u32 {
-        let grid = self
-            .base()
-            .grid();
+    /// Port of `window_pane_search()`; searches NUL-terminated term bytes with glob containment or POSIX regex,
+    /// trimming trailing C whitespace from each line. Invalid regex also returns zero; history/mode screens are excluded.
+    pub fn search_visible_line(screen: &Screen, term: &[u8], regex: bool, ignore_case: bool) -> u32 {
+        let grid = screen.grid();
         let term = c_string_bytes(term);
         let mut glob_pattern = Vec::new();
         let mut expression = if regex {
@@ -1529,39 +858,423 @@ impl Pane {
         0
     }
 
-    /// Sends a size transition to the PTY, doing nothing when the pane has no descriptor.
-    pub(crate) fn send_resize(&self, size: Size, pixels: Size) {
-        let Some(descriptor) = self.descriptor() else {
-            return;
-        };
-        crate::log_debug!(
-            "window_pane_send_resize: %{} resize to {},{}",
-            self.id
-                .get(),
-            size.width,
-            size.height
-        );
-        if let Err(error) = crate::platform::osdep_linux::set_terminal_size(descriptor, size, pixels) {
-            crate::fatal!(error, "ioctl failed");
+    /// Measures the pane interior plus reserved scrollbar width/padding, excluding borders.
+    /// Port of `window_pane_full_size_offset()`; `window` must own this pane and its layout.
+    /// A left reserved scrollbar shifts the signed origin; auto-hidden overlays reserve no space.
+    pub(crate) fn full_geometry(&self, window: &Window, active_hides: bool, alternate: bool) -> Rect<i32> {
+        let scrollbar_width = self.reserved_scrollbar_width(window, active_hides, alternate) as u32;
+        Rect {
+            origin: Point {
+                x: self
+                    .position()
+                    .x
+                    - if window
+                        .scrollbar()
+                        .1
+                        == ScrollbarPosition::Left
+                    {
+                        scrollbar_width as i32
+                    } else {
+                        0
+                    },
+                y: self
+                    .position()
+                    .y,
+            },
+            size: Size {
+                width: self
+                    .size()
+                    .width
+                    + scrollbar_width,
+                height: self
+                    .size()
+                    .height,
+            },
         }
     }
 
-    /// Installs the pane endpoint and binds its parser without looking the pane up again.
-    pub(crate) fn set_event(&mut self, core: &CoreState, descriptor: Option<OwnedFd>) {
-        if let Some(descriptor) = descriptor {
-            self.install_endpoint(NativeEndpoint::create(descriptor, ModelLink::Pane(self.id()), true, true));
+    /// Whether this floating pane, including borders and reserved scrollbar, overlaps another pane.
+    /// Both panes must belong to `window`; the other pane's scrollbar counts but its borders do not.
+    /// Port of `window_pane_floating_overlaps()` with half-open cell bounds.
+    pub fn floating_overlaps(
+        &self,
+        pane: &Pane,
+        window: &Window,
+        active_hides: bool,
+        lines: PaneBorderLines,
+        alternate: (bool, bool),
+    ) -> bool {
+        if !self.is_floating(window.layout()) {
+            return false;
         }
-        self.install_input_parser(InputParserHandle::new(
-            core,
-            crate::terminal::input::InputOwner::Pane(self.model_key()),
-        ));
+        let Rect {
+            origin: floating_origin,
+            size: floating_size,
+        } = self.full_geometry(window, active_hides, alternate.0);
+        let Rect {
+            origin,
+            size,
+        } = pane.full_geometry(window, active_hides, alternate.1);
+        let border = i32::from(lines != PaneBorderLines::PANE_LINES_NONE);
+        floating_origin.x - border < origin.x + size.width as i32
+            && floating_origin.x + floating_size.width as i32 + border > origin.x
+            && floating_origin.y - border < origin.y + size.height as i32
+            && floating_origin.y + floating_size.height as i32 + border > origin.y
+    }
+
+    /// Installs the pane endpoint and binds its parser without looking the pane up again.
+    /// Port of `window_pane_set_event()`; requires bound pane identity. Takes descriptor ownership when supplied,
+    /// always creates a pane-bound parser, and leaves endpoint opening to the lifecycle dispatcher.
+    /// Returns any replaced parser lease for explicit release after the model and screen borrows end.
+    ///
+    /// # Panics
+    /// Panics if parser registration identity or deadline ordering is exhausted.
+    pub fn set_event(
+        &mut self,
+        input: InputBorrow<'_>,
+        io: &mut PaneIo,
+        screens: &mut PaneScreens,
+        descriptor: Option<OwnedFd>,
+    ) -> Option<InputParserHandle> {
+        if let Some(descriptor) = descriptor {
+            io.install_endpoint(NativeEndpoint::create(descriptor, ModelLink::Pane(self.id()), true, true));
+        }
+        screens.install_input_parser(InputParserHandle::new(input, InputOwner::Pane(self.model_key())))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::emulator::screen::ScreenMode;
+    use crate::kernel::PaneBufferOffset;
+    use crate::mux::window::Panes;
+    use crate::mux::window::test_support;
     use crate::mux::window::test_support::window_empty;
+    use crate::runtime::{DeadlineKind, DeadlineOwner};
+
+    mod mouse_positions {
+        use crate::emulator::test_support::input::PaneFixture;
+        use crate::kernel::geometry::{Point, Size};
+        use crate::kernel::mouse::MouseEvent;
+
+        /// A pane offset from the viewport origin, with distinct right and bottom edges.
+        fn pane() -> PaneFixture {
+            let fixture = PaneFixture::new(0);
+            let core = fixture.core();
+            crate::server::layout_fix::resize_pane(
+                core.server_borrow(),
+                fixture.pane(),
+                Size {
+                    width: 20,
+                    height: 10,
+                },
+            );
+            core.mux_borrow()
+                .with_registry_mut(|registry| {
+                    registry
+                        .pane_mut(fixture.pane())
+                        .unwrap()
+                        .set_position(Point {
+                            x: 10,
+                            y: 5,
+                        });
+                });
+            fixture
+        }
+
+        /// Given viewport and status offsets, when translating either report, then pane coordinates keep both.
+        #[test]
+        fn status_viewport_offsets_previous_reports_and_pane_edges_are_preserved() {
+            // Given
+            let fixture = pane();
+            let mut mouse = MouseEvent {
+                x: 10,
+                y: 6,
+                last_x: 12,
+                last_y: 8,
+                status_at: Some(0),
+                status_lines: 1,
+                ..Default::default()
+            };
+            // When / Then
+            fixture
+                .core()
+                .mux_borrow()
+                .with_registry(|registry| {
+                    let pane = registry
+                        .pane(fixture.pane())
+                        .unwrap();
+                    assert_eq!(pane.mouse_position(&mouse, false), Some((0, 0)));
+                    assert_eq!(pane.mouse_position(&mouse, true), Some((2, 2)));
+                    mouse.offset_x = 1;
+                    mouse.offset_y = 2;
+                    assert_eq!(pane.mouse_position(&mouse, false), Some((1, 2)));
+                    mouse.x = 29;
+                    assert_eq!(pane.mouse_position(&mouse, false), None);
+                    mouse.x = 9;
+                    assert_eq!(pane.mouse_position(&mouse, false), Some((0, 2)));
+                    mouse.x = 8;
+                    assert_eq!(pane.mouse_position(&mouse, false), None);
+                });
+        }
+
+        /// Given each pane edge and an unsigned wrapped report, when translated, then only interior cells match.
+        #[test]
+        fn right_bottom_and_wrapped_coordinates_stay_outside() {
+            // Given
+            let fixture = pane();
+            for (x, y, expected) in [
+                (10, 5, Some((0, 0))),
+                (29, 14, Some((19, 9))),
+                (30, 5, None),
+                (10, 15, None),
+                (9, 5, None),
+                (10, 4, None),
+                (u32::MAX, 5, None),
+            ] {
+                let mouse = MouseEvent {
+                    x,
+                    y,
+                    ..Default::default()
+                };
+                // When / Then
+                fixture
+                    .core()
+                    .mux_borrow()
+                    .with_registry(|registry| {
+                        let pane = registry
+                            .pane(fixture.pane())
+                            .unwrap();
+                        assert_eq!(pane.mouse_position(&mouse, false), expected, "report ({x}, {y})");
+                    });
+            }
+        }
+    }
+
+    #[test]
+    fn floating_overlap_includes_enclosing_panes_but_not_tiled_panes() {
+        let mut window = window_empty();
+        let cell = window
+            .layout_mut()
+            .create(None);
+        window
+            .layout_mut()
+            .set_floating(cell, true);
+        let mut floating = Pane::empty();
+        floating.layout_cell = Some(cell);
+        floating.sx = 20;
+        floating.sy = 10;
+        let mut pane = Pane::empty();
+        pane.xoff = 5;
+        pane.yoff = 3;
+        pane.sx = 8;
+        pane.sy = 4;
+
+        assert!(floating.floating_overlaps(
+            &pane,
+            &window,
+            false,
+            PaneBorderLines::PANE_LINES_NONE,
+            (false, false)
+        ));
+        window
+            .layout_mut()
+            .set_floating(cell, false);
+        assert!(!floating.floating_overlaps(
+            &pane,
+            &window,
+            false,
+            PaneBorderLines::PANE_LINES_SINGLE,
+            (false, false)
+        ));
+    }
+
+    #[test]
+    fn floating_overlap_counts_border_cells_with_half_open_edges() {
+        let mut window = window_empty();
+        let cell = window
+            .layout_mut()
+            .create(None);
+        window
+            .layout_mut()
+            .set_floating(cell, true);
+        let mut floating = Pane::empty();
+        floating.layout_cell = Some(cell);
+        floating.sx = 2;
+        floating.sy = 2;
+        let mut pane = Pane::empty();
+        pane.xoff = 10;
+        pane.yoff = 10;
+        pane.sx = 10;
+        pane.sy = 10;
+
+        for (x, y) in [(8, 11), (20, 11), (11, 8), (11, 20)] {
+            floating.set_position(Point {
+                x,
+                y,
+            });
+            assert!(!floating.floating_overlaps(
+                &pane,
+                &window,
+                false,
+                PaneBorderLines::PANE_LINES_NONE,
+                (false, false)
+            ));
+            assert!(floating.floating_overlaps(
+                &pane,
+                &window,
+                false,
+                PaneBorderLines::PANE_LINES_SINGLE,
+                (false, false)
+            ));
+        }
+        for (x, y) in [(7, 11), (21, 11), (11, 7), (11, 21), (21, 21)] {
+            floating.set_position(Point {
+                x,
+                y,
+            });
+            assert!(!floating.floating_overlaps(
+                &pane,
+                &window,
+                false,
+                PaneBorderLines::PANE_LINES_SINGLE,
+                (false, false)
+            ));
+        }
+    }
+
+    #[test]
+    fn floating_overlap_counts_reserved_scrollbars_on_both_panes_and_sides() {
+        let mut window = window_empty();
+        let cell = window
+            .layout_mut()
+            .create(None);
+        window
+            .layout_mut()
+            .set_floating(cell, true);
+        let mut floating = Pane::empty();
+        floating.layout_cell = Some(cell);
+        floating.sx = 4;
+        floating.sy = 3;
+        floating
+            .scrollbar_style
+            .width = Some(1);
+        floating
+            .scrollbar_style
+            .pad = Some(1);
+        let mut pane = Pane::empty();
+        pane.sx = 4;
+        pane.sy = 3;
+        pane.scrollbar_style
+            .width = Some(1);
+        pane.scrollbar_style
+            .pad = Some(1);
+
+        for side in [ScrollbarPosition::Left, ScrollbarPosition::Right] {
+            for (floating_x, pane_x) in [(0, 5), (5, 0)] {
+                floating.xoff = floating_x;
+                pane.xoff = pane_x;
+                window.set_scrollbar(ScrollbarMode::Off, side);
+                assert!(!floating.floating_overlaps(
+                    &pane,
+                    &window,
+                    false,
+                    PaneBorderLines::PANE_LINES_NONE,
+                    (false, false)
+                ));
+                window.set_scrollbar(ScrollbarMode::On, side);
+                assert!(floating.floating_overlaps(
+                    &pane,
+                    &window,
+                    false,
+                    PaneBorderLines::PANE_LINES_NONE,
+                    (false, false)
+                ));
+            }
+        }
+    }
+
+    mod full_geometry {
+        use super::{Pane, Point, Rect, Size, test_support};
+        use crate::process::PaneIo;
+
+        /// Given a pane at a negative offset without a reserved scrollbar, when measured, then its rect is exact.
+        #[test]
+        fn an_unreserved_scrollbar_leaves_position_and_size_unchanged() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let window = test_support::window(&core, Size::default());
+            let mut pane = Pane::empty();
+            let position = Point {
+                x: -3,
+                y: 7,
+            };
+            let size = Size {
+                width: 12,
+                height: 4,
+            };
+            pane.set_position(position);
+            pane.queue_resize(&mut PaneIo::default(), size.width, size.height);
+
+            // When
+            let geometry = core
+                .mux_borrow()
+                .with_registry(|_| pane.full_geometry(&window, false, false));
+
+            // Then
+            assert_eq!(
+                geometry,
+                Rect {
+                    origin: position,
+                    size
+                }
+            );
+        }
+    }
+
+    mod terminal_resize {
+        use super::Size;
+        use crate::process::PaneIo;
+        use crate::runtime::test_support::pending_endpoint;
+
+        /// Given a PTY pane, when resized, then the kernel observes the same low-16-bit dimensions.
+        #[test]
+        fn pty_resize_keeps_dimension_truncation() {
+            // Given
+            let pty = crate::platform::pty::open_pty(None, None).unwrap();
+            let (master, slave) = pty.into_parts();
+            let mut io = PaneIo::default();
+            io.install_endpoint(*pending_endpoint(master, true, true));
+            // When
+            io.send_resize(
+                0,
+                Size {
+                    width: 65536 + 83,
+                    height: 65536 + 27,
+                },
+                Size {
+                    width: 8,
+                    height: 16,
+                },
+            );
+            // Then
+            let mut command = std::process::Command::new("/usr/bin/timeout");
+            command
+                .args(["2", "/bin/stty", "size"])
+                .stdin(std::process::Stdio::from(slave));
+            let output = command
+                .output()
+                .unwrap();
+            assert!(
+                output
+                    .status
+                    .success(),
+                "stty failed: {output:?}"
+            );
+            assert_eq!(output.stdout, b"27 83\n");
+        }
+    }
 
     mod zoom {
         use super::*;
@@ -1636,6 +1349,7 @@ mod tests {
 
     mod search {
         use super::*;
+        use crate::emulator::test_support::input::PaneFixture;
 
         /// Given visible text, when searched, then glob and regex matching keep line numbers and C-string bounds.
         #[test]
@@ -1643,7 +1357,7 @@ mod tests {
             // Given
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
-            let fixture = crate::terminal::input::test_support::PaneFixture::new(0);
+            let fixture = PaneFixture::new(0);
             fixture.parse(b"alpha \r\nBeta42\t\r\nomega");
             let cases: [(&[u8], bool, bool, u32); 7] = [
                 (b"alpha", false, false, 1),
@@ -1658,12 +1372,17 @@ mod tests {
             // When / Then
             fixture
                 .core()
-                .with_registry(|registry| {
-                    let pane = registry
-                        .pane(fixture.pane())
+                .mux_borrow()
+                .with_registry_and_screens(|_, screens| {
+                    let pane = screens
+                        .get(fixture.pane())
                         .unwrap();
                     for (term, regex, ignore_case, expected) in cases {
-                        assert_eq!(pane.search_visible_line(term, regex, ignore_case), expected, "{term:?}");
+                        assert_eq!(
+                            Pane::search_visible_line(pane.base(), term, regex, ignore_case),
+                            expected,
+                            "{term:?}"
+                        );
                     }
                 });
         }
@@ -1674,18 +1393,19 @@ mod tests {
             // Given
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
-            let fixture = crate::terminal::input::test_support::PaneFixture::new(0);
+            let fixture = PaneFixture::new(0);
             fixture.parse(b"base text");
             test_support::install_mode_screen(fixture.core(), fixture.pane(), Screen::default());
 
             // When / Then
             fixture
                 .core()
-                .with_registry(|registry| {
-                    let pane = registry
-                        .pane(fixture.pane())
+                .mux_borrow()
+                .with_registry_and_screens(|_, screens| {
+                    let pane = screens
+                        .get(fixture.pane())
                         .unwrap();
-                    assert_eq!(pane.search_visible_line(b"base", false, false), 1);
+                    assert_eq!(Pane::search_visible_line(pane.base(), b"base", false, false), 1);
                 });
         }
     }
@@ -1699,15 +1419,16 @@ mod tests {
             for status in [0, 7 << 8, 15] {
                 // Given
                 let mut pane = Pane::empty();
+                let mut process = PaneProcess::default();
                 pane.flags = PaneFlags::ACTIVITY;
 
                 // When
-                pane.record_exit_status(status);
+                pane.record_exit_status(&mut process, status);
 
                 // Then
-                assert_eq!(pane.exit_status(), status, "wait status was decoded instead of stored");
+                assert_eq!(process.exit_status(), status, "wait status was decoded instead of stored");
                 assert_eq!(pane.flags(), PaneFlags::ACTIVITY | PaneFlags::STATUSREADY | PaneFlags::EXITED);
-                assert_eq!(pane.dead_time(), None, "exit status arrival marked remain-on-exit death");
+                assert_eq!(process.dead_time(), None, "exit status arrival marked remain-on-exit death");
             }
         }
     }
@@ -1722,22 +1443,23 @@ mod tests {
             let mut pane = Pane::empty();
             let retained = PaneFlags::STATUSREADY | PaneFlags::EXITED | PaneFlags::ACTIVITY;
             pane.flags = retained;
-            pane.status = 9;
-            pane.dead_time = Some(10);
+            let mut process = PaneProcess::default();
+            process.record_exit_status(9);
+            process.mark_dead(10);
 
             // When
-            pane.mark_dead(30);
+            pane.mark_dead(&mut process, 30);
 
             // Then
             assert_eq!(pane.flags(), retained | PaneFlags::STATUSDRAWN);
-            assert_eq!(pane.dead_time(), Some(30));
-            assert_eq!(pane.exit_status(), 9, "marking death rewrote the raw exit status");
+            assert_eq!(process.dead_time(), Some(30));
+            assert_eq!(process.exit_status(), 9, "marking death rewrote the raw exit status");
         }
     }
 
     mod layout_snapshot {
         use super::*;
-        use crate::runtime::slots::GenerationalKey;
+        use crate::kernel::slots::GenerationalKey;
 
         /// Given a pane layout, when zoom saves and restores it, then the original cell returns and zoom clears.
         #[test]
@@ -1792,18 +1514,21 @@ mod tests {
         fn each_batch_records_its_time_even_when_the_clock_moves_backwards() {
             // Given
             let mut pane = Pane::empty();
-            pane.output_generation = 3;
-            pane.last_output_time = 20;
+            let mut io = PaneIo::default();
+            for _ in 0..3 {
+                io.bump_output_generation();
+            }
+            io.record_output_time(20);
             pane.flags = PaneFlags::CHANGED;
 
             for (now, generation) in [(25, 4), (25, 5), (10, 6)] {
                 // When
-                pane.record_output_time(now);
-                pane.bump_output_generation();
+                io.record_output_time(now);
+                io.bump_output_generation();
 
                 // Then
-                assert_eq!(pane.last_output_time(), now);
-                assert_eq!(pane.output_generation(), generation);
+                assert_eq!(io.last_output_time(), now);
+                assert_eq!(io.output_generation(), generation);
                 assert_eq!(pane.flags(), PaneFlags::CHANGED, "output accounting changed flags");
             }
         }
@@ -1811,68 +1536,27 @@ mod tests {
 
     mod appearance {
         use super::*;
-        use crate::runtime::slots::GenerationalKey;
-
-        /// Given separate active and inactive borders, when reset, then neither cached style survives.
-        #[test]
-        fn border_caches_are_independent_and_reset_together() {
-            // Given
-            let mut pane = Pane::empty();
-            let inactive = Cell {
-                foreground: Colour::Palette(2),
-                ..Cell::default()
-            };
-            let active = Cell {
-                foreground: Colour::Palette(3),
-                ..Cell::default()
-            };
-            assert_eq!(pane.cached_border_cell(false), None);
-            assert_eq!(pane.cached_border_cell(true), None);
-            // When / Then
-            pane.cache_border_cell(false, inactive);
-            assert_eq!(pane.cached_border_cell(false), Some(inactive));
-            assert_eq!(pane.cached_border_cell(true), None);
-            pane.cache_border_cell(true, active);
-            assert_eq!(pane.cached_border_cell(false), Some(inactive));
-            assert_eq!(pane.cached_border_cell(true), Some(active));
-            pane.clear_border_cells();
-            assert_eq!(pane.cached_border_cell(false), None);
-            assert_eq!(pane.cached_border_cell(true), None);
-        }
-
-        /// Given remembered raw search bytes, when regex mode changes or text clears, then both values round-trip.
-        #[test]
-        fn remembered_search_keeps_bytes_and_regex_policy() {
-            // Given
-            let mut pane = Pane::empty();
-            assert_eq!(pane.search(), (None, false));
-            for regex in [false, true] {
-                // When
-                pane.set_search(Some(BString::from(b"a\xff".as_slice())), regex);
-                // Then
-                assert_eq!(pane.search(), (Some(BStr::new(b"a\xff")), regex));
-            }
-            pane.set_search(None, false);
-            assert_eq!(pane.search(), (None, false));
-        }
+        use crate::kernel::slots::GenerationalKey;
 
         /// Given identical style caches, when only active dimming changes, then the pane needs redraw.
         #[test]
         fn active_style_redraw_is_required_only_when_cached_appearance_differs() {
             // Given
-            let mut pane = Pane::empty();
+            let pane = Pane::empty();
             // When / Then
-            pane.redraw_active_style();
+            let settings = crate::mux::emulator_settings::default_emulator_settings().window_defaults;
+            let mut screens = PaneScreens::new(settings);
+            pane.redraw_active_style(&mut screens, [(Cell::ZEROED, 0); 2]);
             assert!(
-                !pane
-                    .flags
-                    .contains(PaneFlags::REDRAW)
+                !screens
+                    .flags()
+                    .contains(ScreenFlags::REDRAW)
             );
-            pane.cached_active_dim = 1;
-            pane.redraw_active_style();
+            pane.redraw_active_style(&mut screens, [(Cell::ZEROED, 0), (Cell::ZEROED, 1)]);
             assert!(
-                pane.flags
-                    .contains(PaneFlags::REDRAW)
+                screens
+                    .flags()
+                    .contains(ScreenFlags::REDRAW)
             );
         }
 
@@ -1913,6 +1597,8 @@ mod tests {
 
     mod theme {
         use super::*;
+        use crate::emulator::test_support::input::PaneFixture;
+        use crate::server::pane_presentation::PanePresentation;
 
         /// Given a cursor-dependent background, when theme updates are enabled, then the saved theme is live.
         #[test]
@@ -1920,7 +1606,8 @@ mod tests {
             // Given
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
-            let fixture = crate::terminal::input::test_support::PaneFixture::new(0);
+            let fixture = PaneFixture::new(0);
+            let core = fixture.core();
             let style = b"bg=#{?#{==:#{cursor_x},1},white,black}";
 
             for (input, expected) in
@@ -1930,28 +1617,68 @@ mod tests {
                 fixture.parse(input);
                 fixture
                     .core()
+                    .mux_borrow()
                     .with_registry_mut(|registry| {
                         let pane = registry
                             .pane_mut(fixture.pane())
                             .unwrap();
                         pane.options_mut()
                             .set_string(b"window-style", style, false);
-                        pane.insert_flags(PaneFlags::STYLECHANGED);
+                        core.mux_borrow()
+                            .screens()
+                            .mark_style_changed(pane.model_key(), false);
                     });
                 fixture.parse(b"\x1b[?2031h");
 
                 // Then
-                fixture
-                    .core()
-                    .with_registry(|registry| {
-                        assert_eq!(
-                            registry
-                                .pane(fixture.pane())
-                                .unwrap()
-                                .last_theme,
-                            expected
-                        );
-                    });
+                assert_eq!(
+                    fixture
+                        .core()
+                        .ui_borrow()
+                        .with_pane_ui(fixture.pane(), |ui| ui.last_theme()),
+                    Some(expected)
+                );
+            }
+        }
+
+        /// Theme queries commit presentation before clearing the pending flag and emitting the exact reply.
+        #[test]
+        fn theme_query_records_state_clears_pending_and_preserves_reply_bytes() {
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(0);
+            let core = fixture.core();
+            let mux = core.mux_borrow();
+            for (style, theme, reply) in [
+                (b"bg=white".as_slice(), ClientTheme::THEME_LIGHT, b"\x1b[?997;2n".as_slice()),
+                (b"bg=black".as_slice(), ClientTheme::THEME_DARK, b"\x1b[?997;1n".as_slice()),
+            ] {
+                mux.with_registry_mut(|registry| {
+                    let pane = registry
+                        .pane_mut(fixture.pane())
+                        .unwrap();
+                    pane.options_mut()
+                        .set_string(b"window-style", style, false);
+                    mux.screens()
+                        .mark_style_changed(pane.model_key(), true);
+                });
+                fixture.parse(b"\x1b[?996n");
+                assert_eq!(fixture.replies(), reply);
+                assert_eq!(
+                    core.ui_borrow()
+                        .with_pane_ui(fixture.pane(), |ui| ui.last_theme()),
+                    Some(theme)
+                );
+                mux.with_registry(|registry| {
+                    let pane = registry
+                        .pane(fixture.pane())
+                        .unwrap();
+                    assert!(
+                        !mux.screens()
+                            .flags(pane.model_key())
+                            .contains(ScreenFlags::THEMECHANGED)
+                    );
+                });
             }
         }
 
@@ -1959,36 +1686,93 @@ mod tests {
         #[test]
         fn unchanged_theme_preserves_pending_change_and_changed_theme_commits_it() {
             // Given
-            let mut pane = Pane::empty();
-            pane.last_theme = ClientTheme::THEME_LIGHT;
-            pane.flags
-                .insert(PaneFlags::THEMECHANGED);
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let fixture = PaneFixture::new(0);
+            let core = fixture.core();
+            let mux = core.mux_borrow();
+            let key = fixture.pane();
+            let (endpoint, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+            core.ui_borrow()
+                .with_pane_ui_mut(key, |ui| ui.set_last_theme(ClientTheme::THEME_LIGHT));
+            mux.with_registry_and_pane_process_mut(|registry, processes| {
+                let pane = registry
+                    .pane_mut(key)
+                    .unwrap();
+                processes
+                    .get_mut(key)
+                    .unwrap()
+                    .io_mut()
+                    .install_endpoint(NativeEndpoint::create(
+                        endpoint.into(),
+                        ModelLink::Pane(pane.id()),
+                        true,
+                        true,
+                    ));
+                mux.screens()
+                    .with_pane_mut(key, |screens| {
+                        screens
+                            .base_mut()
+                            .set_mode(ScreenMode::THEME_UPDATES)
+                    })
+                    .unwrap();
+                pane.options_mut()
+                    .set_string(b"window-style", b"bg=white", false);
+                mux.screens()
+                    .mark_style_changed(pane.model_key(), true);
+            });
             // When / Then
-            pane.send_theme_update(ClientTheme::THEME_LIGHT);
-            assert!(
-                pane.flags
-                    .contains(PaneFlags::THEMECHANGED)
+            PanePresentation::new(core.server_borrow()).send_theme_update(key);
+            mux.with_registry_and_pane_process_mut(|registry, processes| {
+                let pane = registry
+                    .pane_mut(key)
+                    .unwrap();
+                assert!(
+                    mux.screens()
+                        .flags(pane.model_key())
+                        .contains(ScreenFlags::THEMECHANGED)
+                );
+                assert_eq!(
+                    processes
+                        .get(key)
+                        .unwrap()
+                        .io()
+                        .endpoint()
+                        .unwrap()
+                        .pending_write_bytes(),
+                    0
+                );
+                pane.options_mut()
+                    .set_string(b"window-style", b"bg=black", false);
+                mux.screens()
+                    .mark_style_changed(pane.model_key(), false);
+            });
+            PanePresentation::new(core.server_borrow()).send_theme_update(key);
+            assert_eq!(
+                core.ui_borrow()
+                    .with_pane_ui(key, |ui| ui.last_theme()),
+                Some(ClientTheme::THEME_DARK)
             );
-            pane.send_theme_update(ClientTheme::THEME_DARK);
-            assert_eq!(pane.last_theme, ClientTheme::THEME_DARK);
-            assert!(
-                !pane
-                    .flags
-                    .contains(PaneFlags::THEMECHANGED)
-            );
-        }
-
-        /// Given stored control colours and no client, when queried, then both colours are unavailable.
-        #[test]
-        fn control_colour_requires_an_active_control_client() {
-            // Given
-            let mut pane = Pane::empty();
-            pane.control_fg = Some(Colour::Default);
-            pane.control_bg = Some(Colour::Terminal);
-            let registry = ModelRegistry::new();
-            // When / Then
-            assert_eq!(pane.control_colour(&registry, ColourComponent::Foreground), None);
-            assert_eq!(pane.control_colour(&registry, ColourComponent::Background), None);
+            mux.with_registry_and_pane_process(|registry, processes| {
+                let pane = registry
+                    .pane(key)
+                    .unwrap();
+                assert!(
+                    !mux.screens()
+                        .flags(pane.model_key())
+                        .contains(ScreenFlags::THEMECHANGED)
+                );
+                assert_eq!(
+                    processes
+                        .get(key)
+                        .unwrap()
+                        .io()
+                        .endpoint()
+                        .unwrap()
+                        .pending_write_bytes(),
+                    b"\x1b[?997;1n".len()
+                );
+            });
         }
     }
 
@@ -2005,7 +1789,7 @@ mod tests {
                 // Given
                 let core = crate::app::core::test_support::test_core();
                 let mut window = window_empty();
-                let mut pane = Pane::empty();
+                let pane = Pane::empty();
                 let cases = [
                     (ScrollbarMode::On, 0, (1, 0, 1, 0)),
                     (ScrollbarMode::AutoHide, 0, (0, 1, 0, 0)),
@@ -2020,18 +1804,20 @@ mod tests {
                             .scrollbar()
                             .1,
                     );
-                    pane.set_scrollbar_visible(visible != 0);
                     // When
-                    let actual = core.with_registry(|registry| {
-                        let overlay = pane.scrollbar_overlay(&window, registry);
-                        let visible = pane.scrollbar_visible(&window, registry);
-                        (
-                            pane.reserves_scrollbar(&window, registry) as i32,
-                            overlay as i32,
-                            visible as i32,
-                            (overlay && visible) as i32,
-                        )
-                    });
+                    let actual = core
+                        .mux_borrow()
+                        .with_registry(|_| {
+                            let modes = PaneScrollbarModes::default();
+                            let overlay = pane.scrollbar_overlay(&window, modes, false);
+                            let visible = pane.scrollbar_visible(&window, modes, visible != 0, false);
+                            (
+                                pane.reserves_scrollbar(&window, modes.active_hides, false) as i32,
+                                overlay as i32,
+                                visible as i32,
+                                (overlay && visible) as i32,
+                            )
+                        });
                     // Then
                     assert_eq!(actual, expected, "policy={policy:?}, visible={visible}");
                 }
@@ -2045,48 +1831,89 @@ mod tests {
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
             let core = crate::app::core::test_support::test_core();
+            let mux = core.mux_borrow();
             let key = test_support::pane(&core, Size::default());
-            let order = core.with_registry_mut(|registry| {
-                let pane = registry
-                    .pane_mut(key)
-                    .unwrap();
-                pane.set_scrollbar_visible(true);
-                pane.set_scrollbar_hover(true);
-                pane.scrollbar_deadline_order()
+            Panes::new(mux).set_scrollbar_visible(key, true);
+            Panes::new(mux).set_scrollbar_hover(key, true);
+            let order = mux.with_registry(|registry| {
+                registry
+                    .pane(key)
+                    .unwrap()
+                    .scrollbar_deadline_order()
+                    .unwrap()
             });
             let now = tokio::time::Instant::now();
-            core.arm(DeadlineOwner::Pane(key), DeadlineKind::PaneScrollbar, order, now);
+            mux.deadlines()
+                .arm(DeadlineOwner::Pane(key), DeadlineKind::PaneScrollbar, order, now);
             let due = core
                 .pop_due(now, core.deadline_revision_cutoff())
                 .unwrap();
 
             // When
-            core.panes()
-                .handle_scrollbar_due(key, due);
+            let mut fx = crate::mux::MuxEffects::new();
+            Panes::new(mux).handle_scrollbar_due(key, due, &mut fx);
+            crate::server::mux_effects::flush(core.server_borrow(), &mut fx);
 
             // Then
-            assert!(!core.is_armed(DeadlineOwner::Pane(key), DeadlineKind::PaneScrollbar));
-            core.with_registry(|registry| {
+            assert!(
+                !mux.deadlines()
+                    .is_armed(DeadlineOwner::Pane(key), DeadlineKind::PaneScrollbar)
+            );
+            let facts = mux.with_registry(|registry| {
+                registry
+                    .pane(key)
+                    .unwrap()
+                    .scrollbar_facts()
+            });
+            assert!(!facts.visible, "expired visibility");
+            assert!(!facts.hovered, "expired hover");
+            mux.with_registry(|registry| {
                 let pane = registry
                     .pane(key)
                     .unwrap();
-                assert!(!pane.scrollbar_auto_visible(), "expired visibility");
-                assert!(!pane.sb_auto_hover, "expired hover");
                 assert!(
-                    pane.flags()
-                        .contains(PaneFlags::REDRAW),
+                    mux.screens()
+                        .flags(pane.model_key())
+                        .contains(ScreenFlags::REDRAW),
                     "visibility invalidates pane"
                 );
             });
+        }
+
+        /// Visibility transitions clear hover only on hide, including a repeated hide.
+        #[test]
+        fn scrollbar_visibility_and_hover_round_trip() {
+            let mut pane = Pane::empty();
+            assert_eq!(pane.scrollbar_facts(), ScrollbarFacts::default());
+            assert_eq!(pane.scrollbar_deadline_order(), None);
+            pane.set_scrollbar_hover(true);
+            assert!(pane.set_scrollbar_visible(true));
+            assert!(!pane.set_scrollbar_visible(true));
+            assert_eq!(
+                pane.scrollbar_facts(),
+                ScrollbarFacts {
+                    visible: true,
+                    hovered: true
+                }
+            );
+            assert!(pane.set_scrollbar_visible(false));
+            assert_eq!(pane.scrollbar_facts(), ScrollbarFacts::default());
+            pane.set_scrollbar_hover(true);
+            assert!(!pane.set_scrollbar_visible(false));
+            assert!(
+                !pane
+                    .scrollbar_facts()
+                    .hovered
+            );
         }
 
         /// Given scrollbar policies, when visibility changes, then reservation, overlay and hover stay distinct.
         #[test]
         fn scrollbar_policy_distinguishes_reserved_and_autohide_visibility() {
             // Given
-            let registry = ModelRegistry::new();
+            let modes = PaneScrollbarModes::default();
             let mut window = window_empty();
-            let mut pane = Pane::empty();
+            let pane = Pane::empty();
             // When / Then
             window.set_scrollbar(
                 ScrollbarMode::On,
@@ -2094,36 +1921,32 @@ mod tests {
                     .scrollbar()
                     .1,
             );
-            assert!(pane.reserves_scrollbar(&window, &registry));
-            assert!(pane.scrollbar_visible(&window, &registry));
-            assert!(!pane.scrollbar_overlay(&window, &registry));
+            assert!(pane.reserves_scrollbar(&window, modes.active_hides, false));
+            assert!(pane.scrollbar_visible(&window, modes, false, false));
+            assert!(!pane.scrollbar_overlay(&window, modes, false));
             window.set_scrollbar(
                 ScrollbarMode::AutoHide,
                 window
                     .scrollbar()
                     .1,
             );
-            assert!(!pane.reserves_scrollbar(&window, &registry));
-            assert!(pane.scrollbar_overlay(&window, &registry));
-            assert!(!pane.scrollbar_visible(&window, &registry));
-            assert!(pane.set_scrollbar_visible(true));
-            assert!(!pane.set_scrollbar_visible(true));
-            assert!(pane.scrollbar_visible(&window, &registry));
-            pane.set_scrollbar_hover(true);
-            assert!(pane.set_scrollbar_visible(false));
-            assert!(!pane.sb_auto_hover);
+            assert!(!pane.reserves_scrollbar(&window, modes.active_hides, false));
+            assert!(pane.scrollbar_overlay(&window, modes, false));
+            assert!(!pane.scrollbar_visible(&window, modes, false, false));
+            assert!(pane.scrollbar_visible(&window, modes, true, false));
             window.set_scrollbar(
                 ScrollbarMode::Modal,
                 window
                     .scrollbar()
                     .1,
             );
-            assert!(!pane.shows_scrollbar(&window, &registry));
+            assert!(!pane.shows_scrollbar(&window, modes, false));
         }
     }
 
     mod lifetime {
         use super::*;
+        use crate::command::test_support::completed_item;
 
         /// Given an exited pane, when a waiter or editor lacks its status, then destruction waits.
         #[test]
@@ -2132,13 +1955,33 @@ mod tests {
             let mut pane = Pane::empty();
             pane.flags
                 .insert(PaneFlags::EXITED);
-            pane.wait_item = Some(crate::command::cmd_queue::test_support::completed_item());
+            let mut process = PaneProcess::default();
+            process.set_wait_item(Some(completed_item()));
 
             // When / Then
-            assert!(!pane.is_destroy_ready(), "waiter must retain the pane until status arrives");
+            assert!(
+                !pane.is_destroy_ready(&PaneIo::default(), process.wait_item(), process.editor_pending()),
+                "waiter must retain the pane until status arrives"
+            );
             pane.flags
                 .insert(PaneFlags::STATUSREADY);
-            assert!(pane.is_destroy_ready(), "status-ready waiter must not block destruction");
+            assert!(
+                pane.is_destroy_ready(&PaneIo::default(), process.wait_item(), process.editor_pending()),
+                "status-ready waiter must not block destruction"
+            );
+        }
+
+        /// A pending editor blocks an exited pane even without a wait item, until raw status is ready.
+        #[test]
+        fn pending_editor_blocks_destruction_until_status_is_ready() {
+            let mut pane = Pane::empty();
+            pane.flags
+                .insert(PaneFlags::EXITED);
+            assert!(pane.is_destroy_ready(&PaneIo::default(), None, false));
+            assert!(!pane.is_destroy_ready(&PaneIo::default(), None, true));
+            pane.flags
+                .insert(PaneFlags::STATUSREADY);
+            assert!(pane.is_destroy_ready(&PaneIo::default(), None, true));
         }
     }
 
@@ -2149,7 +1992,7 @@ mod tests {
         #[test]
         fn absent_endpoints_have_empty_queues() {
             // Given
-            let mut pane = Pane::empty();
+            let mut pane = PaneIo::default();
 
             // When
             pane.write(b"\xff\0output");
@@ -2176,26 +2019,34 @@ mod tests {
                     .is_none()
             );
             assert!(
-                pane.new_data(PaneBufferOffset {
-                    used: 0
-                })
-                .is_empty()
+                pane.new_data(PaneBufferOffset::new(0))
+                    .is_empty()
             );
         }
     }
 
+    /// The notification transition is exactly the queued transition, and the model commits its new size.
     #[test]
-    fn pending_resizes_keep_fifo_order_and_handle_empty_and_single_queues() {
-        crate::mux::window::tests::pending_resizes_keep_fifo_order_and_handle_empty_and_single_queues();
-    }
-
-    #[test]
-    fn pending_resizes_coalesce_to_the_latest_different_size() {
-        crate::mux::window::tests::pending_resizes_coalesce_to_the_latest_different_size();
-    }
-
-    #[test]
-    fn pending_resizes_keep_the_final_resize_after_returning_to_the_start() {
-        crate::mux::window::tests::pending_resizes_keep_the_final_resize_after_returning_to_the_start();
+    fn queue_resize_commits_dimensions_and_returns_the_io_transition() {
+        let mut pane = Pane::empty();
+        let mut io = PaneIo::default();
+        pane.queue_resize(&mut io, 80, 24);
+        io.clear_pending_resizes();
+        let resize = pane.queue_resize(&mut io, 90, 30);
+        assert_eq!(resize.old_size(), (80, 24));
+        assert_eq!(resize.size(), (90, 30));
+        assert_eq!(
+            pane.size(),
+            Size {
+                width: 90,
+                height: 30
+            }
+        );
+        assert_eq!(
+            io.pending_resizes()
+                .copied()
+                .collect::<Vec<_>>(),
+            [resize]
+        );
     }
 }

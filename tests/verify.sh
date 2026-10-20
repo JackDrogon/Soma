@@ -5,8 +5,8 @@ set -u
 SCRIPT_DIR=$(dirname "$(readlink -f "$0")")
 ROOT=$(readlink -f "$SCRIPT_DIR/..")
 OUTPUT_ROOT="$ROOT/_ref/tmp"
-SOURCE="$ROOT/_ref/progress/tmux-rust-port/tmp/20260912T041457Z/tmux-source"
-BASELINE="$ROOT/_ref/baseline/pre-idiom/tmux"
+SOURCE="$ROOT/_ref/progress/upstream-sync/tmux-source-95c1c3d7"
+BASELINE="$ROOT/_ref/baseline/sync-95c1c3d7-sgr58/tmux"
 BUILD_BINARY="$ROOT/target/debug/tmux"
 SCOPE=quick
 JOBS=64
@@ -40,7 +40,7 @@ declare -A STAGE_GROUPS=(
     [test]="cargo-build cargo-test resource-probe"
     [runtime]="${RUNTIME_STAGES[*]}"
 )
-# Differential comparisons against the frozen pre-migration build (tests/diff/README.md).
+# Differential comparisons against the frozen Soma baseline build (tests/diff/README.md).
 declare -A DIFF_TOOLS=(
     [diff-terminal]=terminal-diff.py
     [diff-format]=format-diff.py
@@ -64,7 +64,7 @@ representative upstream cases alongside each other.
 
 --full adds the resource-probe cfg typecheck, the resource probe, all-features Cargo tests with
 doctests, the layout contracts, the differential comparisons of tests/diff against the frozen
-pre-migration build, and replaces the four upstream cases with all 151.
+Soma baseline build, and replaces the four upstream cases with all 216.
 
 Options:
   --full            use the full scope
@@ -74,7 +74,7 @@ Options:
   --run-root PATH   absolute directory under _ref/tmp; an existing one from an earlier invocation
                     with the same scope is reused, so a long run can be split into bounded steps
   --baseline PATH   baseline binary for the full-scope comparisons
-                    (default: _ref/baseline/pre-idiom/tmux)
+                    (default: _ref/baseline/sync-95c1c3d7-sgr58/tmux)
   --report          run nothing; evaluate the run root and fail on any missing or failed stage
   -h, --help        show this help
 
@@ -307,7 +307,7 @@ if [[ $REPORT_ONLY == false ]]; then
     build_status=SKIP
     if selected cargo-build; then
         run_stage cargo-build 180 /bin/bash -c "
-            cargo build --workspace --locked || exit \$?
+            cargo build --locked --bin tmux || exit \$?
             if [[ -e \"\$3\" ]]; then
                 recorded=\$(cut -d ' ' -f 1 \"\$4\") || exit \$?
                 current=\$(/usr/bin/sha256sum \"\$2\") || exit \$?
@@ -336,7 +336,7 @@ if [[ $REPORT_ONLY == false ]]; then
             if [[ $SCOPE == full ]]; then
                 run_stage cargo-test 230 just test
             else
-                run_stage cargo-test 180 cargo nextest run --workspace --locked --all-targets
+                run_stage cargo-test 180 cargo nextest run --workspace --locked --tests --benches
             fi
         fi
         selected resource-probe && run_stage resource-probe 600 just resource-probe
@@ -414,7 +414,7 @@ fi
 ENDED_NS=$(date +%s%N)
 TOTAL_MS=$(((ENDED_NS - STARTED_NS) / 1000000))
 EXPECTED_REGRESS=${#QUICK_CASES[@]}
-[[ $SCOPE == full ]] && EXPECTED_REGRESS=151
+[[ $SCOPE == full ]] && EXPECTED_REGRESS=216
 PARTIAL=false
 [[ -n $ONLY ]] && PARTIAL=true
 

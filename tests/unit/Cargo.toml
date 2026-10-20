@@ -1,0 +1,37 @@
+# Unit tests: the whole source tree compiled as one crate (`src/unit.rs`), so every context's `mod tests` and the
+# shared fixtures built on the composition root keep reaching all contexts. Its non-test lib build also gives the
+# whole-tree dead-code check that the per-context crates cannot (design: plans/ddd-architecture.md §8 P4).
+[package]
+name = "soma-unit"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[lib]
+path = "../../src/unit.rs"
+bench = false
+
+[features]
+usdt-probes = ["dep:usdt"]
+
+[dependencies]
+bitflags.workspace = true
+bstr.workspace = true
+jiff.workspace = true
+nix.workspace = true
+pure-rust-locales.workspace = true
+regex.workspace = true
+rustix.workspace = true
+signal-hook-registry.workspace = true
+smallvec.workspace = true
+terminfokit.workspace = true
+tokio.workspace = true
+unicode-width.workspace = true
+usdt = { workspace = true, optional = true }
+xerror.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

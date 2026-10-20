@@ -1,19 +1,23 @@
-use super::*;
-use crate::mux::model::ModelRegistry;
+use crate::kernel::model_key::{PaneKey, WindowKey};
+use crate::mux::ModelRegistry;
 
 /// Window ownership and pane-order queries within one registry borrow.
+/// Borrows rather than pins owners; returned keys alone do not prolong window or pane lifetime.
 #[derive(Clone, Copy)]
-pub(crate) struct WindowRegistry<'a> {
+pub struct WindowRegistry<'a> {
     registry: &'a ModelRegistry,
 }
 
 impl<'a> WindowRegistry<'a> {
-    pub(crate) fn new(registry: &'a ModelRegistry) -> Self {
+    /// Lends window queries for this registry borrow; neither the view nor copied keys retain owners.
+    pub fn new(registry: &'a ModelRegistry) -> Self {
         Self {
             registry,
         }
     }
 
+    /// Sums link ownership and temporary pins, matching `struct window.references`.
+    /// The key must resolve to retained window storage, including semantically destroyed storage.
     pub(super) fn window_references(&self, key: WindowKey) -> usize {
         let usage = self
             .registry
@@ -22,7 +26,9 @@ impl<'a> WindowRegistry<'a> {
         usage.links + usage.pins
     }
 
-    pub(crate) fn pane_zindex(&self, key: PaneKey) -> Option<u32> {
+    /// Port of `window_pane_zindex()`: counts preceding floats, adding one for a tiled target.
+    /// Returns `None` for a missing pane/parent or absent stacking entry; retained parent storage is valid.
+    pub fn pane_zindex(&self, key: PaneKey) -> Option<u32> {
         let pane = self
             .registry
             .pane(key)?;
@@ -48,20 +54,25 @@ impl<'a> WindowRegistry<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kernel::geometry::Size;
+    use crate::kernel::mux_id::WindowId;
     use crate::mux::window::test_support;
+    use crate::mux::window::{Pane, PaneRecordsMut, WindowRegistryMut};
 
     /// Given tiled and floating panes, when ranked, then floating panes come first and a dead window keeps its storage.
     #[test]
     fn zindex_and_count_read_retained_window_storage() {
         let core = crate::app::core::test_support::test_core();
-        core.with_registry_mut(|registry| {
-            let window = Box::new(test_support::window(&core, crate::geometry::Size::default()));
+        let mux = core.mux_borrow();
+        mux.with_registry_mut(|registry| {
+            let window = Box::new(test_support::window(&core, Size::default()));
             let window_key = registry.insert_window(window);
             let window = registry
                 .window_mut(window_key)
                 .unwrap();
             window.bind(WindowId::new(0), window_key);
-            let pane = Box::new(Pane::new(&core, window_key, 0, 0));
+            let settings = crate::mux::emulator_settings::default_emulator_settings().window_defaults;
+            let pane = Box::new(Pane::new(mux, window_key, 0, 0, settings).0);
             let key = PaneRecordsMut::new(registry).create_pane(pane);
             let window = registry
                 .window_mut(window_key)
@@ -84,7 +95,8 @@ mod tests {
                 window
                     .layout_mut()
                     .set_floating(cell, true);
-                let mut pane = Box::new(Pane::new(&core, window_key, 0, 0));
+                let settings = crate::mux::emulator_settings::default_emulator_settings().window_defaults;
+                let mut pane = Box::new(Pane::new(mux, window_key, 0, 0, settings).0);
                 pane.set_layout_cell(Some(cell));
                 let pane_key = PaneRecordsMut::new(registry).create_pane(pane);
                 let window = registry

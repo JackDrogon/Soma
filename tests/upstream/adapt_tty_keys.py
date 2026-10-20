@@ -8,6 +8,9 @@ from frozen_adapter import replace_sync_block
 FIXED_SOURCE_SHA256 = (
     "53909ef664b55815128ba3d3f5abc15708246d112b0beac6d19849f7a6296980"
 )
+UPSTREAM_FIXED_SHA256 = (
+    "53ecb6d7bf26a7fb0051ecd1d8154b27974ce94c2da11e7dbf6c8778b1fc8558"
+)
 ORIGINAL_BLOCK = b"""\
 \t$TMUX2 command-prompt -k 'display-message -pl '"$format_string" > "$TMP" &
 \tsleep 0.05
@@ -44,13 +47,18 @@ ADAPTER_BLOCK = b"""\
 
 def transform(source):
     return replace_sync_block(
-        source, "tty-keys.sh", FIXED_SOURCE_SHA256, ORIGINAL_BLOCK, ADAPTER_BLOCK
+        source, "tty-keys.sh", FIXED_SOURCE_SHA256, ORIGINAL_BLOCK, ADAPTER_BLOCK,
+        upstream_fixed_sha256=UPSTREAM_FIXED_SHA256,
     )
 
 
 def adapt(regress_dir):
     target = regress_dir / "tty-keys.sh"
-    adapted = transform(target.read_bytes())
+    source = target.read_bytes()
+    adapted = transform(source)
+    if adapted == source:
+        print("unchanged tty-keys.sh: upstream already synchronizes prompt readiness")
+        return
     target.write_bytes(adapted)
     print("adapted tty-keys.sh: prompt-ready synchronization replaces 50ms wait")
 

@@ -9,18 +9,23 @@ use rustix::stdio::{dup2_stderr, dup2_stdin, dup2_stdout};
 use rustix::termios::{OptionalActions, Termios, Winsize, tcsetattr, tcsetwinsize};
 
 /// Both ends of a new pseudo-terminal.
-pub(crate) struct Pty {
+pub struct Pty {
     /// The multiplexer's end.
-    pub(crate) master: OwnedFd,
+    master: OwnedFd,
     /// The terminal a child process runs on.
-    pub(crate) slave: OwnedFd,
+    slave: OwnedFd,
 }
 
 impl Pty {
+    /// Transfers the master and slave descriptors in their declaration order.
+    pub fn into_parts(self) -> (OwnedFd, OwnedFd) {
+        (self.master, self.slave)
+    }
+
     /// Makes the slave this process's controlling terminal and standard streams, as glibc's `login_tty` does
     /// in a `forkpty` child, then closes both ends. It neither allocates nor unwinds, so a just-forked child
     /// may call it.
-    pub(crate) fn login(self) -> io::Result<()> {
+    pub fn login(self) -> io::Result<()> {
         setsid()?;
         ioctl_tiocsctty(&self.slave)?;
         dup2_stdin(&self.slave)?;
@@ -31,7 +36,7 @@ impl Pty {
 
 /// Opens a pseudo-terminal as glibc's `openpty` does: neither end is close-on-exec or becomes a controlling
 /// terminal, and the optional settings (applied with `TCSAFLUSH`) and size go to the slave.
-pub(crate) fn open_pty(termios: Option<&Termios>, size: Option<Winsize>) -> io::Result<Pty> {
+pub fn open_pty(termios: Option<&Termios>, size: Option<Winsize>) -> io::Result<Pty> {
     let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY;
     let master = openpt(flags)?;
     grantpt(&master)?;

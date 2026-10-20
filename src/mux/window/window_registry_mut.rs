@@ -1,18 +1,24 @@
-use super::*;
-use crate::mux::model::ModelRegistry;
+use super::{PaneFlags, Window};
+use crate::kernel::model_key::{PaneKey, WindowKey};
+use crate::mux::ModelRegistry;
+use std::mem;
 
 /// Window registration and pane-order commits within one exclusive registry borrow.
-pub(crate) struct WindowRegistryMut<'a> {
+/// Does not retain owners or run reentrant effects; callers notify only after this view is released.
+pub struct WindowRegistryMut<'a> {
     registry: &'a mut ModelRegistry,
 }
 
 impl<'a> WindowRegistryMut<'a> {
-    pub(crate) fn new(registry: &'a mut ModelRegistry) -> Self {
+    /// Lends window commits for this exclusive registry borrow; reentrant effects must follow its release.
+    pub fn new(registry: &'a mut ModelRegistry) -> Self {
         Self {
             registry,
         }
     }
 
+    /// Owns, binds and publicly indexes a window with a freshly allocated ID.
+    /// Ports the registration part of `window_create()`; starts with zero links/pins and no notifications.
     pub(crate) fn create_window(&mut self, window: Box<Window>) -> WindowKey {
         let id = self
             .registry
@@ -30,6 +36,9 @@ impl<'a> WindowRegistryMut<'a> {
         key
     }
 
+    /// Commits prepared history and selection, allocating the active rank and marking the pane changed.
+    /// Ports the state commit in `window_set_active_pane()`; both keys must be live and related.
+    /// Selection validation, focus, redraw and notifications are the caller's responsibility.
     pub(super) fn commit_active_pane(
         &mut self,
         window_key: WindowKey,
@@ -53,6 +62,9 @@ impl<'a> WindowRegistryMut<'a> {
         pane.insert_flags(PaneFlags::CHANGED);
     }
 
+    /// Removes a visited pane and clears `VISITED`, preserving unrelated flags.
+    /// Port of `window_pane_stack_remove()`; searches indexed windows if a cross-window swap
+    /// left the entry in an old owner's history. The pane must still be registered.
     pub(super) fn remove_pane_from_history(&mut self, history: &mut Vec<PaneKey>, key: PaneKey) {
         let pane = self
             .registry
@@ -97,6 +109,8 @@ impl<'a> WindowRegistryMut<'a> {
             .remove_flags(PaneFlags::VISITED);
     }
 
+    /// Moves a registered pane to the MRU head, removing its prior entry before setting `VISITED`.
+    /// Port of `window_pane_stack_push()`; the supplied history is committed by the caller.
     pub(super) fn push_pane_history(&mut self, history: &mut Vec<PaneKey>, key: PaneKey) {
         self.remove_pane_from_history(history, key);
         history.insert(0, key);
@@ -106,7 +120,9 @@ impl<'a> WindowRegistryMut<'a> {
             .insert_flags(PaneFlags::VISITED);
     }
 
-    pub(crate) fn remove_pane_history(&mut self, window: WindowKey, pane: PaneKey) {
+    /// Removes a registered pane's visit from a live window's history and commits the updated list.
+    /// Uses the `window_pane_stack_remove()` rules without changing active selection or notifying.
+    pub fn remove_pane_history(&mut self, window: WindowKey, pane: PaneKey) {
         let owner = self
             .registry
             .window_mut(window)
@@ -120,7 +136,9 @@ impl<'a> WindowRegistryMut<'a> {
             .last_panes_mut() = history;
     }
 
-    pub(crate) fn move_floating_pane_back(&mut self, window: WindowKey, pane: PaneKey) {
+    /// Places an existing stacking entry behind the other floats and before the first tiled pane.
+    /// Ports the inactive floating-target restoration in `window_unzoom()`; scene invalidation is separate.
+    pub fn move_floating_pane_back(&mut self, window: WindowKey, pane: PaneKey) {
         let owner = self
             .registry
             .window_storage(window)
@@ -130,7 +148,7 @@ impl<'a> WindowRegistryMut<'a> {
             if candidate == pane {
                 continue;
             }
-            if !owner.pane_is_floating(
+            if !owner.pane_is_floating_with_hidden(
                 self.registry
                     .pane(candidate)
                     .expect("ordered pane disappeared"),
@@ -149,17 +167,21 @@ impl<'a> WindowRegistryMut<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kernel::mux_id::WindowId;
+    use crate::kernel::pane_id::PaneId;
     use crate::mux::window::test_support::window_empty;
+    use crate::mux::window::{Pane, PaneRecordsMut, test_support};
 
     mod registration {
         use super::*;
+        use crate::kernel::geometry::Size;
 
         /// Given two windows and their panes, when registered, then keys bind to increasing public IDs.
         #[test]
         fn registration_binds_and_indexes_window_and_pane_identities() {
             // Given
             let core = crate::app::core::test_support::test_core();
-            let size = crate::geometry::Size {
+            let size = Size {
                 width: 80,
                 height: 24,
             };
@@ -167,26 +189,30 @@ mod tests {
                 let window = Box::new(test_support::window(&core, size));
 
                 // When
-                core.with_registry_mut(|registry| {
-                    let window = WindowRegistryMut::new(registry).create_window(window);
-                    let pane = Box::new(Pane::new(&core, window, size.width, size.height));
-                    let pane = PaneRecordsMut::new(registry).create_pane(pane);
+                core.mux_borrow()
+                    .with_registry_mut(|registry| {
+                        let window = WindowRegistryMut::new(registry).create_window(window);
+                        let settings =
+                            crate::mux::emulator_settings::default_emulator_settings().window_defaults;
+                        let pane =
+                            Box::new(Pane::new(core.mux_borrow(), window, size.width, size.height, settings).0);
+                        let pane = PaneRecordsMut::new(registry).create_pane(pane);
 
-                    // Then
-                    let owner = registry
-                        .window(window)
-                        .unwrap();
-                    assert_eq!(owner.key(), Some(window), "window key for ID {id}");
-                    assert_eq!(owner.id(), WindowId::new(id), "window ID allocation");
-                    assert_eq!(registry.window_key_by_id(WindowId::new(id)), Some(window));
-                    let owner = registry
-                        .pane(pane)
-                        .unwrap();
-                    assert_eq!(owner.key(), Some(pane), "pane key for ID {id}");
-                    assert_eq!(owner.id(), PaneId::new(id), "pane ID allocation");
-                    assert_eq!(owner.window_key(), Some(window), "pane parent");
-                    assert_eq!(registry.pane_key_by_id(PaneId::new(id)), Some(pane));
-                });
+                        // Then
+                        let owner = registry
+                            .window(window)
+                            .unwrap();
+                        assert_eq!(owner.key(), Some(window), "window key for ID {id}");
+                        assert_eq!(owner.id(), WindowId::new(id), "window ID allocation");
+                        assert_eq!(registry.window_key_by_id(WindowId::new(id)), Some(window));
+                        let owner = registry
+                            .pane(pane)
+                            .unwrap();
+                        assert_eq!(owner.key(), Some(pane), "pane key for ID {id}");
+                        assert_eq!(owner.id(), PaneId::new(id), "pane ID allocation");
+                        assert_eq!(owner.window_key(), Some(window), "pane parent");
+                        assert_eq!(registry.pane_key_by_id(PaneId::new(id)), Some(pane));
+                    });
             }
         }
     }

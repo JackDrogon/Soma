@@ -1,29 +1,119 @@
 cargo-features = ["profile-rustflags"]
 
-[package]
-name = "soma"
+# One package per DDD context, in the dependency order of their production edges (plans/ddd-architecture.md §8 P4).
+# Each context keeps its directory: `src/<context>/Cargo.toml`, crate root `src/<context>/lib.rs`.
+[workspace]
+members = [
+    "src/text",
+    "src/kernel",
+    "src/platform",
+    "src/runtime",
+    "src/buffer",
+    "src/ipc",
+    "src/language",
+    "src/config",
+    "src/parser",
+    "src/process",
+    "src/queue",
+    "src/emulator",
+    "src/mux",
+    "src/tty",
+    "src/client",
+    "src/format",
+    "src/events",
+    "src/control",
+    "src/ui",
+    "src/server",
+    "src/command",
+    "src/app",
+    "tests/unit",
+]
+resolver = "3"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 authors = ["JackDrogon"]
-autobins = false
 
-[lib]
-crate-type = ["rlib"]
+[workspace.dependencies]
+soma-text = { path = "src/text" }
+soma-kernel = { path = "src/kernel" }
+soma-platform = { path = "src/platform" }
+soma-runtime = { path = "src/runtime" }
+soma-buffer = { path = "src/buffer" }
+soma-ipc = { path = "src/ipc" }
+soma-language = { path = "src/language" }
+soma-config = { path = "src/config" }
+soma-parser = { path = "src/parser" }
+soma-process = { path = "src/process" }
+soma-queue = { path = "src/queue" }
+soma-emulator = { path = "src/emulator" }
+soma-mux = { path = "src/mux" }
+soma-tty = { path = "src/tty" }
+soma-client = { path = "src/client" }
+soma-format = { path = "src/format" }
+soma-events = { path = "src/events" }
+soma-control = { path = "src/control" }
+soma-ui = { path = "src/ui" }
+soma-server = { path = "src/server" }
+soma-command = { path = "src/command" }
+soma-app = { path = "src/app" }
+nix = { version = "0.31.3", default-features = false, features = ["process", "signal"] }
+signal-hook-registry = "1.4.8"
+rustix = { version = "1.1.5", default-features = false, features = ["std", "event", "fs", "net", "pipe", "process", "pty", "rand", "stdio", "system", "termios", "thread", "time", "use-libc"] }
+terminfokit = { version = "0.1.0", default-features = false }
+tokio = { version = "1.53.1", default-features = false, features = ["rt", "net", "time", "sync", "macros"] }
+usdt = { version = "0.6.0", default-features = false }
+bstr = { version = "1.13.1", default-features = false, features = ["std"] }
+smallvec = { version = "1.16.2", default-features = false, features = ["union"] }
+bitflags = { version = "2.13.2", default-features = false }
+regex = { version = "1.13.1", default-features = false, features = ["std", "perf", "unicode"] }
+jiff = { version = "0.2.37", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+pure-rust-locales = "0.8.2"
+unicode-width = "0.2"
+# Domain errors (`#[xerror::code]`); not published on crates.io, so pinned to a revision.
+xerror = { git = "https://github.com/JackDrogon/xerror-rs", rev = "82f176f55b00255a81e6e244168f5537a124100b" }
+criterion = { version = "=0.8.2", default-features = false, features = ["cargo_bench_support", "html_reports"] }
+
+[workspace.lints.rust]
+unused_must_use = "deny"
+unsafe_code = "deny"
+# `just typecheck-probe` / `just resource-probe` set this cfg through RUSTFLAGS.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(soma_internal_resource_probe)"] }
+
+[workspace.lints.clippy]
+# One type per file, named after the type: `hooks/hooks.rs` holds `Hooks` (plans/ddd-architecture.md §6.2–6.3).
+module_inception = "allow"
+# The context crates are workspace-internal (P4, design/p4-crates.md §4): items are `pub` only so a sibling crate can
+# use them, not a published API, so these API-ergonomics lints would only add `Default`/`is_empty` twins nobody calls.
+new_without_default = "allow"
+len_without_is_empty = "allow"
+
+# The root package owns the `tmux` binary, the integration tests and the parser bench. Unit tests live in the
+# `soma-unit` package (`tests/unit/`), which compiles the whole source tree as one crate.
+[package]
+name = "soma"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+autobins = false
+autolib = false
 
 [[bin]]
 name = "tmux"
 path = "src/main.rs"
 
-[lints.rust]
-unused_must_use = "deny"
-unsafe_code = "deny"
+[lints]
+workspace = true
 
 [profile.dev]
 debug = 1
 
 [profile.release]
 opt-level = 3
-lto = "thin"
+# Fat, not thin: with one crate per context, ThinLTO keeps 22 modules and loses the whole-program inlining the
+# single-crate build had (measured: text +7.4%, throughput cycles +3%). Fat LTO merges them back into one module.
+lto = "fat"
 codegen-units = 1
 
 [profile.profiling]
@@ -34,28 +124,29 @@ rustflags = ["-C", "force-frame-pointers=yes", "-C", "force-unwind-tables=yes"]
 
 [features]
 default = []
-usdt-probes = ["dep:usdt"]
+# `dep:usdt` serves the parser bench, a single-crate build; the binary gets probes through soma-app.
+usdt-probes = ["dep:usdt", "soma-app/usdt-probes"]
 
 [dependencies]
-nix = { version = "0.31.3", default-features = false, features = ["process", "signal"] }
-signal-hook-registry = "1.4.8"
-rustix = { version = "1.1.5", default-features = false, features = ["std", "event", "fs", "net", "pipe", "process", "pty", "rand", "stdio", "system", "termios", "thread", "time", "use-libc"] }
-terminfokit = { version = "0.1.0", default-features = false }
-tokio = { version = "1.53.1", default-features = false, features = ["rt", "net", "time", "sync", "macros"] }
-usdt = { version = "0.6.0", default-features = false, optional = true }
-bstr = { version = "1.13.1", default-features = false, features = ["std"] }
-smallvec = { version = "1.16.2", default-features = false, features = ["union"] }
-bitflags = { version = "2.13.2", default-features = false }
-regex = { version = "1.13.1", default-features = false, features = ["std", "perf", "unicode"] }
-jiff = { version = "0.2.37", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
-pure-rust-locales = "0.8.2"
-unicode-width = "0.2"
-# Domain errors (`#[xerror::code]`); not published on crates.io, so pinned to a revision.
-xerror = { git = "https://github.com/JackDrogon/xerror-rs", rev = "82f176f55b00255a81e6e244168f5537a124100b" }
+soma-app.workspace = true
+usdt = { workspace = true, optional = true }
 
+# The parser bench compiles every context's sources itself, so it needs every external crate those sources use.
 [dev-dependencies]
-tokio = { version = "1.53.1", default-features = false, features = ["test-util"] }
-criterion = { version = "=0.8.2", default-features = false, features = ["cargo_bench_support", "html_reports"] }
+nix.workspace = true
+signal-hook-registry.workspace = true
+rustix.workspace = true
+terminfokit.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+bstr.workspace = true
+smallvec.workspace = true
+bitflags.workspace = true
+regex.workspace = true
+jiff.workspace = true
+pure-rust-locales.workspace = true
+unicode-width.workspace = true
+xerror.workspace = true
+criterion.workspace = true
 
 [[bench]]
 name = "parser"

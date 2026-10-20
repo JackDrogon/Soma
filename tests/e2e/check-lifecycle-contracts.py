@@ -270,6 +270,50 @@ class Contracts:
         self.format_target_lifetime_contracts()
         self.option_scope_contracts()
         self.mode_reference_contracts()
+        self.stopped_terminal_key_timer_contracts()
+
+    def stopped_terminal_key_timer_contracts(self):
+        """A lone ESC buffered before lock-client keeps its escape timer across the stopped terminal.
+
+        C `tty_stop_tty` leaves the key timer armed: expiring while locked drops the ESC (the client is suspended);
+        expiring after unlock delivers it before the next key. Neither case may turn ESC + the next key into M-x.
+        """
+        self.call("new-session", "-d", "-s", "keys", "-x", "80", "-y", "24", "cat")
+        self.call("bind-key", "-n", "M-x", "set-option", "-g", "@meta", "hit")
+        client, master = self.attach("=keys")
+        name = self.call("list-clients", "-t", "=keys", "-F", "#{client_name}")
+        pane = self.display("=keys:", "#{pane_id}")
+
+        def lock_with_pending_escape(escape_time, lock_command, settle):
+            self.call("set-option", "-g", "escape-time", str(escape_time))
+            self.call("set-option", "-g", "lock-command", lock_command)
+            os.write(master, b"\x1b")
+            time.sleep(0.1)
+            self.call("lock-client", "-t", name)
+            # Drain the client's terminal while it locks, runs the command and resumes.
+            deadline = time.monotonic() + settle
+            while time.monotonic() < deadline:
+                if select.select([master], [], [], 0.05)[0]:
+                    os.read(master, 65536)
+            os.write(master, b"x")
+
+        def pane_text():
+            return self.call("capture-pane", "-p", "-t", pane).strip()
+
+        # The timer expires while the client is locked: the ESC is dropped, x reaches the pane alone.
+        lock_with_pending_escape(300, "sleep 1.5", 2.5)
+        self.observe("stopped-tty-expired-escape-is-dropped", self.until(pane_text, "x"), "x")
+        self.call("send-keys", "-t", pane, "C-u")
+        self.until(pane_text, "")
+        # The client resumes first: the timer still fires afterwards and delivers ESC before x.
+        lock_with_pending_escape(1000, "true", 2.0)
+        self.observe("resumed-tty-keeps-escape-timer", self.until(pane_text, "^[x"), "^[x")
+        self.observe("stopped-tty-never-forms-meta", self.call("show-options", "-gqv", "@meta"), "")
+        self.call("unbind-key", "-n", "M-x")
+        self.call("set-option", "-gu", "escape-time")
+        self.call("set-option", "-gu", "lock-command")
+        self.call("kill-session", "-t", "=keys")
+        self.detached(client, master)
 
     def monitor_lifetime_contracts(self):
         """Monitor reports keep the object context that fired before teardown."""

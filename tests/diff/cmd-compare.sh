@@ -150,6 +150,30 @@ run_side() {
                 printf "%s\n" "$command" >"$evidence/$label.command"
                 printf "TRACE stage=command group=%s binary=%s command_index=%s command=%s\n" \
                     "$TEST_GROUP" "$tmux" "$index" "$command" >&2
+                if [ "$TEST_GROUP" = spawn ] && [ "$index" -eq 11 ]; then
+                    # The spawn group ends with list-windows, whose automatic window names
+                    # come from the pane foreground process: before the shell has called exec,
+                    # that is the server binary itself, so a name sampled too early reads
+                    # "tmux" instead of "sh" on either side. Wait (bounded) until every pane
+                    # runs sh and every automatic name has caught up; a timeout is an ERROR,
+                    # not a comparison result. The compared command and fields are unchanged.
+                    attempt=0
+                    while :; do
+                        names=$("$tmux" -S "$socket" -f /dev/null list-windows -a \
+                            -F "#{window_name}|#{pane_current_command}" 2>/dev/null) || names=
+                        printf "TRACE stage=readiness group=%s attempt=%s names=%s\n" \
+                            "$TEST_GROUP" "$attempt" "$(printf "%s" "$names" | tr "\n" " ")" \
+                            >>"$evidence/readiness.log"
+                        ready=1
+                        for line in $names; do
+                            case $line in sh\|sh|w1\|sh) ;; *) ready=0 ;; esac
+                        done
+                        [ "$ready" -eq 1 ] && break
+                        attempt=$((attempt + 1))
+                        [ "$attempt" -lt 50 ] || { echo "spawn automatic rename did not settle (see evidence/readiness.log)" >&2; exit 2; }
+                        /bin/sleep 0.05
+                    done
+                fi
                 set -- $command
                 set +e
                 /usr/bin/timeout --foreground -k 1s 10s \

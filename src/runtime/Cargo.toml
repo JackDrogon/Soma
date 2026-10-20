@@ -1,0 +1,25 @@
+[package]
+name = "soma-runtime"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+# Unit tests run in the root package's `unit` target, which compiles the whole tree as one crate.
+[lib]
+path = "lib.rs"
+test = false
+bench = false
+
+[features]
+usdt-probes = ["dep:usdt"]
+
+[dependencies]
+soma-kernel.workspace = true
+nix.workspace = true
+rustix.workspace = true
+signal-hook-registry.workspace = true
+tokio.workspace = true
+usdt = { workspace = true, optional = true }
+
+[lints]
+workspace = true

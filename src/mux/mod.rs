@@ -1,97 +1,30 @@
-use std::fmt;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[repr(transparent)]
-pub struct SessionId(u32);
-
-impl SessionId {
-    pub(crate) const fn new(value: u32) -> Self {
-        Self(value)
-    }
-
-    pub(crate) const fn get(self) -> u32 {
-        self.0
-    }
-}
-
-impl fmt::Display for SessionId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "${}", self.0)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[repr(transparent)]
-pub struct WindowId(u32);
-
-impl WindowId {
-    pub(crate) const fn new(value: u32) -> Self {
-        Self(value)
-    }
-
-    pub(crate) const fn get(self) -> u32 {
-        self.0
-    }
-}
-
-impl fmt::Display for WindowId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "@{}", self.0)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[repr(transparent)]
-pub struct PaneId(u32);
-
-impl PaneId {
-    pub(crate) const fn new(value: u32) -> Self {
-        Self(value)
-    }
-
-    pub(crate) const fn get(self) -> u32 {
-        self.0
-    }
-}
-
-impl fmt::Display for PaneId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "%{}", self.0)
-    }
-}
-
 pub mod alerts;
+pub mod emulator_settings;
+mod environment;
 pub mod layout;
-pub mod layout_custom;
-mod layout_nodes;
-pub mod layout_set;
-pub(crate) mod model;
-pub mod names;
-pub mod resize;
+mod marked_target;
+mod model_registry;
+mod mux_borrow;
+mod mux_effects;
+pub mod mux_state;
+pub mod options;
+pub mod pane_input_modes;
 pub mod session;
+pub mod sort;
 pub mod spawn;
+mod target_navigator;
 pub mod window;
-pub mod window_visible;
+
+pub use alerts::AlertKind;
+pub use environment::child_environment;
+pub use marked_target::MarkedTarget;
+pub use model_registry::ModelRegistry;
+pub use mux_borrow::{MuxBorrow, MuxBorrowInit};
+pub use mux_effects::{MuxEffect, MuxEffects, MuxNotice};
+pub use session::session_adjacent;
+pub use target_navigator::SessionChoice;
+pub use target_navigator::TargetNavigator;
+pub use window::parse_window_name;
 
 #[cfg(test)]
-mod tests {
-    use super::{PaneId, SessionId, WindowId};
-
-    #[test]
-    fn public_ids_keep_zero_and_identity() {
-        assert_eq!(SessionId::new(0).get(), 0);
-        assert_eq!(WindowId::new(0).get(), 0);
-        assert_eq!(PaneId::new(0).get(), 0);
-
-        assert_eq!(SessionId::new(17), SessionId::new(17));
-        assert_eq!(WindowId::new(17), WindowId::new(17));
-        assert_eq!(PaneId::new(17), PaneId::new(17));
-    }
-
-    #[test]
-    fn public_ids_keep_tmux_formatting() {
-        assert_eq!(SessionId::new(0).to_string(), "$0");
-        assert_eq!(WindowId::new(12).to_string(), "@12");
-        assert_eq!(PaneId::new(u32::MAX).to_string(), format!("%{}", u32::MAX));
-    }
-}
+pub(crate) mod test_support;

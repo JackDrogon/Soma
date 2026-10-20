@@ -1,10 +1,15 @@
 use crate::format::format_skip_bytes;
+use crate::kernel::cell::{Cell, GRID_DEFAULT_CELL};
+use crate::kernel::style::{Align, Style, StyleLinks};
 use crate::platform::bytes::c_string_bytes;
-use crate::terminal::grid::GRID_DEFAULT_CELL;
-use crate::terminal::style::{Align, Style, StyleHyperlinkStore};
-use crate::terminal::utf8::{Utf8Char, Utf8DecodeStatus, Utf8State};
+use crate::platform::text_diagnostics::Utf8CharExt;
+use crate::text::utf8::{Utf8Char, Utf8DecodeStatus};
+use crate::text::width::WidthTable;
 use bstr::BString;
 
+/// Decoded display character with its cell width and offset within an alignment region.
+/// Owned records survive style scanning and are later mapped to visible highlight columns.
+/// Mirrors tmux's `struct fuzzy_char`.
 #[derive(Copy, Clone)]
 struct FuzzyCharacter {
     align: Align,
@@ -13,6 +18,9 @@ struct FuzzyCharacter {
     offset: u32,
 }
 
+/// One borrowed query term after stripping inverse, exact, prefix and suffix markers.
+/// Its text is nonempty; inverse terms use exact matching and do not add highlights.
+/// Mirrors tmux's `struct fuzzy_term` without retaining an allocation for its borrowed text.
 struct FuzzyTerm<'a> {
     inverse: bool,
     exact: bool,
@@ -20,6 +28,7 @@ struct FuzzyTerm<'a> {
     suffix: bool,
     text: &'a [u8],
 }
+
 pub const FUZZY_BONUS_EXACT: i32 = 1000;
 pub const FUZZY_BONUS_PREFIX: i32 = 200;
 pub const FUZZY_BONUS_SUFFIX: i32 = 100;
@@ -29,6 +38,9 @@ pub const FUZZY_BONUS_CONSECUTIVE: i32 = 6;
 pub const FUZZY_PENALTY_LEADING: i32 = 1;
 pub const FUZZY_PENALTY_LEADING_MAX: i32 = 10;
 pub const FUZZY_PENALTY_GAP: i32 = 1;
+
+/// Recognizes the single-byte separators that award a word-boundary score bonus.
+/// Port of `fuzzy_is_boundary()`.
 fn fuzzy_is_boundary(character: &Utf8Char) -> bool {
     const BOUNDARY: &[u8] = b" -_/.:";
     if character.len() != 1 {
@@ -36,6 +48,8 @@ fn fuzzy_is_boundary(character: &Utf8Char) -> bool {
     }
     BOUNDARY.contains(&character.first_byte())
 }
+/// Compares raw character bytes, optionally folding only single-byte ASCII characters.
+/// Port of `fuzzy_char_equal()`.
 fn fuzzy_char_equal(first: &Utf8Char, second: &Utf8Char, fold: bool) -> bool {
     if fold
         && first.len() == 1
@@ -53,12 +67,16 @@ fn fuzzy_char_equal(first: &Utf8Char, second: &Utf8Char, fold: bool) -> bool {
     }
     first.as_bytes() == second.as_bytes()
 }
+/// Maps an unspecified style alignment to the left region used for highlight placement.
+/// Port of `fuzzy_align()`.
 fn fuzzy_align(align: Align) -> Align {
     if align == Align::Default {
         return Align::Left;
     }
     align
 }
+/// Appends a display record and advances that alignment region's width in terminal cells.
+/// Port of `fuzzy_add()`.
 fn fuzzy_add(characters: &mut Vec<FuzzyCharacter>, align: Align, character: Utf8Char, widths: &mut [u32; 5]) {
     let align_index = align as usize;
     characters.push(FuzzyCharacter {
@@ -69,7 +87,10 @@ fn fuzzy_add(characters: &mut Vec<FuzzyCharacter>, align: Align, character: Utf8
     });
     widths[align_index] += u32::from(character.width());
 }
-fn fuzzy_decode_one(utf8: &Utf8State, bytes: &[u8], start: usize) -> (Utf8Char, usize) {
+/// Decodes at an in-bounds byte offset and returns the next offset.
+/// Malformed or incomplete UTF-8 falls back to consuming one byte from the original offset.
+/// Port of `fuzzy_decode_one()`.
+fn fuzzy_decode_one(utf8: &WidthTable, bytes: &[u8], start: usize) -> (Utf8Char, usize) {
     let mut character = Utf8Char::EMPTY;
     let mut index = start;
     let mut more = character.open(bytes[index]);
@@ -88,10 +109,13 @@ fn fuzzy_decode_one(utf8: &Utf8State, bytes: &[u8], start: usize) -> (Utf8Char, 
     }
     (Utf8Char::from_byte(bytes[index]), index + 1)
 }
+/// Scans NUL-bounded styled text into display records and per-alignment cell widths.
+/// Calls the style parser in source order, skips control bytes and stops at an unclosed style.
+/// Port of `fuzzy_scan()`.
 fn fuzzy_scan(
-    utf8: &Utf8State,
+    utf8: &WidthTable,
     text: &[u8],
-    mut apply_style: impl FnMut(&mut Style, crate::terminal::grid::Cell, &[u8]) -> bool,
+    mut apply_style: impl FnMut(&mut Style, Cell, &[u8]) -> bool,
 ) -> (Vec<FuzzyCharacter>, [u32; 5]) {
     let bytes = c_string_bytes(text);
     let mut characters = Vec::new();
@@ -143,6 +167,8 @@ fn fuzzy_scan(
     }
     (characters, widths)
 }
+/// Maps a character's region offset to a screen column, or `None` if that region was clipped.
+/// Port of `fuzzy_column()`.
 fn fuzzy_column(
     character: &FuzzyCharacter,
     start: &[u32; 5],
@@ -155,6 +181,9 @@ fn fuzzy_column(
     }
     Some(start[align] + character.offset - source[align])
 }
+/// Scores ordered, in-bounds match positions using start, boundary, adjacency and gap weights.
+/// An empty match scores zero and does not inspect the character array.
+/// Port of `fuzzy_score_positions()`.
 fn fuzzy_score_positions(positions: &[usize], characters: &[FuzzyCharacter]) -> i32 {
     let mut score = 0;
     if positions.is_empty() {
@@ -184,6 +213,9 @@ fn fuzzy_score_positions(positions: &[usize], characters: &[FuzzyCharacter]) -> 
     score -= gap as i32 * FUZZY_PENALTY_GAP;
     score
 }
+/// Finds a subsequence forwards, then tightens it backwards before adding score and highlights.
+/// Returns false for empty input or a missing subsequence; `matched` must cover all characters.
+/// Port of `fuzzy_match_fuzzy()`.
 fn fuzzy_match_fuzzy(
     token: &[Utf8Char],
     characters: &[FuzzyCharacter],
@@ -243,6 +275,8 @@ fn fuzzy_match_fuzzy(
     }
     true
 }
+/// Scores an in-bounds contiguous match with optional edge bonuses and trailing-text penalty.
+/// Port of `fuzzy_score_exact()`.
 fn fuzzy_score_exact(
     start: usize,
     token_len: usize,
@@ -273,6 +307,9 @@ fn fuzzy_score_exact(
     }
     score
 }
+/// Selects the highest-scoring contiguous match allowed by prefix and suffix constraints.
+/// Adds its score and optional highlights only on success; ties retain the first candidate.
+/// Port of `fuzzy_match_exact()`; highlight storage must cover all characters when supplied.
 fn fuzzy_match_exact(
     token: &[Utf8Char],
     characters: &[FuzzyCharacter],
@@ -326,6 +363,9 @@ fn fuzzy_match_exact(
     }
     true
 }
+/// Borrows a query term after interpreting `!`, apostrophe, `^` and `$` markers.
+/// Returns `None` if removing the markers leaves no text to match.
+/// Port of `fuzzy_parse_term()`.
 fn fuzzy_parse_term(mut text: &[u8]) -> Option<FuzzyTerm<'_>> {
     let inverse = text.first() == Some(&b'!');
     if inverse {
@@ -366,18 +406,25 @@ fn fuzzy_parse_term(mut text: &[u8]) -> Option<FuzzyTerm<'_>> {
     })
 }
 
+/// Decodes and evaluates one parsed term, adding score only for a positive successful match.
+/// Inverse terms negate exact-match success without contributing score or highlights.
+/// Port of `fuzzy_match_term()` with scratch shared across terms and bounded by the candidate text.
 fn fuzzy_match_term(
-    utf8: &Utf8State,
+    utf8: &WidthTable,
     term: &FuzzyTerm<'_>,
     characters: &[FuzzyCharacter],
     fold: bool,
     score: &mut i32,
     matched: &mut [u8],
+    token: &mut Vec<Utf8Char>,
 ) -> bool {
     let text = term.text;
-    let mut token = Vec::new();
+    token.clear();
     let mut index = 0;
     while index != text.len() {
+        if token.len() == characters.len() {
+            return term.inverse;
+        }
         let (character, next) = fuzzy_decode_one(utf8, text, index);
         index = next;
         token.push(character);
@@ -386,9 +433,9 @@ fn fuzzy_match_term(
     let mut value = 0;
     let matched_term = if term.exact {
         let highlights = if term.inverse { None } else { Some(&mut *matched) };
-        fuzzy_match_exact(&token, characters, fold, term.prefix, term.suffix, &mut value, highlights)
+        fuzzy_match_exact(token, characters, fold, term.prefix, term.suffix, &mut value, highlights)
     } else {
-        fuzzy_match_fuzzy(&token, characters, fold, &mut value, matched)
+        fuzzy_match_fuzzy(token, characters, fold, &mut value, matched)
     };
     if term.inverse {
         return !matched_term;
@@ -400,13 +447,17 @@ fn fuzzy_match_term(
     true
 }
 
+/// Requires every space-delimited term to match, resetting the group's score first.
+/// Returns false for an empty group, an invalid term or any failed term; highlights are scratch state.
+/// Port of `fuzzy_match_group()`.
 fn fuzzy_match_group(
-    utf8: &Utf8State,
+    utf8: &WidthTable,
     group: &[u8],
     characters: &[FuzzyCharacter],
     fold: bool,
     score: &mut i32,
     matched: &mut [u8],
+    token: &mut Vec<Utf8Char>,
 ) -> bool {
     let mut index = 0;
     let mut any = false;
@@ -426,7 +477,7 @@ fn fuzzy_match_group(
             return false;
         };
         any = true;
-        if !fuzzy_match_term(utf8, &term, characters, fold, score, matched) {
+        if !fuzzy_match_term(utf8, &term, characters, fold, score, matched, token) {
             return false;
         }
     }
@@ -434,14 +485,18 @@ fn fuzzy_match_group(
 }
 /// Return the highlighted columns for the best matching query group, if any.
 /// Style directives in `text` register their hyperlinks in `links`, as tmux does while scanning.
-pub(crate) fn fuzzy_match(
-    utf8: &Utf8State,
-    links: &StyleHyperlinkStore,
+/// Returns a packed cell-column bitmask; zero width or no matching group returns `None`.
+/// An empty query succeeds with no highlights. Failed matches leave the optional score unchanged.
+/// Port of `fuzzy_match()`; smart-case folding is limited to ASCII, and score ties keep the first group.
+pub fn fuzzy_match(
+    utf8: &WidthTable,
+    links: &impl StyleLinks,
     pattern: &[u8],
     text: &[u8],
     width: u32,
     mut score: Option<&mut u32>,
 ) -> Option<BString> {
+    // Step 1: handle zero/empty queries before style scanning can register hyperlinks.
     if width == 0 {
         return None;
     }
@@ -457,6 +512,7 @@ pub(crate) fn fuzzy_match(
         return Some(BString::from(vec![0; ((width + 7) >> 3) as usize]));
     }
 
+    // Step 2: score alternative groups on the decoded text; strict improvement preserves first-group ties.
     let fold = !pattern_bytes
         .iter()
         .any(u8::is_ascii_uppercase);
@@ -472,6 +528,11 @@ pub(crate) fn fuzzy_match(
             .max(1)
     ];
     let mut best = matched.clone();
+    let mut token = Vec::with_capacity(
+        pattern_bytes
+            .len()
+            .min(characters.len()),
+    );
     let mut best_score = None;
     let mut index = 0;
     while index != pattern_bytes.len() {
@@ -488,7 +549,7 @@ pub(crate) fn fuzzy_match(
         matched.fill(0);
         let mut group_score = 0;
         let group = &pattern_bytes[start..index];
-        if fuzzy_match_group(utf8, group, &characters, fold, &mut group_score, &mut matched)
+        if fuzzy_match_group(utf8, group, &characters, fold, &mut group_score, &mut matched, &mut token)
             && best_score.is_none_or(|current| group_score > current)
         {
             best_score = Some(group_score);
@@ -496,7 +557,24 @@ pub(crate) fn fuzzy_match(
         }
     }
     let best_score = best_score?;
+    // Step 3: project highlights through the same alignment clipping used by format drawing.
+    let mask = fuzzy_highlight_columns(&characters, &widths, &best, width);
+    if let Some(score) = score {
+        *score = best_score.max(0) as u32;
+    }
+    Some(BString::from(mask))
+}
 
+/// Projects matched character flags into visible cell-column bits after alignment clipping.
+/// Port of `fuzzy_match()`'s final layout stage; `best` covers the decoded character snapshot.
+/// # Panics
+/// Panics if the supplied match flags do not cover every character.
+fn fuzzy_highlight_columns(
+    characters: &[FuzzyCharacter],
+    widths: &[u32; 5],
+    best: &[u8],
+    width: u32,
+) -> Vec<u8> {
     let mut width_left = widths[Align::Left as usize];
     let mut width_centre = widths[Align::Centre as usize];
     let mut width_right = widths[Align::Right as usize];
@@ -545,25 +623,65 @@ pub(crate) fn fuzzy_match(
             }
         }
     }
-    if let Some(score) = score {
-        *score = best_score.max(0) as u32;
-    }
-    Some(BString::from(mask))
+    mask
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::terminal::style::test_support::style_links;
+    use super::{Utf8Char, WidthTable, fuzzy_char_equal, fuzzy_match};
+    use crate::kernel::test_support::style_links;
+
+    #[test]
+    fn oversized_terms_stop_decoding_at_the_candidate_character_count() {
+        use super::{fuzzy_match_term, fuzzy_parse_term, fuzzy_scan};
+
+        let utf8 = WidthTable::default();
+        let (characters, _) = fuzzy_scan(&utf8, "界a".as_bytes(), |_, _, _| true);
+        let mut matched = vec![0; characters.len()];
+        let mut token = Vec::with_capacity(characters.len());
+        let mut score = 77;
+        for pattern in ["界ab", "!界ab", "'界ab", "!界ab$"] {
+            let term = fuzzy_parse_term(pattern.as_bytes()).unwrap();
+            assert_eq!(
+                fuzzy_match_term(&utf8, &term, &characters, true, &mut score, &mut matched, &mut token),
+                term.inverse,
+                "{pattern}"
+            );
+            assert_eq!(token.len(), characters.len());
+            assert_eq!(token.capacity(), characters.len());
+            assert_eq!(score, 77);
+            assert_eq!(matched, [0, 0]);
+        }
+    }
+
+    #[test]
+    fn character_limits_keep_utf8_inverse_empty_text_and_alternatives() {
+        let utf8 = WidthTable::default();
+        let links = style_links();
+        for (pattern, text, expected) in [
+            ("界a", "界a", Some(0b111)),
+            ("界ab", "界a", None),
+            ("!界ab", "界a", Some(0)),
+            ("x", "", None),
+            ("!x", "", Some(0)),
+            ("toolong | a", "a", Some(1)),
+        ] {
+            assert_eq!(
+                fuzzy_match(&utf8, &links, pattern.as_bytes(), text.as_bytes(), 3, None),
+                expected.map(|mask| vec![mask].into()),
+                "{pattern:?} against {text:?}"
+            );
+        }
+    }
 
     mod alternatives {
-        use super::*;
+        use super::{WidthTable, fuzzy_match, style_links};
 
         /// Given equally scored exact alternatives, when matched, then the first alternative owns the highlights.
         #[test]
         fn equal_scores_keep_the_first_group() {
             // Given
-            let utf8 = Utf8State::default();
+            let utf8 = WidthTable::default();
             let links = style_links();
             let mut score = 0;
 
@@ -579,7 +697,7 @@ mod tests {
         #[test]
         fn absent_groups_leave_the_score_untouched() {
             // Given
-            let utf8 = Utf8State::default();
+            let utf8 = WidthTable::default();
             let links = style_links();
             let mut score = 77;
 
@@ -607,7 +725,7 @@ mod tests {
 
     #[test]
     fn returns_owned_highlight_columns_and_score() {
-        let utf8 = Utf8State::default();
+        let utf8 = WidthTable::default();
         let links = style_links();
         let mut score = 0;
         let mask = fuzzy_match(&utf8, &links, b"ac", b"abc", 3, Some(&mut score)).unwrap();

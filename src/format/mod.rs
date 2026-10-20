@@ -1,97 +1,61 @@
 pub mod draw;
 pub mod fuzzy;
-pub mod json;
 pub mod regsub;
 
-mod arithmetic;
+pub mod box_drawing;
 mod callbacks;
-mod entries;
-mod expand;
-mod jobs;
-mod lookup;
-mod loops;
-mod modifiers;
-mod replace;
+mod expander;
+pub mod format_borrow;
+mod format_entry;
+mod format_lookup;
+mod format_start_request;
+pub mod format_start_state;
+mod format_tree;
+pub mod jobs;
+mod joined_value;
+pub mod pane_presentation_access;
+pub mod pane_styles;
+mod pretty_time;
+mod quoting;
+pub mod scrollbar_style;
+pub mod style_options;
 mod syntax;
-mod text;
 mod time;
-mod tree;
-mod types;
 mod value;
 
 #[cfg(test)]
 pub(crate) mod test_support;
 
-use callbacks::*;
-pub use entries::*;
-pub(crate) use expand::*;
-pub use jobs::*;
-pub(crate) use loops::*;
-use modifiers::*;
-pub use syntax::*;
-pub(crate) use text::format_grid_word;
-pub use time::*;
-pub use tree::FormatTree;
-pub(crate) use types::FormatContext;
-pub use types::*;
-use value::*;
+pub use draw::{FormatDrawInputs, format_draw};
+pub(crate) use expander::Expander;
+pub use expander::format_single_from_target;
+pub use format_borrow::FormatBorrow;
+pub use format_entry::StringCallback;
+pub use format_lookup::format_grid_word;
+pub use format_start_request::FormatStartRequest;
+pub use format_start_request::StartRequestId;
+pub use format_tree::FormatContext;
+pub use format_tree::FormatQueueItem;
+pub use format_tree::{FormatFlags, FormatTree};
+pub use fuzzy::fuzzy_match;
+pub use jobs::FormatJobRegistry;
+pub use jobs::{FormatJob, FormatTag};
+pub(crate) use jobs::{FormatJobScope, format_lost_client};
+pub use jobs::{format_shutdown_jobs, format_tidy_jobs};
+pub use pane_presentation_access::{PaneModeKind, PaneModeSummary, PanePresentationAccess};
+pub use pretty_time::PrettyTime;
+pub(crate) use syntax::format_skip_bytes;
+pub use syntax::format_true;
 
-use crate::app::core::{CoreState, FormatStartRequest, StartRequestId};
-use crate::app::log::{LogBytes, log_get_level};
-use crate::app::paste::{PasteBuffer, paste_get_top};
-use crate::app::server_actions::ServerActions;
-pub use crate::app::server_client::Client;
-use crate::app::tmux::{get_timer, getversion, sig2name};
-use crate::command::arguments::args_escape;
-use crate::command::cmd::cmd_stringify_words;
-pub use crate::command::cmd_find::FindState;
-use crate::command::cmd_queue::QueueItemId;
-use crate::mux::layout_custom::layout_dump;
-use crate::platform::account::user_name;
-use crate::platform::fnmatch;
-use crate::terminal::colour::Colour;
-use crate::terminal::tty::{TtyFlags, TtyPaneStyle};
-use crate::terminal::tty_features::{tty_feature_present, tty_get_features};
-use crate::terminal::tty_keys::MouseEvent;
-use crate::terminal::tty_term::TermFlags;
-use crate::ui::window_buffer::WINDOW_BUFFER_MODE;
-use crate::ui::window_client::WINDOW_CLIENT_MODE;
-use crate::ui::window_copy::{window_copy_get_hyperlink, window_copy_get_line, window_copy_get_word};
-use crate::ui::window_tree::WINDOW_TREE_MODE;
-use std::ffi::{CStr, CString};
-use std::sync::OnceLock;
-
-use crate::format::draw::{format_trim_left, format_trim_right, format_width};
-use crate::format::fuzzy::fuzzy_match;
-use crate::format::regsub::regsub;
-use crate::mux::names::parse_window_name;
-pub use crate::mux::session::Session;
-use crate::mux::window::PaneFlags;
-
-pub use crate::mux::window::{Pane, WinLink, Window};
-use crate::terminal::grid::{
-    Cell, CellFlags, Grid, HISTORY_CELL_BYTES, HISTORY_EXTENDED_CELL_BYTES, HISTORY_LINE_BYTES,
-};
-pub use crate::terminal::screen::Screen;
-use crate::terminal::screen::ScreenMode;
-pub use crate::terminal::screen::{CursorStyle, ProgressBarState};
-use crate::terminal::style::RangeType;
-pub use crate::terminal::tty::TtyCode;
-pub use crate::ui::sort::{SortCriteria, SortOrder};
-
-use crate::config::options::{
-    OptionFlags, OptionOwner, OptionStore, number as option_number, string as option_string,
-};
-
-use crate::mux::model::{
-    ClientKey, FormatJobKey, FormatJobScope, ModelRegistry, PaneKey, SessionKey, WinLinkKey, WindowKey,
-};
-use crate::platform::bytes::{ByteWriter, build_bytes, build_c_string, c_string_bytes};
-use crate::platform::compat::strtonum::strtonum;
-use crate::platform::osdep_linux::{osdep_get_cwd, osdep_get_name};
-use crate::process::job::{JobCallbacks, JobRequest, job_run};
-use crate::runtime::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
-use crate::runtime::identity::JobId;
-use bstr::{BStr, BString, ByteSlice};
-use std::time::Duration;
-use tokio::time::Instant;
+pub const FORMAT_MAX_WIDTH: u32 = 10000;
+pub const FORMAT_MAX_REPEAT: u32 = 10000;
+/// Maximum repeat result size in bytes, independent of the repeat count.
+pub const FORMAT_MAX_REPEAT_SIZE: usize = 65536;
+pub const FORMAT_MAX_PRECISION: u32 = 100;
+pub const FORMAT_LOOP_LIMIT: u32 = 100;
+/// Expansion time budget in milliseconds.
+pub const FORMAT_TIME_LIMIT: u64 = 100;
+/// Number of scan iterations between elapsed-time checks.
+pub const FORMAT_TIME_LOOP_CHECK: u32 = 10000;
+/// Status animation tick duration in milliseconds.
+pub const FORMAT_CYCLE_PERIOD: u32 = 100;

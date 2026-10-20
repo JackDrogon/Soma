@@ -13,12 +13,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 
+use nix::sys::signal::Signal;
 use signal_hook_registry::{SigId, register, unregister};
 use tokio::net::UnixStream;
 
-use nix::sys::signal::Signal;
-
-static CLAIMED_SIGNALS: AtomicU64 = AtomicU64::new(0);
 pub(crate) const ROLE_SIGNALS: [i32; 8] = [
     Signal::SIGHUP as i32,
     Signal::SIGINT as i32,
@@ -30,20 +28,13 @@ pub(crate) const ROLE_SIGNALS: [i32; 8] = [
     Signal::SIGWINCH as i32,
 ];
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(super) struct DeliveryCount {
-    pub count: usize,
-    pub overflowed: bool,
-}
-
-struct DeliveryState {
-    count: AtomicUsize,
-    overflowed: AtomicBool,
-}
-
-pub(super) struct SignalReceiver {
-    state: Arc<DeliveryState>,
-    registration: Option<SigId>,
+/// The role's view of all signal handlers. `pending` makes a recorded delivery
+/// visible to the very next poll; the socket only wakes a sleeping role, since
+/// the reactor sees its bytes one turn later. The handlers keep the write end,
+/// so it closes once the last one is unregistered.
+struct SignalWake {
+    reader: UnixStream,
+    shared: Arc<WakeShared>,
 }
 
 /// What every role signal handler shares: it records its own delivery, then
@@ -53,22 +44,225 @@ struct WakeShared {
     writer: OwnedFd,
 }
 
-/// The role's view of all signal handlers. `pending` makes a recorded delivery
-/// visible to the very next poll; the socket only wakes a sleeping role, since
-/// the reactor sees its bytes one turn later. The handlers keep the write end,
-/// so it closes once the last one is unregistered.
-pub(super) struct SignalWake {
-    reader: UnixStream,
-    shared: Arc<WakeShared>,
+impl SignalWake {
+    /// Own both ends of a nonblocking socketpair and register its read end with the active Tokio runtime.
+    /// Socket creation, flag-setting, and Tokio conversion errors propagate and drop acquired endpoints.
+    fn new() -> io::Result<Self> {
+        let (reader, writer) = StdUnixStream::pair()?;
+        reader.set_nonblocking(true)?;
+        // A handler must never block: a full socket already holds a wake.
+        writer.set_nonblocking(true)?;
+        Ok(Self {
+            reader: UnixStream::from_std(reader)?,
+            shared: Arc::new(WakeShared {
+                pending: AtomicBool::new(false),
+                writer: OwnedFd::from(writer),
+            }),
+        })
+    }
+
+    /// Ready when a handler recorded a delivery since the last ready poll.
+    /// Queued wake bytes are consumed on every poll so the socket stays armed
+    /// for the next delivery; bytes without a pending delivery are residue.
+    /// Readiness/read failures propagate, including unexpected EOF while handlers own the writer.
+    fn poll_ready(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        loop {
+            match self
+                .reader
+                .poll_read_ready(context)
+            {
+                Poll::Pending => break,
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Ready(Ok(())) => {}
+            }
+            let mut bytes = [0; 64];
+            loop {
+                match self
+                    .reader
+                    .try_read(&mut bytes)
+                {
+                    Ok(0) => {
+                        return Poll::Ready(Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "signal wake socket closed while handlers hold it",
+                        )));
+                    }
+                    Ok(_) => {}
+                    // WouldBlock clears the readiness the next poll re-registers.
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(error) => return Poll::Ready(Err(error)),
+                }
+            }
+        }
+        if self
+            .shared
+            .pending
+            .swap(false, Ordering::AcqRel)
+        {
+            Poll::Ready(Ok(()))
+        } else {
+            Poll::Pending
+        }
+    }
 }
 
+static CLAIMED_SIGNALS: AtomicU64 = AtomicU64::new(0);
+
+/// One role signal number paired with the receiver that owns its handler registration.
+/// Its position in the role's source list supplies collection order, not OS arrival order.
 struct RoleSignalSource {
     signum: i32,
     receiver: SignalReceiver,
 }
 
+/// Owner of one registered counting handler and its shared delivery state.
+/// Close/drop unregisters this handler but deliberately never releases the process-wide signal claim;
+/// the registry's replaced disposition is not restored by this receiver.
+struct SignalReceiver {
+    state: Arc<DeliveryState>,
+    registration: Option<SigId>,
+}
+
+/// Handler deliveries collected since the previous drain, with a separate saturation flag.
+/// Counts represent completed handler calls, not signals coalesced by the OS while blocked.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct DeliveryCount {
+    count: usize,
+    overflowed: bool,
+}
+
+/// Atomic per-signal counters shared by the handler and its role-thread consumer.
+/// The handler saturates rather than wrapping, and the consumer independently drains count and overflow.
+struct DeliveryState {
+    count: AtomicUsize,
+    overflowed: AtomicBool,
+}
+
+impl DeliveryState {
+    /// Start with no completed handler calls and no recorded overflow.
+    fn new() -> Self {
+        Self {
+            count: AtomicUsize::new(0),
+            overflowed: AtomicBool::new(false),
+        }
+    }
+
+    /// Record one handler call with lock-free atomics, latching overflow instead of wrapping at the maximum.
+    fn record(&self) {
+        let mut current = self
+            .count
+            .load(Ordering::Relaxed);
+        loop {
+            if current == usize::MAX {
+                self.overflowed
+                    .store(true, Ordering::Release);
+                break;
+            }
+            match self
+                .count
+                .compare_exchange_weak(current, current + 1, Ordering::Relaxed, Ordering::Relaxed)
+            {
+                Ok(_) => break,
+                Err(observed) => current = observed,
+            }
+        }
+    }
+
+    /// Drain the count and overflow flag with separate atomic exchanges for the role consumer.
+    /// Deliveries arriving during the drain may contribute to this drain or a later one.
+    fn take(&self) -> DeliveryCount {
+        DeliveryCount {
+            count: self
+                .count
+                .swap(0, Ordering::AcqRel),
+            overflowed: self
+                .overflowed
+                .swap(false, Ordering::AcqRel),
+        }
+    }
+}
+
+impl SignalReceiver {
+    /// Claims one role signal for the process and installs its counting
+    /// handler, which wakes `wake` after every recorded delivery.
+    ///
+    /// A signal can be constructed only once per process, even after this owner
+    /// is closed: the registry never restores the disposition it replaced. A
+    /// failed construction also consumes the claim because registry
+    /// registration errors do not specify whether the action was installed.
+    fn new(signum: i32, wake: &SignalWake) -> io::Result<Self> {
+        claim_signal(signum)?;
+
+        let state = Arc::new(DeliveryState::new());
+        let handler_state = Arc::clone(&state);
+        let wake = Arc::clone(&wake.shared);
+        // SAFETY: the handler performs lock-free atomic operations and one
+        // nonblocking write(2), all async-signal-safe; it does not allocate,
+        // lock, use TLS, log, panic, clone, or drop. The registry saves and
+        // restores errno around it.
+        let registration = unsafe {
+            register(signum, move || {
+                // Count first: the role takes counts once it sees `pending`.
+                handler_state.record();
+                wake.pending
+                    .store(true, Ordering::Release);
+                // Only a full socket fails here, and a full socket already
+                // holds a pending wake.
+                let _ = rustix::io::write(&wake.writer, &[0]);
+            })
+        }?;
+
+        Ok(Self {
+            state,
+            registration: Some(registration),
+        })
+    }
+
+    /// Drain this handler's counters without consuming wake bytes or unregistering it.
+    fn take_deliveries(&self) -> DeliveryCount {
+        self.state
+            .take()
+    }
+
+    /// Removes this component's handler. The process claim intentionally
+    /// persists, so reuse for this signum fails.
+    /// Returns the registry's unregister result, or true if already closed.
+    fn close(&mut self) -> bool {
+        self.registration
+            .take()
+            .is_none_or(unregister)
+    }
+}
+
+impl Drop for SignalReceiver {
+    /// Attempt handler removal on owner drop without releasing its permanent process claim.
+    fn drop(&mut self) {
+        let _removed = self.close();
+    }
+}
+
+/// Permanently claim a supported role signal before installing its handler.
+/// Unsupported numbers return `InvalidInput`; any prior claim returns `AlreadyExists`,
+/// including claims consumed by failed installation or an already closed receiver.
+fn claim_signal(signum: i32) -> io::Result<()> {
+    if !ROLE_SIGNALS.contains(&signum) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "signal is not in the tmux role set"));
+    }
+
+    let bit = 1_u64 << signum;
+    if CLAIMED_SIGNALS.fetch_or(bit, Ordering::AcqRel) & bit != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "signal receiver was already constructed in this process",
+        ));
+    }
+    Ok(())
+}
+
 /// The process role's unique installed signal receivers and undispatched facts.
-pub(crate) struct RoleSignalReceivers {
+/// Counts survive bounded dispatch turns; SIGCHLD is a reaper wake rather than a counted callback.
+/// Dropping this owner releases handlers and wake-socket ownership, not permanent process claims.
+pub struct RoleSignalReceivers {
     wake: SignalWake,
     sources: Vec<RoleSignalSource>,
     outstanding: [usize; ROLE_SIGNALS.len()],
@@ -78,7 +272,9 @@ pub(crate) struct RoleSignalReceivers {
 
 impl RoleSignalReceivers {
     /// Installs each role receiver exactly once inside the active role runtime.
-    pub(crate) fn install() -> io::Result<Self> {
+    /// Socket setup, duplicate claims, and handler registration errors propagate; partial
+    /// installation drops completed receivers but does not roll back consumed process claims.
+    pub fn install() -> io::Result<Self> {
         let wake = SignalWake::new()?;
         let mut sources = Vec::with_capacity(ROLE_SIGNALS.len());
         let ready = VecDeque::with_capacity(ROLE_SIGNALS.len());
@@ -99,7 +295,9 @@ impl RoleSignalReceivers {
     }
 
     /// Collects completed handler deliveries without collapsing counted facts.
-    pub(crate) fn poll_progress(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+    /// Wake bytes drain before counts are taken; SIGCHLD alone coalesces to one reaper wake.
+    /// Wake I/O errors and counter overflow propagate, while an already queued dispatch stays ready.
+    pub fn poll_progress(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
         match self
             .wake
             .poll_ready(context)
@@ -161,7 +359,9 @@ impl RoleSignalReceivers {
     }
 
     /// Dispatches at most `limit` facts, retaining the remainder in role order.
-    pub(crate) fn dispatch_bounded(&mut self, limit: usize, mut dispatch: impl FnMut(i32)) -> usize {
+    /// Calls the synchronous callback once per counted fact; a partially served source moves
+    /// to the queue tail. This dispatch does not itself reap children or poll new deliveries.
+    pub fn dispatch_bounded(&mut self, limit: usize, mut dispatch: impl FnMut(i32)) -> usize {
         let mut dispatched = 0;
         while dispatched < limit {
             let Some(index) = self
@@ -189,182 +389,84 @@ impl RoleSignalReceivers {
     }
 }
 
-impl DeliveryState {
-    fn new() -> Self {
-        Self {
-            count: AtomicUsize::new(0),
-            overflowed: AtomicBool::new(false),
-        }
-    }
-
-    fn record(&self) {
-        let mut current = self
-            .count
-            .load(Ordering::Relaxed);
-        loop {
-            if current == usize::MAX {
-                self.overflowed
-                    .store(true, Ordering::Release);
-                break;
-            }
-            match self
-                .count
-                .compare_exchange_weak(current, current + 1, Ordering::Relaxed, Ordering::Relaxed)
-            {
-                Ok(_) => break,
-                Err(observed) => current = observed,
-            }
-        }
-    }
-
-    fn take(&self) -> DeliveryCount {
-        DeliveryCount {
-            count: self
-                .count
-                .swap(0, Ordering::AcqRel),
-            overflowed: self
-                .overflowed
-                .swap(false, Ordering::AcqRel),
-        }
-    }
-}
-
-impl SignalWake {
-    pub(super) fn new() -> io::Result<Self> {
-        let (reader, writer) = StdUnixStream::pair()?;
-        reader.set_nonblocking(true)?;
-        // A handler must never block: a full socket already holds a wake.
-        writer.set_nonblocking(true)?;
-        Ok(Self {
-            reader: UnixStream::from_std(reader)?,
-            shared: Arc::new(WakeShared {
-                pending: AtomicBool::new(false),
-                writer: OwnedFd::from(writer),
-            }),
-        })
-    }
-
-    /// Ready when a handler recorded a delivery since the last ready poll.
-    /// Queued wake bytes are consumed on every poll so the socket stays armed
-    /// for the next delivery; bytes without a pending delivery are residue.
-    pub(super) fn poll_ready(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
-        loop {
-            match self
-                .reader
-                .poll_read_ready(context)
-            {
-                Poll::Pending => break,
-                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-                Poll::Ready(Ok(())) => {}
-            }
-            let mut bytes = [0; 64];
-            loop {
-                match self
-                    .reader
-                    .try_read(&mut bytes)
-                {
-                    Ok(0) => {
-                        return Poll::Ready(Err(io::Error::new(
-                            io::ErrorKind::UnexpectedEof,
-                            "signal wake socket closed while handlers hold it",
-                        )));
-                    }
-                    Ok(_) => {}
-                    // WouldBlock clears the readiness the next poll re-registers.
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                    Err(error) => return Poll::Ready(Err(error)),
-                }
-            }
-        }
-        if self
-            .shared
-            .pending
-            .swap(false, Ordering::AcqRel)
-        {
-            Poll::Ready(Ok(()))
-        } else {
-            Poll::Pending
-        }
-    }
-}
-
-impl SignalReceiver {
-    /// Claims one role signal for the process and installs its counting
-    /// handler, which wakes `wake` after every recorded delivery.
-    ///
-    /// A signal can be constructed only once per process, even after this owner
-    /// is closed: the registry never restores the disposition it replaced. A
-    /// failed construction also consumes the claim because registry
-    /// registration errors do not specify whether the action was installed.
-    pub(super) fn new(signum: i32, wake: &SignalWake) -> io::Result<Self> {
-        claim_signal(signum)?;
-
-        let state = Arc::new(DeliveryState::new());
-        let handler_state = Arc::clone(&state);
-        let wake = Arc::clone(&wake.shared);
-        // SAFETY: the handler performs lock-free atomic operations and one
-        // nonblocking write(2), all async-signal-safe; it does not allocate,
-        // lock, use TLS, log, panic, clone, or drop. The registry saves and
-        // restores errno around it.
-        let registration = unsafe {
-            register(signum, move || {
-                // Count first: the role takes counts once it sees `pending`.
-                handler_state.record();
-                wake.pending
-                    .store(true, Ordering::Release);
-                // Only a full socket fails here, and a full socket already
-                // holds a pending wake.
-                let _ = rustix::io::write(&wake.writer, &[0]);
-            })
-        }?;
-
-        Ok(Self {
-            state,
-            registration: Some(registration),
-        })
-    }
-
-    pub(super) fn take_deliveries(&self) -> DeliveryCount {
-        self.state
-            .take()
-    }
-
-    /// Removes this component's handler. The process claim intentionally
-    /// persists, so reuse for this signum fails.
-    pub(super) fn close(&mut self) -> bool {
-        self.registration
-            .take()
-            .is_none_or(unregister)
-    }
-}
-
-impl Drop for SignalReceiver {
-    fn drop(&mut self) {
-        let _removed = self.close();
-    }
-}
-
-fn claim_signal(signum: i32) -> io::Result<()> {
-    if !ROLE_SIGNALS.contains(&signum) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "signal is not in the tmux role set"));
-    }
-
-    let bit = 1_u64 << signum;
-    if CLAIMED_SIGNALS.fetch_or(bit, Ordering::AcqRel) & bit != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "signal receiver was already constructed in this process",
-        ));
-    }
-    Ok(())
-}
-
 fn delivery_count_overflow() -> io::Error {
     io::Error::from(rustix::io::Errno::OVERFLOW)
 }
 
 #[cfg(test)]
 mod tests {
+    mod delivery_state {
+        use super::super::{DeliveryCount, DeliveryState, Ordering};
+
+        mod os_contract {
+            use super::{DeliveryCount, DeliveryState};
+
+            /// Given successive delivery batches, when drained, then no count leaks into the following batch.
+            #[test]
+            fn delivery_batches_reset_without_losing_later_deliveries() {
+                // Given
+                let state = DeliveryState::new();
+                state.record();
+                state.record();
+
+                // When / Then
+                assert_eq!(
+                    state.take(),
+                    DeliveryCount {
+                        count: 2,
+                        overflowed: false
+                    }
+                );
+                state.record();
+                assert_eq!(
+                    state.take(),
+                    DeliveryCount {
+                        count: 1,
+                        overflowed: false
+                    }
+                );
+                assert_eq!(
+                    state.take(),
+                    DeliveryCount {
+                        count: 0,
+                        overflowed: false
+                    }
+                );
+            }
+        }
+
+        #[test]
+        fn delivery_count_preserves_maximum_before_overflow() {
+            let state = DeliveryState::new();
+
+            state
+                .count
+                .store(usize::MAX - 1, Ordering::Relaxed);
+            state.record();
+            assert_eq!(
+                state.take(),
+                DeliveryCount {
+                    count: usize::MAX,
+                    overflowed: false
+                },
+                "the maximum count is still a representable delivery batch"
+            );
+
+            state
+                .count
+                .store(usize::MAX, Ordering::Relaxed);
+            state.record();
+            assert_eq!(
+                state.take(),
+                DeliveryCount {
+                    count: usize::MAX,
+                    overflowed: true
+                },
+                "recording beyond the maximum count must report overflow"
+            );
+        }
+    }
+
     use std::future::poll_fn;
     use std::io;
     use std::path::{Path, PathBuf};
@@ -382,39 +484,6 @@ mod tests {
 
     mod os_contract {
         use super::*;
-
-        /// Given successive delivery batches, when drained, then no count leaks into the following batch.
-        #[test]
-        fn delivery_batches_reset_without_losing_later_deliveries() {
-            // Given
-            let state = DeliveryState::new();
-            state.record();
-            state.record();
-
-            // When / Then
-            assert_eq!(
-                state.take(),
-                DeliveryCount {
-                    count: 2,
-                    overflowed: false
-                }
-            );
-            state.record();
-            assert_eq!(
-                state.take(),
-                DeliveryCount {
-                    count: 1,
-                    overflowed: false
-                }
-            );
-            assert_eq!(
-                state.take(),
-                DeliveryCount {
-                    count: 0,
-                    overflowed: false
-                }
-            );
-        }
 
         /// Given the fixed Linux role set, when installed, then its dispatch order stays unchanged.
         #[test]
@@ -449,39 +518,8 @@ mod tests {
     const CHILD_TEST: &str = "runtime::signal::tests::signal_contract_child";
     const CHILD_TIMEOUT: Duration = Duration::from_secs(2);
 
-    #[test]
-    fn delivery_count_preserves_maximum_before_overflow() {
-        let state = DeliveryState::new();
-
-        state
-            .count
-            .store(usize::MAX - 1, Ordering::Relaxed);
-        state.record();
-        assert_eq!(
-            state.take(),
-            DeliveryCount {
-                count: usize::MAX,
-                overflowed: false,
-            },
-            "the maximum count is still a representable delivery batch"
-        );
-
-        state
-            .count
-            .store(usize::MAX, Ordering::Relaxed);
-        state.record();
-        assert_eq!(
-            state.take(),
-            DeliveryCount {
-                count: usize::MAX,
-                overflowed: true,
-            },
-            "recording beyond the maximum count must report overflow"
-        );
-    }
-
     fn new_run_root(case: &str) -> PathBuf {
-        let output_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("_ref/tmp");
+        let output_root = Path::new(env!("SOMA_REPO_ROOT")).join("_ref/tmp");
         assert!(output_root.is_dir(), "missing _ref/tmp test output root");
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)

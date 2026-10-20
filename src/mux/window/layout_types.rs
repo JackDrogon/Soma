@@ -1,5 +1,8 @@
 pub use crate::mux::layout::LayoutTree;
 
+/// Owned cell geometry snapshot matching tmux's `struct layout_geometry`.
+/// Sizes are terminal cells and offsets are signed window-relative cell coordinates;
+/// floating panes may extend beyond the window. This value retains no layout node.
 #[derive(Copy, Clone)]
 pub struct LayoutGeometry {
     pub sx: u32,
@@ -8,6 +11,8 @@ pub struct LayoutGeometry {
     pub yoff: i32,
 }
 
+/// Split axis or pane-leaf tag matching tmux's `enum layout_type`.
+/// Only the declared constants represent layout kinds; node ownership stays with `LayoutTree`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct LayoutCellKind(u32);
 

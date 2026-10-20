@@ -9,12 +9,11 @@ use bstr::BString;
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
 
 use crate::app::core::CoreState;
-use crate::command::arguments::ArgValue;
-use crate::command::cmd::test_support::parse_command;
-use crate::command::cmd::{CmdList, CmdListPrint, Command};
-use crate::command::parser::benchmark::BuildInput;
-use crate::command::parser::{CmdParseFlags, CommandParseInput};
-use crate::error::Message;
+use crate::command::parser::CommandParseInput;
+use crate::command::test_support::{ParserBuildInput as BuildInput, parse_command};
+use crate::kernel::error::Message;
+use crate::language::ArgValue;
+use crate::language::{CmdList, CmdListPrint, CmdParseFlags, Command};
 
 const DEPTHS: [(&str, usize); 3] = [("shallow64", 64), ("medium512", 512), ("deep2499", 2499)];
 const PRINT_MODES: [(&str, CmdListPrint); 4] = [
@@ -33,15 +32,32 @@ fn command(values: &mut [ArgValue]) -> Command {
 
 // Each level only parses an argv holding the already-built child, not recursive source text.
 fn tree(core: &CoreState, depth: usize, leaf: &[u8]) -> Rc<CmdList> {
-    let mut list = CmdList::new(core);
+    let clients = core.client_borrow();
+    let mut list = CmdList::new(
+        clients
+            .queue()
+            .list_groups(),
+        core.mux_borrow()
+            .widths(),
+    );
     list.append(command(&mut [ArgValue::from(c"send-keys"), ArgValue::String(leaf.into())]));
     for _ in 0..depth {
-        let mut parent = CmdList::new(core);
+        let mut parent = CmdList::new(
+            clients
+                .queue()
+                .list_groups(),
+            core.mux_borrow()
+                .widths(),
+        );
         parent.append(command(&mut [ArgValue::from(c"confirm-before"), ArgValue::from(Rc::new(list))]));
         list = parent;
     }
     list.append(command(&mut [ArgValue::from(c"send-keys"), ArgValue::from(c"tail")]));
-    list.start_group(core);
+    list.start_group(
+        clients
+            .queue()
+            .list_groups(),
+    );
     list.append(command(&mut [ArgValue::from(c"send-keys"), ArgValue::from(c"end")]));
     Rc::new(list)
 }
@@ -137,6 +153,7 @@ fn assert_shape(root: &Rc<CmdList>, depth: usize, leaf: &[u8]) {
 }
 
 pub(super) fn bench_all(criterion: &mut Criterion, core: &CoreState, input: &CommandParseInput, out: &Path) {
+    let clients = core.client_borrow();
     let words = [BString::from(b"replacement")];
     let mut report = String::from(
         "stack_bytes=33554432\nsamples_default=30\nwarmup_seconds_default=1\nmeasurement_seconds_default=2\nlogging=production disabled-log checks, no logfile\nroot=two commands in first group, one in second; nested print flags=empty\n",
@@ -159,7 +176,16 @@ pub(super) fn bench_all(criterion: &mut Criterion, core: &CoreState, input: &Com
             assert!(built.print(flags) == expected, "{name}/{mode}: built print mismatch");
             assert!(plain.print(flags) == expected, "{name}/{mode}: bottom-up print mismatch");
         }
-        let copied = Rc::new(template.copy_with_template(core, &words));
+        let copied = Rc::new(
+            template.copy_with_template(
+                clients
+                    .queue()
+                    .list_groups(),
+                core.mux_borrow()
+                    .widths(),
+                &words,
+            ),
+        );
         assert_shape(&copied, depth, b"templatereplacement");
         assert!(
             copied.print(CmdListPrint::empty())
@@ -227,7 +253,16 @@ pub(super) fn bench_all(criterion: &mut Criterion, core: &CoreState, input: &Com
         group.bench_function(name, |b| {
             b.iter_batched(
                 || (),
-                |()| black_box(&list).copy_with_template(core, &words),
+                |()| {
+                    black_box(&list).copy_with_template(
+                        clients
+                            .queue()
+                            .list_groups(),
+                        core.mux_borrow()
+                            .widths(),
+                        &words,
+                    )
+                },
                 BatchSize::PerIteration,
             );
         });
@@ -251,7 +286,8 @@ pub(super) fn bench_all(criterion: &mut Criterion, core: &CoreState, input: &Com
 /// The real parser's tree for a whole configuration, as `source-file` builds it.
 fn load(core: &CoreState, bytes: &[u8], input: &CommandParseInput) -> Rc<CmdList> {
     let mut input = input.clone();
-    CmdList::parse_config(core, bytes, &mut input).unwrap_or_else(|error| panic!("load: {:?}", error.message()))
+    crate::command::parser::parse_config(core.command_borrow(), bytes, &mut input)
+        .unwrap_or_else(|error| panic!("load: {:?}", error.message()))
 }
 
 /// Every command in `root` and its nested blocks.
@@ -290,6 +326,7 @@ pub(super) fn bench_real(
     out: &Path,
     workloads: &[(&str, &[u8])],
 ) {
+    let clients = core.client_borrow();
     let words = [BString::from(b"replacement")];
     let mut report =
         String::from("logging=production disabled-log checks, no logfile\nflags=PARSE_ONLY|NO_ALIAS\n");
@@ -298,7 +335,14 @@ pub(super) fn bench_real(
         let root = load(core, bytes, input);
         let commands = command_count(&root);
         let printed = root.print(CmdListPrint::empty());
-        let copied = root.copy_with_template(core, &words);
+        let copied = root.copy_with_template(
+            clients
+                .queue()
+                .list_groups(),
+            core.mux_borrow()
+                .widths(),
+            &words,
+        );
         assert!(commands > 0, "{name}: no commands built");
         assert!(!printed.is_empty(), "{name}: empty print");
         assert_eq!(command_count(&copied), commands, "{name}: copy lost commands");
@@ -319,7 +363,8 @@ pub(super) fn bench_real(
     }
     std::fs::write(out.join("lifecycle-real-preflight.txt"), report).expect("real preflight evidence");
 
-    // Source text to tree, the cost a configuration load pays.
+    // Source text to tree, the cost a configuration load pays. The bundle is assembled outside the timed routine.
+    let command = core.command_borrow();
     let mut group = criterion.benchmark_group("load-real");
     for &(name, bytes) in workloads {
         group.throughput(Throughput::Bytes(bytes.len() as u64));
@@ -327,7 +372,7 @@ pub(super) fn bench_real(
             b.iter_batched_ref(
                 || input.clone(),
                 |input| {
-                    CmdList::parse_config(core, bytes, input)
+                    crate::command::parser::parse_config(command, bytes, input)
                         .unwrap_or_else(|error| panic!("load failed: {:?}", error.message()))
                 },
                 BatchSize::PerIteration,
@@ -370,7 +415,16 @@ pub(super) fn bench_real(
         group.bench_function(name, |b| {
             b.iter_batched(
                 || (),
-                |()| black_box(&root).copy_with_template(core, &words),
+                |()| {
+                    black_box(&root).copy_with_template(
+                        clients
+                            .queue()
+                            .list_groups(),
+                        core.mux_borrow()
+                            .widths(),
+                        &words,
+                    )
+                },
                 BatchSize::PerIteration,
             );
         });

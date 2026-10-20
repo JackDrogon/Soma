@@ -49,6 +49,19 @@ if [[ ${1:-} == --inner ]]; then
         [[ $status != 124 && $status != 137 ]] || timed_out=1
         return "$status"
     }
+    wait_for_shells() {
+        local state screen
+        # Socket readiness does not order shell output against resize or automatic rename.
+        for _ in $(seq 1 50); do
+            state=$(tm display-message -p -t a '#{pane_id}|#{pane_current_command}|#{window_name}|#{cursor_x},#{cursor_y}|#{history_size}') || return 2
+            screen=$(tm capture-pane -p -t a) || return 2
+            printf 'TRACE state=%s screen=%q\n' "$state" "$screen" >>"$work/evidence/readiness.log"
+            [[ $state != *\|sh\|sh\|* || $screen != *'$'* ]] || return 0
+            sleep 0.05
+        done
+        printf 'ERROR shell startup/automatic rename did not settle (see evidence/readiness.log)\n' >&2
+        return 2
+    }
     cleanup() { tm kill-server >/dev/null 2>&1 || :; }
     trap cleanup EXIT
     printf 'TRACE start binary=%s work=%s\n' "$binary" "$work"
@@ -60,10 +73,27 @@ if [[ ${1:-} == --inner ]]; then
     done
     [[ -S $socket ]] || { printf 'ERROR server socket did not appear\n' >&2; exit 2; }
     for command in "${commands[@]}"; do
+        if [[ $command == 'list-windows -a' ]]; then
+            name_ready=0
+            for _ in $(seq 1 50); do
+                state=$(tm display-message -p -t a:1 '#{pane_in_mode}|#{window_name}') || exit 2
+                printf 'TRACE mode-name state=%s\n' "$state" >>"$work/evidence/readiness.log"
+                if [[ $state == '1|[tmux]' ]]; then
+                    name_ready=1
+                    break
+                fi
+                sleep 0.05
+            done
+            [[ $name_ready == 1 ]] || { printf 'ERROR mode automatic rename did not settle (see evidence/readiness.log)\n' >&2; exit 2; }
+        fi
         # Preserve the original runner's deliberate whitespace splitting.
         # shellcheck disable=SC2086
         tm $command
         printf 'TRACE rc=%s command=%s\n' "$?" "$command"
+        case $command in
+            new-session\ *\ -t\ *) ;; # A linked session does not spawn a pane.
+            new-session\ *|new-window\ *|split-window\ *) wait_for_shells || exit 2 ;;
+        esac
     done
     tm display-message -p 'TRACE server alive'
     tm kill-server 2>/dev/null

@@ -68,8 +68,9 @@ PHASES = (BASELINE_PHASE, *RESIDUAL_PHASES, RELEASED_PHASE)
 PASS = "PASS"
 FAIL = "FAIL"
 
-# Executables a case can live in. `lib` is the libtest unittest binary for
-# `src/lib.rs`; the rest are Cargo integration test binaries named after their
+# Executables a case can live in. `lib` is the libtest unittest binary of the
+# `soma-unit` package (crate root `src/unit.rs`, the whole source tree compiled
+# as one crate); the rest are Cargo integration test binaries named after their
 # file in `tests/`.
 LIB_EXECUTABLE = "lib"
 
@@ -200,10 +201,10 @@ def _proof(short, module, source, phases, residual_keys, *, fault=False):
     )
 
 
-_CENSUS = "runtime::census::tests::owner"
-_CENSUS_SOURCE = "src/runtime/census.rs"
-_CHANNEL = "runtime::channel::tests"
-_CHANNEL_SOURCE = "src/runtime/channel.rs"
+_CENSUS = "runtime::census::resource_census::tests::owner"
+_CENSUS_SOURCE = "src/runtime/census/resource_census.rs"
+_CHANNEL = "runtime::channel::sender::tests"
+_CHANNEL_SOURCE = "src/runtime/channel/sender.rs"
 
 # The seven real negative controls that print proofs. Each drives a genuine
 # carrier and is already asserting the movement; the proof is the same
@@ -312,33 +313,33 @@ SUPPORTING_CASES = (
         child_test="app::driver::tests::role_driver_supervision_child",
     ),
     _supporting(
-        "app::endpoint::tests::open_admission_failures_roll_back_and_allow_retry",
-        "src/app/endpoint.rs",
-        child_test="app::endpoint::tests::open_admission_rollback_and_retry_child",
+        'runtime::native_endpoint::native_endpoint::tests::open_admission_failures_roll_back_and_allow_retry',
+        'src/runtime/native_endpoint/native_endpoint.rs',
+        child_test='runtime::native_endpoint::native_endpoint::tests::open_admission_rollback_and_retry_child',
     ),
     _supporting(
         "runtime::flow::tests::destructive_read_runs_only_after_all_reservations_and_commits_without_growth",
-        "src/runtime/flow.rs",
+        "src/runtime/flow/mod.rs",
     ),
     _supporting(
         "runtime::flow::tests::byte_credit_failure_returns_the_reserved_message_slot_without_reading",
-        "src/runtime/flow.rs",
+        "src/runtime/flow/mod.rs",
     ),
     _supporting(
         "runtime::flow::tests::fallible_storage_failure_returns_message_and_byte_reservations",
-        "src/runtime/flow.rs",
+        "src/runtime/flow/mod.rs",
     ),
     _supporting(
         "runtime::flow::tests::nonproductive_read_results_release_every_reservation",
-        "src/runtime/flow.rs",
+        "src/runtime/flow/mod.rs",
     ),
     _supporting(
-        "runtime::flow::tests::a_partial_write_shortens_the_pending_payload_without_returning_its_storage",
-        "src/runtime/flow.rs",
+        "runtime::flow::pending_write::tests::a_partial_write_shortens_the_pending_payload_without_returning_its_storage",
+        "src/runtime/flow/pending_write.rs",
     ),
     _supporting(
-        "runtime::witness::tests::payload_follows_its_carrier_and_a_commit_keeps_the_storage",
-        "src/runtime/witness.rs",
+        "runtime::witness::payload::tests::payload_follows_its_carrier_and_a_commit_keeps_the_storage",
+        "src/runtime/witness/payload.rs",
     ),
     _supporting(
         f"{_CHANNEL}::a_pending_send_does_not_consume_a_slot_before_the_channel_admits_it",
@@ -353,16 +354,16 @@ SUPPORTING_CASES = (
         _CHANNEL_SOURCE,
     ),
     _supporting(
-        "terminal::tty_driver::tests::a_cancelled_tty_task_retires_the_output_it_never_wrote",
-        "src/terminal/tty_driver.rs",
+        'tty::client_tty::tty_driver::tests::tty_transport::a_cancelled_tty_task_retires_the_output_it_never_wrote',
+        'src/tty/client_tty/tty_driver.rs',
     ),
     _supporting(
-        "terminal::tty_driver::tests::a_tty_task_dropped_before_its_first_poll_retires_its_queued_output",
-        "src/terminal/tty_driver.rs",
+        'tty::client_tty::tty_driver::tests::tty_transport::a_tty_task_dropped_before_its_first_poll_retires_its_queued_output',
+        'src/tty/client_tty/tty_driver.rs',
     ),
     _supporting(
-        "runtime::io::tests::active_tty_panic_retains_root_for_tracked_restore",
-        "src/runtime/io.rs",
+        "runtime::io_resources::io_resources::tests::active_tty_panic_retains_root_for_tracked_restore",
+        "src/runtime/io_resources/io_resources.rs",
     ),
     _supporting("ipc::codec::tests::codec_drops_unbound_or_stale_descriptors", "src/ipc/codec.rs"),
     _supporting(

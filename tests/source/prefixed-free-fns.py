@@ -2,7 +2,8 @@
 """Read-only census of free functions whose name carries the prefix of their first parameter's type (B12.T4).
 
 Usage: prefixed-free-fns.py [SRC_DIR]
-Matches top-level `fn` items (multi-line signatures included) outside `mod tests`. A function counts when its name
+Matches top-level `fn` items (multi-line signatures included) outside `mod tests` and outside shared test fixtures
+(`test_support.rs`, the same exclusion `check.py` layer-deps uses). A function counts when its name
 starts with the snake_case type name or with the C prefix tmux used for that type (table below). The root
 (`CoreState`) is skipped: root-first orchestration stays free by methods.md row 4.
 Output TSV: path, line, name, type, visibility, callers outside the defining file, kind
@@ -34,7 +35,10 @@ def snake(name):
 
 
 def callers_elsewhere(root, name, path):
-    result = subprocess.run(["rg", "-l", r"\b" + name + r"\b", root], capture_output=True, text=True, timeout=60)
+    # Only Rust sources are callers; an AGENTS.md map row naming the function must not count.
+    result = subprocess.run(
+        ["rg", "-l", "-g", "*.rs", r"\b" + name + r"\b", root], capture_output=True, text=True, timeout=60
+    )
     return sorted(p for p in result.stdout.split() if p != path)
 
 
@@ -43,7 +47,7 @@ def main():
     rows = []
     for directory, _, names in os.walk(root):
         for file_name in sorted(names):
-            if not file_name.endswith(".rs"):
+            if not file_name.endswith(".rs") or file_name == "test_support.rs":
                 continue
             path = os.path.join(directory, file_name)
             text = open(path, encoding="utf-8").read()

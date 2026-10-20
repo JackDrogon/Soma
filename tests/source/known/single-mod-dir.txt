@@ -1,0 +1,1 @@
+# Nested directories with only mod.rs and no subdirectories must be single files. No exceptions.

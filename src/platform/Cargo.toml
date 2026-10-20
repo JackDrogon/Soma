@@ -1,0 +1,24 @@
+[package]
+name = "soma-platform"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+# Unit tests run in the root package's `unit` target, which compiles the whole tree as one crate.
+[lib]
+path = "lib.rs"
+test = false
+bench = false
+
+[dependencies]
+soma-text.workspace = true
+soma-kernel.workspace = true
+bstr.workspace = true
+jiff.workspace = true
+nix.workspace = true
+pure-rust-locales.workspace = true
+regex.workspace = true
+rustix.workspace = true
+
+[lints]
+workspace = true

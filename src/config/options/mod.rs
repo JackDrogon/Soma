@@ -1,54 +1,27 @@
 //! Option storage, values, names, ownership, and errors.
 
-mod entry;
-mod name;
-mod owner;
+mod option_array_item;
+mod option_def;
+mod option_effects;
+mod option_entry;
+mod option_name;
+mod option_owner;
+mod option_ref;
+mod option_store;
 mod schema;
-mod store;
 mod table;
 mod value;
 
-pub use entry::OptionEntry;
-pub use name::OptionName;
-pub use schema::{OptionDef, OptionFlags, OptionKind, OptionScope};
-pub use store::OptionStore;
+pub use option_array_item::OptionArrayItem;
+pub use option_def::OptionDef;
+pub use option_effects::OptionEffects;
+pub use option_entry::OptionEntry;
+pub use option_name::OptionName;
+pub use option_owner::OptionOwner;
+pub use option_ref::OptionRef;
+pub use option_store::OptionStore;
+pub use option_store::OptionTextUpdate;
+pub use option_store::command_alias;
+pub use schema::{OptionFlags, OptionKind, OptionScope};
 pub use table::OPTIONS_TABLE;
-pub use value::OptionArrayItem;
-
-pub(crate) use owner::{OptionOwner, OptionView, command, number, string};
-pub(crate) use store::OptionTextUpdate;
-pub(crate) use value::{ArrayKey, OptionValue};
-
-#[cfg(test)]
-pub(crate) mod test_support {
-    use super::*;
-    use crate::app::core::CoreState;
-
-    /// Installs schema defaults needed by real model construction, without parsing commands under an option borrow.
-    pub(crate) fn install_non_command_defaults(core: &CoreState) {
-        for definition in OPTIONS_TABLE {
-            if definition
-                .kind
-                .is_command()
-            {
-                continue;
-            }
-            let options = if definition
-                .scope
-                .contains(OptionScope::SERVER)
-            {
-                core.global_options()
-            } else if definition
-                .scope
-                .contains(OptionScope::SESSION)
-            {
-                core.global_session_options()
-            } else {
-                core.global_window_options()
-            };
-            options
-                .borrow_mut()
-                .set_default(core, definition);
-        }
-    }
-}
+pub use value::{ArrayKey, OptionValue};

@@ -6,16 +6,16 @@ use std::time::Duration;
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
 
 use crate::cmd_parse_table::benchmark as table;
-use crate::command::parser::benchmark as descent;
-use crate::command::parser::benchmark::Node;
-use crate::command::parser::{CmdParseFlags, CommandParseInput};
-use crate::error::Message;
+use crate::command::parser::CommandParseInput;
+use crate::command::test_support::{ParserAst, ParserInput, ParserNode as Node};
+use crate::kernel::error::Message;
+use crate::language::CmdParseFlags;
 
 #[path = "lifecycle.rs"]
 mod lifecycle;
 
 fn default_bindings() -> Vec<Vec<u8>> {
-    let source = include_str!("../../src/config/key_bindings.rs");
+    let source = include_str!("../../src/config/key_bindings/key_bindings.rs");
     let start = source
         .find("const DEFAULT_BINDINGS")
         .expect("default bindings");
@@ -47,7 +47,7 @@ fn default_bindings() -> Vec<Vec<u8>> {
         }
         bindings.push(binding);
     }
-    assert_eq!(bindings.len(), 308, "actual default binding count");
+    assert_eq!(bindings.len(), 312, "actual default binding count");
     bindings
 }
 
@@ -106,7 +106,9 @@ pub(crate) fn bench_all() {
     std::fs::create_dir_all(&out).expect("Criterion output directory");
     // Pure parsing creates no role tasks, event registrations or command lists requiring owner cleanup.
     let core = crate::app::core::CoreState::new();
-    core.global_environment()
+    core.mux_borrow()
+        .globals()
+        .global_environment()
         .borrow_mut()
         .set(b"HOME", b"/home/bench", false);
     let input = CommandParseInput {
@@ -142,7 +144,7 @@ pub(crate) fn bench_all() {
         let old = table::Input::new(&core, bytes, &input)
             .parse()
             .unwrap_or_else(|error| panic!("{name}/table: {:?}", error.message()));
-        let new = descent::Input::new(&core, bytes, &input)
+        let new: ParserAst = ParserInput::new(&core, bytes, &input)
             .parse()
             .unwrap_or_else(|error| panic!("{name}/descent: {:?}", error.message()));
         let old_nodes = old.topology();
@@ -201,7 +203,7 @@ pub(crate) fn bench_all() {
         });
         group.bench_function(BenchmarkId::new(*name, "descent"), |b| {
             b.iter_batched_ref(
-                || descent::Input::new(&core, bytes, &input),
+                || ParserInput::new(&core, bytes, &input),
                 |prepared| {
                     prepared
                         .parse()

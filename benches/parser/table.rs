@@ -1,7 +1,8 @@
 //! Adapter for the frozen table parser; lexer, tables and reductions remain unchanged.
 
 use super::*;
-use crate::command::parser::benchmark::Node;
+use crate::command::test_support::ParserNode as Node;
+use crate::kernel::error::Result;
 
 pub(crate) struct Input<'a> {
     context: ParserInput<'a>,
@@ -19,7 +20,7 @@ impl<'a> Input<'a> {
         }
     }
 
-    pub(crate) fn parse(&mut self) -> crate::error::Result<Ast> {
+    pub(crate) fn parse(&mut self) -> Result<Ast> {
         let source = self
             .source
             .take()

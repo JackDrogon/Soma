@@ -721,6 +721,422 @@ dependencies = [
  "rustix",
  "signal-hook-registry",
  "smallvec",
+ "soma-app",
+ "terminfokit",
+ "tokio",
+ "unicode-width",
+ "usdt",
+ "xerror",
+]
+
+[[package]]
+name = "soma-app"
+version = "0.1.0"
+dependencies = [
+ "bstr",
+ "jiff",
+ "nix",
+ "rustix",
+ "soma-buffer",
+ "soma-client",
+ "soma-command",
+ "soma-config",
+ "soma-control",
+ "soma-emulator",
+ "soma-events",
+ "soma-format",
+ "soma-ipc",
+ "soma-kernel",
+ "soma-language",
+ "soma-mux",
+ "soma-platform",
+ "soma-process",
+ "soma-queue",
+ "soma-runtime",
+ "soma-server",
+ "soma-text",
+ "soma-tty",
+ "soma-ui",
+ "tokio",
+]
+
+[[package]]
+name = "soma-buffer"
+version = "0.1.0"
+dependencies = [
+ "bstr",
+ "jiff",
+ "soma-kernel",
+ "soma-platform",
+ "soma-text",
+]
+
+[[package]]
+name = "soma-client"
+version = "0.1.0"
+dependencies = [
+ "bstr",
+ "jiff",
+ "nix",
+ "rustix",
+ "soma-config",
+ "soma-emulator",
+ "soma-ipc",
+ "soma-kernel",
+ "soma-mux",
+ "soma-platform",
+ "soma-process",
+ "soma-queue",
+ "soma-runtime",
+ "soma-text",
+ "soma-tty",
+ "tokio",
+]
+
+[[package]]
+name = "soma-command"
+version = "0.1.0"
+dependencies = [
+ "bstr",
+ "jiff",
+ "nix",
+ "rustix",
+ "smallvec",
+ "soma-buffer",
+ "soma-client",
+ "soma-config",
+ "soma-control",
+ "soma-emulator",
+ "soma-events",
+ "soma-format",
+ "soma-kernel",
+ "soma-language",
+ "soma-mux",
+ "soma-parser",
+ "soma-platform",
+ "soma-process",
+ "soma-queue",
+ "soma-runtime",
+ "soma-server",
+ "soma-text",
+ "soma-tty",
+ "soma-ui",
+ "tokio",
+]
+
+[[package]]
+name = "soma-config"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.13.2",
+ "bstr",
+ "jiff",
+ "soma-kernel",
+ "soma-language",
+ "soma-platform",
+ "soma-text",
+]
+
+[[package]]
+name = "soma-control"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.13.2",
+ "bstr",
+ "rustix",
+ "smallvec",
+ "soma-client",
+ "soma-events",
+ "soma-format",
+ "soma-kernel",
+ "soma-mux",
+ "soma-platform",
+ "soma-process",
+ "soma-runtime",
+ "tokio",
+]
+
+[[package]]
+name = "soma-emulator"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.13.2",
+ "bstr",
+ "jiff",
+ "rustix",
+ "smallvec",
+ "soma-buffer",
+ "soma-kernel",
+ "soma-platform",
+ "soma-process",
+ "soma-runtime",
+ "soma-text",
+ "tokio",
+]
+
+[[package]]
+name = "soma-events"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.13.2",
+ "bstr",
+ "soma-client",
+ "soma-config",
+ "soma-emulator",
+ "soma-format",
+ "soma-kernel",
+ "soma-language",
+ "soma-mux",
+ "soma-parser",
+ "soma-platform",
+ "soma-queue",
+ "soma-runtime",
+ "tokio",
+]
+
+[[package]]
+name = "soma-format"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.13.2",
+ "bstr",
+ "jiff",
+ "nix",
+ "rustix",
+ "soma-buffer",
+ "soma-client",
+ "soma-config",
+ "soma-emulator",
+ "soma-kernel",
+ "soma-mux",
+ "soma-platform",
+ "soma-process",
+ "soma-queue",
+ "soma-runtime",
+ "soma-text",
+ "tokio",
+]
+
+[[package]]
+name = "soma-ipc"
+version = "0.1.0"
+dependencies = [
+ "bstr",
+ "rustix",
+ "soma-kernel",
+ "soma-platform",
+ "soma-runtime",
+ "tokio",
+]
+
+[[package]]
+name = "soma-kernel"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.13.2",
+ "bstr",
+ "jiff",
+ "soma-text",
+ "xerror",
+]
+
+[[package]]
+name = "soma-language"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.13.2",
+ "bstr",
+ "smallvec",
+ "soma-kernel",
+ "soma-platform",
+ "soma-text",
+]
+
+[[package]]
+name = "soma-mux"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.13.2",
+ "bstr",
+ "jiff",
+ "nix",
+ "regex",
+ "rustix",
+ "smallvec",
+ "soma-config",
+ "soma-emulator",
+ "soma-kernel",
+ "soma-language",
+ "soma-platform",
+ "soma-process",
+ "soma-runtime",
+ "soma-text",
+ "tokio",
+]
+
+[[package]]
+name = "soma-parser"
+version = "0.1.0"
+dependencies = [
+ "bstr",
+ "rustix",
+ "smallvec",
+ "soma-kernel",
+ "soma-language",
+ "soma-platform",
+ "soma-text",
+]
+
+[[package]]
+name = "soma-platform"
+version = "0.1.0"
+dependencies = [
+ "bstr",
+ "jiff",
+ "nix",
+ "pure-rust-locales",
+ "regex",
+ "rustix",
+ "soma-kernel",
+ "soma-text",
+]
+
+[[package]]
+name = "soma-process"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.13.2",
+ "bstr",
+ "nix",
+ "rustix",
+ "soma-ipc",
+ "soma-kernel",
+ "soma-platform",
+ "soma-runtime",
+ "tokio",
+]
+
+[[package]]
+name = "soma-queue"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.13.2",
+ "bstr",
+ "smallvec",
+ "soma-kernel",
+ "soma-language",
+ "soma-platform",
+]
+
+[[package]]
+name = "soma-runtime"
+version = "0.1.0"
+dependencies = [
+ "nix",
+ "rustix",
+ "signal-hook-registry",
+ "soma-kernel",
+ "tokio",
+ "usdt",
+]
+
+[[package]]
+name = "soma-server"
+version = "0.1.0"
+dependencies = [
+ "bstr",
+ "jiff",
+ "nix",
+ "rustix",
+ "smallvec",
+ "soma-buffer",
+ "soma-client",
+ "soma-config",
+ "soma-control",
+ "soma-emulator",
+ "soma-events",
+ "soma-format",
+ "soma-ipc",
+ "soma-kernel",
+ "soma-language",
+ "soma-mux",
+ "soma-platform",
+ "soma-process",
+ "soma-queue",
+ "soma-runtime",
+ "soma-text",
+ "soma-tty",
+ "soma-ui",
+ "tokio",
+]
+
+[[package]]
+name = "soma-text"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.13.2",
+ "unicode-width",
+]
+
+[[package]]
+name = "soma-tty"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.13.2",
+ "bstr",
+ "rustix",
+ "smallvec",
+ "soma-config",
+ "soma-emulator",
+ "soma-kernel",
+ "soma-mux",
+ "soma-platform",
+ "soma-runtime",
+ "soma-text",
+ "terminfokit",
+ "tokio",
+]
+
+[[package]]
+name = "soma-ui"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.13.2",
+ "bstr",
+ "jiff",
+ "nix",
+ "regex",
+ "smallvec",
+ "soma-buffer",
+ "soma-client",
+ "soma-config",
+ "soma-emulator",
+ "soma-events",
+ "soma-format",
+ "soma-kernel",
+ "soma-language",
+ "soma-mux",
+ "soma-platform",
+ "soma-queue",
+ "soma-runtime",
+ "soma-text",
+ "soma-tty",
+ "tokio",
+]
+
+[[package]]
+name = "soma-unit"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.13.2",
+ "bstr",
+ "jiff",
+ "nix",
+ "pure-rust-locales",
+ "regex",
+ "rustix",
+ "signal-hook-registry",
+ "smallvec",
  "terminfokit",
  "tokio",
  "unicode-width",

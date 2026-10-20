@@ -1,6 +1,6 @@
 # Soma：C2Rust 翻译代码的渐进式 Rust 惯用化重构计划（v2）
 
-状态：v2 计划替代 v1（32 个工作包版本）的 Wave C–G，已获用户确认；R0 已完成（2026-09-26），下一步 B0。
+状态：**已完成**（2026-10-03，B0–B14、F1–F4 全部勾选，见 `_ref/progress/rust-idiom-migration/README.md`）。v2 计划替代 v1（32 个工作包版本）的 Wave C–G，已获用户确认。
 v1 的 Task 1 已验收，证据保留在
 `_ref/progress/rust-idiom-migration/evidence/task-1/20260917-execution-scope/`，不改写。
 

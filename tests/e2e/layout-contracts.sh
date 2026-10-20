@@ -6,7 +6,7 @@ SCRIPT_DIR=$(dirname "$(readlink -f "$0")")
 source "$SCRIPT_DIR/../lib/sandbox.sh"
 
 binary="$SOMA_TEST_ROOT/target/debug/tmux"
-baseline="$SOMA_TEST_ROOT/_ref/baseline/pre-idiom/tmux"
+baseline="$SOMA_TEST_ROOT/_ref/baseline/sync-95c1c3d7-sgr58/tmux"
 run_root=
 while [[ $# -gt 0 ]]; do
     case $1 in

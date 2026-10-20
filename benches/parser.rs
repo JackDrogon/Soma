@@ -2,37 +2,50 @@
 // Uncalled product entry points and their reexports are expected in this crate only.
 #![allow(dead_code, unused_imports)]
 #![feature(portable_simd)]
+#![feature(gen_blocks)]
 
 #[path = "../src/app/mod.rs"]
 mod app;
+#[path = "../src/buffer/mod.rs"]
+mod buffer;
+#[path = "../src/client/mod.rs"]
+mod client;
 #[path = "../src/command/mod.rs"]
 mod command;
 #[path = "../src/config/mod.rs"]
 mod config;
 #[path = "../src/control/mod.rs"]
 mod control;
-#[path = "../src/environment/mod.rs"]
-mod environment;
-#[path = "../src/error.rs"]
-mod error;
+#[path = "../src/emulator/mod.rs"]
+mod emulator;
 #[path = "../src/events/mod.rs"]
 mod events;
 #[path = "../src/format/mod.rs"]
 mod format;
-#[path = "../src/geometry.rs"]
-mod geometry;
 #[path = "../src/ipc/mod.rs"]
 mod ipc;
+#[path = "../src/kernel/mod.rs"]
+mod kernel;
+#[path = "../src/language/mod.rs"]
+mod language;
 #[path = "../src/mux/mod.rs"]
 mod mux;
+#[path = "../src/parser/mod.rs"]
+mod parser;
 #[path = "../src/platform/mod.rs"]
 mod platform;
 #[path = "../src/process/mod.rs"]
 mod process;
+#[path = "../src/queue/mod.rs"]
+mod queue;
 #[path = "../src/runtime/mod.rs"]
 mod runtime;
-#[path = "../src/terminal/mod.rs"]
-mod terminal;
+#[path = "../src/server/mod.rs"]
+mod server;
+#[path = "../src/text/mod.rs"]
+mod text;
+#[path = "../src/tty/mod.rs"]
+mod tty;
 #[path = "../src/ui/mod.rs"]
 mod ui;
 

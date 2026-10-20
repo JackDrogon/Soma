@@ -1,2 +1,7 @@
-# Command-table exec entry; it must remain a free callback despite its cross-file callers.
-src/command/cmd_list_commands.rs	cmd_list_commands	Command	private	2	cross
+# Existing key comparator, now in config/key_bindings/key_table.rs next to KeyTable (M5 split of key_bindings.rs).
+# It remains a pure two-binding callback; the only remaining outside caller is the all-table root wrapper in ui/sort.rs until P3.
+# 2026-10-20 P4 visibility wave: `pub`, because ui/sort.rs is in another crate after the split (same fn, same callers).
+src/config/key_bindings/key_table.rs	key_binding_order	KeyBinding	pub	3	cross
+# Grid cell packing helper shared by PackedCell and Line after the M5 grid split; `Colour` is a kernel type, so it cannot
+# become an inherent method here (foreign-impl). It stays a private grid fn next to packed_colour/unpacked_colour.
+src/emulator/grid/packed_cell.rs	colour_needs_extended_cell	Colour	pub(super)	1	cross

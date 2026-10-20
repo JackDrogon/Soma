@@ -7,14 +7,14 @@ use super::bytes::c_string_bytes;
 use regex::bytes::{CaptureLocations, Regex, RegexBuilder};
 
 /// Byte regex with tmux's newline, case-folding and suffix-offset conventions.
-pub(crate) struct PosixRegex {
+pub struct PosixRegex {
     expression: Regex,
     captures: CaptureLocations,
 }
 
 impl PosixRegex {
     /// Compiles Rust regex syntax with optional case folding, rejecting invalid or over-limit expressions.
-    pub(crate) fn new(pattern: &[u8], case_insensitive: bool) -> Option<Self> {
+    pub fn new(pattern: &[u8], case_insensitive: bool) -> Option<Self> {
         let pattern = byte_pattern(c_string_bytes(pattern));
         let mut builder = RegexBuilder::new(&pattern);
         builder
@@ -35,7 +35,7 @@ impl PosixRegex {
     /// Retains empty matches and suffix-relative captures, reusing the compiled owner's capture storage.
     /// An empty `matches` slice checks presence without captures.
     /// With `not_bol`, `start` must follow a leading context byte outside the searchable suffix.
-    pub(crate) fn exec_at(
+    pub fn exec_at(
         &mut self,
         text: &[u8],
         start: usize,
@@ -69,7 +69,7 @@ impl PosixRegex {
     }
 
     /// Returns a nonempty suffix-relative byte range; `not_bol` has the same context contract as `exec_at`.
-    pub(crate) fn find(&self, text: &[u8], start: usize, not_bol: bool) -> Option<Range<usize>> {
+    pub fn find(&self, text: &[u8], start: usize, not_bol: bool) -> Option<Range<usize>> {
         let (text, offset) = search_suffix(text, start, not_bol);
         let matched = self
             .expression
@@ -78,13 +78,15 @@ impl PosixRegex {
     }
 }
 
-// A sliced haystack resets anchors like regexec; suppressing ^ must retain the caller's leading context instead.
+/// Selects a NUL-terminated search suffix, resetting anchors unless leading context suppresses `^`.
+/// `start` must be within the NUL prefix; with `not_bol` it must follow the unsearchable context byte.
 fn search_suffix(text: &[u8], start: usize, not_bol: bool) -> (&[u8], usize) {
     let text = c_string_bytes(text);
     if not_bol { (text, start) } else { (&text[start..], 0) }
 }
 
-// Regex syntax is UTF-8, but tmux patterns are bytes. Hex literals preserve non-ASCII bytes without loss.
+/// Adapts byte patterns to UTF-8 regex syntax, borrowing ASCII or hex-escaping non-ASCII bytes.
+/// Existing backslash escapes keep their meaning, including a backslash before a non-ASCII byte.
 fn byte_pattern(pattern: &[u8]) -> Cow<'_, str> {
     if pattern.is_ascii() {
         return Cow::Borrowed(str::from_utf8(pattern).expect("ASCII is UTF-8"));

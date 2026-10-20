@@ -13,7 +13,7 @@ probe。权威的用例清单、前提、隔离模型与命令见 [`README.md`](
 | 单元与模块测试                              | 与实现相邻的 `src/**` 内 `mod tests`                                                          |
 | 统一的 quick/full 验收入口                  | `verify.sh`                                                                                   |
 | 源码规则检查与棘轮名单                      | `source/`（`check.py`、`known/*.txt`）                                                        |
-| 与惯用化前冻结构建的差分对照                | `diff/`（基线 `_ref/baseline/pre-idiom/tmux`，见 [`diff/README.md`](diff/README.md)）         |
+| 与冻结 Soma 构建的差分对照                  | `diff/`（基线 `_ref/baseline/sync-95c1c3d7-sgr58/tmux`，见 [`diff/README.md`](diff/README.md)）     |
 | CLI 与真实 PTY 检查                         | `e2e/`                                                                                        |
 | 固定 tmux 回归用例与适配                    | `upstream/`                                                                                   |
 | 对固定 C 参考运行的原生契约 probe 脚本      | `runtime/`                                                                                    |

@@ -1,0 +1,4 @@
+# DDD P0 baseline; empty by P3 (plans/ddd-architecture.md §3.2 and §8 P0/P3).
+# Identity: source file<TAB>source context -> target context<TAB>full crate reference (no line numbers).
+# 2026-10-19 MA-CMD (app.md §0 item 9): command takes `command::CommandBorrow` instead of the root; all 67 `src/command/**`
+# entries were removed (command row 0). The list is empty: no context below app names the root.

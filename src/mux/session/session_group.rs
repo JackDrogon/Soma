@@ -1,17 +1,21 @@
+use crate::kernel::model_key::SessionKey;
 use bstr::BString;
 
-use crate::mux::model::SessionKey;
-
+/// Named, insertion-ordered session membership, mirroring `struct session_group`.
+/// Owns the name and member keys, not sessions; registry commits enforce one group per session.
 pub struct SessionGroup {
     name: BString,
     sessions: Vec<SessionKey>,
 }
 
 impl SessionGroup {
-    pub(crate) fn name(&self) -> &[u8] {
+    /// Borrowed group-name bytes, unchanged by membership edits.
+    pub fn name(&self) -> &[u8] {
         &self.name
     }
 
+    /// Takes an owned copy of an already bounded name, with no members or registry identity.
+    /// Ports the state initialization in `session_group_new()`; indexing belongs to the registry.
     pub(super) fn new(name: &[u8]) -> Self {
         Self {
             name: BString::from(name),
@@ -19,22 +23,27 @@ impl SessionGroup {
         }
     }
 
-    pub(crate) fn session_keys(&self) -> impl DoubleEndedIterator<Item = SessionKey> + '_ {
+    /// Non-owning member keys in join order, borrowing membership for iteration.
+    pub fn session_keys(&self) -> impl DoubleEndedIterator<Item = SessionKey> + '_ {
         self.sessions
             .iter()
             .copied()
     }
 
-    pub(crate) fn len(&self) -> usize {
+    /// Current member count; zero means registry orchestration may retire the group.
+    pub fn len(&self) -> usize {
         self.sessions
             .len()
     }
 
+    /// Appends a member after the registry has checked that it belongs to no group.
     pub(super) fn add_member(&mut self, session: SessionKey) {
         self.sessions
             .push(session);
     }
 
+    /// Removes the member without disturbing the others' order, reporting whether the group is empty.
+    /// Ports the membership mutation in `session_group_remove()`; retirement and notifications are separate.
     pub(super) fn remove_member(&mut self, session: SessionKey) -> bool {
         self.sessions
             .retain(|&member| member != session);
@@ -45,17 +54,16 @@ impl SessionGroup {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     mod membership {
-        use super::*;
+        use super::super::SessionGroup;
+        use crate::mux::session::tests::insert_session;
 
         /// Given ordered members, when the first leaves, then the remaining member and original name survive.
         #[test]
         fn removal_preserves_the_remaining_member_order_and_name() {
             // Given
             let core = crate::app::core::test_support::test_core();
-            let members = [0, 0].map(|attached| super::super::super::tests::insert_session(&core, attached));
+            let members = [0, 0].map(|attached| insert_session(&core, attached));
             let mut group = SessionGroup::new(b"group-\xff");
             for member in members {
                 group.add_member(member);

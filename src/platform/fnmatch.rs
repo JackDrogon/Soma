@@ -3,31 +3,58 @@ const QUESTION: u32 = b'?' as u32;
 const OPEN_BRACKET: u32 = b'[' as u32;
 const CLOSE_BRACKET: u32 = b']' as u32;
 
-/// Matches raw bytes with the `fnmatch(3)` syntax tmux uses.
-///
-/// Matches as glibc 2.43 does in the UTF-8 locale tmux runs in: valid UTF-8 matches if it matches
-/// as characters or, failing that, as bytes (so both `?` and `??` match `é`); if either input is
-/// invalid UTF-8, only the bytewise match counts.
-#[must_use]
-pub(crate) fn matches(pattern: &[u8], text: &[u8], case_fold: bool) -> bool {
-    let byte_match = || matches_symbols(ByteSymbols(pattern), ByteSymbols(text), case_fold);
-    let (Ok(pattern_text), Ok(text_text)) = (str::from_utf8(pattern), str::from_utf8(text)) else {
-        return byte_match();
-    };
-    if matches_symbols(Utf8Symbols(pattern_text), Utf8Symbols(text_text), case_fold) {
-        return true;
-    }
-    // For ASCII the bytewise match is the character match just refused.
-    !(pattern.is_ascii() && text.is_ascii()) && byte_match()
-}
-
+/// Borrowed wildcard input interpreted as bytes or UTF-8 characters, with byte-offset cursors.
+/// Matching uses the same interpretation for pattern and text; class tests do not apply case folding.
 trait Symbols: Copy {
+    /// Byte length delimiting the input, including multibyte characters in the UTF-8 implementation.
     fn len(self) -> usize;
+    /// Reads one symbol at a valid cursor and its next byte offset; exhausted input yields `None`.
     fn next(self, at: usize) -> Option<(u32, usize)>;
+    /// Applies this input interpretation's lowercase mapping only when case folding was requested.
     fn fold(self, symbol: u32, case_fold: bool) -> u32;
+    /// Tests a named bracket class against the original, unfolded symbol.
     fn is_class(self, class: CharacterClass, symbol: u32) -> bool;
 }
 
+/// Supported POSIX bracket-class names, classified by the selected byte or character interpretation.
+#[derive(Clone, Copy)]
+enum CharacterClass {
+    Alnum,
+    Alpha,
+    Blank,
+    Cntrl,
+    Digit,
+    Graph,
+    Lower,
+    Print,
+    Punct,
+    Space,
+    Upper,
+    Xdigit,
+}
+
+impl CharacterClass {
+    /// Recognizes the fixed lowercase class spellings; unsupported byte names yield `None`.
+    fn from_name(name: &[u8]) -> Option<Self> {
+        Some(match name {
+            b"alnum" => Self::Alnum,
+            b"alpha" => Self::Alpha,
+            b"blank" => Self::Blank,
+            b"cntrl" => Self::Cntrl,
+            b"digit" => Self::Digit,
+            b"graph" => Self::Graph,
+            b"lower" => Self::Lower,
+            b"print" => Self::Print,
+            b"punct" => Self::Punct,
+            b"space" => Self::Space,
+            b"upper" => Self::Upper,
+            b"xdigit" => Self::Xdigit,
+            _ => return None,
+        })
+    }
+}
+
+/// Bytewise fallback view; each symbol consumes one byte and classes use ASCII classification.
 #[derive(Clone, Copy)]
 struct ByteSymbols<'a>(&'a [u8]);
 
@@ -43,6 +70,7 @@ impl Symbols for ByteSymbols<'_> {
             .map(|&byte| (u32::from(byte), at + 1))
     }
 
+    /// Applies ASCII lowercase only to byte-sized symbols when case folding is requested.
     fn fold(self, symbol: u32, case_fold: bool) -> u32 {
         if case_fold && symbol <= u32::from(u8::MAX) {
             u32::from((symbol as u8).to_ascii_lowercase())
@@ -51,6 +79,7 @@ impl Symbols for ByteSymbols<'_> {
         }
     }
 
+    /// Tests ASCII classes, including C whitespace bytes; out-of-byte-range symbols cannot match.
     fn is_class(self, class: CharacterClass, symbol: u32) -> bool {
         let Ok(byte) = u8::try_from(symbol) else {
             return false;
@@ -72,6 +101,7 @@ impl Symbols for ByteSymbols<'_> {
     }
 }
 
+/// Valid UTF-8 view with character symbols and byte-offset cursors; folding uses the first lowercase point.
 #[derive(Clone, Copy)]
 struct Utf8Symbols<'a>(&'a str);
 
@@ -81,6 +111,7 @@ impl Symbols for Utf8Symbols<'_> {
             .len()
     }
 
+    /// Decodes at a byte boundary and advances by that character's UTF-8 length; bad offsets yield `None`.
     fn next(self, at: usize) -> Option<(u32, usize)> {
         let character = self
             .0
@@ -90,6 +121,7 @@ impl Symbols for Utf8Symbols<'_> {
         Some((character as u32, at + character.len_utf8()))
     }
 
+    /// Uses the first Unicode lowercase point when folding; `symbol` must be a decoded scalar value.
     fn fold(self, symbol: u32, case_fold: bool) -> u32 {
         if !case_fold {
             return symbol;
@@ -101,6 +133,8 @@ impl Symbols for Utf8Symbols<'_> {
             .expect("lowercasing produces at least one character") as u32
     }
 
+    /// Tests Unicode character classes except digit and hex-digit, which remain ASCII-only.
+    /// `symbol` must be a decoded scalar value; case folding does not alter class membership.
     fn is_class(self, class: CharacterClass, symbol: u32) -> bool {
         let character = char::from_u32(symbol).expect("UTF-8 input contains Unicode scalar values");
         match class {
@@ -122,6 +156,26 @@ impl Symbols for Utf8Symbols<'_> {
     }
 }
 
+/// Matches raw bytes with the `fnmatch(3)` syntax tmux uses.
+///
+/// Matches as glibc 2.43 does in the UTF-8 locale tmux runs in: valid UTF-8 matches if it matches
+/// as characters or, failing that, as bytes (so both `?` and `??` match `é`); if either input is
+/// invalid UTF-8, only the bytewise match counts.
+#[must_use]
+pub fn matches(pattern: &[u8], text: &[u8], case_fold: bool) -> bool {
+    let byte_match = || matches_symbols(ByteSymbols(pattern), ByteSymbols(text), case_fold);
+    let (Ok(pattern_text), Ok(text_text)) = (str::from_utf8(pattern), str::from_utf8(text)) else {
+        return byte_match();
+    };
+    if matches_symbols(Utf8Symbols(pattern_text), Utf8Symbols(text_text), case_fold) {
+        return true;
+    }
+    // For ASCII the bytewise match is the character match just refused.
+    !(pattern.is_ascii() && text.is_ascii()) && byte_match()
+}
+
+/// Matches a whole input using literals, escapes, brackets, `?` and the latest `*` retry point.
+/// Adjacent stars collapse; malformed escapes or invalid bracket classes fail rather than retrying.
 fn matches_symbols<S: Symbols>(pattern: S, text: S, case_fold: bool) -> bool {
     let mut pattern_at = 0;
     let mut text_at = 0;
@@ -195,6 +249,8 @@ fn matches_symbols<S: Symbols>(pattern: S, text: S, case_fold: bool) -> bool {
     }
 }
 
+/// Result of matching a non-star token, carrying the next pattern byte offset only on success.
+/// Invalid syntax is distinct from a mismatch that may retry a previous star.
 enum TokenMatch {
     Matched(usize),
     Mismatch,
@@ -202,6 +258,7 @@ enum TokenMatch {
 }
 
 impl TokenMatch {
+    /// Converts a comparison into a token result, retaining the pattern cursor only for a match.
     fn from_bool(matched: bool, next_pattern: usize) -> Self {
         if matched {
             Self::Matched(next_pattern)
@@ -211,6 +268,8 @@ impl TokenMatch {
     }
 }
 
+/// Makes the last star consume one more text symbol and updates its saved retry cursor.
+/// No saved star or no remaining symbol yields `None` without advancing it.
 fn advance_star<S: Symbols>(star: &mut Option<(usize, usize)>, text: S) -> Option<(usize, usize)> {
     let (pattern_at, text_at) = star.as_mut()?;
     let (_, next_text) = text.next(*text_at)?;
@@ -218,6 +277,7 @@ fn advance_star<S: Symbols>(star: &mut Option<(usize, usize)>, text: S) -> Optio
     Some((*pattern_at, next_text))
 }
 
+/// Bracket scan outcome: a closed set's comparison and cursor, a literal unclosed `[`, or bad syntax.
 enum BracketMatch {
     Closed {
         next_pattern: usize,
@@ -227,7 +287,11 @@ enum BracketMatch {
     Invalid,
 }
 
+/// Scans after an opening bracket, accumulating literal, range and named-class matches before negation.
+/// Escapes and ranges honor folding; named classes inspect the original target. Unknown classes are
+/// invalid unless an earlier member already matched; a missing closing bracket remains literal syntax.
 fn bracket_matches<S: Symbols>(pattern: S, mut at: usize, target: u32, case_fold: bool) -> BracketMatch {
+    // Step 1: peel off set negation before scanning members, but apply it only after a closing bracket.
     let mut negated = false;
     if let Some((symbol, next)) = pattern.next(at)
         && (symbol == b'!' as u32 || symbol == b'^' as u32)
@@ -251,6 +315,7 @@ fn bracket_matches<S: Symbols>(pattern: S, mut at: usize, target: u32, case_fold
         }
         first = false;
 
+        // Step 2: resolve escapes and named classes before ranges, since classes use the unfolded target.
         if start == u32::from(b'\\') {
             let Some((escaped, after_escape)) = pattern.next(next) else {
                 return BracketMatch::Invalid;
@@ -268,11 +333,11 @@ fn bracket_matches<S: Symbols>(pattern: S, mut at: usize, target: u32, case_fold
                     continue;
                 }
                 ClassParse::Unknown {
+                    ..
+                } if !matched => return BracketMatch::Invalid,
+                ClassParse::Unknown {
                     next,
                 } => {
-                    if !matched {
-                        return BracketMatch::Invalid;
-                    }
                     at = next;
                     continue;
                 }
@@ -280,6 +345,7 @@ fn bracket_matches<S: Symbols>(pattern: S, mut at: usize, target: u32, case_fold
             }
         }
 
+        // Step 3: compare a folded range or literal, keeping a closing bracket available for the next turn.
         let folded_start = pattern.fold(start, case_fold);
         let Some((separator, after_separator)) = pattern.next(next) else {
             return BracketMatch::Unclosed;
@@ -306,6 +372,7 @@ fn bracket_matches<S: Symbols>(pattern: S, mut at: usize, target: u32, case_fold
     }
 }
 
+/// Named-class parse result separating recognized names, unknown complete names and ordinary brackets.
 enum ClassParse {
     Known {
         class: CharacterClass,
@@ -317,6 +384,8 @@ enum ClassParse {
     NotClass,
 }
 
+/// Recognizes `:name:]` after a nested `[`, preserving the next cursor even for unknown names.
+/// Only lowercase ASCII names are class syntax; incomplete or other text is treated as ordinary members.
 fn parse_character_class<S: Symbols>(pattern: S, at: usize) -> ClassParse {
     let Some((colon, mut cursor)) = pattern.next(at) else {
         return ClassParse::NotClass;
@@ -361,42 +430,6 @@ fn parse_character_class<S: Symbols>(pattern: S, at: usize) -> ClassParse {
             name_too_long = true;
         }
         cursor = next;
-    }
-}
-
-#[derive(Clone, Copy)]
-enum CharacterClass {
-    Alnum,
-    Alpha,
-    Blank,
-    Cntrl,
-    Digit,
-    Graph,
-    Lower,
-    Print,
-    Punct,
-    Space,
-    Upper,
-    Xdigit,
-}
-
-impl CharacterClass {
-    fn from_name(name: &[u8]) -> Option<Self> {
-        Some(match name {
-            b"alnum" => Self::Alnum,
-            b"alpha" => Self::Alpha,
-            b"blank" => Self::Blank,
-            b"cntrl" => Self::Cntrl,
-            b"digit" => Self::Digit,
-            b"graph" => Self::Graph,
-            b"lower" => Self::Lower,
-            b"print" => Self::Print,
-            b"punct" => Self::Punct,
-            b"space" => Self::Space,
-            b"upper" => Self::Upper,
-            b"xdigit" => Self::Xdigit,
-            _ => return None,
-        })
     }
 }
 

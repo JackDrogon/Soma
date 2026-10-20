@@ -1,0 +1,2 @@
+# DDD P0 baseline; empty by P1 (plans/ddd-architecture.md §4 and §8 P0/P1).
+# Identity: impl file<TAB>source context -> defining context<TAB>impl Type (no line numbers).

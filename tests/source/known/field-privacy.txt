@@ -1,0 +1,2 @@
+# Baseline 2026-10-20 (plans/field-encapsulation.md): emptied when F3 made the 17 borrow packs private (2026-10-20).
+# New entries are not allowed: a struct either has all fields private or is listed in tests/source/pod-structs.txt.
