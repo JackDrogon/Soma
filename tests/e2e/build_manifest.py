@@ -29,7 +29,7 @@ SCHEMA = "soma-native-build-manifest-v1"
 # The build inputs. Everything the compiler reads to decide what the product
 # and its tests do, plus the harness sources under `tests/` that decide what
 # the evidence means.
-SOURCE_TREES = ("src", "tests", ".cargo")
+SOURCE_TREES = ("src", "crates", "tests", ".cargo")
 SOURCE_FILES = ("Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain.toml")
 # Interpreter caches are outputs of reading the tree, not inputs to it.
 IGNORED_DIRECTORY = "__pycache__"

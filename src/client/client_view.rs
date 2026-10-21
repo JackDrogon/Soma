@@ -13,11 +13,12 @@ use crate::platform::PATH_BSHELL;
 use crate::platform::bytes::c_string_bytes;
 use crate::platform::log::LogBytes;
 use crate::platform::shell::checkshell;
-use crate::process::MessageType;
 use crate::queue::cmdq_get_error;
 use bstr::{BStr, BString};
+use soma_tmux_ipc::{Outgoing, message};
 
 /// A peer frame was not queued; the caller decides whether to report or ignore the rejection.
+#[derive(Debug)]
 pub struct ClientSendFailed;
 
 /// Short state access by client identity; closures may only inspect or commit fields, never re-enter.
@@ -161,7 +162,7 @@ impl<'a> ClientView<'a> {
                 return false;
             }
             client
-                .connection_mut()
+                .peer_identity_mut()
                 .set_teardown_started();
             client.mark_dead();
             true
@@ -183,15 +184,20 @@ impl<'a> ClientView<'a> {
         });
     }
 
-    /// Clears the environment and transfers the live sender for server-side peer close.
-    pub fn take_loss_peer(&self) -> crate::process::PeerSender {
-        self.update(|client| {
+    /// Clears the environment, then removes and closes the live sender; the driver retires the socket at its next
+    /// re-entry boundary. Loss step of `server_client_lost()`.
+    ///
+    /// # Panics
+    /// Panics if the client has already lost its sender.
+    pub fn close_loss_peer(&self) {
+        let peer = self.update(|client| {
             client.set_environ(Environment::default());
             client
-                .connection_mut()
+                .peer_identity_mut()
                 .take_peer()
                 .expect("live client is missing its peer")
-        })
+        });
+        peer.close();
     }
 
     /// Releases a client with no control barrier after closing its identified descriptors.
@@ -238,13 +244,13 @@ impl<'a> ClientView<'a> {
         if !checkshell(&shell) {
             shell = BString::from(PATH_BSHELL.to_bytes());
         }
-        let mut message = Vec::with_capacity(command.len() + shell.len() + 2);
-        message.extend_from_slice(command);
-        message.push(0);
-        message.extend_from_slice(&shell);
-        message.push(0);
+        let outgoing = message::Exec {
+            command,
+            shell: &shell,
+        }
+        .encode();
         if let Some(peer) = peer {
-            let _ = peer.send(MessageType::MSG_EXEC, &message, None);
+            let _ = peer.send(&outgoing, None);
         }
     }
 
@@ -448,16 +454,17 @@ impl<'a> ClientView<'a> {
         )
     }
 
-    /// Queues a peer frame after the client borrow ends; transport failure remains the caller's decision.
-    pub fn send(
-        &self,
-        message_type: MessageType,
-        payload: &[u8],
-    ) -> std::result::Result<(), super::ClientSendFailed> {
+    /// Tells the client process that its command attached it (`MSG_READY`); a failed send is the caller's to ignore.
+    pub fn send_ready(&self) -> std::result::Result<(), super::ClientSendFailed> {
+        self.send(&message::Ready.encode())
+    }
+
+    /// Queues one encoded protocol message after the client borrow ends; failure remains the caller's decision.
+    pub fn send(&self, message: &Outgoing) -> std::result::Result<(), super::ClientSendFailed> {
         let peer = self
             .read(Client::peer_sender)
             .ok_or(ClientSendFailed)?;
-        peer.send(message_type, payload, None)
+        peer.send(message, None)
             .map_err(|_| ClientSendFailed)
     }
 }
@@ -627,7 +634,7 @@ mod tests {
                         .expect("client disappeared");
                     client.apply_flags(ClientFlags::CONTROL | ClientFlags::DEAD, ClientFlags::empty());
                     client
-                        .connection_mut()
+                        .peer_identity_mut()
                         .set_teardown_started();
                 });
 
@@ -718,7 +725,7 @@ mod tests {
     mod peer_send {
         use super::ClientView;
         use crate::client::test_support::register_test_client;
-        use crate::process::MessageType;
+        use soma_tmux_ipc::message;
 
         /// Given a registered client without a peer, when a frame is sent, then sending fails.
         #[test]
@@ -730,7 +737,7 @@ mod tests {
             // When / Then
             assert!(
                 ClientView::new(core.client_borrow(), client)
-                    .send(MessageType::MSG_READY, &[])
+                    .send(&message::Ready.encode())
                     .is_err()
             );
         }

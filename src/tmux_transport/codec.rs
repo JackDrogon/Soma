@@ -18,14 +18,10 @@
  ****************************************************************************/
 
 use super::{EncodedPeerFrame, ReceivedDescriptors};
-use crate::ipc::{PeerMessage, PeerMessageHeader};
 use crate::runtime::witness::{Descriptor, Payload};
+use crate::tmux_transport::PeerMessage;
+use soma_tmux_ipc::{FrameHeader, IMSG_FD_MARK, MAX_IMSGSIZE, WIRE_HEADER_LEN};
 use std::os::fd::OwnedFd;
-
-pub const WIRE_HEADER_LEN: usize = 4 * size_of::<u32>();
-pub const MAX_IMSGSIZE: i32 = 16_384;
-/// High bit of the imsg length field, reserved for an attached descriptor rather than frame size.
-pub(crate) const IMSG_FD_MARK: u32 = 0x80000000;
 
 /// Refusal to configure a frame bound that cannot contain a header or overlaps the descriptor marker.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -33,17 +29,10 @@ pub(crate) enum CodecConfigurationError {
     InvalidMaximumFrameLength,
 }
 
-/// Wire-header validation failure; message types and payload bytes are not validated by the codec.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum DecodeErrorKind {
-    MalformedLength,
-}
-
-/// A malformed frame's reason and the bytes consumed from the current read before rejecting its header.
+/// A malformed header length and the bytes consumed from the current read before rejecting its header.
 /// No descriptor is bound on this error, and the codec is ready for a new header.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct DecodeError {
-    kind: DecodeErrorKind,
     consumed: usize,
 }
 
@@ -68,7 +57,7 @@ pub(crate) struct PeerMessageCodec {
 /// The descriptor follows the completed message, but the payload witness ends with this assembly state.
 #[derive(Debug)]
 struct PartialBody {
-    header: PeerMessageHeader,
+    header: FrameHeader,
     bytes: Vec<u8>,
     expected_len: usize,
     descriptor: Option<Descriptor<OwnedFd>>,
@@ -157,14 +146,7 @@ impl PeerMessageCodec {
 
         let mut bytes = Vec::with_capacity(frame_len);
 
-        let mut encoded_len = frame_len as u32;
-        if descriptor.is_some() {
-            encoded_len |= IMSG_FD_MARK;
-        }
-        append_host_u32(&mut bytes, header.message_type);
-        append_host_u32(&mut bytes, encoded_len);
-        append_host_u32(&mut bytes, header.peer_id);
-        append_host_u32(&mut bytes, header.process_id);
+        bytes.extend_from_slice(&header.encode(payload.len(), descriptor.is_some()));
         bytes.extend_from_slice(&payload);
 
         let witness = Payload::hold(bytes.len(), bytes.capacity());
@@ -225,29 +207,16 @@ impl PeerMessageCodec {
                 });
             }
 
-            let wire_len = read_host_u32(&self.header[4..8]);
-            let frame_len = wire_len & !IMSG_FD_MARK;
-            if frame_len < WIRE_HEADER_LEN as u32 || frame_len > self.max_frame_len {
+            let Ok((header, has_descriptor)) = FrameHeader::decode(self.header, self.max_frame_len) else {
                 self.header_len = 0;
                 return Err(DecodeError {
-                    kind: DecodeErrorKind::MalformedLength,
                     consumed,
                 });
-            }
-
-            let header = PeerMessageHeader {
-                message_type: read_host_u32(&self.header[0..4]),
-                encoded_len: frame_len,
-                peer_id: read_host_u32(&self.header[8..12]),
-                process_id: read_host_u32(&self.header[12..16]),
             };
+            let frame_len = header.encoded_len;
             let body_len = frame_len as usize - WIRE_HEADER_LEN;
             let bytes = Vec::with_capacity(body_len);
-            let descriptor = if wire_len & IMSG_FD_MARK != 0 {
-                descriptors.take()
-            } else {
-                None
-            };
+            let descriptor = if has_descriptor { descriptors.take() } else { None };
 
             if body_len == 0 {
                 self.header_len = 0;
@@ -267,15 +236,6 @@ impl PeerMessageCodec {
     }
 }
 
-fn append_host_u32(bytes: &mut Vec<u8>, value: u32) {
-    bytes.extend_from_slice(&value.to_ne_bytes());
-}
-
-/// Reads one host-order imsg header field; callers must supply at least four validated header bytes.
-fn read_host_u32(bytes: &[u8]) -> u32 {
-    u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
-}
-
 #[cfg(test)]
 mod tests {
     use std::io::{ErrorKind, Read};
@@ -284,16 +244,17 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        CodecConfigurationError, DecodeErrorKind, IMSG_FD_MARK, MAX_IMSGSIZE, PeerMessageCodec,
-        ReceivedDescriptors, WIRE_HEADER_LEN,
+        CodecConfigurationError, IMSG_FD_MARK, MAX_IMSGSIZE, PeerMessageCodec, ReceivedDescriptors,
+        WIRE_HEADER_LEN,
     };
-    use crate::ipc::{PeerMessage, PeerMessageHeader};
     use crate::runtime::witness::Descriptor;
     #[cfg(soma_internal_resource_probe)]
     use crate::runtime::witness::live_counts;
+    use crate::tmux_transport::PeerMessage;
+    use soma_tmux_ipc::FrameHeader;
 
-    fn header(encoded_len: u32) -> PeerMessageHeader {
-        PeerMessageHeader {
+    fn header(encoded_len: u32) -> FrameHeader {
+        FrameHeader {
             message_type: 0x0102_0304,
             encoded_len,
             peer_id: 0x1122_3308,
@@ -376,7 +337,6 @@ mod tests {
                 .unwrap_err();
 
             // Then
-            assert_eq!(error.kind, DecodeErrorKind::MalformedLength);
             assert_eq!(error.consumed, WIRE_HEADER_LEN - 7);
             assert_descriptor_open(&mut peer);
             drop(descriptors);
@@ -497,7 +457,7 @@ mod tests {
 
         assert_eq!(
             decoded.header(),
-            PeerMessageHeader {
+            FrameHeader {
                 message_type: 41,
                 encoded_len: WIRE_HEADER_LEN as u32,
                 peer_id: 0x4455_6608,
@@ -771,7 +731,6 @@ mod tests {
             let error = codec
                 .decode(&bytes, &mut descriptors)
                 .unwrap_err();
-            assert_eq!(error.kind, DecodeErrorKind::MalformedLength);
             assert_eq!(error.consumed, WIRE_HEADER_LEN);
         }
     }
@@ -784,7 +743,7 @@ mod tests {
         let error = PeerMessageCodec::default()
             .decode(&malformed, &mut descriptors)
             .unwrap_err();
-        assert_eq!(error.kind, DecodeErrorKind::MalformedLength);
+        assert_eq!(error.consumed, WIRE_HEADER_LEN);
         drop(descriptors);
         assert_descriptor_closed(&mut peer);
 

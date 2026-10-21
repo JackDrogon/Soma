@@ -2575,13 +2575,18 @@ pub(crate) mod tests {
                 assert_eq!(FOLLOWUP_COUNT.load(Ordering::SeqCst), 2);
                 assert_eq!(PRUNED_COUNT.load(Ordering::SeqCst), 0);
                 assert_eq!(SURVIVOR_COUNT.load(Ordering::SeqCst), 1);
-                assert_eq!(
+                assert!(
                     core.client_borrow()
-                        .with_clients(|clients| clients
-                            .client(client)
-                            .unwrap()
-                            .exit_status()),
-                    0,
+                        .with_clients(|clients| matches!(
+                            clients
+                                .client(client)
+                                .unwrap()
+                                .exit_reply(),
+                            crate::client::ExitReply::Exit {
+                                status: 0,
+                                ..
+                            }
+                        )),
                     "the handler reported nothing itself"
                 );
                 free_test_client(core, client);

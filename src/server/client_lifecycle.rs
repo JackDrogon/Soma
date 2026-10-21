@@ -1,13 +1,18 @@
 use super::ServerBorrow;
 use crate::client;
-use crate::ipc::AcceptedConnection;
 use crate::kernel::model_key::ClientKey;
 use crate::process::ProcessIo;
+use crate::tmux_transport::{AcceptedConnection, Peers};
 
 /// Creates client storage and its presentation companion before the accepted peer can be dispatched.
 /// Port of `server_client_create()`; registration does not perform terminal I/O.
-pub fn create(server: ServerBorrow<'_>, connection: AcceptedConnection, io: &mut ProcessIo<'_>) -> ClientKey {
-    let key = client::create_client(server.clients(), connection, io);
+pub fn create(
+    server: ServerBorrow<'_>,
+    connection: AcceptedConnection,
+    peers: &mut Peers,
+    io: &mut ProcessIo<'_>,
+) -> ClientKey {
+    let key = client::create_client(server.clients(), connection, peers, io);
     initialize_view(server, key);
     key
 }
@@ -99,13 +104,8 @@ mod tests {
         crate::command::test_support::initialize_options(&core);
         let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
         let (socket, _peer) = tokio::net::UnixStream::pair().unwrap();
-        let key = create(
-            core.server_borrow(),
-            AcceptedConnection::new(socket),
-            driver
-                .io_context()
-                .process_io(),
-        );
+        let (mut io, peers) = driver.io_context_and_peers();
+        let key = create(core.server_borrow(), AcceptedConnection::new(socket), peers, io.process_io());
         let freed = Rc::new(Cell::new(0));
         let observed = Rc::clone(&freed);
         let callback_core = std::sync::Arc::downgrade(&core);

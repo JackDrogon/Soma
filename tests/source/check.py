@@ -72,14 +72,15 @@ TEST_MOD_OPEN = re.compile(r"^(pub(\([^)]*\))?\s+)?mod\s+\w+\s*\{")
 CONTEXT_PREFIXES = tuple(sorted((
     ("src/unit.rs", "app"), ("src/main.rs", "app"),
     *((f"src/{context}/", context) for context in (
-        "app", "command", "config", "control", "events", "format", "ipc", "mux",
+        "app", "command", "config", "control", "events", "format", "tmux_transport", "mux",
         "platform", "process", "runtime", "ui", "kernel", "buffer", "emulator", "server", "client", "tty", "text",
-        "language", "parser", "queue",
+        "language", "parser", "queue", "connection",
     )),
 ), key=lambda entry: len(entry[0]), reverse=True))
 
-# Allowed edges from plans/ddd-architecture.md §3.2, not inferred from existing imports.
-INFRASTRUCTURE = {"platform", "runtime", "ipc", "process"}
+# Allowed edges from plans/ddd-architecture.md §3.2, not inferred from existing imports. The tmux protocol transport is
+# not shared infrastructure: only the endpoints reach it (docs/tmux-ipc-design.md §1), so it is granted edge by edge.
+INFRASTRUCTURE = {"platform", "runtime", "process"}
 DOMAIN = {"mux", "emulator", "config", "buffer"}
 APPLICATION_BASE = DOMAIN | INFRASTRUCTURE | {"kernel"}
 ALLOWED_DEPS = {
@@ -87,8 +88,8 @@ ALLOWED_DEPS = {
     "kernel": set(),
     "platform": {"kernel"},
     "runtime": {"kernel", "platform"},
-    "ipc": {"kernel", "platform", "runtime"},
-    "process": {"kernel", "platform", "runtime", "ipc"},
+    "tmux_transport": {"kernel", "platform", "runtime"},
+    "process": {"kernel", "platform", "runtime"},
     # Command language and queue storage (design/context/queue.md §0 rulings 1-2, §2.1): low layers without exec.
     "language": {"kernel", "platform"},
     "parser": {"kernel", "platform", "language"},
@@ -103,11 +104,12 @@ ALLOWED_DEPS = {
     # and ui may read client data (approved final matrix, design/target.md §2).
     # M-APP MACLI-1 (design/context/app.md §0 item 6): control state lives in control::ControlStore and the identify
     # control start / notification payload moved to server, so client no longer reaches control or events (cycle removed).
-    "client": APPLICATION_BASE | {"tty", "queue"},
+    "client": APPLICATION_BASE | {"tty", "queue", "tmux_transport"},
     # Decision 005: _ref/progress/ddd-architecture/design/decision/005-dependency-matrix-acyclic.md.
     # server -> control is part of the approved final matrix (design/target.md §2); monitor reports use it first.
     # language sits below queue in the same topology; server reports name the failing command (C cmdq_error).
-    "server": APPLICATION_BASE | {"client", "ui", "events", "format", "tty", "queue", "control", "language"},
+    "server": APPLICATION_BASE | {"client", "ui", "events", "format", "tty", "queue", "control", "language",
+               "tmux_transport"},
     "ui": APPLICATION_BASE | {"client", "tty", "format", "events", "language", "parser", "queue"},
     "tty": APPLICATION_BASE,
     "control": APPLICATION_BASE | {"client", "events", "format", "queue"},
@@ -115,12 +117,25 @@ ALLOWED_DEPS = {
     # M-APP MA-1 (design/context/app.md §0 item 3, 订正 3): events reads client storage directly (key validation, current-item rule,
     # models+clients joint borrow) instead of through the root; client < events in the approved topology (design/target.md §2).
     "events": APPLICATION_BASE | {"client", "format", "language", "parser", "queue"},
+    # docs/client-server-protocol-design.md §4, §11 item 5: the per-connection protocol dispatch sits above command and
+    # calls the client, server, control and command operations directly; it is a tmux protocol endpoint.
+    "connection": APPLICATION_BASE | {"command", "server", "client", "control", "events", "tmux_transport"},
 }
 # Pure text tools are available to every other context, without granting text any internal dependency.
 for context, targets in ALLOWED_DEPS.items():
     if context != "text":
         ALLOWED_DEPS[context] = targets | {"text"}
 ALLOWED_DEPS["app"] = set(ALLOWED_DEPS)
+
+# docs/tmux-ipc-design.md §1, §6: only the tmux transport and the two ends may depend on and name the tmux private
+# protocol.
+TMUX_IPC_USERS = {"tmux_transport", "client", "server", "app", "connection"}
+# Within app only the process roles and the driver are endpoints; its other files compose or provide fixtures.
+ENDPOINT_APP_FILES = ("src/app/driver.rs", "src/app/role/")
+# Workspace members outside the context matrix: the tmux protocol crate (no dependencies at all) and the two crates
+# that compile the whole tree (the binary package and the unit-test crate), which may use every context.
+PROTOCOL_PACKAGE = "soma-tmux-ipc"
+WHOLE_TREE_PACKAGES = {"soma", "soma-unit"}
 
 # These lexical scans are not Rust name resolution: aliases/reexports and macro expansion are not followed.
 RUST_NON_CODE = re.compile(
@@ -361,26 +376,72 @@ def struct_field_visibilities(body, opener):
             for m in re.finditer(pattern, flat) if m[0].strip(" ,")]
 
 
-def scan_crate_manifest(root):
-    """Every context crate's `soma-*` dependencies stay inside the approved matrix and equal its root imports.
+def cargo_metadata(root):
+    """Cargo's own view of the workspace members and every dependency they declare."""
+    result = subprocess.run(["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked", "--offline"],
+                            cwd=root, capture_output=True, timeout=60, check=False)
+    if result.returncode != 0:
+        raise ValueError(f"cargo metadata exit {result.returncode}: {result.stderr.decode(errors='replace')[-500:]}")
+    return json.loads(result.stdout)
 
-    The manifest is what Cargo enforces; `ALLOWED_DEPS` is the approved policy, which may hold edges no code uses
-    yet. A crate root imports each dependency context as `use soma_<ctx>::<ctx>;` so paths keep `crate::<ctx>::…`.
-    Findings: `<ctx>\tmanifest-edge\t<dep>` (outside the matrix) and `<ctx>\timport-mismatch\t<dep>` (declared but
-    not imported, or imported but not declared). A missing manifest or crate root raises (ERROR).
+
+def scan_crate_manifest(root):
+    """Every workspace member's dependencies stay inside the approved policy, as Cargo resolved them.
+
+    Dependencies come from `cargo metadata`, so every table counts (normal, dev and build, under any target) and a
+    renamed dependency counts by its package. `ALLOWED_DEPS` is the approved policy, which may hold edges no code uses
+    yet. A crate root imports each normal dependency context as `use soma_<ctx>::<ctx>;` so paths keep
+    `crate::<ctx>::…`. Findings: `<ctx>\tmanifest-edge\t<dep>` (outside the matrix) and `<ctx>\timport-mismatch\t<dep>`
+    (declared but not imported, or imported but not declared). The protocol crate is outside the matrix: only
+    `TMUX_IPC_USERS` may declare it (`<ctx>\tmanifest-edge\tsoma_tmux_ipc`) and it declares nothing
+    (`soma_tmux_ipc\tmanifest-edge\t<dep>`). A member outside the policy, a missing context or a missing crate root
+    raises (ERROR).
     """
-    rows = []
-    import_line = re.compile(r"^use soma_(\w+)::(\w+);$", re.M)
-    for context in sorted(ALLOWED_DEPS):
-        directory = root / "src" / context
-        manifest = tomllib.loads((directory / "Cargo.toml").read_text(encoding="utf-8"))
-        declared = {name.removeprefix("soma-") for name in manifest.get("dependencies", {})
-                    if name.startswith("soma-")}
-        crate_root = (directory / "lib.rs").read_text(encoding="utf-8")
-        imported = {crate for crate, module in import_line.findall(crate_root) if crate == module}
+    def context_of(package):
+        """The context a `soma-<ctx>` package compiles (`soma-tmux-transport` → `tmux_transport`), else None."""
+        if package in WHOLE_TREE_PACKAGES or package == PROTOCOL_PACKAGE or not package.startswith("soma-"):
+            return None
+        return package.removeprefix("soma-").replace("-", "_")
+
+    protocol = PROTOCOL_PACKAGE.replace("-", "_")
+    rows, seen = [], set()
+    import_line = re.compile(r"^use (\w+)::(\w+);$", re.M)
+    root_use = re.compile(r"^use (\w+)::", re.M)
+    for package in cargo_metadata(root)["packages"]:
+        name, dependencies = package["name"], package["dependencies"]
+        if name in WHOLE_TREE_PACKAGES:
+            continue
+        if name == PROTOCOL_PACKAGE:
+            rows.extend(f"{protocol}\tmanifest-edge\t{dependency['name'].replace('-', '_')}"
+                        for dependency in dependencies)
+            continue
+        context = context_of(name)
+        if context not in ALLOWED_DEPS:
+            raise ValueError(f"workspace member outside the dependency policy: {name}")
+        seen.add(context)
+        if any(dependency["name"] == PROTOCOL_PACKAGE for dependency in dependencies) and context not in TMUX_IPC_USERS:
+            rows.append(f"{context}\tmanifest-edge\t{protocol}")
+        declared = {context_of(dependency["name"]) for dependency in dependencies} - {None}
         rows.extend(f"{context}\tmanifest-edge\t{target}" for target in sorted(declared - ALLOWED_DEPS[context]))
-        rows.extend(f"{context}\timport-mismatch\t{target}" for target in sorted(declared ^ imported))
-    return "\n".join(rows) + ("\n" if rows else "")
+
+        # The crate root names each normal dependency by its (possibly renamed) crate name.
+        crate_contexts = {(dependency["rename"] or dependency["name"]).replace("-", "_"): context_of(dependency["name"])
+                          for dependency in dependencies
+                          if context_of(dependency["name"]) is not None and dependency["kind"] is None}
+        crate_root = (Path(package["manifest_path"]).parent / "lib.rs").read_text(encoding="utf-8")
+        imported = {module for crate, module in import_line.findall(crate_root)
+                    if crate_contexts.get(crate, crate.removeprefix("soma_") if crate.startswith("soma_") else None)
+                    == module}
+        # A dependency used only through its `$crate` macros (`use soma_platform::{fatal, log_debug};`) is used at the
+        # root without importing its module; a context module imported without the dependency is still a mismatch.
+        used = imported | {crate_contexts[crate] for crate in root_use.findall(crate_root) if crate in crate_contexts}
+        declared_contexts = set(crate_contexts.values())
+        rows.extend(f"{context}\timport-mismatch\t{target}"
+                    for target in sorted((declared_contexts - used) | (imported - declared_contexts)))
+    missing = sorted(set(ALLOWED_DEPS) - seen)
+    if missing:
+        raise ValueError(f"policy contexts without a workspace member: {missing}")
+    return "\n".join(sorted(rows)) + ("\n" if rows else "")
 
 
 def scan_error_deps(root):

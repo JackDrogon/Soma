@@ -12,7 +12,6 @@ use crate::kernel::model_key::{SessionGroupKey, SessionKey};
 use crate::language::{ArgValue, Args};
 use crate::mux::session::{SessionGroups, SessionInit, Sessions};
 use crate::platform::bytes::c_string_bytes;
-pub use crate::process::MessageType;
 use crate::server::window_resizes::parse_window_size;
 use rustix::termios::{Termios, tcgetattr};
 use std::ffi::CStr;
@@ -589,7 +588,7 @@ fn publish_new_session(
                 .flags()
                 .contains(ClientFlags::CONTROL)
         }) {
-            let _ = view.send(MessageType::MSG_READY, &[]);
+            let _ = view.send_ready();
         }
         set_client_session(command_pack.server(), key, Some(session_key));
         if !ctx
@@ -1036,7 +1035,13 @@ pub(crate) mod tests {
                                         .map(AsRef::as_ref),
                                     Some(status_text.as_slice())
                                 );
-                                assert_eq!(client.exit_status(), 0);
+                                assert!(matches!(
+                                    client.exit_reply(),
+                                    crate::client::ExitReply::Exit {
+                                        status: 0,
+                                        ..
+                                    }
+                                ));
                             })
                             .unwrap();
                     }
@@ -1129,14 +1134,10 @@ pub(crate) mod tests {
 
     mod terminal_capture {
         use super::*;
-        use crate::app::driver::dispatch_server_client_frame as server_client_dispatch;
+        use crate::client::test_support::identify_terminal;
         use crate::command::queue::cmdq_next;
         use crate::config::test_support::finish_loading;
-        use crate::ipc::codec::WIRE_HEADER_LEN;
-        use crate::ipc::{PeerMessage, PeerMessageHeader};
-        use crate::process::MessageType;
         use crate::queue::cmdq_get_command;
-        use crate::runtime::witness::Descriptor;
         use std::os::fd::AsRawFd;
 
         /// Given a live PTY on a nonterminal client, when creating a session, then termios is read before open fails.
@@ -1154,29 +1155,7 @@ pub(crate) mod tests {
                 let fd = slave.as_raw_fd();
                 let mut driver = crate::app::driver::RoleDriver::start(core).unwrap();
                 finish_loading(&root, &mut driver.io_context());
-                for (message_type, descriptor) in [
-                    (MessageType::MSG_IDENTIFY_STDIN, Some(Descriptor::owned(slave))),
-                    (MessageType::MSG_IDENTIFY_DONE, None),
-                ] {
-                    let mut message = PeerMessage::from_parts(
-                        PeerMessageHeader {
-                            message_type: u32::from(message_type),
-                            encoded_len: WIRE_HEADER_LEN as u32,
-                            peer_id: 0,
-                            process_id: 0,
-                        },
-                        Vec::new(),
-                        descriptor,
-                    );
-                    server_client_dispatch(
-                        &root,
-                        client,
-                        Some(&mut message),
-                        driver
-                            .io_context()
-                            .process_io(),
-                    );
-                }
+                identify_terminal(&root, &mut driver, client, slave);
                 let clients = root.client_borrow();
                 clients.with_clients_mut(|clients| {
                     let client = clients
@@ -1208,12 +1187,17 @@ pub(crate) mod tests {
                 assert_eq!(completed, 1, "new-session did not finish its open failure");
                 assert_eq!(Sessions::new(root.mux_borrow()).find(b"termios-capture"), None);
                 clients.with_clients(|clients| {
-                    assert_eq!(
-                        clients
-                            .client(client)
-                            .unwrap()
-                            .exit_status(),
-                        1,
+                    assert!(
+                        matches!(
+                            clients
+                                .client(client)
+                                .unwrap()
+                                .exit_reply(),
+                            crate::client::ExitReply::Exit {
+                                status: 1,
+                                ..
+                            }
+                        ),
                         "open failure did not set exit status"
                     );
                 });

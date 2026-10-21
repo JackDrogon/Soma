@@ -12,10 +12,8 @@ src/kernel/slots/generational_slots.rs	item	pub(crate) fn slots_mut(&mut self) -
 src/runtime/flow/write_protocol.rs	item	pub(crate) const fn new(sequence: u64) -> Self {
 src/platform/time_locale.rs	item	pub(crate) fn new(locale: Locale) -> Self {
 
-# Lifecycle witnesses: driver tests prove the resource behind one peer stays Active during dispatch and is Closed after
-# retire (no production query maps a peer to its resource); the emulator fixture counts every issued input owner,
-# including orphaned registrations no pane holds.
-src/process/process.rs	item	pub fn into_inner(self) -> ResourceEpoch {
+# Lifecycle witness: the emulator fixture counts every issued input owner, including orphaned registrations no pane
+# holds.
 src/emulator/emulator_state.rs	item	pub(crate) fn next_input_owner(&self) -> u64 {
 
 # Queue ownership witnesses: multi-continuation batches built in one admission (batch-internal order), and proof that

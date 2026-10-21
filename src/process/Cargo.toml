@@ -17,7 +17,6 @@ usdt-probes = ["soma-runtime/usdt-probes"]
 soma-kernel.workspace = true
 soma-platform.workspace = true
 soma-runtime.workspace = true
-soma-ipc.workspace = true
 bitflags.workspace = true
 bstr.workspace = true
 nix.workspace = true

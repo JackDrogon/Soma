@@ -13,7 +13,7 @@ pub mod client_state;
 mod client_targets;
 mod client_tty_events;
 mod client_view;
-mod connection;
+mod exit_reply;
 mod input;
 mod key_event;
 mod lifecycle;
@@ -28,9 +28,8 @@ pub use client_appearance::ClientAppearance;
 pub use client_borrow::{ClientBorrow, ClientBorrowInit};
 pub use client_keys::ClientKeys;
 pub use client_messages::{
-    ClientMessage, CommandHandoff, FileFrame, IdentifiedClient, IncomingCommand, InstalledTerminal,
-    dispatch_client_message, finish_identified_client, install_identified_terminal, redraw_resized_client,
-    resume_client,
+    ClientIdentify, IdentifiedClient, InstalledTerminal, finish_identified_client, install_identified_terminal,
+    redraw_resized_client, resume_client,
 };
 pub use client_pins::ClientPins;
 pub use client_registry::ClientRegistry;
@@ -39,7 +38,7 @@ pub use client_tty_events::ClientTtyEvents;
 pub use client_view::ClientSendFailed;
 pub use client_view::server_client_get_cwd;
 pub use client_view::{ClientView, remove_key_table};
-pub use connection::ClientExitType;
+pub use exit_reply::{DetachMode, ExitReply};
 pub use key_event::from_terminal;
 pub use key_event::{KEYC_CLICK_TIMEOUT, KEYC_MOUSE_BUTTON_SHIFT, KEYC_MOUSE_LOCATION_SHIFT};
 pub use lifecycle::{create_client, create_client_from_fd};

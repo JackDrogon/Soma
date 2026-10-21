@@ -1478,13 +1478,10 @@ mod tests {
 
                 crate::server::pane_wait::finish_wait(core.server_borrow(), key);
 
-                assert_eq!(
-                    clients.with_clients(|clients| clients
-                        .client(client)
-                        .unwrap()
-                        .exit_status()),
-                    expected
-                );
+                assert!(clients.with_clients(|clients| matches!(
+                    clients.client(client).unwrap().exit_reply(),
+                    crate::client::ExitReply::Exit { status, .. } if *status == expected
+                )));
                 assert_eq!(
                     clients
                         .queue()
@@ -1566,13 +1563,10 @@ mod tests {
                     .queue()
                     .with_item(wait, |item| item.is_waiting())
             );
-            assert_eq!(
-                clients.with_clients(|clients| clients
-                    .client(client)
-                    .unwrap()
-                    .exit_status()),
-                0
-            );
+            assert!(clients.with_clients(|clients| matches!(
+                clients.client(client).unwrap().exit_reply(),
+                crate::client::ExitReply::Exit { status: 0, .. }
+            )));
             assert_eq!(
                 core.mux_borrow()
                     .with_pane_process(key, |record| record

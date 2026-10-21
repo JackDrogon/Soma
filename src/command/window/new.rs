@@ -376,7 +376,8 @@ fn existing_window_by_name(ctx: &CmdCtx<'_, '_>, window_name: &BString) -> Resul
 mod tests {
     mod error_exits {
         use crate::app::driver::{RoleDriver, run_role};
-        use crate::client::test_support::{self, create_client_from_fd};
+        use crate::app::test_support::connect_client;
+        use crate::client::test_support;
         use crate::command::queue::cmdq_next;
         use crate::command::target::FindFlags;
         use crate::command::target::FindState;
@@ -442,7 +443,7 @@ mod tests {
                     }
                 }
                 let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
-                let client = create_client_from_fd(core, socket.into(), &mut driver.io_context());
+                let client = connect_client(core, &mut driver, socket.into());
                 set_client_session(core.server_borrow(), client, Some(session));
                 clients.with_clients_mut(|clients| {
                     clients

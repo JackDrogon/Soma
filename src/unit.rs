@@ -18,14 +18,15 @@ mod text;
 mod app;
 mod command;
 mod config;
+mod connection;
 mod control;
 mod emulator;
 mod events;
 mod format;
-mod ipc;
 mod mux;
 mod platform;
 mod process;
+mod tmux_transport;
 mod tty;
 mod ui;
 

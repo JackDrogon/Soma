@@ -1,11 +1,10 @@
 use super::Client;
-use super::client_messages::ClientIdentify;
 use crate::app::core::CoreState;
-use crate::ipc::{PeerMessage, PeerMessageHeader};
 use crate::kernel::client_flags::ClientFlags;
 use crate::kernel::model_key::{ClientKey, SessionKey};
-use crate::process::MessageType;
+use crate::tmux_transport::PeerMessage;
 use bstr::BString;
+use soma_tmux_ipc::{FrameHeader, MessageType, WIRE_HEADER_LEN};
 
 /// Lends fixture appearance state without exposing the client aggregate's private component.
 pub(crate) fn with_appearance<R>(
@@ -26,19 +25,69 @@ pub(crate) fn identify_environment(
     entry: &[u8],
 ) {
     let mut message = PeerMessage::from_parts(
-        PeerMessageHeader {
+        FrameHeader {
             message_type: u32::from(MessageType::MSG_IDENTIFY_ENVIRON),
-            encoded_len: (crate::ipc::codec::WIRE_HEADER_LEN + entry.len()) as u32,
+            encoded_len: (WIRE_HEADER_LEN + entry.len()) as u32,
             peer_id: 0,
             process_id: 0,
         },
         entry.to_vec(),
         None,
     );
-    let mut io = driver.io_context();
-    ClientIdentify::new(core.client_borrow(), key)
-        .dispatch(MessageType::MSG_IDENTIFY_ENVIRON, &mut message, io.io())
-        .unwrap();
+    let (mut io, peers) = driver.io_context_and_peers();
+    crate::connection::dispatch(core.command_borrow(), key, Some(&mut message), peers, io.process_io());
+}
+
+/// Identifies a registered client the way a client process with a terminal does: `MSG_IDENTIFY_STDIN` carrying
+/// `stdin`, then `MSG_IDENTIFY_DONE`, each through the connection frame entry.
+pub(crate) fn identify_terminal(
+    core: &CoreState,
+    driver: &mut crate::app::driver::RoleDriver,
+    key: ClientKey,
+    stdin: std::os::fd::OwnedFd,
+) {
+    use crate::runtime::witness::Descriptor;
+
+    for (message_type, descriptor) in [
+        (MessageType::MSG_IDENTIFY_STDIN, Some(Descriptor::owned(stdin))),
+        (MessageType::MSG_IDENTIFY_DONE, None),
+    ] {
+        let mut message = PeerMessage::from_parts(
+            FrameHeader {
+                message_type: u32::from(message_type),
+                encoded_len: WIRE_HEADER_LEN as u32,
+                peer_id: 0,
+                process_id: 0,
+            },
+            Vec::new(),
+            descriptor,
+        );
+        let (mut io, peers) = driver.io_context_and_peers();
+        crate::connection::dispatch(core.command_borrow(), key, Some(&mut message), peers, io.process_io());
+    }
+}
+
+/// Delivers `MSG_IDENTIFY_CWD` for `path` the way an identifying client sends it, through the connection entry.
+pub(crate) fn identify_cwd(
+    core: &CoreState,
+    driver: &mut crate::app::driver::RoleDriver,
+    key: ClientKey,
+    path: &[u8],
+) {
+    let mut payload = path.to_vec();
+    payload.push(0);
+    let mut message = PeerMessage::from_parts(
+        FrameHeader {
+            message_type: u32::from(MessageType::MSG_IDENTIFY_CWD),
+            encoded_len: (WIRE_HEADER_LEN + payload.len()) as u32,
+            peer_id: 0,
+            process_id: 0,
+        },
+        payload,
+        None,
+    );
+    let (mut io, peers) = driver.io_context_and_peers();
+    crate::connection::dispatch(core.command_borrow(), key, Some(&mut message), peers, io.process_io());
 }
 
 /// Registers a named client whose terminal and owner share the same stable identity.
@@ -114,17 +163,6 @@ pub(crate) fn install_status_deadline_orders(core: &CoreState, key: ClientKey) {
             view.set_message_deadline_order(message_order);
         })
         .unwrap();
-}
-
-/// Creates an inherited peer with the server's complete presentation setup for lifecycle tests.
-pub(crate) fn create_client_from_fd(
-    core: &CoreState,
-    fd: std::os::fd::OwnedFd,
-    io: &mut crate::server::ServerIo<'_>,
-) -> ClientKey {
-    let key = super::create_client_from_fd(core.client_borrow(), fd, io.process_io());
-    crate::server::client_lifecycle::initialize_view(core.server_borrow(), key);
-    key
 }
 
 /// A named registered session with status and locking disabled, created through the safe domain API.

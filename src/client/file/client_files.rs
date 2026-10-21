@@ -2,19 +2,18 @@ use super::client_file::{ClientFile, FileCompletionState, FileContinuation, File
 use super::client_file_io::ClientFileIo;
 use super::client_file_owners::ClientFileOwners;
 use super::client_file_registry::FileScope;
-use super::file_protocol::{
-    MAX_FILE_PAYLOAD, STDERR_FD, STDIN_FD, STDOUT_FD, STREAM_MESSAGE_SIZE, file_append, file_drain,
-};
+use super::file_protocol::{STDERR_FD, STDIN_FD, STDOUT_FD, file_append, file_drain};
 use super::file_stream::FileStream;
 use crate::client::{ClientBorrow, server_client_get_cwd};
-use crate::ipc::encode_file_message;
 use crate::kernel::client_flags::ClientFlags;
 use crate::kernel::model_key::{ClientFileKey, ClientKey};
 use crate::platform::bytes::c_string_bytes;
-use crate::process::{MessageType, PeerSender};
 use crate::runtime::flow::ResourceEpoch;
+use crate::tmux_transport::PeerSender;
 use bstr::BString;
 use rustix::fs::{Mode, OFlags, open};
+use soma_tmux_ipc::Outgoing;
+use soma_tmux_ipc::message;
 use std::io::{self, Read, Write};
 
 /// Persistent command-output stream selector, using fixed stdout/stderr wire
@@ -180,15 +179,14 @@ impl<'a> ClientFiles<'a> {
     pub(super) fn send(
         &self,
         key: ClientFileKey,
-        message_type: MessageType,
-        payload: &[u8],
+        message: &Outgoing,
     ) -> std::result::Result<(), FileSendFailed> {
         self.owners
             .with_peer(key, |peer| {
                 let Some(peer) = peer else {
                     return Err(FileSendFailed);
                 };
-                peer.send(message_type, payload, None)
+                peer.send(message, None)
                     .map_err(|_| FileSendFailed)
             })
     }
@@ -543,7 +541,7 @@ impl<'a> ClientFiles<'a> {
         else {
             return;
         };
-        let chunk_limit = MAX_FILE_PAYLOAD - STREAM_MESSAGE_SIZE;
+        let chunk_limit = message::MAX_DATA_LEN;
         let sent = self
             .owners
             .with_peer(key, |peer| {
@@ -553,9 +551,13 @@ impl<'a> ClientFiles<'a> {
                 let mut sent = 0;
                 while sent < bytes.len() {
                     let end = (sent + chunk_limit).min(bytes.len());
-                    let message = encode_file_message([stream.into_inner()], &bytes[sent..end], false);
+                    let message = message::WriteData {
+                        stream: stream.into_inner(),
+                        data: &bytes[sent..end],
+                    }
+                    .encode();
                     if peer
-                        .send(MessageType::MSG_WRITE, &message, None)
+                        .send(&message, None)
                         .is_err()
                     {
                         break;
@@ -578,8 +580,11 @@ impl<'a> ClientFiles<'a> {
                 }
             });
         if !pending && stream.into_inner() > STDERR_FD {
-            let message = encode_file_message([stream.into_inner()], &[], false);
-            let _ = self.send(key, MessageType::MSG_WRITE_CLOSE, &message);
+            let message = message::WriteClose {
+                stream: stream.into_inner(),
+            }
+            .encode();
+            let _ = self.send(key, &message);
             if !self
                 .client_flags(client)
                 .is_some_and(|flags| flags.intersects(ClientFlags::WRITE_ACK))
@@ -757,11 +762,17 @@ impl<'a> ClientFiles<'a> {
             .with_client_file(key, |file| file.append_bytes(bytes))
             .expect("created client file disappeared");
         let descriptor = if path == b"-" { STDOUT_FD } else { -1 };
-        let message = encode_file_message([stream.into_inner(), descriptor, flags.bits() as i32], &path, true);
-        let result = if message.len() > MAX_FILE_PAYLOAD {
+        let message = message::WriteOpen {
+            stream: stream.into_inner(),
+            fd: descriptor,
+            flags: flags.bits() as i32,
+            path: Some(&path),
+        }
+        .encode();
+        let result = if !message.fits() {
             Err(io::Error::from(rustix::io::Errno::TOOBIG))
         } else {
-            self.send(key, MessageType::MSG_WRITE_OPEN, &message)
+            self.send(key, &message)
                 .map_err(|_| io::Error::from(rustix::io::Errno::INVAL))
         };
         if let Err(error) = result {
@@ -833,11 +844,16 @@ impl<'a> ClientFiles<'a> {
             return admitted;
         }
         let descriptor = if path == b"-" { STDIN_FD } else { -1 };
-        let message = encode_file_message([stream.into_inner(), descriptor], &path, true);
-        let result = if message.len() > MAX_FILE_PAYLOAD {
+        let message = message::ReadOpen {
+            stream: stream.into_inner(),
+            fd: descriptor,
+            path: Some(&path),
+        }
+        .encode();
+        let result = if !message.fits() {
             Err(io::Error::from(rustix::io::Errno::TOOBIG))
         } else {
-            self.send(key, MessageType::MSG_READ_OPEN, &message)
+            self.send(key, &message)
                 .map_err(|_| io::Error::from(rustix::io::Errno::INVAL))
         };
         if let Err(error) = result {
@@ -870,8 +886,11 @@ impl<'a> ClientFiles<'a> {
             return;
         };
         crate::log_debug!("read cancel file {stream}");
-        let message = encode_file_message([stream.into_inner()], &[], false);
-        let _ = self.send(key, MessageType::MSG_READ_CANCEL, &message);
+        let message = message::ReadCancel {
+            stream: stream.into_inner(),
+        }
+        .encode();
+        let _ = self.send(key, &message);
     }
 
     /// Appends raw stdout/stderr bytes to a persistent client-scoped stream,
@@ -904,8 +923,14 @@ impl<'a> ClientFiles<'a> {
                 file.append_bytes(bytes);
             })
             .expect("created client file disappeared");
-        let message = encode_file_message([stream.into_inner(), fd, OFlags::empty().bits() as i32], &[], false);
-        let _ = self.send(key, MessageType::MSG_WRITE_OPEN, &message);
+        let message = message::WriteOpen {
+            stream: stream.into_inner(),
+            fd,
+            flags: OFlags::empty().bits() as i32,
+            path: None,
+        }
+        .encode();
+        let _ = self.send(key, &message);
     }
 
     /// Counts only bytes still owned by files, not chunks already handed to channels or tasks.
@@ -990,6 +1015,175 @@ impl<'a> ClientFiles<'a> {
 mod tests {
     use super::*;
     use crate::app::core::CoreState;
+
+    mod wire {
+        use super::{ClientFiles, FileAdmission, FileStream};
+        use crate::app::driver::{RoleDriver, run_role};
+        use crate::app::test_support::connect_client;
+        use crate::client::{Client, ClientView};
+        use soma_tmux_ipc::{MessageType, WIRE_HEADER_LEN, message};
+        use std::io::{ErrorKind, Read};
+        use std::os::unix::net::UnixStream;
+        use std::time::Duration;
+
+        /// Reads the complete payload independently of the message codecs.
+        fn read_file_frame(peer: &mut UnixStream) -> (u32, Vec<u8>) {
+            let mut header = [0; WIRE_HEADER_LEN];
+            peer.read_exact(&mut header)
+                .unwrap();
+            let kind = u32::from_ne_bytes(
+                header[..4]
+                    .try_into()
+                    .unwrap(),
+            );
+            let length = u32::from_ne_bytes(
+                header[4..8]
+                    .try_into()
+                    .unwrap(),
+            ) as usize;
+            assert!(length >= header.len());
+            let mut payload = vec![0; length - header.len()];
+            peer.read_exact(&mut payload)
+                .unwrap();
+            (kind, payload)
+        }
+
+        /// Buffered output splits at the wire limit and closes only after both data frames.
+        #[test]
+        fn push_frames_split_at_the_data_limit_before_close() {
+            run_role(|| async {
+                // Given
+                let owner = crate::app::core::test_support::test_core();
+                let core = owner.shared_state();
+                let mut driver = RoleDriver::start(owner).unwrap();
+                let (socket, mut peer) = UnixStream::pair().unwrap();
+                peer.set_nonblocking(true)
+                    .unwrap();
+                let client = connect_client(&core, &mut driver, socket.into());
+                let sender = ClientView::new(core.client_borrow(), client)
+                    .read(Client::peer_sender)
+                    .unwrap();
+                let files = ClientFiles::new(core.client_borrow());
+                let key = files.create_with_client(Some(client), FileStream::new(23), false);
+                assert_eq!(message::MAX_DATA_LEN, 16_364);
+                let mut bytes = vec![0xff; 16_365];
+                bytes[0] = 0;
+                bytes[16_364] = 0x7f;
+                core.client_borrow()
+                    .files()
+                    .with_client_file(key, |file| file.append_bytes(&bytes));
+
+                // When
+                files.push(key);
+                // Pending file completions bypass readiness waits until the role dispatches them.
+                let mut remaining = driver.file_done_turn_cutoff();
+                driver.dispatch_file_work(&mut remaining);
+                tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(sender.id()))
+                    .await
+                    .unwrap()
+                    .unwrap();
+
+                // Then
+                let mut first = 23_i32
+                    .to_ne_bytes()
+                    .to_vec();
+                first.extend_from_slice(&bytes[..16_364]);
+                let last = [
+                    23_i32
+                        .to_ne_bytes()
+                        .as_slice(),
+                    &[0x7f],
+                ]
+                .concat();
+                assert_eq!(read_file_frame(&mut peer), (u32::from(MessageType::MSG_WRITE), first));
+                assert_eq!(read_file_frame(&mut peer), (u32::from(MessageType::MSG_WRITE), last));
+                assert_eq!(
+                    read_file_frame(&mut peer),
+                    (
+                        u32::from(MessageType::MSG_WRITE_CLOSE),
+                        23_i32
+                            .to_ne_bytes()
+                            .to_vec()
+                    )
+                );
+                assert_eq!(
+                    peer.read(&mut [0])
+                        .unwrap_err()
+                        .kind(),
+                    ErrorKind::WouldBlock
+                );
+                assert_eq!(files.pending_bytes(key), 0);
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        /// Remote read requests retain their descriptor/path bytes and cancellation retains their stream.
+        #[test]
+        fn read_open_and_cancel_frames_preserve_the_request() {
+            run_role(|| async {
+                // Given
+                let owner = crate::app::core::test_support::test_core();
+                let core = owner.shared_state();
+                let mut driver = RoleDriver::start(owner).unwrap();
+                let (socket, mut peer) = UnixStream::pair().unwrap();
+                peer.set_nonblocking(true)
+                    .unwrap();
+                let client = connect_client(&core, &mut driver, socket.into());
+                let sender = ClientView::new(core.client_borrow(), client)
+                    .read(Client::peer_sender)
+                    .unwrap();
+                let files = ClientFiles::new(core.client_borrow());
+                let cases: &[(i32, i32, &[u8], &[u8])] =
+                    &[(3, 0, b"-\0tail", b"-\0"), (4, -1, b"/raw-\xff\0tail", b"/raw-\xff\0")];
+                for &(stream, descriptor, path, wire_path) in cases {
+                    // When
+                    let FileAdmission::Admitted {
+                        file,
+                        cancellable,
+                    } = files.read(Some(client), path, false)
+                    else {
+                        panic!("remote read was refused");
+                    };
+                    assert!(cancellable);
+                    files.cancel(file);
+                    files.cancel(file);
+                    tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(sender.id()))
+                        .await
+                        .unwrap()
+                        .unwrap();
+
+                    // Then
+                    let mut expected = [stream.to_ne_bytes(), descriptor.to_ne_bytes()].concat();
+                    expected.extend_from_slice(wire_path);
+                    assert_eq!(read_file_frame(&mut peer), (u32::from(MessageType::MSG_READ_OPEN), expected));
+                    assert_eq!(
+                        read_file_frame(&mut peer),
+                        (
+                            u32::from(MessageType::MSG_READ_CANCEL),
+                            stream
+                                .to_ne_bytes()
+                                .to_vec()
+                        )
+                    );
+                    assert_eq!(
+                        peer.read(&mut [0])
+                            .unwrap_err()
+                            .kind(),
+                        ErrorKind::WouldBlock
+                    );
+                }
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+    }
 
     mod requests {
         use super::{ClientFiles, ClientFlags, FileAdmission, FileCompletionEvent, FileScope, OFlags, io};
@@ -1194,7 +1388,8 @@ mod tests {
     }
 
     mod peer_lookup {
-        use super::{ClientFile, ClientFiles, FileScope, FileSendFailed, FileStream, MessageType};
+        use super::{ClientFile, ClientFiles, FileScope, FileSendFailed, FileStream};
+        use soma_tmux_ipc::message;
 
         /// Given a file without a process or peer, when sent, then absence reaches the caller as an error.
         #[test]
@@ -1216,7 +1411,13 @@ mod tests {
 
             // When / Then
             assert_eq!(
-                ClientFiles::new(core.client_borrow()).send(key, MessageType::MSG_READ, &[]),
+                ClientFiles::new(core.client_borrow()).send(
+                    key,
+                    &message::ReadCancel {
+                        stream: 3
+                    }
+                    .encode()
+                ),
                 Err(FileSendFailed)
             );
         }
@@ -1350,7 +1551,7 @@ mod tests {
         /// C file.c:147–164 delivers Done while pinned, removes the file, then unrefs the client's last owner.
         #[test]
         fn terminal_delivery_removes_the_file_before_deferred_client_reclaim() {
-            use crate::client::test_support::create_client_from_fd;
+            use crate::app::test_support::connect_client;
             use crate::kernel::DeferredFree;
             use std::os::unix::net::UnixStream;
 
@@ -1362,7 +1563,7 @@ mod tests {
             crate::command::test_support::initialize_options(&core);
             let mut driver = crate::app::driver::RoleDriver::start(root).unwrap();
             let (socket, _peer) = UnixStream::pair().unwrap();
-            let client = create_client_from_fd(&core, socket.into(), &mut driver.io_context());
+            let client = connect_client(&core, &mut driver, socket.into());
             let calls = Cell::new(0);
             let files = ClientFiles::new(clients);
             let key = files.create_with_client(Some(client), FileStream::new(3), true);

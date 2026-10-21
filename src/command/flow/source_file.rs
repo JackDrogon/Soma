@@ -557,7 +557,8 @@ pub(crate) mod tests {
 
         mod parse_options {
             use super::*;
-            use crate::client::test_support::{self, create_client_from_fd};
+            use crate::app::test_support::connect_client;
+            use crate::client::test_support;
             use crate::command::queue::cmdq_next;
             use crate::queue::cmdq_get_command;
             use crate::server::set_client_session;
@@ -625,7 +626,7 @@ pub(crate) mod tests {
                             .set_current_key(Some(link))
                     });
                     let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
-                    let client = create_client_from_fd(core, socket.into(), &mut driver.io_context());
+                    let client = connect_client(core, &mut driver, socket.into());
                     core.client_borrow()
                         .with_clients_mut(|clients| {
                             clients

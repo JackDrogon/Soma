@@ -183,6 +183,7 @@ pub(in crate::command) fn on_file_input(
 mod tests {
     use super::*;
     use crate::app::core::CoreState;
+    use crate::client::ExitReply;
     use crate::kernel::error::Message;
     use crate::kernel::key::Key;
     use crate::mux::window::{Pane, PaneRecordsMut};
@@ -459,15 +460,29 @@ mod tests {
 
             // Then
             assert_eq!(consumed, 2, "cancelled input must still be drained");
-            let (retval, flags) = core
+            let (reply, flags) = core
                 .client_borrow()
                 .with_clients(|clients| {
                     let client = clients
                         .client(request.client)
                         .unwrap();
-                    (client.exit_status(), client.flags())
+                    (
+                        client
+                            .exit_reply()
+                            .clone(),
+                        client.flags(),
+                    )
                 });
-            assert_eq!(retval, 1, "a vanished pane must fail the client");
+            assert!(
+                matches!(
+                    reply,
+                    ExitReply::Exit {
+                        status: 1,
+                        ..
+                    }
+                ),
+                "a vanished pane must fail the client"
+            );
             assert!(flags.contains(ClientFlags::EXIT), "a vanished pane must request client exit");
             drain_global_queue(core);
         }
@@ -497,15 +512,29 @@ mod tests {
 
             // Then
             assert_eq!(consumed, 7, "dead-client input must still be drained");
-            let (retval, flags) = core
+            let (reply, flags) = core
                 .client_borrow()
                 .with_clients(|clients| {
                     let client = clients
                         .client(request.client)
                         .unwrap();
-                    (client.exit_status(), client.flags())
+                    (
+                        client
+                            .exit_reply()
+                            .clone(),
+                        client.flags(),
+                    )
                 });
-            assert_eq!(retval, 0, "dead client must not acquire a missing-pane error");
+            assert!(
+                matches!(
+                    reply,
+                    ExitReply::Exit {
+                        status: 0,
+                        ..
+                    }
+                ),
+                "dead client must not acquire a missing-pane error"
+            );
             assert!(!flags.contains(ClientFlags::EXIT), "live pane must not request client exit");
             drain_global_queue(core);
         }

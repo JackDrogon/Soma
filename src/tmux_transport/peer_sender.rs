@@ -2,9 +2,10 @@ use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
-use super::{MessageType, PROTOCOL_VERSION, PeerId};
-use crate::ipc::{MAX_IMSGSIZE, PeerMessage, PeerMessageHeader, WIRE_HEADER_LEN};
+use super::PeerId;
 use crate::runtime::witness::Descriptor;
+use crate::tmux_transport::PeerMessage;
+use soma_tmux_ipc::{FrameHeader, MAX_PAYLOAD_LEN, MessageType, Outgoing};
 
 /// A peer's send capability; dispatch can queue output without borrowing the process.
 /// Clones share an admission flag and outbox route; neither owns the socket. Frames and attached
@@ -44,11 +45,11 @@ impl PeerSender {
             .store(false, Ordering::Release);
     }
 
-    /// Queues a private-protocol frame with copied payload and an optional owned descriptor.
+    /// Raw frame path for the transport; endpoint code sends `Outgoing` values through [`Self::send`].
     /// Port of `proc_send()`: rejects a closed capability, oversized payload or disconnected outbox,
     /// returning the descriptor to the caller on failure. Success transfers ownership to the queue,
     /// not proof of physical delivery; accepted frames may still be dropped when the peer disappears.
-    pub fn send(
+    pub(crate) fn send_payload(
         &self,
         message_type: MessageType,
         payload: &[u8],
@@ -57,18 +58,13 @@ impl PeerSender {
         if !self
             .open
             .load(Ordering::Acquire)
-            || payload.len() > MAX_IMSGSIZE as usize - WIRE_HEADER_LEN
+            || payload.len() > MAX_PAYLOAD_LEN
         {
             return Err(descriptor);
         }
         let wire = u32::from(message_type);
         crate::log_debug!("sending message {} to peer {:p} ({} bytes)", wire, self, payload.len());
-        let header = PeerMessageHeader {
-            message_type: wire,
-            encoded_len: 0,
-            peer_id: PROTOCOL_VERSION,
-            process_id: self.process_id,
-        };
+        let header = FrameHeader::outgoing(message_type, self.process_id);
         let descriptor = descriptor.map(Descriptor::owned);
         let message = PeerMessage::new(header, payload, descriptor);
         self.tx
@@ -81,5 +77,15 @@ impl PeerSender {
                     .2
                     .map(Descriptor::release_ownership)
             })
+    }
+
+    /// Queues one encoded protocol message with an optional owned descriptor.
+    /// Failure returns the descriptor; success transfers ownership to the queue, not proof of delivery.
+    pub fn send(
+        &self,
+        message: &Outgoing,
+        descriptor: Option<OwnedFd>,
+    ) -> std::result::Result<(), Option<OwnedFd>> {
+        self.send_payload(message.message_type(), message.payload(), descriptor)
     }
 }

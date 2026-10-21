@@ -159,6 +159,7 @@ pub(crate) fn cmd_confirm_before_callback(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::client::ExitReply;
     use crate::command::table::CmdExec;
     use crate::command::test_support::{recorded_runs, synthetic_command};
     use crate::language::CommandSpec;
@@ -172,14 +173,19 @@ pub(crate) mod tests {
         let client = context
             .client_key()
             .unwrap();
-        assert_eq!(
+        assert!(
             command
                 .clients()
-                .with_clients(|clients| clients
-                    .client(client)
-                    .unwrap()
-                    .exit_status()),
-            0
+                .with_clients(|clients| matches!(
+                    clients
+                        .client(client)
+                        .unwrap()
+                        .exit_reply(),
+                    ExitReply::Exit {
+                        status: 0,
+                        ..
+                    }
+                ))
         );
         let buffers = command
             .formats()
@@ -393,11 +399,20 @@ pub(crate) mod tests {
                         let invoking = clients
                             .client(invoking_client)
                             .unwrap();
-                        assert_eq!(invoking.exit_status(), i32::from(!confirmed));
+                        assert!(matches!(
+                            invoking.exit_reply(),
+                            ExitReply::Exit { status, .. } if *status == i32::from(!confirmed)
+                        ));
                         let prompt = clients
                             .client(prompt_client)
                             .unwrap();
-                        assert_eq!(prompt.exit_status(), 7);
+                        assert!(matches!(
+                            prompt.exit_reply(),
+                            ExitReply::Exit {
+                                status: 7,
+                                ..
+                            }
+                        ));
                     });
                     assert_eq!(
                         cmdq_next(commands, Some(invoking_client), &mut driver.io_context()),
@@ -477,13 +492,10 @@ pub(crate) mod tests {
                         None
                     ) == crate::ui::prompt::PromptKeyResult::PROMPT_KEY_CLOSE
                 );
-                assert_eq!(
-                    clients.with_clients(|clients| clients
-                        .client(invoking_client)
-                        .unwrap()
-                        .exit_status()),
-                    0
-                );
+                assert!(clients.with_clients(|clients| matches!(
+                    clients.client(invoking_client).unwrap().exit_reply(),
+                    ExitReply::Exit { status: 0, .. }
+                )));
                 assert_eq!(
                     clients
                         .queue()

@@ -1,6 +1,6 @@
 use crate::client::{Client, ClientKeys, ClientView};
 use crate::client::{
-    ClientExitType,
+    DetachMode, ExitReply,
     file::{ClientFiles, FileScope},
 };
 use crate::config::options::OptionOwner;
@@ -11,7 +11,6 @@ use crate::kernel::model_key::{ClientKey, WindowKey};
 use crate::mux::window::{PaneFlags, Windows};
 use crate::platform::bytes::build_c_string;
 use crate::platform::log::LogBytes;
-use crate::process::MessageType;
 use crate::runtime::{DeadlineKind, DeadlineOwner, DueDeadline};
 use crate::server::{ServerActions, finish_client_loss, server_client_lost};
 use crate::server::{ServerBorrow, ServerIo};
@@ -19,6 +18,7 @@ use crate::tty::TtyDriveOutcome;
 use crate::tty::{TtyFlags, TtyOutputCommand};
 use crate::ui::mode::Modes;
 use crate::ui::redraw::ScreenRedraw;
+use soma_tmux_ipc::message;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -411,39 +411,8 @@ fn maintain_client(server: ServerBorrow<'_>, io: &mut ServerIo<'_>, key: ClientK
         return;
     };
     let client = ClientView::new(clients, key);
-    if terminal {
-        match io.drive_tty(server, key) {
-            TtyDriveOutcome::Suspended => {
-                let lock = client.update(|client| {
-                    client.suspend();
-                    client
-                        .tty_mut()
-                        .native_mut()
-                        .take_lock_command()
-                });
-                if let Some(command) = lock {
-                    let _ = client.send(MessageType::MSG_LOCK, &command);
-                } else {
-                    let _ = client.send(MessageType::MSG_SUSPEND, &[]);
-                }
-            }
-            TtyDriveOutcome::Closed {
-                notify_peer,
-            } => {
-                if notify_peer {
-                    let _ = client.send(MessageType::MSG_EXITED, &[]);
-                }
-                if client.read(|client| {
-                    client
-                        .flags()
-                        .contains(ClientFlags::DEAD)
-                }) {
-                    finish_client_loss(server, key);
-                    return;
-                }
-            }
-            TtyDriveOutcome::None => {}
-        }
+    if terminal && !drive_client_terminal(server, io, &client, key) {
+        return;
     }
     check_exit(server, key, false);
     let has_current = clients.with_registry_and_clients(|models, clients| {
@@ -474,6 +443,54 @@ fn maintain_client(server: ServerBorrow<'_>, io: &mut ServerIo<'_>, key: ClientK
             }
         });
     }
+}
+
+/// Drives a terminal client's TTY for this turn and sends what it asks for: `MSG_LOCK` or `MSG_SUSPEND` once the
+/// terminal is suspended, `MSG_EXITED` once it closed. Returns false when the closed client was dead and is now lost.
+fn drive_client_terminal(
+    server: ServerBorrow<'_>,
+    io: &mut ServerIo<'_>,
+    client: &ClientView<'_>,
+    key: ClientKey,
+) -> bool {
+    match io.drive_tty(server, key) {
+        TtyDriveOutcome::Suspended => {
+            let lock = client.update(|client| {
+                client.suspend();
+                client
+                    .tty_mut()
+                    .native_mut()
+                    .take_lock_command()
+            });
+            if let Some(command) = lock {
+                let _ = client.send(
+                    &message::Lock {
+                        command: &command,
+                    }
+                    .encode(),
+                );
+            } else {
+                let _ = client.send(&message::Suspend.encode());
+            }
+        }
+        TtyDriveOutcome::Closed {
+            notify_peer,
+        } => {
+            if notify_peer {
+                let _ = client.send(&message::Exited.encode());
+            }
+            if client.read(|client| {
+                client
+                    .flags()
+                    .contains(ClientFlags::DEAD)
+            }) {
+                finish_client_loss(server, key);
+                return false;
+            }
+        }
+        TtyDriveOutcome::None => {}
+    }
+    true
 }
 
 /// Port of `server_client_loop()`'s shared cleanup pass: resize/drain panes, clear damage, then name windows.
@@ -683,36 +700,34 @@ pub(crate) fn check_exit(server: ServerBorrow<'_>, key: ClientKey, force: bool) 
         .records()
         .borrow_mut()
         .cancel(DeadlineOwner::Client(key), DeadlineKind::ClientExit);
-    let (peer, message_type, data) = client.read(|client| {
+    let outgoing = client.read(|client| {
         client.start_exit_timer(deadlines);
-        let (message_type, data) = match client.exit_type() {
-            ClientExitType::Return => {
-                let exit_message = client.exit_message();
-                let message_size = exit_message.map_or(0, |message| message.len() + 1);
-                let mut data = Vec::with_capacity(size_of::<i32>() + message_size);
-                data.extend_from_slice(
-                    &client
-                        .exit_status()
-                        .to_ne_bytes(),
-                );
-                if let Some(exit_message) = exit_message {
-                    data.extend_from_slice(exit_message);
-                    data.push(0);
+        match client.exit_reply() {
+            ExitReply::Exit {
+                status,
+                message,
+            } => message::Exit {
+                status: *status,
+                message: message
+                    .as_ref()
+                    .map(|message| message.as_slice()),
+            }
+            .encode(),
+            ExitReply::Shutdown => message::Shutdown.encode(),
+            ExitReply::Detach {
+                mode,
+                session,
+            } => {
+                let session_name = build_c_string(|message| message.bytes(session));
+                message::Detach {
+                    kill: *mode == DetachMode::KillParent,
+                    session: session_name.as_bytes(),
                 }
-                (MessageType::MSG_EXIT, data)
+                .encode()
             }
-            ClientExitType::Shutdown => (MessageType::MSG_SHUTDOWN, Vec::new()),
-            ClientExitType::Detach => {
-                let (message_type, name) = client.detach_message();
-                let session_name = build_c_string(|message| message.bytes(name));
-                (message_type, session_name.into_bytes_with_nul())
-            }
-        };
-        (client.peer_sender(), message_type, data)
+        }
     });
-    if let Some(peer) = peer {
-        let _ = peer.send(message_type, &data, None);
-    }
+    let _ = client.send(&outgoing);
 }
 
 /// Dispatches the retained client's repeat/exit deadline to its

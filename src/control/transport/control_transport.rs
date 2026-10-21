@@ -759,7 +759,8 @@ mod tests {
 
     mod close_order {
         use super::{ClientFlags, ControlEndpoint, ControlLifecycle, RoleDriver, test_core};
-        use crate::client::{ClientView, test_support::create_client_from_fd};
+        use crate::app::test_support::connect_client;
+        use crate::client::ClientView;
         use crate::runtime::begin_close_set;
         use crate::runtime::witness::Descriptor;
         use std::io::{ErrorKind, Read};
@@ -779,7 +780,7 @@ mod tests {
                 .set_default(crate::config::options::OptionDef::find(b"extended-keys").unwrap(), None);
             let mut driver = RoleDriver::start(root).unwrap();
             let (socket, _peer) = UnixStream::pair().unwrap();
-            let key = create_client_from_fd(&core, socket.into(), &mut driver.io_context());
+            let key = connect_client(&core, &mut driver, socket.into());
             let (stdin, mut stdin_peer) = UnixStream::pair().unwrap();
             let (stdout, mut stdout_peer) = UnixStream::pair().unwrap();
             for peer in [&stdin_peer, &stdout_peer] {

@@ -1,6 +1,6 @@
 use super::attach_request::AttachRequest;
 pub use crate::client::Client;
-use crate::client::ClientView;
+use crate::client::{ClientView, DetachMode};
 use crate::kernel::model_key::{ClientKey, SessionKey};
 use crate::server::{ServerActions, session_links, set_client_session};
 
@@ -11,7 +11,6 @@ use crate::kernel::client_flags::ClientFlags;
 use crate::kernel::error::{ClientError, CommandError, Error, Result, TtyError};
 use crate::kernel::queue_item::QueueFlow;
 use crate::language::Command;
-pub use crate::process::MessageType;
 
 use crate::command::configuration::cfg_show_causes;
 use crate::command::queue::CmdCtx;
@@ -121,7 +120,7 @@ fn publish_attached_client(
             .flags()
             .contains(ClientFlags::CONTROL)
     }) {
-        let _ = client.send(MessageType::MSG_READY, &[]);
+        let _ = client.send_ready();
     }
     let target = client.notification_target();
     crate::server::event_dispatch::fire(
@@ -262,10 +261,10 @@ fn detach_attach_peers(
         return;
     }
     let command = ctx.command_borrow();
-    let message_type = if request.kill_others {
-        MessageType::MSG_DETACHKILL
+    let mode = if request.kill_others {
+        DetachMode::KillParent
     } else {
-        MessageType::MSG_DETACH
+        DetachMode::Detach
     };
     for key in ServerActions::new(command.server()).active_clients() {
         let same_session = command
@@ -276,7 +275,7 @@ fn detach_attach_peers(
                     .is_some_and(|client| client.session_key() == Some(session_key))
             });
         if key != client_key && same_session {
-            ServerActions::new(command.server()).detach_client(key, message_type);
+            ServerActions::new(command.server()).detach_client(key, mode);
         }
     }
 }

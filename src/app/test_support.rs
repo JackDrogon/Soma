@@ -65,6 +65,19 @@ impl Drop for ReleaseWitness {
     }
 }
 
+/// Connects a client over `fd` the way the server adopts its starting client's socket, with the server's complete
+/// presentation setup, so a test in any context can drive a real peer while only the driver holds the transport.
+pub(crate) fn connect_client(
+    core: &super::core::CoreState,
+    driver: &mut super::driver::RoleDriver,
+    fd: std::os::fd::OwnedFd,
+) -> crate::kernel::model_key::ClientKey {
+    let (mut io, peers) = driver.io_context_and_peers();
+    let key = crate::client::create_client_from_fd(core.client_borrow(), fd, peers, io.process_io());
+    crate::server::client_lifecycle::initialize_view(core.server_borrow(), key);
+    key
+}
+
 /// A driver I/O owner constructed around an isolated production role root.
 #[cfg(soma_internal_resource_probe)]
 pub(crate) fn io_state(owner: crate::app::CoreOwner) -> super::driver::IoState {

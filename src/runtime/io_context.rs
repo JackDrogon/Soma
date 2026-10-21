@@ -13,7 +13,6 @@ pub struct IoContext<'a> {
     tasks: &'a mut JoinSet<IoTaskExit>,
     data_sender: &'a DataEntrySender,
     endpoint_ready: &'a Arc<EndpointReadyQueue>,
-    peer_ready: &'a Arc<EndpointReadyQueue>,
     turn_requested: &'a mut bool,
 }
 
@@ -24,7 +23,6 @@ impl<'a> IoContext<'a> {
         tasks: &'a mut JoinSet<IoTaskExit>,
         data_sender: &'a DataEntrySender,
         endpoint_ready: &'a Arc<EndpointReadyQueue>,
-        peer_ready: &'a Arc<EndpointReadyQueue>,
         turn_requested: &'a mut bool,
     ) -> Self {
         Self {
@@ -32,7 +30,6 @@ impl<'a> IoContext<'a> {
             tasks,
             data_sender,
             endpoint_ready,
-            peer_ready,
             turn_requested,
         }
     }
@@ -50,11 +47,6 @@ impl<'a> IoContext<'a> {
     /// Splits the facilities needed to admit a fused endpoint without cloning its ready queue.
     pub fn resources_and_endpoint_ready(&mut self) -> (&mut IoResources, &Arc<EndpointReadyQueue>) {
         (self.resources, self.endpoint_ready)
-    }
-
-    /// Splits the runtime facilities needed to admit a fused peer at its process owner.
-    pub fn resources_and_peer_ready(&mut self) -> (&mut IoResources, &Arc<EndpointReadyQueue>) {
-        (self.resources, self.peer_ready)
     }
 
     /// Splits task admission facilities so domain transports can borrow their own event routes separately.

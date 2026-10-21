@@ -14,6 +14,8 @@ mod client;
 mod command;
 #[path = "../src/config/mod.rs"]
 mod config;
+#[path = "../src/connection/mod.rs"]
+mod connection;
 #[path = "../src/control/mod.rs"]
 mod control;
 #[path = "../src/emulator/mod.rs"]
@@ -22,8 +24,6 @@ mod emulator;
 mod events;
 #[path = "../src/format/mod.rs"]
 mod format;
-#[path = "../src/ipc/mod.rs"]
-mod ipc;
 #[path = "../src/kernel/mod.rs"]
 mod kernel;
 #[path = "../src/language/mod.rs"]
@@ -44,6 +44,8 @@ mod runtime;
 mod server;
 #[path = "../src/text/mod.rs"]
 mod text;
+#[path = "../src/tmux_transport/mod.rs"]
+mod tmux_transport;
 #[path = "../src/tty/mod.rs"]
 mod tty;
 #[path = "../src/ui/mod.rs"]

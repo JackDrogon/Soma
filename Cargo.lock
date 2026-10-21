@@ -722,6 +722,7 @@ dependencies = [
  "signal-hook-registry",
  "smallvec",
  "soma-app",
+ "soma-tmux-ipc",
  "terminfokit",
  "tokio",
  "unicode-width",
@@ -741,11 +742,11 @@ dependencies = [
  "soma-client",
  "soma-command",
  "soma-config",
+ "soma-connection",
  "soma-control",
  "soma-emulator",
  "soma-events",
  "soma-format",
- "soma-ipc",
  "soma-kernel",
  "soma-language",
  "soma-mux",
@@ -755,6 +756,8 @@ dependencies = [
  "soma-runtime",
  "soma-server",
  "soma-text",
+ "soma-tmux-ipc",
+ "soma-tmux-transport",
  "soma-tty",
  "soma-ui",
  "tokio",
@@ -781,7 +784,6 @@ dependencies = [
  "rustix",
  "soma-config",
  "soma-emulator",
- "soma-ipc",
  "soma-kernel",
  "soma-mux",
  "soma-platform",
@@ -789,6 +791,8 @@ dependencies = [
  "soma-queue",
  "soma-runtime",
  "soma-text",
+ "soma-tmux-ipc",
+ "soma-tmux-transport",
  "soma-tty",
  "tokio",
 ]
@@ -835,6 +839,24 @@ dependencies = [
  "soma-language",
  "soma-platform",
  "soma-text",
+]
+
+[[package]]
+name = "soma-connection"
+version = "0.1.0"
+dependencies = [
+ "bstr",
+ "soma-client",
+ "soma-command",
+ "soma-control",
+ "soma-events",
+ "soma-kernel",
+ "soma-platform",
+ "soma-process",
+ "soma-runtime",
+ "soma-server",
+ "soma-tmux-ipc",
+ "soma-tmux-transport",
 ]
 
 [[package]]
@@ -918,18 +940,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "soma-ipc"
-version = "0.1.0"
-dependencies = [
- "bstr",
- "rustix",
- "soma-kernel",
- "soma-platform",
- "soma-runtime",
- "tokio",
-]
-
-[[package]]
 name = "soma-kernel"
 version = "0.1.0"
 dependencies = [
@@ -1009,7 +1019,6 @@ dependencies = [
  "bstr",
  "nix",
  "rustix",
- "soma-ipc",
  "soma-kernel",
  "soma-platform",
  "soma-runtime",
@@ -1056,7 +1065,6 @@ dependencies = [
  "soma-emulator",
  "soma-events",
  "soma-format",
- "soma-ipc",
  "soma-kernel",
  "soma-language",
  "soma-mux",
@@ -1065,6 +1073,8 @@ dependencies = [
  "soma-queue",
  "soma-runtime",
  "soma-text",
+ "soma-tmux-ipc",
+ "soma-tmux-transport",
  "soma-tty",
  "soma-ui",
  "tokio",
@@ -1076,6 +1086,22 @@ version = "0.1.0"
 dependencies = [
  "bitflags 2.13.2",
  "unicode-width",
+]
+
+[[package]]
+name = "soma-tmux-ipc"
+version = "0.1.0"
+
+[[package]]
+name = "soma-tmux-transport"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "soma-kernel",
+ "soma-platform",
+ "soma-runtime",
+ "soma-tmux-ipc",
+ "tokio",
 ]
 
 [[package]]
@@ -1137,6 +1163,7 @@ dependencies = [
  "rustix",
  "signal-hook-registry",
  "smallvec",
+ "soma-tmux-ipc",
  "terminfokit",
  "tokio",
  "unicode-width",

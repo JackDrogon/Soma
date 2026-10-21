@@ -1,11 +1,11 @@
 use super::ServerBorrow;
+use crate::client::DetachMode;
 use crate::config::options::OptionOwner;
 use crate::emulator::screen::ScreenMode;
 use crate::emulator::screen_write::ScreenWriter;
 use crate::events::{Notification, NotificationData};
 use crate::format::draw::draw_exit;
 use crate::format::{FormatDrawInputs, format_tidy_jobs};
-use crate::ipc::codec::{MAX_IMSGSIZE, WIRE_HEADER_LEN};
 use crate::kernel::client_flags::ClientFlags;
 use crate::kernel::colour::Colour;
 use crate::kernel::error::{MuxError, Result};
@@ -17,13 +17,13 @@ use crate::mux::window::{PaneFlags, window_pane_request_server_destroy};
 use crate::platform::get_timer;
 use crate::platform::log::LogBytes;
 use crate::platform::sig2name;
-use crate::process::MessageType;
 use crate::process::PaneIo;
 use crate::runtime::{DeadlineKind, DeadlineOwner};
 use crate::server::client_terminal;
 use crate::server::window_resizes::WindowResizes;
 use crate::server::{ServerSessions, layout_fix, server_client_lost, session_links, set_client_session};
 use bstr::BString;
+use soma_tmux_ipc::message;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -878,7 +878,7 @@ impl<'a> ServerActions<'a> {
 
     /// Stops eligible client terminals before queuing their configured lock commands.
     /// Port of `server_lock_client()`'s lock policy; skips inactive, control, suspended or sessionless clients.
-    /// Empty or oversized commands are ignored; valid commands are NUL-terminated for deferred native delivery.
+    /// Empty or oversized commands are ignored; valid commands wait for terminal suspension before encoding.
     pub(crate) fn lock_clients(&self, clients: Vec<ClientKey>) {
         let server = self.server;
         let inputs = server.clients();
@@ -898,7 +898,12 @@ impl<'a> ServerActions<'a> {
             let command = formats
                 .options(OptionOwner::Session(session))
                 .string(b"lock-command");
-            if command.is_empty() || command.len() + 1 > MAX_IMSGSIZE as usize - WIRE_HEADER_LEN {
+            if command.is_empty()
+                || !(message::Lock {
+                    command: &command,
+                })
+                .fits()
+            {
                 continue;
             }
             client_terminal::stop(server, key);
@@ -906,12 +911,10 @@ impl<'a> ServerActions<'a> {
                 let client = clients
                     .client_mut(key)
                     .expect("locked client disappeared");
-                let mut command = command.to_vec();
-                command.push(0);
                 client
                     .tty_mut()
                     .native_mut()
-                    .defer_lock(command);
+                    .defer_lock(command.to_vec());
             });
         }
     }
@@ -977,8 +980,8 @@ impl<'a> ServerActions<'a> {
 
     /// Retains the session name and attachment until the client's exit path completes.
     /// Port of `server_client_detach()`; requires a registered client and ignores sessionless or no-detach clients.
-    /// Records the requested protocol message rather than immediately removing session storage.
-    pub fn detach_client(&self, key: ClientKey, message_type: MessageType) {
+    /// Records the requested detach mode rather than immediately removing session storage.
+    pub fn detach_client(&self, key: ClientKey, mode: DetachMode) {
         let mux = self
             .server
             .mux()
@@ -1009,7 +1012,7 @@ impl<'a> ServerActions<'a> {
         let client = clients
             .client_mut(key)
             .expect("detached client disappeared");
-        client.request_detach(message_type, name);
+        client.request_detach(mode, name);
     }
 
     /// Renumbers all indexed sessions according to their options.

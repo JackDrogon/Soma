@@ -1,55 +1,27 @@
 use super::{Client, ClientBorrow, ClientView};
-use crate::ipc::{CommandMessage, PeerMessage};
 use crate::kernel::client_flags::ClientFlags;
+use crate::kernel::error::ClientError;
 use crate::kernel::error::Result;
-use crate::kernel::error::{ClientError, Code, Error, IpcError};
+use crate::kernel::model_key::ClientKey;
 use crate::kernel::model_key::SessionKey;
-use crate::kernel::model_key::{ClientFileKey, ClientKey};
 use crate::mux::session::SessionTime;
 use crate::platform::bytes::build_c_string;
 use crate::platform::log::LogBytes;
-use crate::process::MessageType;
-use crate::process::ProcessIo;
 use crate::runtime::IoContext;
+use crate::runtime::witness::Descriptor;
 use crate::runtime::{ModelLink, QuiesceIntent, UnregisteredResource};
 use crate::tty::features::{TerminalFeatures, tty_get_features};
 use bstr::BString;
 use nix::unistd::Pid;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 
-/// Validation/dispatch outcome for one retained client's private IPC frame.
-/// Errors cause peer rejection by the dispatcher; command errors are queued
-/// separately and may therefore still produce successful dispatch.
-type ClientMessageResult = Result<()>;
-
-/// Validated peer requests: lifecycle effects belong to server use cases, while a decoded command
-/// is handed by the role driver to command admission at the same dispatch point.
-pub enum ClientMessage {
-    Resize,
-    Exiting,
-    Wakeup,
-    /// `MSG_IDENTIFY_DONE` committed identity and transport; the server completes terminal setup
-    /// and publishes client-created before `finish_identified_client` completes identification.
-    Identified(IdentifiedClient),
-    File(FileFrame),
-    Handoff(CommandHandoff),
-}
-
-/// File protocol work to execute synchronously in the server's current peer frame.
-pub enum FileFrame {
-    WriteReady,
-    WriteDone,
-    Read,
-    ReadDone,
-}
-
-/// Committed identify facts; the server starts control or installs the transferred terminal input next.
+/// Committed identify facts; connection starts control or installs the transferred terminal input next.
 pub enum IdentifiedClient {
     Control,
     Terminal(Option<crate::runtime::witness::Descriptor<std::os::fd::OwnedFd>>),
 }
 
-/// A successfully initialized terminal awaiting server-side resize before identity is published.
+/// A successfully initialized terminal; connection calls server-side resize before publishing identity.
 #[must_use]
 pub struct InstalledTerminal;
 
@@ -65,210 +37,177 @@ impl InstalledTerminal {
     }
 }
 
-/// Work returned to the role driver for immediate command-layer execution at this peer frame.
-pub enum CommandHandoff {
-    Incoming(IncomingCommand),
-    StartConfig,
-    FileData(ClientFileKey),
-}
-
-/// A decoded `MSG_COMMAND` from a non-exiting client, with the read-only policy sampled at decode time.
-/// Empty argv selects `default-client-command` when the queued callback runs, not here.
-pub struct IncomingCommand {
-    pub client: ClientKey,
-    pub message: CommandMessage,
-    pub read_only: bool,
-}
-
 /// Identification commits client fields separately from descriptor registration and notifications.
-pub(super) struct ClientIdentify<'a> {
+pub struct ClientIdentify<'a> {
     client: ClientView<'a>,
 }
 
 impl<'a> ClientIdentify<'a> {
     /// Binds identify handling to a retained client; no registry guard survives this constructor.
-    pub(super) fn new(core: ClientBorrow<'a>, key: ClientKey) -> Self {
+    pub fn new(core: ClientBorrow<'a>, key: ClientKey) -> Self {
         Self {
             client: ClientView::new(core, key),
         }
     }
 
-    /// Port of `server_client_dispatch_identify()`: applies a frame before finalizing `IDENTIFY_DONE`.
-    /// The client must stay retained; callbacks run only after field/descriptor borrows end.
-    /// # Errors
-    /// Rejects repeated identification, malformed fields or failed TTY resource registration.
-    pub(super) fn dispatch(
-        &self,
-        message_type: MessageType,
-        message: &mut PeerMessage,
-        _io: &mut IoContext<'_>,
-    ) -> Result<Option<ClientMessage>> {
-        let client = &self.client;
-        // Step 1: reject repeated identification before changing any field.
-        if client.read(|client| {
-            client
-                .flags()
-                .contains(ClientFlags::IDENTIFIED)
-        }) {
-            return Err(IpcError::ClientMessageInvalid.into());
-        }
-        // Step 2: validate and commit just the received field in wire arrival order.
-        self.dispatch_field(message_type, message)?;
-        if message_type != MessageType::MSG_IDENTIFY_DONE {
-            return Ok(None);
-        }
-        // Step 3: commit identity and install transport, then report completion to the server.
-        let terminal = self.finish();
-        Ok(Some(ClientMessage::Identified(terminal)))
+    /// Reports whether identity has already been committed, before any further field is accepted.
+    pub fn is_identified(&self) -> bool {
+        self.client
+            .read(|client| {
+                client
+                    .flags()
+                    .contains(ClientFlags::IDENTIFIED)
+            })
     }
 
-    /// Commits terminal metadata from `server_client_dispatch_identify()` without retaining message bytes.
-    /// # Errors
-    /// Rejects malformed scalar/string payloads before the corresponding field changes.
-    fn dispatch_terminal_field(&self, message_type: MessageType, message: &PeerMessage) -> ClientMessageResult {
-        let client = &self.client;
-        match message_type {
-            MessageType::MSG_IDENTIFY_FEATURES => {
-                let features = TerminalFeatures::from_bits_retain(message.identify_i32()?);
-                let names = tty_get_features(features);
-                client.update(|client| {
-                    client
-                        .terminal_mut()
-                        .add_features(features);
-                    crate::log_debug!("client {client:p} IDENTIFY_FEATURES {}", LogBytes::new(names.as_bytes()));
-                });
-            }
-            MessageType::MSG_IDENTIFY_FLAGS => {
-                let flags = message.identify_i32()?;
-                client.update(|client| {
-                    client.apply_flags(ClientFlags::from_bits_retain(flags as u64), ClientFlags::empty());
-                    crate::log_debug!("client {client:p} IDENTIFY_FLAGS {flags:#x}");
-                });
-            }
-            MessageType::MSG_IDENTIFY_LONGFLAGS => {
-                let flags = message.identify_u64()?;
-                client.update(|client| {
-                    client.apply_flags(ClientFlags::from_bits_retain(flags), ClientFlags::empty());
-                    crate::log_debug!("client {client:p} IDENTIFY_LONGFLAGS {flags:#x}");
-                });
-            }
-            MessageType::MSG_IDENTIFY_TERM => {
-                let name = message.identify_string()?;
-                client.update(|client| {
-                    crate::log_debug!("client {client:p} IDENTIFY_TERM {}", LogBytes::new(&name));
-                    client
-                        .terminal_mut()
-                        .set_term_name(name);
-                });
-            }
-            MessageType::MSG_IDENTIFY_TERMINFO => {
-                let capability = message.identify_string()?;
-                client.update(|client| {
-                    crate::log_debug!("client {client:p} IDENTIFY_TERMINFO {}", LogBytes::new(&capability));
-                    client
-                        .terminal_mut()
-                        .push_term_cap(capability);
-                });
-            }
-            MessageType::MSG_IDENTIFY_TTYNAME => {
-                let name = message.identify_string()?;
-                client.update(|client| {
-                    crate::log_debug!("client {client:p} IDENTIFY_TTYNAME {}", LogBytes::new(&name));
-                    client
-                        .terminal_mut()
-                        .set_ttyname(name);
-                });
-            }
-            _ => {}
-        }
-        Ok(())
+    /// Adds the reported feature bits without discarding unknown bits.
+    pub fn features(&self, features: i32) {
+        let features = TerminalFeatures::from_bits_retain(features);
+        let names = tty_get_features(features);
+        self.client
+            .update(|client| {
+                client
+                    .terminal_mut()
+                    .add_features(features);
+                crate::log_debug!("client {client:p} IDENTIFY_FEATURES {}", LogBytes::new(names.as_bytes()));
+            });
     }
 
-    /// Commits path, descriptor and environment fields after decoding, without invoking observers.
-    /// # Errors
-    /// Rejects malformed payloads before transferring descriptor ownership or changing client state.
-    fn dispatch_field(&self, message_type: MessageType, message: &mut PeerMessage) -> ClientMessageResult {
+    /// Applies the legacy 32-bit flags, already sign-extended as C assigns its `int` to the 64-bit set.
+    pub fn flags(&self, flags: ClientFlags) {
+        // C logs the original `int`; its low 32 bits print the same `%#x` text.
+        let logged = flags.bits() as u32;
+        self.client
+            .update(|client| {
+                client.apply_flags(flags, ClientFlags::empty());
+                crate::log_debug!("client {client:p} IDENTIFY_FLAGS {logged:#x}");
+            });
+    }
+
+    /// Applies the full-width reported flags without discarding unknown bits.
+    pub fn long_flags(&self, flags: ClientFlags) {
+        self.client
+            .update(|client| {
+                client.apply_flags(flags, ClientFlags::empty());
+                crate::log_debug!("client {client:p} IDENTIFY_LONGFLAGS {:#x}", flags.bits());
+            });
+    }
+
+    /// Owns the reported terminal name without requiring UTF-8.
+    pub fn term(&self, name: &[u8]) {
+        let name = BString::from(name);
+        self.client
+            .update(|client| {
+                crate::log_debug!("client {client:p} IDENTIFY_TERM {}", LogBytes::new(&name));
+                client
+                    .terminal_mut()
+                    .set_term_name(name);
+            });
+    }
+
+    /// Appends a capability to the client's own terminal description snapshot.
+    pub fn terminfo(&self, capability: &[u8]) {
+        let capability = BString::from(capability);
+        self.client
+            .update(|client| {
+                crate::log_debug!("client {client:p} IDENTIFY_TERMINFO {}", LogBytes::new(&capability));
+                client
+                    .terminal_mut()
+                    .push_term_cap(capability);
+            });
+    }
+
+    /// Owns the reported terminal path for identity naming at completion.
+    pub fn ttyname(&self, name: &[u8]) {
+        let name = BString::from(name);
+        self.client
+            .update(|client| {
+                crate::log_debug!("client {client:p} IDENTIFY_TTYNAME {}", LogBytes::new(&name));
+                client
+                    .terminal_mut()
+                    .set_ttyname(name);
+            });
+    }
+
+    /// Falls back to HOME (or `/`) when the reported working directory lacks execute access.
+    pub fn cwd(&self, cwd: &[u8]) {
         let client = &self.client;
-        let core = client.core();
-        match message_type {
-            MessageType::MSG_IDENTIFY_FEATURES
-            | MessageType::MSG_IDENTIFY_FLAGS
-            | MessageType::MSG_IDENTIFY_LONGFLAGS
-            | MessageType::MSG_IDENTIFY_TERM
-            | MessageType::MSG_IDENTIFY_TERMINFO
-            | MessageType::MSG_IDENTIFY_TTYNAME => {
-                self.dispatch_terminal_field(message_type, message)?;
-            }
-            MessageType::MSG_IDENTIFY_CWD => {
-                let cwd = message.identify_string()?;
-                let path = build_c_string(|writer| writer.bytes(&cwd));
-                let accessible = rustix::fs::access(path.as_c_str(), rustix::fs::Access::EXEC_OK).is_ok();
-                let home = if accessible {
-                    None
-                } else {
-                    Some(
-                        core.home()
-                            .get()
-                            .unwrap_or_else(|| BString::from("/")),
-                    )
-                };
-                client.update(|client| {
-                    crate::log_debug!("client {client:p} IDENTIFY_CWD {}", LogBytes::new(&cwd));
-                    client.set_cwd(Some(home.unwrap_or(cwd)));
-                });
-            }
-            MessageType::MSG_IDENTIFY_STDIN | MessageType::MSG_IDENTIFY_STDOUT => {
-                if !message
-                    .payload()
-                    .is_empty()
-                {
-                    return Err(IpcError::ClientMessageInvalid.into());
+        let cwd = BString::from(cwd);
+        let path = build_c_string(|writer| writer.bytes(&cwd));
+        let accessible = rustix::fs::access(path.as_c_str(), rustix::fs::Access::EXEC_OK).is_ok();
+        let home = if accessible {
+            None
+        } else {
+            let home = client
+                .core()
+                .home();
+            Some(
+                home.get()
+                    .unwrap_or_else(|| BString::from("/")),
+            )
+        };
+        client.update(|client| {
+            crate::log_debug!("client {client:p} IDENTIFY_CWD {}", LogBytes::new(&cwd));
+            client.set_cwd(Some(home.unwrap_or(cwd)));
+        });
+    }
+
+    /// Owns the latest identified stdin, closing any previous descriptor; `None` clears the slot.
+    pub fn stdin(&self, descriptor: Option<Descriptor<OwnedFd>>) {
+        self.client
+            .update(|client| {
+                let fd = descriptor
+                    .as_ref()
+                    .map_or(-1, |descriptor| descriptor.as_raw_fd());
+                client
+                    .identified()
+                    .replace_stdin(descriptor);
+                crate::log_debug!("client {client:p} IDENTIFY_STDIN {fd}");
+            });
+    }
+
+    /// Owns the latest identified stdout, closing any previous descriptor; `None` clears the slot.
+    pub fn stdout(&self, descriptor: Option<Descriptor<OwnedFd>>) {
+        self.client
+            .update(|client| {
+                let fd = descriptor
+                    .as_ref()
+                    .map_or(-1, |descriptor| descriptor.as_raw_fd());
+                client
+                    .identified()
+                    .replace_stdout(descriptor);
+                crate::log_debug!("client {client:p} IDENTIFY_STDOUT {fd}");
+            });
+    }
+
+    /// Accepts only entries containing `=`, without changing the existing environment for other entries.
+    pub fn environ(&self, entry: &[u8]) {
+        let entry = BString::from(entry);
+        self.client
+            .update(|client| {
+                if entry.contains(&b'=') {
+                    client
+                        .environ_mut()
+                        .put(&entry, false);
                 }
-                client.update(|client| {
-                    let mut descriptor = None;
-                    let fd = message.receive_descriptor(&mut descriptor);
-                    if message_type == MessageType::MSG_IDENTIFY_STDIN {
-                        client
-                            .identified()
-                            .replace_stdin(descriptor);
-                        crate::log_debug!("client {client:p} IDENTIFY_STDIN {fd}");
-                    } else {
-                        client
-                            .identified()
-                            .replace_stdout(descriptor);
-                        crate::log_debug!("client {client:p} IDENTIFY_STDOUT {fd}");
-                    }
-                });
-            }
-            MessageType::MSG_IDENTIFY_ENVIRON => {
-                let entry = message.identify_string()?;
-                client.update(|client| {
-                    if entry.contains(&b'=') {
-                        client
-                            .environ_mut()
-                            .put(&entry, false);
-                    }
-                    crate::log_debug!("client {client:p} IDENTIFY_ENVIRON {}", LogBytes::new(&entry));
-                });
-            }
-            MessageType::MSG_IDENTIFY_CLIENTPID => {
-                let pid = Pid::from_raw(message.identify_i32()?);
-                client.update(|client| {
-                    client
-                        .connection_mut()
-                        .set_pid(pid);
-                    crate::log_debug!("client {client:p} IDENTIFY_CLIENTPID {pid}");
-                });
-            }
-            _ => {}
-        }
-        Ok(())
+                crate::log_debug!("client {client:p} IDENTIFY_ENVIRON {}", LogBytes::new(&entry));
+            });
     }
 
-    /// Finalizes identity before transport effects; client-created and configuration follow in the server.
-    /// # Errors
-    /// Propagates TTY admission failure, so neither client-created nor configuration follows.
-    fn finish(&self) -> IdentifiedClient {
+    /// Records the reported process ID before completion chooses a fallback client name.
+    pub fn client_pid(&self, pid: i32) {
+        let pid = Pid::from_raw(pid);
+        self.client
+            .update(|client| {
+                client
+                    .peer_identity_mut()
+                    .set_pid(pid);
+                crate::log_debug!("client {client:p} IDENTIFY_CLIENTPID {pid}");
+            });
+    }
+
+    /// Finalizes identity before connection starts transport, publishes client-created and starts configuration.
+    pub fn finish(&self) -> IdentifiedClient {
         let client = &self.client;
         // Step 1: commit the visible identity before control/TTY startup can observe it.
         let control = client.update(|client| {
@@ -302,7 +241,7 @@ impl<'a> ClientIdentify<'a> {
     }
 }
 
-/// Registers identify stdin and initializes its TTY; the server resizes before finishing handoff.
+/// Registers identify stdin and initializes its TTY; connection calls server-side resize before finishing handoff.
 /// Failed initialization closes identify stdout here; successful initialization returns its handoff token.
 /// # Errors
 /// Resource admission failure closes the rejected stdin and leaves stdout untouched.
@@ -324,7 +263,7 @@ pub fn install_identified_terminal(
         Ok(resource) => resource,
         Err(error) => {
             drop(error.into_resource());
-            return Err(IpcError::ClientMessageInvalid.into());
+            return Err(ClientError::ConnectionMessageInvalid.into());
         }
     };
     let source = io
@@ -341,7 +280,7 @@ pub fn install_identified_terminal(
         .expect("new TTY root has no descriptor");
     let initialized = client.update(|client| {
         client
-            .connection_mut()
+            .peer_identity_mut()
             .set_fd(raw_fd);
         let native = client
             .tty_mut()
@@ -371,10 +310,10 @@ pub fn install_identified_terminal(
     Ok(None)
 }
 
-/// Completes `server_client_dispatch_identify()` after the server published client-created:
-/// expires paste, then selects first-client configuration work for the driver.
+/// Called by connection after publishing client-created: expires paste, then returns whether this client
+/// starts configuration in the same identify frame.
 /// Client-created observers may have changed the client, which must still be registered.
-pub fn finish_identified_client(client: &ClientView<'_>) -> Option<CommandHandoff> {
+pub fn finish_identified_client(client: &ClientView<'_>) -> bool {
     let core = client.core();
     let key = client.key();
     // Step 1: expire paste before testing the surviving client's startup eligibility.
@@ -396,8 +335,8 @@ pub fn finish_identified_client(client: &ClientView<'_>) -> Option<CommandHandof
             .flags()
             .contains(ClientFlags::EXIT)
     });
-    // Step 2: return work directly to the driver, with no intervening effects.
-    if start_config
+    // Step 2: connection starts configuration immediately when the surviving first client is eligible.
+    start_config
         && !core
             .config()
             .is_finished()
@@ -407,107 +346,6 @@ pub fn finish_identified_client(client: &ClientView<'_>) -> Option<CommandHandof
                 .first()
                 .copied()
         }) == Some(key)
-    {
-        return Some(CommandHandoff::StartConfig);
-    }
-    None
-}
-
-/// Decodes MSG_COMMAND for command admission; the decoding half of `server_client_dispatch_command()`.
-/// Exiting clients yield nothing; malformed payloads return ClientMessageInvalid, while bad argv
-/// queues the user-visible error and requests exit here. Parsing and queueing belong to command.
-pub(super) fn server_client_dispatch_command(
-    core: ClientBorrow<'_>,
-    client: ClientKey,
-    message: &PeerMessage,
-) -> Result<Option<IncomingCommand>> {
-    let flags = core.with_clients(|clients| {
-        clients
-            .client(client)
-            .expect("command client disappeared")
-            .flags()
-    });
-    if flags.contains(ClientFlags::EXIT) {
-        return Ok(None);
-    }
-
-    let message = match CommandMessage::decode(message) {
-        Ok(message) => message,
-        Err(error) if matches!(error.code(), Code::Ipc(IpcError::CommandPayloadInvalid)) => {
-            return Err(IpcError::ClientMessageInvalid.into());
-        }
-        Err(_) => {
-            let error = Error::from(ClientError::ConnectionCommandTooLong);
-            ClientView::new(core, client).queue_command_error(error);
-            return Ok(None);
-        }
-    };
-    Ok(Some(IncomingCommand {
-        client,
-        message,
-        read_only: flags.contains(ClientFlags::READ_ONLY),
-    }))
-}
-
-/// Decodes server requests or applies client-specific identify, command and file protocol steps.
-/// Returned requests have no effects until the caller executes them synchronously.
-/// # Errors
-/// Rejects malformed known frames; unknown but decoded types remain ignored.
-pub fn dispatch_client_message(
-    client: &ClientView<'_>,
-    message_type: MessageType,
-    message: &mut PeerMessage,
-    io: &mut ProcessIo<'_>,
-) -> Result<Option<ClientMessage>> {
-    let core = client.core();
-    let key = client.key();
-    let payload_is_empty = message
-        .payload()
-        .is_empty();
-    if !payload_is_empty
-        && matches!(
-            message_type,
-            MessageType::MSG_RESIZE
-                | MessageType::MSG_EXITING
-                | MessageType::MSG_WAKEUP
-                | MessageType::MSG_UNLOCK
-                | MessageType::MSG_SHELL
-        )
-    {
-        return Err(IpcError::ClientMessageInvalid.into());
-    }
-    match message_type {
-        MessageType::MSG_IDENTIFY_CLIENTPID
-        | MessageType::MSG_IDENTIFY_CWD
-        | MessageType::MSG_IDENTIFY_ENVIRON
-        | MessageType::MSG_IDENTIFY_FEATURES
-        | MessageType::MSG_IDENTIFY_FLAGS
-        | MessageType::MSG_IDENTIFY_LONGFLAGS
-        | MessageType::MSG_IDENTIFY_STDIN
-        | MessageType::MSG_IDENTIFY_STDOUT
-        | MessageType::MSG_IDENTIFY_TERM
-        | MessageType::MSG_IDENTIFY_TERMINFO
-        | MessageType::MSG_IDENTIFY_TTYNAME
-        | MessageType::MSG_IDENTIFY_DONE => {
-            return ClientIdentify::new(core, key).dispatch(message_type, message, io.io());
-        }
-        MessageType::MSG_COMMAND => {
-            let command = server_client_dispatch_command(core, key, message)?;
-            return Ok(command.map(|command| ClientMessage::Handoff(CommandHandoff::Incoming(command))));
-        }
-        MessageType::MSG_RESIZE => return Ok(Some(ClientMessage::Resize)),
-        MessageType::MSG_EXITING => return Ok(Some(ClientMessage::Exiting)),
-        MessageType::MSG_WAKEUP | MessageType::MSG_UNLOCK => return Ok(Some(ClientMessage::Wakeup)),
-        MessageType::MSG_SHELL => {
-            Client::dispatch_shell(core, key, io.process());
-        }
-        MessageType::MSG_WRITE_READY => return Ok(Some(ClientMessage::File(FileFrame::WriteReady))),
-        MessageType::MSG_WRITE_DONE => return Ok(Some(ClientMessage::File(FileFrame::WriteDone))),
-        MessageType::MSG_READ => return Ok(Some(ClientMessage::File(FileFrame::Read))),
-        MessageType::MSG_READ_DONE => return Ok(Some(ClientMessage::File(FileFrame::ReadDone))),
-        _ => {}
-    }
-    Ok(None)
 }
 
 /// Marks the resized client for redraw and reports its current attachment without notifying observers.
@@ -558,20 +396,19 @@ pub fn resume_client(client: &ClientView<'_>) -> Option<(SessionKey, SessionTime
 
 #[cfg(test)]
 mod tests {
-    use crate::config::options::OptionOwner;
     mod client_identify {
         use bstr::BStr;
         use std::io::{ErrorKind, Read};
-        use std::os::fd::OwnedFd;
+        use std::os::fd::{AsRawFd, OwnedFd};
         use std::os::unix::net::UnixStream;
         use std::time::Duration;
 
-        use super::super::{BString, Client, ClientFlags, ClientIdentify, MessageType, PeerMessage};
-        use crate::ipc::PeerMessageHeader;
-        use crate::ipc::codec::WIRE_HEADER_LEN;
+        use super::super::{BString, Client, ClientIdentify};
         use crate::runtime::witness::Descriptor;
         #[cfg(soma_internal_resource_probe)]
         use crate::runtime::witness::live_counts;
+        use crate::tmux_transport::PeerMessage;
+        use soma_tmux_ipc::{FrameHeader, MessageType, WIRE_HEADER_LEN};
 
         mod messages {
             use super::*;
@@ -587,7 +424,7 @@ mod tests {
                 let _entered = runtime.enter();
                 let owner = crate::app::core::test_support::test_core();
                 let core = owner.shared_state();
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                let _driver = crate::app::driver::RoleDriver::start(owner).unwrap();
                 let key = crate::control::test_support::queued_client(&core);
                 let clients = core.client_borrow();
                 let fallback = clients
@@ -597,30 +434,14 @@ mod tests {
                 for (path, executable) in
                     [(b"/".as_slice(), true), (b"/bin/sh", true), (b"/dev/null", false), (b"", false)]
                 {
-                    let mut payload = path.to_vec();
-                    payload.push(0);
-                    let mut message = PeerMessage::from_parts(
-                        PeerMessageHeader {
-                            message_type: u32::from(MessageType::MSG_IDENTIFY_CWD),
-                            encoded_len: (WIRE_HEADER_LEN + payload.len()) as u32,
-                            peer_id: 0,
-                            process_id: 0,
-                        },
-                        payload,
-                        None,
-                    );
                     // When
-                    let mut io = driver.io_context();
-                    assert!(
-                        ClientIdentify::new(clients, key)
-                            .dispatch(MessageType::MSG_IDENTIFY_CWD, &mut message, io.io())
-                            .is_ok()
-                    );
+                    ClientIdentify::new(clients, key).cwd(path);
                     // Then
                     let actual = clients.with_clients(|clients| {
-                        clients
+                        let client = clients
                             .client(key)
-                            .unwrap()
+                            .unwrap();
+                        client
                             .cwd()
                             .map(|cwd| cwd.to_owned())
                     });
@@ -635,7 +456,7 @@ mod tests {
 
             /// Given a fresh client, when term identification contains non-UTF-8 bytes, then they survive exactly.
             #[test]
-            fn terminal_bytes_survive_and_invalid_flags_do_not_mutate_state() {
+            fn terminal_bytes_survive() {
                 // Given
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
@@ -644,61 +465,21 @@ mod tests {
                 let _entered = runtime.enter();
                 let owner = crate::app::core::test_support::test_core();
                 let core = owner.shared_state();
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                let _driver = crate::app::driver::RoleDriver::start(owner).unwrap();
                 let key = crate::control::test_support::queued_client(&core);
                 let clients = core.client_borrow();
-                let mut message = PeerMessage::from_parts(
-                    PeerMessageHeader {
-                        message_type: u32::from(MessageType::MSG_IDENTIFY_TERM),
-                        encoded_len: (WIRE_HEADER_LEN + 4) as u32,
-                        peer_id: 0,
-                        process_id: 0,
-                    },
-                    b"x-\xff\0".to_vec(),
-                    None,
-                );
-
                 // When / Then
-                let mut io = driver.io_context();
-                assert!(
-                    ClientIdentify::new(clients, key)
-                        .dispatch(MessageType::MSG_IDENTIFY_TERM, &mut message, io.io())
-                        .is_ok()
-                );
+                ClientIdentify::new(clients, key).term(b"x-\xff");
                 assert_eq!(
                     clients.with_clients(|clients| {
-                        clients
+                        let client = clients
                             .client(key)
-                            .unwrap()
+                            .unwrap();
+                        client
                             .term_name()
                             .map(BStr::to_owned)
                     }),
                     Some(BString::from(b"x-\xff"))
-                );
-                let mut invalid = PeerMessage::from_parts(
-                    PeerMessageHeader {
-                        message_type: u32::from(MessageType::MSG_IDENTIFY_FLAGS),
-                        encoded_len: (WIRE_HEADER_LEN + 1) as u32,
-                        peer_id: 0,
-                        process_id: 0,
-                    },
-                    vec![0xff],
-                    None,
-                );
-                let mut io = driver.io_context();
-                assert!(
-                    ClientIdentify::new(clients, key)
-                        .dispatch(MessageType::MSG_IDENTIFY_FLAGS, &mut invalid, io.io())
-                        .is_err()
-                );
-                assert_eq!(
-                    clients.with_clients(|clients| {
-                        clients
-                            .client(key)
-                            .unwrap()
-                            .flags()
-                    }),
-                    ClientFlags::empty()
                 );
             }
         }
@@ -720,8 +501,10 @@ mod tests {
             /// at all, and report the raw number the server logged.
             fn identify(&mut self, slot: Slot, descriptor: Option<UnixStream>) -> i32 {
                 let mut message = identify_message(descriptor);
-                let mut descriptor = None;
-                let logged = message.receive_descriptor(&mut descriptor);
+                let descriptor = message.take_descriptor();
+                let logged = descriptor
+                    .as_ref()
+                    .map_or(-1, |descriptor| descriptor.as_raw_fd());
                 let identified = self
                     .client
                     .identified();
@@ -777,7 +560,7 @@ mod tests {
         /// takes it.
         fn identify_message(descriptor: Option<UnixStream>) -> PeerMessage {
             PeerMessage::from_parts(
-                PeerMessageHeader {
+                FrameHeader {
                     message_type: u32::from(MessageType::MSG_IDENTIFY_STDIN),
                     encoded_len: WIRE_HEADER_LEN as u32,
                     peer_id: 0,
@@ -944,229 +727,13 @@ mod tests {
     }
 
     use super::*;
-    use crate::app::driver::dispatch_server_client_frame as server_client_dispatch;
     use crate::client::test_support;
-    use bstr::BStr;
-
-    mod terminal_installation {
-        use super::*;
-        use crate::app::driver::RoleDriver;
-        use crate::kernel::geometry::Size;
-        use crate::runtime::witness::Descriptor;
-        use std::io::Read;
-        use std::os::unix::net::UnixStream;
-
-        /// Successful init leaves geometry, TERMINAL and stdout for the consuming server handoff.
-        #[test]
-        fn identified_terminal_defers_flags_and_stdout() {
-            identify_terminal(true);
-        }
-
-        /// Failed init closes the descriptor and identify stdout inside the client and returns no handoff.
-        #[test]
-        fn failed_terminal_init_closes_descriptor_and_stdout() {
-            identify_terminal(false);
-        }
-
-        /// Each case needs its own process: a role driver constructs the per-process signal receiver.
-        fn identify_terminal(terminal: bool) {
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let owner = crate::app::core::test_support::test_core();
-            let core = owner.shared_state();
-            let mut driver = RoleDriver::start(owner).unwrap();
-            let key = test_support::register_test_client(&core, b"terminal-handoff");
-            let client = ClientView::new(core.client_borrow(), key);
-            let (_master, slave) = crate::platform::pty::open_pty(None, None)
-                .unwrap()
-                .into_parts();
-            let (input, _input_peer) = UnixStream::pair().unwrap();
-            let (stdout, mut stdout_peer) = UnixStream::pair().unwrap();
-            stdout_peer
-                .set_nonblocking(true)
-                .unwrap();
-            let stdin = if terminal { slave } else { input.into() };
-            client.update(|client| {
-                client
-                    .identified()
-                    .replace_stdin(Some(Descriptor::owned(stdin)));
-                client
-                    .identified()
-                    .replace_stdout(Some(Descriptor::owned(stdout.into())));
-                client
-                    .tty_mut()
-                    .set_size(
-                        Size {
-                            width: 37,
-                            height: 11,
-                        },
-                        Size::default(),
-                    );
-            });
-            let mut message = PeerMessage::new(
-                crate::ipc::PeerMessageHeader {
-                    message_type: u32::from(MessageType::MSG_IDENTIFY_DONE),
-                    encoded_len: crate::ipc::codec::WIRE_HEADER_LEN as u32,
-                    peer_id: 0,
-                    process_id: 0,
-                },
-                &[],
-                None,
-            );
-            let result = dispatch_client_message(
-                &client,
-                MessageType::MSG_IDENTIFY_DONE,
-                &mut message,
-                driver
-                    .io_context()
-                    .process_io(),
-            )
-            .unwrap();
-            let Some(ClientMessage::Identified(identified)) = result else {
-                panic!("identify did not return its terminal handoff");
-            };
-            let installed = crate::server::client_dispatch::identify_transport(
-                core.server_borrow(),
-                key,
-                &client,
-                identified,
-                driver
-                    .io_context()
-                    .io(),
-            )
-            .unwrap();
-            assert_eq!(installed.is_some(), terminal);
-            assert_eq!(
-                client.read(|client| client
-                    .tty()
-                    .size()),
-                Size {
-                    width: 37,
-                    height: 11
-                }
-            );
-            assert!(
-                !client
-                    .read(Client::flags)
-                    .contains(ClientFlags::TERMINAL)
-            );
-            assert_eq!(
-                client.update(|client| client
-                    .identified()
-                    .has_stdout()),
-                terminal
-            );
-            assert_eq!(
-                client.read(|client| client
-                    .fd()
-                    .is_some()),
-                terminal
-            );
-            if let Some(installed) = installed {
-                assert_eq!(
-                    stdout_peer
-                        .read(&mut [0])
-                        .unwrap_err()
-                        .kind(),
-                    std::io::ErrorKind::WouldBlock
-                );
-                installed.finish(&client);
-                assert!(
-                    client
-                        .read(Client::flags)
-                        .contains(ClientFlags::TERMINAL)
-                );
-                assert!(!client.update(|client| {
-                    client
-                        .identified()
-                        .has_stdout()
-                }));
-            }
-            assert_eq!(
-                stdout_peer
-                    .read(&mut [0])
-                    .unwrap(),
-                0
-            );
-        }
-
-        /// Control startup keeps stdout as its output owner.
-        #[test]
-        fn control_identify_keeps_its_existing_stdout_ownership() {
-            identify_control(false);
-        }
-
-        /// -CC closes stdout before sharing stdin.
-        #[test]
-        fn control_control_identify_closes_stdout() {
-            identify_control(true);
-        }
-
-        /// Each case needs its own process: a role driver constructs the per-process signal receiver.
-        fn identify_control(control_control: bool) {
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let owner = crate::app::core::test_support::test_core();
-            let core = owner.shared_state();
-            let mut driver = RoleDriver::start(owner).unwrap();
-            let flags = if control_control {
-                ClientFlags::CONTROL | ClientFlags::CONTROL_CONTROL
-            } else {
-                ClientFlags::CONTROL
-            };
-            let key = test_support::register_test_client_with_flags(&core, b"control-handoff", flags);
-            let client = ClientView::new(core.client_borrow(), key);
-            let (stdout, mut peer) = UnixStream::pair().unwrap();
-            peer.set_nonblocking(true)
-                .unwrap();
-            client.update(|client| {
-                client
-                    .identified()
-                    .replace_stdout(Some(Descriptor::owned(stdout.into())))
-            });
-            let identified = ClientIdentify::new(core.client_borrow(), key).finish();
-            let installed = crate::server::client_dispatch::identify_transport(
-                core.server_borrow(),
-                key,
-                &client,
-                identified,
-                driver
-                    .io_context()
-                    .io(),
-            )
-            .unwrap();
-            assert!(installed.is_none());
-            assert!(
-                !client
-                    .read(Client::flags)
-                    .contains(ClientFlags::TERMINAL)
-            );
-            assert!(!client.update(|client| {
-                client
-                    .identified()
-                    .has_stdout()
-            }));
-            if control_control {
-                assert_eq!(
-                    peer.read(&mut [0])
-                        .unwrap(),
-                    0
-                );
-            } else {
-                assert_eq!(
-                    peer.read(&mut [0])
-                        .unwrap_err()
-                        .kind(),
-                    std::io::ErrorKind::WouldBlock
-                );
-            }
-        }
-    }
 
     mod command_errors {
-        use super::{ClientError, ClientFlags, ClientView, Error, test_support};
+        use super::{ClientError, ClientFlags, ClientView, test_support};
         use crate::command::queue::cmdq_next;
         use crate::command::queue::queues::CommandQueues;
+        use crate::kernel::error::Error;
 
         /// Given a read-only command callback, when its queue runs, then it reports once and fails.
         #[test]
@@ -1255,468 +822,6 @@ mod tests {
                     .contains(ClientFlags::EXIT)
             }));
             assert_eq!(cmdq_next(core.command_borrow(), Some(failed), &mut driver.io_context()), 1);
-        }
-    }
-
-    mod dispatch {
-        use super::*;
-        use crate::command::queue::cmdq_next;
-        use crate::ipc::PeerMessageHeader;
-        use crate::ipc::codec::WIRE_HEADER_LEN;
-        use crate::process::PROTOCOL_VERSION;
-
-        fn wire_message(message_type: u32, payload: &[u8]) -> PeerMessage {
-            PeerMessage::new(
-                PeerMessageHeader {
-                    message_type,
-                    encoded_len: (WIRE_HEADER_LEN + payload.len()) as u32,
-                    peer_id: PROTOCOL_VERSION,
-                    process_id: 0,
-                },
-                payload,
-                None,
-            )
-        }
-
-        /// C server-client.c:2627-2643 resumes first, but only a surviving fd/session receives activity/redraw.
-        #[test]
-        fn wakeup_and_unlock_share_resume_gates_and_the_session_activity_sample() {
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let owner = crate::app::core::test_support::test_core();
-            let core = owner.shared_state();
-            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-            let session = test_support::session(&core, b"wakeup");
-            let (descriptor, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
-            for message_type in [MessageType::MSG_WAKEUP, MessageType::MSG_UNLOCK] {
-                for (suspended, has_fd, attached) in
-                    [(false, true, true), (true, false, true), (true, true, false), (true, true, true)]
-                {
-                    let flags = if suspended {
-                        ClientFlags::SUSPENDED
-                    } else {
-                        ClientFlags::empty()
-                    };
-                    let key = test_support::register_test_client_with_flags_and_session(
-                        &core,
-                        b"wakeup",
-                        flags,
-                        attached.then_some(session),
-                    );
-                    let client = ClientView::new(core.client_borrow(), key);
-                    client.update(|client| {
-                        if has_fd {
-                            client
-                                .connection_mut()
-                                .set_fd(descriptor.as_raw_fd());
-                        } else {
-                            client.forget_fd();
-                        }
-                    });
-                    let before = client.read(Client::activity_time);
-                    server_client_dispatch(
-                        &core,
-                        key,
-                        Some(&mut wire_message(u32::from(message_type), &[])),
-                        driver
-                            .io_context()
-                            .process_io(),
-                    );
-                    assert!(
-                        !client
-                            .read(Client::flags)
-                            .contains(ClientFlags::SUSPENDED)
-                    );
-                    let resumed = suspended && has_fd && attached;
-                    assert_eq!(
-                        client
-                            .read(Client::flags)
-                            .contains(ClientFlags::ALL_REDRAW),
-                        resumed
-                    );
-                    let activity = client.read(Client::activity_time);
-                    if resumed {
-                        assert_ne!(activity, before);
-                        assert_eq!(
-                            core.mux_borrow()
-                                .with_registry(|models| models
-                                    .session(session)
-                                    .unwrap()
-                                    .activity_time()),
-                            activity
-                        );
-                    } else {
-                        assert_eq!(activity, before);
-                    }
-                }
-            }
-        }
-
-        #[test]
-        fn empty_command_reads_default_client_command_when_the_callback_runs() {
-            crate::app::driver::run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
-                let core = owner.shared_state();
-                crate::config::test_support::install_non_command_defaults(&core);
-                let globals = core
-                    .mux_borrow()
-                    .globals();
-                globals
-                    .global_options()
-                    .borrow_mut()
-                    .entry_or_insert(
-                        crate::config::options::OptionDef::find(b"default-client-command").unwrap(),
-                    );
-                let client = crate::control::test_support::queued_client(&core);
-                core.client_borrow()
-                    .with_clients_mut(|clients| {
-                        clients
-                            .client_mut(client)
-                            .unwrap()
-                            .apply_flags(ClientFlags::CONTROL, ClientFlags::empty())
-                    });
-                let original = crate::command::parser::parse(
-                    core.command_borrow(),
-                    b"set-option -sg @client-default original",
-                    None,
-                )
-                .unwrap();
-                let old = std::rc::Rc::downgrade(&original);
-                globals
-                    .global_options()
-                    .borrow_mut()
-                    .set_command(b"default-client-command", original);
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-                server_client_dispatch(
-                    &core,
-                    client,
-                    Some(&mut wire_message(200, &0_i32.to_ne_bytes())),
-                    driver
-                        .io_context()
-                        .process_io(),
-                );
-                assert_eq!(old.strong_count(), 1, "the callback must not snapshot the default on insertion");
-                let replacement = crate::command::parser::parse(
-                    core.command_borrow(),
-                    b"set-option -sg @client-default replacement",
-                    None,
-                )
-                .unwrap();
-                globals
-                    .global_options()
-                    .borrow_mut()
-                    .set_command(b"default-client-command", replacement);
-                assert!(
-                    old.upgrade()
-                        .is_none(),
-                    "the old default must drop before callback execution"
-                );
-                assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 3);
-                assert_eq!(
-                    core.options(OptionOwner::Global)
-                        .string(b"@client-default"),
-                    b"replacement"
-                );
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
-            })
-            .unwrap();
-        }
-
-        /// Identify startup is handled before the next command frame, but only for the first client.
-        #[test]
-        fn identify_startup_handoff_precedes_command_admission_on_the_same_frame_path() {
-            use std::os::unix::ffi::OsStrExt;
-
-            crate::app::driver::run_role(|| async {
-                let owner = crate::app::core::test_support::test_core();
-                crate::command::test_support::initialize_options(&owner);
-                let core = owner.shared_state();
-                let mux = core.mux_borrow();
-                let globals = mux.globals();
-                let clients = core.client_borrow();
-                let directory = crate::command::test_support::config_scratch_directory("driver-handoff");
-                let path = directory.join("startup.conf");
-                std::fs::write(&path, b"HANDOFF_START=loaded\nset-option -g @handoff-config ran\n").unwrap();
-                clients
-                    .config()
-                    .replace_files(vec![BString::from(
-                        path.as_os_str()
-                            .as_bytes(),
-                    )]);
-                let first = test_support::register_test_client(&core, b"first");
-                let later = test_support::register_test_client(&core, b"later");
-                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-
-                server_client_dispatch(
-                    &core,
-                    later,
-                    Some(&mut wire_message(u32::from(MessageType::MSG_IDENTIFY_DONE), &[])),
-                    driver
-                        .io_context()
-                        .process_io(),
-                );
-                assert_eq!(globals.cfg_client(), None);
-                server_client_dispatch(
-                    &core,
-                    first,
-                    Some(&mut wire_message(u32::from(MessageType::MSG_IDENTIFY_DONE), &[])),
-                    driver
-                        .io_context()
-                        .process_io(),
-                );
-                assert_eq!(globals.cfg_client(), Some(first));
-                assert!(crate::config::test_support::wait_item(clients.config()).is_some());
-                assert!(
-                    !clients
-                        .config()
-                        .is_finished()
-                );
-                let environment = globals.global_environment();
-                assert!(
-                    environment
-                        .borrow()
-                        .find(b"HANDOFF_START")
-                        .is_some()
-                );
-
-                let command = CommandMessage::new(
-                    [b"set-option".as_slice(), b"-g", b"@handoff-client", b"ran"]
-                        .into_iter()
-                        .map(BString::from)
-                        .collect(),
-                );
-                let payload = command
-                    .encode()
-                    .unwrap();
-                server_client_dispatch(
-                    &core,
-                    first,
-                    Some(&mut wire_message(u32::from(MessageType::MSG_COMMAND), &payload)),
-                    driver
-                        .io_context()
-                        .process_io(),
-                );
-                assert_eq!(cmdq_next(core.command_borrow(), Some(first), &mut driver.io_context()), 0);
-                {
-                    let options = globals
-                        .global_session_options()
-                        .borrow();
-                    assert!(
-                        options
-                            .get_only(b"@handoff-client")
-                            .is_none()
-                    );
-                }
-                assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 2);
-                assert_eq!(cmdq_next(core.command_borrow(), Some(first), &mut driver.io_context()), 2);
-                for name in [b"@handoff-config".as_slice(), b"@handoff-client"] {
-                    assert_eq!(
-                        core.options(OptionOwner::GlobalSession)
-                            .string(name),
-                        b"ran"
-                    );
-                }
-                std::fs::remove_dir_all(directory).unwrap();
-                driver
-                    .shutdown()
-                    .await
-                    .unwrap();
-            })
-            .unwrap();
-        }
-
-        /// Given a live client, when unknown wire types arrive, then no fields or client lifetime change.
-        #[test]
-        fn unknown_types_leave_the_client_registered_and_unchanged() {
-            // Given
-            let owner = crate::app::core::test_support::test_core();
-            let core = owner.shared_state();
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-            let key = test_support::register_test_client(&core, b"wire-client");
-
-            // When
-            for wire in [0, 12, 103, 113, 199, 203, 219, 299, 309, u32::MAX] {
-                server_client_dispatch(
-                    &core,
-                    key,
-                    Some(&mut wire_message(wire, b"ignored-\xff")),
-                    driver
-                        .io_context()
-                        .process_io(),
-                );
-            }
-
-            // Then
-            core.client_borrow()
-                .with_clients(|clients| {
-                    let client = clients
-                        .client(key)
-                        .unwrap();
-                    assert_eq!(client.flags(), ClientFlags::empty());
-                    assert_eq!(client.name(), b"wire-client");
-                    assert_eq!(client.term_name(), None);
-                    assert_eq!(client.session_key(), None);
-                });
-        }
-
-        /// Given a live client, when identify wire number 101 arrives, then terminal bytes reach its state.
-        #[test]
-        fn identify_wire_type_routes_raw_terminal_bytes() {
-            // Given
-            let owner = crate::app::core::test_support::test_core();
-            let core = owner.shared_state();
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-            let key = test_support::register_test_client(&core, b"wire-client");
-
-            // When
-            server_client_dispatch(
-                &core,
-                key,
-                Some(&mut wire_message(101, b"term-\xff\0")),
-                driver
-                    .io_context()
-                    .process_io(),
-            );
-
-            // Then
-            core.client_borrow()
-                .with_clients(|clients| {
-                    assert_eq!(
-                        clients
-                            .client(key)
-                            .unwrap()
-                            .term_name(),
-                        Some(BStr::new(b"term-\xff"))
-                    );
-                });
-        }
-
-        /// Given command wire number 200 with too few arguments, when dispatched, then its error is queued.
-        #[test]
-        fn command_wire_type_keeps_argument_error_handling() {
-            // Given
-            let owner = crate::app::core::test_support::test_core();
-            let core = owner.shared_state();
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-            let globals = core
-                .mux_borrow()
-                .globals();
-            globals
-                .global_options()
-                .borrow_mut()
-                .set_default(crate::config::options::OptionDef::find(b"message-limit").unwrap(), None);
-            let key = test_support::register_test_client(&core, b"wire-client");
-            let mut payload = 2_i32
-                .to_ne_bytes()
-                .to_vec();
-            payload.extend_from_slice(b"only-one\0");
-
-            // When
-            server_client_dispatch(
-                &core,
-                key,
-                Some(&mut wire_message(200, &payload)),
-                driver
-                    .io_context()
-                    .process_io(),
-            );
-
-            // Then
-            assert_eq!(cmdq_next(core.command_borrow(), Some(key), &mut driver.io_context()), 1);
-            assert!(ClientView::new(core.client_borrow(), key).read(|client| {
-                client
-                    .flags()
-                    .contains(ClientFlags::EXIT)
-            }));
-        }
-
-        /// Given a session-attached client, when exiting wire number 205 arrives, then the session is released.
-        #[test]
-        fn exiting_wire_type_releases_the_client_session() {
-            // Given
-            let owner = crate::app::core::test_support::test_core();
-            let core = owner.shared_state();
-            let runtime = crate::runtime::build_current_thread().unwrap();
-            let _entered = runtime.enter();
-            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-            let globals = core
-                .mux_borrow()
-                .globals();
-            globals
-                .global_session_options()
-                .borrow_mut()
-                .set_default(crate::config::options::OptionDef::find(b"destroy-unattached").unwrap(), None);
-            let session = test_support::session(&core, b"wire-session");
-            let key = test_support::register_test_client_with_session(&core, b"wire-client", session);
-
-            // When
-            server_client_dispatch(
-                &core,
-                key,
-                Some(&mut wire_message(205, &[])),
-                driver
-                    .io_context()
-                    .process_io(),
-            );
-
-            // Then
-            assert_eq!(ClientView::new(core.client_borrow(), key).read(Client::session_key), None);
-        }
-
-        /// Given a dead client, when its peer ends, then dispatch does not start teardown a second time.
-        #[test]
-        fn dead_clients_ignore_peer_end() {
-            // Given
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            let _entered = runtime.enter();
-            let owner = crate::app::core::test_support::test_core();
-            let root = owner.shared_state();
-            let core = root.as_ref();
-            let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-            let key = crate::control::test_support::queued_client(core);
-            let clients = core.client_borrow();
-            let active_before = clients.with_clients(|clients| clients.client_keys());
-            let peer_before = ClientView::new(clients, key).read(|client| client.peer_id());
-            clients.with_clients_mut(|clients| {
-                let client = clients
-                    .client_mut(key)
-                    .unwrap();
-                client.mark_dead();
-            });
-
-            // When
-            server_client_dispatch(
-                core,
-                key,
-                None,
-                driver
-                    .io_context()
-                    .process_io(),
-            );
-
-            // Then
-            assert_eq!(
-                clients.with_clients(|clients| clients.client_keys()),
-                active_before,
-                "peer end detached the already-dead client"
-            );
-            assert_eq!(
-                ClientView::new(clients, key).read(|client| client.peer_id()),
-                peer_before,
-                "peer end discarded the already-dead client's peer"
-            );
         }
     }
 }

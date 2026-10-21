@@ -3,8 +3,6 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::ffi::CStr;
 use std::io;
-use std::os::fd::OwnedFd;
-use std::os::unix::net::UnixStream as StdUnixStream;
 use std::process::Command;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -14,13 +12,8 @@ use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, SigmaskHow, Signa
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::{ForkResult, Pid, fork};
 
-use super::{
-    _exit, ChildEnvp, ExecSignalState, PeerSender, PeerTarget, PipePaneSpawnData, pipe_pane_child_exec,
-};
+use super::{_exit, ChildEnvp, ExecSignalState, PipePaneSpawnData, pipe_pane_child_exec};
 use crate::kernel::environment::Environment;
-use crate::server::ServerIo;
-
-pub(in crate::process) use super::protocol::tests::raw_message_type;
 
 pub(crate) mod allocation_stats {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -497,16 +490,4 @@ pub(crate) fn set_environment_entry(
         Some(value) => environment.set(name, value, hidden),
         None => environment.clear(name),
     }
-}
-
-/// A closed socket peer of the test's own role, for role-state tests that do not perform I/O.
-/// Taking the caller's `ServerIo` keeps one role root per thread.
-pub(crate) fn closed_sender(io: &mut ServerIo<'_>) -> PeerSender {
-    let (stream, _other) = StdUnixStream::pair().unwrap();
-    let (process, resources, ready) = io
-        .process_io()
-        .process_resources_and_peer_ready();
-    let sender = process.add_peer_fd(OwnedFd::from(stream), PeerTarget::Client, resources, ready);
-    sender.close();
-    sender
 }

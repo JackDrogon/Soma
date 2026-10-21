@@ -363,7 +363,8 @@ mod tests {
 
     mod status_messages {
         use crate::app::driver::{RoleDriver, run_role};
-        use crate::client::test_support::{self, create_client_from_fd};
+        use crate::app::test_support::connect_client;
+        use crate::client::test_support;
         use crate::command::queue::cmdq_next;
         use crate::command::target::{FindFlags, FindState};
         use crate::command::test_support::parse_command;
@@ -442,7 +443,7 @@ mod tests {
                         .set_number(b"display-time", 137);
                 });
                 let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
-                let client = create_client_from_fd(core, socket.into(), &mut driver.io_context());
+                let client = connect_client(core, &mut driver, socket.into());
                 clients.with_clients_mut(|clients| {
                     clients
                         .client_mut(client)

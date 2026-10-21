@@ -20,7 +20,8 @@ async/actor 最佳实践改造仍按授权延期，历史性能 FAIL 不改写�
 ## 工程布局
 
 ```text
-Cargo.toml                 workspace（22 个上下文 crate 加 soma-unit）与根 soma package（tmux binary、集成测试、parser bench）
+Cargo.toml                 workspace（23 个上下文 crate、soma-unit 与 soma-tmux-ipc）与根 soma package（tmux binary、集成测试、parser bench）
+crates/soma-tmux-ipc/      tmux 私有 client/server 协议的无状态规则（消息类型号、协议版本、帧头布局、每种消息的载荷编解码），只用 std，只有传输与两端依赖它
 Cargo.lock                 已锁定的生成代码依赖
 rust-toolchain.toml         nightly-2026-09-24，default profile 加 rust-analyzer、rust-src
 src/<ctx>/{Cargo.toml,lib.rs}
@@ -33,7 +34,7 @@ src/app/                   组合根：入口、client/server 进程角色、dri
 src/server/                server 级应用服务：ACL、socket、查询、维护与选项传播
 src/client/                server 侧 Client 会话与 file/ 文件传输
 src/buffer/                paste buffer 存储、命名与顺序
-src/{command,config,control,emulator,events,format,ipc,mux,platform,process,tty,ui}/
+src/{command,config,control,emulator,events,format,mux,platform,process,tmux_transport,tty,ui}/
                            领域模块，职责见 AGENTS.md 的代码定位表
 src/platform/compat/       当前 C 配置选中的 compat 能力的 Rust 实现
 src/runtime/               唯一的事件后端：Tokio 资源表、流控、deadline、信号唤醒与缓冲

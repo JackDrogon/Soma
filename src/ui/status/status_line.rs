@@ -707,8 +707,9 @@ mod tests {
 
         use crate::app::core::CoreState;
         use crate::app::role::server::tests::message::MessageFixture;
+        use crate::app::test_support::connect_client;
+        use crate::client::test_support;
         use crate::client::test_support::register_test_client_with_flags_and_session;
-        use crate::client::test_support::{self, create_client_from_fd};
         use crate::config::options::{OptionDef, OptionStore};
         use crate::kernel::geometry::Size;
         use crate::kernel::model_key::SessionKey;
@@ -1315,7 +1316,7 @@ mod tests {
                         .set_number(b"display-time", 91);
                 });
                 let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
-                let key = create_client_from_fd(core, socket.into(), &mut driver.io_context());
+                let key = connect_client(core, &mut driver, socket.into());
                 set_client_session(core.server_borrow(), key, Some(session));
                 let before = tokio::time::Instant::now();
 

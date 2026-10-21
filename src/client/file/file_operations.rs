@@ -6,7 +6,6 @@ use super::client_files::ClientFiles;
 use super::file_protocol::{STDERR_FD, STDIN_FD, STDOUT_FD, file_append};
 use super::file_stream::FileStream;
 use super::file_transport::{FileDriverEvent, FileEventSender, FileOutputSender};
-use crate::ipc::{decode_exact_file_message, decode_file_message};
 use std::collections::VecDeque;
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
@@ -21,7 +20,6 @@ use crate::client::ClientBorrow;
 use crate::kernel::client_flags::ClientFlags;
 use crate::kernel::identity::ResourceId;
 use crate::kernel::model_key::ClientFileKey;
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::log::LogBytes;
 use crate::runtime::IoContext;
 use crate::runtime::PollableTaskResource;
@@ -35,8 +33,8 @@ use crate::runtime::{
     IoResources, IoTaskKind, ModelLink, QuiesceIntent, TaskMetadata, TrackTaskError, UnregisteredResource,
 };
 
-use crate::ipc::PeerMessage;
-use crate::process::{MessageType, PeerSender};
+use crate::tmux_transport::{PeerMessage, PeerSender};
+use soma_tmux_ipc::message;
 
 const FILE_OUTPUT_CAPACITY: usize = 32;
 const FILE_READ_QUANTUM: usize = 16 * 1024;
@@ -502,18 +500,25 @@ pub fn file_shutdown_completion_ready(
 /// are ignored; peer send rejection does not replace the file result.
 fn file_write_finished(core: ClientBorrow<'_>, io: &mut IoContext<'_>, key: ClientFileKey) {
     let files = core.files();
-    let Some(message) = files.with_client_file(key, |file| {
-        file.stream()
-            .encode_result(
+    let Some((stream, error)) = files.with_client_file(key, |file| {
+        (
+            file.stream(),
+            FileStream::error_number(
                 file.state()
                     .error()
                     .as_ref(),
-            )
+            ),
+        )
     }) else {
         return;
     };
+    let message = message::WriteDone {
+        stream: stream.into_inner(),
+        error,
+    }
+    .encode();
     file_close_resource(files, io.resources_mut(), key);
-    let _ = ClientFiles::new(core).send(key, MessageType::MSG_WRITE_DONE, &message);
+    let _ = ClientFiles::new(core).send(key, &message);
     ClientFiles::new(core).request_completion(key, Ok(()), FileTerminalCallback::Check);
 }
 
@@ -572,17 +577,24 @@ fn file_immediate_read_turn(files: &ClientFileOwners, resources: &IoResources, k
 /// first errno before retiring native I/O, then queues silent stream release.
 fn file_read_finished(core: ClientBorrow<'_>, io: &mut IoContext<'_>, key: ClientFileKey) {
     let files = core.files();
-    let Some(done) = files.with_client_file(key, |file| {
-        file.stream()
-            .encode_result(
+    let Some((stream, error)) = files.with_client_file(key, |file| {
+        (
+            file.stream(),
+            FileStream::error_number(
                 file.state()
                     .error()
                     .as_ref(),
-            )
+            ),
+        )
     }) else {
         return;
     };
-    let _ = ClientFiles::new(core).send(key, MessageType::MSG_READ_DONE, &done);
+    let done = message::ReadDone {
+        stream: stream.into_inner(),
+        error,
+    }
+    .encode();
+    let _ = ClientFiles::new(core).send(key, &done);
     file_close_resource(files, io.resources_mut(), key);
     ClientFiles::new(core).request_completion(key, Ok(()), FileTerminalCallback::Silent);
 }
@@ -703,12 +715,6 @@ fn file_install_pollable_io(
     Ok(())
 }
 
-/// Interprets the open-message tail as a C-string path; an absent tail denotes
-/// `-`, whereas a supplied empty NUL-terminated path remains empty.
-fn file_message_path(path: &[u8]) -> &[u8] {
-    if path.is_empty() { b"-" } else { c_string_bytes(path) }
-}
-
 /// Port of `file_write_open()`: admits a role-scoped write stream, opens and
 /// installs its descriptor, then replies MSG_WRITE_READY with errno. Duplicate
 /// streams yield BADF; malformed headers are fatal private-protocol violations.
@@ -727,13 +733,13 @@ pub fn file_write_open(
     continuation: bool,
     spawn: impl FnOnce(&mut IoContext<'_>, TaskMetadata, FileTransport) -> std::result::Result<(), TrackTaskError>,
 ) {
-    let Some(([stream, descriptor, flags], path)) = decode_file_message(message.payload()) else {
+    let Ok(open) = message::WriteOpen::decode(message.payload()) else {
         crate::fatalx!("bad MSG_WRITE_OPEN size");
     };
-    let stream = FileStream::new(stream);
-    let target = FileOpenTarget::from(descriptor);
-    let flags = OFlags::from_bits_retain(flags as u32);
-    let path = file_message_path(path);
+    let stream = FileStream::new(open.stream);
+    let target = FileOpenTarget::from(open.fd);
+    let flags = OFlags::from_bits_retain(open.flags as u32);
+    let path = open.path();
     let files = core.files();
     crate::log_debug!("open write file {stream} {}", LogBytes::new(path));
     let error = if ClientFiles::new(core)
@@ -761,18 +767,23 @@ pub fn file_write_open(
             }
         }
     };
-    let reply = stream.encode_result(error.as_ref());
-    let _ = peer.send(MessageType::MSG_WRITE_READY, &reply, None);
+    let reply = message::WriteReady {
+        stream: stream.into_inner(),
+        error: FileStream::error_number(error.as_ref()),
+    }
+    .encode();
+    let _ = peer.send(&reply, None);
 }
 /// Port of `file_write_data()`: appends MSG_WRITE bytes to the role stream's
 /// immediate queue or pollable backlog, then services output. Invalid headers
 /// and unknown streams are fatal; I/O errors are retained for completion.
 pub fn file_write_data(core: ClientBorrow<'_>, io: &mut IoContext<'_>, message: &PeerMessage) {
     let files = core.files();
-    let Some(([stream], bytes)) = decode_file_message(message.payload()) else {
+    let Ok(data) = message::WriteData::decode(message.payload()) else {
         crate::fatalx!("bad MSG_WRITE size");
     };
-    let stream = FileStream::new(stream);
+    let stream = FileStream::new(data.stream);
+    let bytes = data.data;
     let Some(key) = ClientFiles::new(core).key_for_stream(FileScope::Role, stream) else {
         crate::fatalx!("unknown stream number");
     };
@@ -816,10 +827,10 @@ pub fn file_write_data(core: ClientBorrow<'_>, io: &mut IoContext<'_>, message: 
 /// IDs are fatal; pollable completion waits for task retirement.
 pub fn file_write_close(core: ClientBorrow<'_>, io: &mut IoContext<'_>, message: &PeerMessage) {
     let files = core.files();
-    let Some([stream]) = decode_exact_file_message(message.payload()) else {
+    let Ok(close) = message::WriteClose::decode(message.payload()) else {
         crate::fatalx!("bad MSG_WRITE_CLOSE size");
     };
-    let stream = FileStream::new(stream);
+    let stream = FileStream::new(close.stream);
     let Some(key) = ClientFiles::new(core).key_for_stream(FileScope::Role, stream) else {
         crate::fatalx!("unknown stream number");
     };
@@ -885,12 +896,12 @@ pub fn file_read_open(
     spawn: impl FnOnce(&mut IoContext<'_>, TaskMetadata, FileTransport) -> std::result::Result<(), TrackTaskError>,
 ) {
     // Step 1: decode and admit the role stream before opening its descriptor.
-    let Some(([stream, descriptor], path)) = decode_file_message(message.payload()) else {
+    let Ok(open) = message::ReadOpen::decode(message.payload()) else {
         crate::fatalx!("bad MSG_READ_OPEN size");
     };
-    let stream = FileStream::new(stream);
-    let target = FileOpenTarget::from(descriptor);
-    let path = file_message_path(path);
+    let stream = FileStream::new(open.stream);
+    let target = FileOpenTarget::from(open.fd);
+    let path = open.path();
     let files = core.files();
     crate::log_debug!("open read file {stream} {}", LogBytes::new(path));
     let mut key = None;
@@ -940,10 +951,29 @@ pub fn file_read_open(
         return;
     }
     // Step 3: send the failed-open result before scheduling release of any created stream.
-    let reply = stream.encode_result(error.as_ref());
-    let _ = peer.send(MessageType::MSG_READ_DONE, &reply, None);
+    file_read_open_failed(core, key, stream, error, peer);
+}
+
+/// Replies `MSG_READ_DONE` for a read open that did not start, then releases the stream it created, if any
+/// and if no I/O was installed for it.
+/// # Panics
+/// A created stream must remain registered until its release is requested.
+fn file_read_open_failed(
+    core: ClientBorrow<'_>,
+    key: Option<ClientFileKey>,
+    stream: FileStream,
+    error: Option<io::Error>,
+    peer: &PeerSender,
+) {
+    let reply = message::ReadDone {
+        stream: stream.into_inner(),
+        error: FileStream::error_number(error.as_ref()),
+    }
+    .encode();
+    let _ = peer.send(&reply, None);
     if let Some(key) = key
-        && files
+        && core
+            .files()
             .with_client_file(key, |file| {
                 file.state()
                     .io()
@@ -970,17 +1000,25 @@ fn file_start_immediate_read(
     if !file_immediate_read_turn(files, io.resources(), key) {
         return;
     }
-    let reply = files
+    let (stream, error) = files
         .with_client_file(key, |file| {
-            stream.encode_result(
-                file.state()
-                    .error()
-                    .as_ref(),
+            (
+                stream,
+                FileStream::error_number(
+                    file.state()
+                        .error()
+                        .as_ref(),
+                ),
             )
         })
         .unwrap();
+    let reply = message::ReadDone {
+        stream: stream.into_inner(),
+        error,
+    }
+    .encode();
     file_close_resource(files, io.resources_mut(), key);
-    let _ = peer.send(MessageType::MSG_READ_DONE, &reply, None);
+    let _ = peer.send(&reply, None);
     ClientFiles::new(core).request_completion(key, Ok(()), FileTerminalCallback::Silent);
 }
 /// Port of `file_read_cancel()`: signals a pollable reader, or immediately
@@ -988,10 +1026,10 @@ fn file_start_immediate_read(
 /// payloads and unknown role stream IDs are fatal; release remains deferred.
 pub fn file_read_cancel(core: ClientBorrow<'_>, io: &mut IoContext<'_>, message: &PeerMessage) {
     let files = core.files();
-    let Some([stream]) = decode_exact_file_message(message.payload()) else {
+    let Ok(cancel) = message::ReadCancel::decode(message.payload()) else {
         crate::fatalx!("bad MSG_READ_CANCEL size");
     };
-    let stream = FileStream::new(stream);
+    let stream = FileStream::new(cancel.stream);
     let Some(key) = ClientFiles::new(core).key_for_stream(FileScope::Role, stream) else {
         crate::fatalx!("unknown stream number");
     };
@@ -1014,8 +1052,12 @@ pub fn file_read_cancel(core: ClientBorrow<'_>, io: &mut IoContext<'_>, message:
         let _ = cancel.send(true);
     } else {
         file_close_resource(files, io.resources_mut(), key);
-        let done = stream.encode_result(None);
-        let _ = ClientFiles::new(core).send(key, MessageType::MSG_READ_DONE, &done);
+        let done = message::ReadDone {
+            stream: stream.into_inner(),
+            error: FileStream::error_number(None),
+        }
+        .encode();
+        let _ = ClientFiles::new(core).send(key, &done);
         ClientFiles::new(core).request_completion(key, Ok(()), FileTerminalCallback::Silent);
     }
 }
@@ -1592,16 +1634,21 @@ mod tests {
 
     mod open_targets {
         use super::super::*;
+        use crate::app::core::CoreState;
         use crate::app::driver::{RoleDriver, run_role};
+        use crate::app::test_support::connect_client;
         use crate::client::file::file_protocol::{STDIN_FD, STDOUT_FD};
-        use crate::ipc::PeerMessageHeader;
-        use crate::ipc::encode_file_message;
-        use crate::process::test_support::closed_sender;
+        use crate::client::{Client, ClientView};
+        use crate::tmux_transport::test_support::closed_sender;
+        use soma_tmux_ipc::{FrameHeader, MessageType, WIRE_HEADER_LEN};
+        use std::io::Read;
+        use std::os::unix::net::UnixStream;
+        use std::time::Duration;
 
         /// A file payload delivered by the peer dispatcher; open functions inspect only its payload.
         fn message(payload: &[u8]) -> PeerMessage {
             PeerMessage::new(
-                PeerMessageHeader {
+                FrameHeader {
                     message_type: 0,
                     encoded_len: 0,
                     peer_id: 8,
@@ -1610,6 +1657,306 @@ mod tests {
                 payload,
                 None,
             )
+        }
+
+        /// Uses the existing client connection fixture to observe replies on a real peer.
+        fn connect_file_peer(core: &CoreState, driver: &mut RoleDriver) -> (PeerSender, UnixStream) {
+            let (socket, peer) = UnixStream::pair().unwrap();
+            peer.set_nonblocking(true)
+                .unwrap();
+            let client = connect_client(core, driver, socket.into());
+            let sender = ClientView::new(core.client_borrow(), client)
+                .read(Client::peer_sender)
+                .unwrap();
+            (sender, peer)
+        }
+
+        /// Reads the complete payload independently of the message codecs.
+        fn read_file_frame(peer: &mut UnixStream) -> (u32, Vec<u8>) {
+            let mut header = [0; WIRE_HEADER_LEN];
+            peer.read_exact(&mut header)
+                .unwrap();
+            let kind = u32::from_ne_bytes(
+                header[..4]
+                    .try_into()
+                    .unwrap(),
+            );
+            let length = u32::from_ne_bytes(
+                header[4..8]
+                    .try_into()
+                    .unwrap(),
+            ) as usize;
+            assert!(length >= header.len());
+            let mut payload = vec![0; length - header.len()];
+            peer.read_exact(&mut payload)
+                .unwrap();
+            (kind, payload)
+        }
+
+        /// Pending file completions bypass readiness waits until the role dispatches them.
+        async fn flush_file_replies(driver: &mut RoleDriver, sender: &PeerSender) {
+            let mut remaining = driver.file_done_turn_cutoff();
+            driver.dispatch_file_work(&mut remaining);
+            tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(sender.id()))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+
+        /// Successful and rejected write opens send the requested stream and their exact errno.
+        #[test]
+        fn write_ready_frames_preserve_stream_and_open_result() {
+            run_role(|| async {
+                // Given
+                let owner = crate::app::core::test_support::test_core();
+                let core = owner.shared_state();
+                let mut driver = RoleDriver::start(owner).unwrap();
+                let (sender, mut peer) = connect_file_peer(&core, &mut driver);
+                let cases: &[(i32, i32, &[u8], i32)] = &[(23, -1, b"/dev/null\0", 0), (24, 99, b"-\0", 9)];
+                for &(stream, descriptor, path, error) in cases {
+                    let mut payload =
+                        [stream.to_ne_bytes(), descriptor.to_ne_bytes(), 0_i32.to_ne_bytes()].concat();
+                    payload.extend_from_slice(path);
+                    let open_message = message(&payload);
+
+                    // When
+                    let mut io = driver.io_context();
+                    let events = io.file_events();
+                    file_write_open(
+                        core.client_borrow(),
+                        io.io(),
+                        events,
+                        &sender,
+                        &open_message,
+                        true,
+                        false,
+                        false,
+                        spawn_file_task,
+                    );
+                    tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(sender.id()))
+                        .await
+                        .unwrap()
+                        .unwrap();
+
+                    // Then
+                    let expected = [stream.to_ne_bytes(), error.to_ne_bytes()].concat();
+                    assert_eq!(read_file_frame(&mut peer), (u32::from(MessageType::MSG_WRITE_READY), expected));
+                }
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        /// Write completion sends success or the first recorded error, not a later failure.
+        #[test]
+        fn write_done_frames_preserve_the_first_error() {
+            run_role(|| async {
+                // Given
+                let owner = crate::app::core::test_support::test_core();
+                let core = owner.shared_state();
+                let mut driver = RoleDriver::start(owner).unwrap();
+                let (sender, mut peer) = connect_file_peer(&core, &mut driver);
+                let files = ClientFiles::new(core.client_borrow());
+                for (stream, error) in [(23_i32, 0_i32), (24, 28)] {
+                    let key = files.create_with_peer(Some(sender.clone()), FileStream::new(stream), false);
+                    if error != 0 {
+                        core.client_borrow()
+                            .files()
+                            .with_client_file(key, |file| {
+                                file.record_error(io::Error::from_raw_os_error(error));
+                                file.record_error(io::Error::from(rustix::io::Errno::IO));
+                            });
+                    }
+
+                    // When
+                    file_write_close(
+                        core.client_borrow(),
+                        driver
+                            .io_context()
+                            .io(),
+                        &message(&stream.to_ne_bytes()),
+                    );
+                    flush_file_replies(&mut driver, &sender).await;
+
+                    // Then
+                    let expected = [stream.to_ne_bytes(), error.to_ne_bytes()].concat();
+                    assert_eq!(read_file_frame(&mut peer), (u32::from(MessageType::MSG_WRITE_DONE), expected));
+                }
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        /// A retired read sends success or its retained first error through the normal service path.
+        #[test]
+        fn read_finished_frames_preserve_the_first_error() {
+            run_role(|| async {
+                // Given
+                let owner = crate::app::core::test_support::test_core();
+                let core = owner.shared_state();
+                let mut driver = RoleDriver::start(owner).unwrap();
+                let (sender, mut peer) = connect_file_peer(&core, &mut driver);
+                let files = ClientFiles::new(core.client_borrow());
+                for (stream, error) in [(23_i32, 0_i32), (24, 9)] {
+                    let key = files.create_with_peer(Some(sender.clone()), FileStream::new(stream), false);
+                    if error != 0 {
+                        core.client_borrow()
+                            .files()
+                            .with_client_file(key, |file| {
+                                file.record_error(io::Error::from_raw_os_error(error));
+                            });
+                    }
+                    let result = if error == 0 {
+                        Ok(())
+                    } else {
+                        Err(io::Error::from(rustix::io::Errno::IO))
+                    };
+                    files.transport_done(key, result);
+
+                    // When
+                    file_service_io(
+                        core.client_borrow(),
+                        driver
+                            .io_context()
+                            .io(),
+                        key,
+                    );
+                    flush_file_replies(&mut driver, &sender).await;
+
+                    // Then
+                    let expected = [stream.to_ne_bytes(), error.to_ne_bytes()].concat();
+                    assert_eq!(read_file_frame(&mut peer), (u32::from(MessageType::MSG_READ_DONE), expected));
+                }
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        /// A rejected read descriptor replies with EBADF and the original stream.
+        #[test]
+        fn failed_read_open_frame_preserves_errno() {
+            run_role(|| async {
+                // Given
+                let owner = crate::app::core::test_support::test_core();
+                let core = owner.shared_state();
+                let mut driver = RoleDriver::start(owner).unwrap();
+                let (sender, mut peer) = connect_file_peer(&core, &mut driver);
+                let mut payload = [23_i32.to_ne_bytes(), 99_i32.to_ne_bytes()].concat();
+                payload.extend_from_slice(b"-\0");
+                let open_message = message(&payload);
+
+                // When
+                let mut io = driver.io_context();
+                let events = io.file_events();
+                file_read_open(
+                    core.client_borrow(),
+                    io.io(),
+                    events,
+                    &sender,
+                    &open_message,
+                    true,
+                    false,
+                    false,
+                    spawn_file_task,
+                );
+                flush_file_replies(&mut driver, &sender).await;
+
+                // Then
+                let expected = [23_i32.to_ne_bytes(), 9_i32.to_ne_bytes()].concat();
+                assert_eq!(read_file_frame(&mut peer), (u32::from(MessageType::MSG_READ_DONE), expected));
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        /// An immediate reader reaching EOF during open replies with zero errno and no data frame.
+        #[test]
+        fn immediate_read_open_frame_reports_eof() {
+            run_role(|| async {
+                // Given
+                let owner = crate::app::core::test_support::test_core();
+                let core = owner.shared_state();
+                let mut driver = RoleDriver::start(owner).unwrap();
+                let (sender, mut peer) = connect_file_peer(&core, &mut driver);
+                let mut payload = [23_i32.to_ne_bytes(), (-1_i32).to_ne_bytes()].concat();
+                payload.extend_from_slice(b"/dev/null\0");
+                let open_message = message(&payload);
+
+                // When
+                let mut io = driver.io_context();
+                let events = io.file_events();
+                file_read_open(
+                    core.client_borrow(),
+                    io.io(),
+                    events,
+                    &sender,
+                    &open_message,
+                    false,
+                    false,
+                    false,
+                    spawn_file_task,
+                );
+                flush_file_replies(&mut driver, &sender).await;
+
+                // Then
+                let expected = [23_i32.to_ne_bytes(), 0_i32.to_ne_bytes()].concat();
+                assert_eq!(read_file_frame(&mut peer), (u32::from(MessageType::MSG_READ_DONE), expected));
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        /// Cancel without a pollable task replies with successful ReadDone, not the stored error.
+        #[test]
+        fn canceled_read_without_task_frame_reports_success() {
+            run_role(|| async {
+                // Given
+                let owner = crate::app::core::test_support::test_core();
+                let core = owner.shared_state();
+                let mut driver = RoleDriver::start(owner).unwrap();
+                let (sender, mut peer) = connect_file_peer(&core, &mut driver);
+                let files = ClientFiles::new(core.client_borrow());
+                let key = files.create_with_peer(Some(sender.clone()), FileStream::new(23), false);
+                core.client_borrow()
+                    .files()
+                    .with_client_file(key, |file| {
+                        file.record_error(io::Error::from(rustix::io::Errno::IO));
+                    });
+
+                // When
+                file_read_cancel(
+                    core.client_borrow(),
+                    driver
+                        .io_context()
+                        .io(),
+                    &message(&23_i32.to_ne_bytes()),
+                );
+                flush_file_replies(&mut driver, &sender).await;
+
+                // Then
+                let expected = [23_i32.to_ne_bytes(), 0_i32.to_ne_bytes()].concat();
+                assert_eq!(read_file_frame(&mut peer), (u32::from(MessageType::MSG_READ_DONE), expected));
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
         }
 
         /// Given wire target -1, when a path is opened and written, then it creates a file even with streams disabled.
@@ -1622,13 +1969,24 @@ mod tests {
                 let owner = crate::app::core::test_support::test_core();
                 let core = owner.shared_state();
                 let mut driver = RoleDriver::start(owner).unwrap();
-                let peer = closed_sender(&mut driver.io_context());
-                let payload = encode_file_message(
-                    [7, -1, OFlags::TRUNC.bits() as i32],
-                    path.as_os_str()
-                        .as_encoded_bytes(),
-                    true,
+                let (mut io, peers) = driver.io_context_and_peers();
+                let peer = closed_sender(
+                    peers,
+                    io.io()
+                        .resources_mut(),
                 );
+                let payload = message::WriteOpen {
+                    stream: 7,
+                    fd: -1,
+                    flags: OFlags::TRUNC.bits() as i32,
+                    path: Some(
+                        path.as_os_str()
+                            .as_encoded_bytes(),
+                    ),
+                }
+                .encode()
+                .payload()
+                .to_vec();
                 let open_message = message(&payload);
                 // When
                 let mut io = driver.io_context();
@@ -1644,7 +2002,13 @@ mod tests {
                     false,
                     spawn_file_task,
                 );
-                let payload = encode_file_message([7], b"raw\0\xff", false);
+                let payload = message::WriteData {
+                    stream: 7,
+                    data: b"raw\0\xff",
+                }
+                .encode()
+                .payload()
+                .to_vec();
                 file_write_data(
                     core.client_borrow(),
                     driver
@@ -1672,14 +2036,34 @@ mod tests {
                 let core = owner.shared_state();
                 let clients = core.client_borrow();
                 let mut driver = RoleDriver::start(owner).unwrap();
-                let peer = closed_sender(&mut driver.io_context());
+                let (mut io, peers) = driver.io_context_and_peers();
+                let peer = closed_sender(
+                    peers,
+                    io.io()
+                        .resources_mut(),
+                );
                 let mut stream = 10;
                 for write in [false, true] {
                     for descriptor in [if write { STDIN_FD } else { STDOUT_FD }, -2, 99] {
                         let payload = if write {
-                            encode_file_message([stream, descriptor, 0], b"", true)
+                            message::WriteOpen {
+                                stream,
+                                fd: descriptor,
+                                flags: 0,
+                                path: Some(b""),
+                            }
+                            .encode()
+                            .payload()
+                            .to_vec()
                         } else {
-                            encode_file_message([stream, descriptor], b"", true)
+                            message::ReadOpen {
+                                stream,
+                                fd: descriptor,
+                                path: Some(b""),
+                            }
+                            .encode()
+                            .payload()
+                            .to_vec()
                         };
                         let message = message(&payload);
                         // When

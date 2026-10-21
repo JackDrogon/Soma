@@ -61,7 +61,6 @@ pub enum Code {
     Format(FormatError),
     // Infrastructure.
     Process(ProcessError),
-    Ipc(IpcError),
 }
 
 /// The text tmux prints for a failure: raw bytes in the fixed tmux wording, which may hold non-UTF-8 user input.
@@ -117,7 +116,6 @@ impl Message for Error {
             Code::Events(error) => error.write_message(out),
             Code::Format(error) => error.write_message(out),
             Code::Process(error) => error.write_message(out),
-            Code::Ipc(error) => error.write_message(out),
         }
     }
 }
@@ -1500,6 +1498,8 @@ pub enum ClientError {
     },
     /// The server protocol predates the messages this client supports.
     ConnectionServerTooOld,
+    /// A client sent a private-protocol message the server rejects (bad payload or out of sequence).
+    ConnectionMessageInvalid,
     /// Reading terminal attributes for the control client failed.
     ConnectionTerminalAttributes {
         source: io::Error,
@@ -1514,8 +1514,6 @@ pub enum ClientError {
     ConnectionTerminalLost,
     /// The server connection closed before an expected exit.
     ConnectionServerLost,
-    /// A client file message does not have the required protocol shape.
-    FileMessageInvalid,
     /// A local file read or write failed at the given path.
     FileIo {
         path: BString,
@@ -1556,6 +1554,7 @@ impl Message for ClientError {
                 write!(out, "protocol version mismatch (client {client}, server {server})");
             }
             Self::ConnectionServerTooOld => out.bytes(b"server version is too old for client"),
+            Self::ConnectionMessageInvalid => out.bytes(b"invalid client message"),
             Self::ConnectionTerminalAttributes {
                 source,
             } => {
@@ -1571,7 +1570,6 @@ impl Message for ClientError {
             Self::ConnectionTerminalRequired => out.bytes(b"not a terminal"),
             Self::ConnectionTerminalLost => out.bytes(b"lost tty"),
             Self::ConnectionServerLost => out.bytes(b"server exited unexpectedly"),
-            Self::FileMessageInvalid => out.bytes(b"invalid client file message"),
             Self::FileIo {
                 path,
                 source,
@@ -2052,42 +2050,6 @@ impl Message for ProcessError {
 }
 
 contexts!(ProcessError);
-
-// ===== Ipc =====
-
-/// The private protocol's rules. Every rule is a protocol rule, so the kinds carry no aggregate prefix.
-/// These data-free refusals do not retain the rejected message or its descriptors.
-#[derive(Debug)]
-pub enum IpcError {
-    /// An identify message must contain a terminated string or an integer of the required width.
-    ClientMessageInvalid,
-    /// A command message must contain its header and a terminated argument payload.
-    CommandPayloadInvalid,
-    /// The command message's argument payload must match its declared argument count.
-    CommandArgumentsInvalid,
-    /// An encoded command must fit within the protocol's message and argument-count limits.
-    CommandTooLong,
-    /// A command argument cannot contain the protocol's NUL separator.
-    CommandArgumentNul,
-    /// A command argument vector must have a valid count and enough packed words.
-    CommandArgvInvalid,
-}
-
-impl Message for IpcError {
-    /// Appends the fixed private-protocol refusal without exposing or reparsing message payload bytes.
-    fn write_message(&self, out: &mut ByteWriter) {
-        match self {
-            Self::ClientMessageInvalid => out.bytes(b"invalid client message"),
-            Self::CommandPayloadInvalid => out.bytes(b"invalid command message payload"),
-            Self::CommandArgumentsInvalid => out.bytes(b"invalid command message arguments"),
-            Self::CommandTooLong => out.bytes(b"command message is too long"),
-            Self::CommandArgumentNul => out.bytes(b"command argument contains NUL"),
-            Self::CommandArgvInvalid => out.bytes(b"invalid command argument vector"),
-        }
-    }
-}
-
-contexts!(IpcError);
 
 #[cfg(test)]
 mod tests {
@@ -3236,6 +3198,7 @@ mod tests {
                     b"protocol version mismatch (client 8, server 7)",
                 ),
                 (ClientError::ConnectionServerTooOld, b"server version is too old for client"),
+                (ClientError::ConnectionMessageInvalid, b"invalid client message"),
                 (
                     ClientError::ConnectionTerminalAttributes {
                         source: io::Error::from_raw_os_error(25),
@@ -3251,7 +3214,6 @@ mod tests {
                 (ClientError::ConnectionTerminalRequired, b"not a terminal"),
                 (ClientError::ConnectionTerminalLost, b"lost tty"),
                 (ClientError::ConnectionServerLost, b"server exited unexpectedly"),
-                (ClientError::FileMessageInvalid, b"invalid client file message"),
                 (
                     ClientError::FileIo {
                         path: b"/file-\xff".into(),
@@ -3648,28 +3610,6 @@ mod tests {
             for (kind, text) in cases {
                 let error = Error::from(kind);
                 assert_eq!(error.category(), Category::Process);
-                assert_eq!(error.message(), text, "{error:?}");
-            }
-        }
-    }
-
-    mod ipc {
-        use super::super::{Category, Error, IpcError, Message};
-
-        /// Given every protocol rule, when rendered, then its bytes and Ipc category preserve the existing report.
-        #[test]
-        fn messages() {
-            let cases: Vec<(IpcError, &[u8])> = vec![
-                (IpcError::ClientMessageInvalid, b"invalid client message"),
-                (IpcError::CommandPayloadInvalid, b"invalid command message payload"),
-                (IpcError::CommandArgumentsInvalid, b"invalid command message arguments"),
-                (IpcError::CommandTooLong, b"command message is too long"),
-                (IpcError::CommandArgumentNul, b"command argument contains NUL"),
-                (IpcError::CommandArgvInvalid, b"invalid command argument vector"),
-            ];
-            for (kind, text) in cases {
-                let error = Error::from(kind);
-                assert_eq!(error.category(), Category::Ipc);
                 assert_eq!(error.message(), text, "{error:?}");
             }
         }

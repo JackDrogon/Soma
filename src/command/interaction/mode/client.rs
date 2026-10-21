@@ -1,8 +1,8 @@
 use super::list::{TreeInput, run_command, zoom_tree};
+use crate::client::DetachMode;
 use crate::command::CommandBorrow;
 use crate::format::pane_presentation_access::WINDOW_CLIENT_DEFAULT_FORMAT;
 use crate::kernel::key::Key;
-use crate::process::MessageType;
 use crate::server::ServerActions;
 use crate::server::pane_mode::reset_pane;
 use crate::ui::mode::ModeCtx;
@@ -166,9 +166,9 @@ fn window_client_detach(command: CommandBorrow<'_>, tree: &ModeTree, item: &Rc<C
     }
     let actions = ServerActions::new(command.server());
     if key == Key::from_char('d') || key == Key::from_char('D') {
-        actions.detach_client(item.client_key(), MessageType::MSG_DETACH);
+        actions.detach_client(item.client_key(), DetachMode::Detach);
     } else if key == Key::from_char('x') || key == Key::from_char('X') {
-        actions.detach_client(item.client_key(), MessageType::MSG_DETACHKILL);
+        actions.detach_client(item.client_key(), DetachMode::KillParent);
     } else if key == Key::from_char('z') || key == Key::from_char('Z') {
         actions.suspend_client(item.client_key());
     }

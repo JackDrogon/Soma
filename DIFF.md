@@ -438,8 +438,8 @@ hook 项限定已证明可达的 `@` hook 成功解析路径；普通已存命�
 
 - `src/command/args/args.rs:338–350` 经 `src/kernel/number.rs:23–41` 用有界切片判断 `%` 后缀，空串不会读取最后一个字节，
   而是正常进入数字解析并得到 `invalid`；上述浮动位置参数通过原有错误路径报告 `position invalid`。
-- `src/ipc/command_message.rs:102–121` 在取一个参数之前先检查剩余切片是否为空；缺少参数就拒绝，不改写接收缓冲区。
-  `decode:27–45` 将其归类为无效 argv，`src/client/client_messages.rs:359–368` 仍把它映射为 `command too long`。
+- `crates/soma-tmux-ipc/src/message/command.rs` 的 `Command::decode`（`:58–90`）在取一个参数之前先检查剩余切片是否为空；缺少参数
+  就以 `CommandDecodeError::Arguments` 拒绝，不改写接收缓冲区。`src/connection/dispatch.rs:205–208` 仍把它映射为 `command too long`。
 
 ### 范围与限制
 

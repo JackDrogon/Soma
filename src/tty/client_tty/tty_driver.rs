@@ -529,14 +529,11 @@ mod tests {
         use crate::app::core::CoreState;
         use crate::app::core::test_support::test_core;
         use crate::app::driver::RoleDriver;
-        use crate::client::test_support::register_test_client_with_flags;
-        use crate::ipc::{PeerMessage, PeerMessageHeader};
+        use crate::client::test_support::{identify_terminal, register_test_client_with_flags};
         use crate::kernel::client_flags::ClientFlags;
         use crate::kernel::model_key::ClientKey;
         use crate::platform::pty::open_pty;
-        use crate::process::MessageType;
         use crate::runtime::flow::IoTaskExit;
-        use crate::runtime::witness::Descriptor;
         use crate::runtime::{IoTaskKind, QuiesceIntent, ResourceLifecycle};
         use crate::server::client_terminal::create_term;
         use crate::tty::{TermId, TtyFlags};
@@ -559,29 +556,7 @@ mod tests {
                 .into_parts();
             crate::tty::driver::set_nonblocking(master.as_fd(), true).unwrap();
             let mut driver = RoleDriver::start(owner).unwrap();
-            for (message_type, descriptor) in [
-                (MessageType::MSG_IDENTIFY_STDIN, Some(Descriptor::owned(slave))),
-                (MessageType::MSG_IDENTIFY_DONE, None),
-            ] {
-                let mut message = PeerMessage::from_parts(
-                    PeerMessageHeader {
-                        message_type: u32::from(message_type),
-                        encoded_len: crate::ipc::codec::WIRE_HEADER_LEN as u32,
-                        peer_id: 0,
-                        process_id: 0,
-                    },
-                    Vec::new(),
-                    descriptor,
-                );
-                crate::server::server_client_dispatch(
-                    core.server_borrow(),
-                    key,
-                    Some(&mut message),
-                    driver
-                        .io_context()
-                        .process_io(),
-                );
-            }
+            identify_terminal(&core, &mut driver, key, slave);
             let term = create_term(
                 core.server_borrow(),
                 key,

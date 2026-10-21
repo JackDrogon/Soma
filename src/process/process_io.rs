@@ -1,11 +1,9 @@
-use std::sync::Arc;
-
 use crate::kernel::identity::JobId;
 use crate::process::job_launch::{JobLaunch, JobLaunchPermit, launch};
 use crate::process::{JobEventSender, JobLaunchFailure, JobNotifications, JobRegistry, Process};
-use crate::runtime::{EndpointReadyQueue, IoContext, IoResources};
+use crate::runtime::{IoContext, IoResources};
 
-/// Borrows process owners beside the runtime facilities needed for peer and job operations.
+/// Borrows process owners beside the runtime facilities needed for role and job operations.
 pub struct ProcessIo<'a> {
     io: IoContext<'a>,
     process: &'a mut Process,
@@ -34,7 +32,7 @@ impl<'a> ProcessIo<'a> {
         &mut self.io
     }
 
-    /// Borrows the role's peer/process table for this synchronous operation.
+    /// Borrows the process role for this synchronous operation.
     pub fn process(&mut self) -> &mut Process {
         self.process
     }
@@ -56,16 +54,6 @@ impl<'a> ProcessIo<'a> {
             self.io
                 .resources_mut(),
         )
-    }
-
-    /// Splits the peer owner, resource table and readiness route at connection admission.
-    pub fn process_resources_and_peer_ready(
-        &mut self,
-    ) -> (&mut Process, &mut IoResources, &Arc<EndpointReadyQueue>) {
-        let (resources, ready) = self
-            .io
-            .resources_and_peer_ready();
-        (self.process, resources, ready)
     }
 
     /// Transfers admitted launch facts without retaining a domain borrow in the task.

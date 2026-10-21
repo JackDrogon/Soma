@@ -16,7 +16,7 @@ pub struct AcceptedConnection {
 /// Snapshot of the accepted socket's OS-reported UID/GID, or an unavailable credential lookup.
 /// These values describe the peer; they neither authenticate it here nor retain its socket.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PeerCredentials {
+pub(crate) enum PeerCredentials {
     Known {
         uid: u32,
         gid: u32,
@@ -48,7 +48,7 @@ impl AcceptedConnection {
     }
 
     /// Transfers the witnessed socket and its credential snapshot without closing or re-querying either.
-    pub fn into_parts(self) -> (Descriptor<UnixStream>, PeerCredentials) {
+    pub(crate) fn into_parts(self) -> (Descriptor<UnixStream>, PeerCredentials) {
         (self.stream, self.credentials)
     }
 }

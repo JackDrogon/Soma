@@ -1,5 +1,5 @@
 use crate::client::queue_admission::cmdq_name;
-use crate::client::{ClientView, IncomingCommand, KeyEvent};
+use crate::client::{ClientView, KeyEvent};
 use crate::command::CommandBorrow;
 use crate::command::table::CmdResult;
 use crate::config::options::OptionOwner;
@@ -20,6 +20,7 @@ use crate::platform::log::LogBytes;
 use crate::server::ServerIo;
 use crate::ui::mode::list::ModeTree;
 use crate::ui::overlay::menu_commands::MenuCommandEvent;
+use bstr::BString;
 use rustix::process::{Uid, getuid};
 use std::ffi::CString;
 use std::rc::Rc;
@@ -51,22 +52,17 @@ impl<'a> CommandQueues<'a> {
     }
 
     /// Parses decoded argv or queues runtime default selection, then appends client completion.
-    /// Admission half of `server_client_dispatch_command()`: a parse failure queues the client's error
-    /// and requests its exit instead of queueing the command and its completion.
-    pub fn submit_incoming(&self, command: IncomingCommand) {
+    /// Connection supplies the client and read-only policy sampled when decoding; empty arguments select
+    /// `default-client-command` when the callback runs. A parse failure queues the client's error and
+    /// requests its exit instead of queueing the command and its completion.
+    pub fn submit_incoming(&self, client: ClientKey, arguments: Vec<BString>, read_only: bool) {
         let clients = self
             .command
             .clients();
-        let IncomingCommand {
-            client,
-            message,
-            read_only,
-        } = command;
-        let argv = message.arguments();
-        let batch = if argv.is_empty() {
+        let batch = if arguments.is_empty() {
             QueueItemBatch::continuation(b"server_client_default_command", Continuation::DefaultClientCommand)
         } else {
-            let values: Vec<ArgValue> = argv
+            let values: Vec<ArgValue> = arguments
                 .iter()
                 .map(|word| ArgValue::String(ArgString::from(word.as_slice())))
                 .collect();

@@ -1,0 +1,28 @@
+[package]
+name = "soma-connection"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+# Unit tests run in the root package's `unit` target, which compiles the whole tree as one crate.
+[lib]
+path = "lib.rs"
+test = false
+bench = false
+
+[dependencies]
+soma-kernel.workspace = true
+soma-platform.workspace = true
+soma-runtime.workspace = true
+soma-process.workspace = true
+soma-tmux-transport.workspace = true
+soma-tmux-ipc.workspace = true
+soma-client.workspace = true
+soma-server.workspace = true
+soma-command.workspace = true
+soma-control.workspace = true
+soma-events.workspace = true
+bstr.workspace = true
+
+[lints]
+workspace = true

@@ -1,36 +1,45 @@
 use super::{Client, ClientBorrow};
 use crate::config::key_bindings::KeyTableRef;
-use crate::ipc::AcceptedConnection;
 use crate::kernel::colour::{Colour, ThemeColour};
 use crate::kernel::model_key::ClientKey;
 use crate::kernel::theme::ClientTheme;
 use crate::process::ProcessIo;
-use crate::process::{PeerSender, PeerTarget};
+use crate::tmux_transport::{AcceptedConnection, PeerSender, PeerTarget, Peers};
 use jiff::Timestamp;
 use std::os::fd::OwnedFd;
 
 /// Registers the inherited socket as a nonblocking peer before creating its client state.
-pub fn create_client_from_fd(core: ClientBorrow<'_>, fd: OwnedFd, io: &mut ProcessIo<'_>) -> ClientKey {
+pub fn create_client_from_fd(
+    core: ClientBorrow<'_>,
+    fd: OwnedFd,
+    peers: &mut Peers,
+    io: &mut ProcessIo<'_>,
+) -> ClientKey {
     let stream = std::os::unix::net::UnixStream::from(fd);
     stream
         .set_nonblocking(true)
         .unwrap_or_else(|error| crate::fatal!(error, "set peer nonblocking"));
     let stream = tokio::net::UnixStream::from_std(stream)
         .unwrap_or_else(|error| crate::fatal!(error, "register peer stream"));
-    create_client(core, AcceptedConnection::new(stream), io)
+    create_client(core, AcceptedConnection::new(stream), peers, io)
 }
 
 /// Creates a client for an accepted socket; the role owns both until deferred teardown completes.
 pub fn create_client(
     core: ClientBorrow<'_>,
     connection: AcceptedConnection,
+    peers: &mut Peers,
     io: &mut ProcessIo<'_>,
 ) -> ClientKey {
     server_client_create_inner(core, |client_key| {
         let dispatch = PeerTarget::ServerClient(client_key);
-        let (process, resources, ready) = io.process_resources_and_peer_ready();
-        let peer = process.add_peer(connection, dispatch, resources, ready);
-        let credentials = process
+        let peer = peers.add_peer(
+            connection,
+            dispatch,
+            io.io()
+                .resources_mut(),
+        );
+        let credentials = peers
             .peer(peer.id())
             .expect("new client peer disappeared")
             .credential_ids();
@@ -67,19 +76,19 @@ fn server_client_create_inner(
             .input_mut()
             .set_click_deadline_order(click_order);
         client
-            .connection_mut()
+            .peer_identity_mut()
             .set_exit_deadline_order(exit_order);
         client
-            .connection_mut()
+            .peer_identity_mut()
             .set_peer(peer);
         client
-            .connection_mut()
+            .peer_identity_mut()
             .set_peer_uid(peer_uid);
         client
-            .connection_mut()
+            .peer_identity_mut()
             .set_peer_gid(peer_gid);
         client
-            .connection_mut()
+            .peer_identity_mut()
             .set_creation_time(creation_time);
         client.touch_activity(client.creation_time());
         client.forget_fd();
@@ -99,17 +108,18 @@ fn server_client_create_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::test_support::connect_client;
     use crate::client::ClientView;
+    use crate::client::ExitReply;
     use crate::client::file::{ClientFiles, FileScope};
-    use crate::client::test_support::create_client_from_fd;
     use crate::control::ControlClients;
     use crate::events::{Events, probe};
     use crate::kernel::DeferredFree;
     use crate::kernel::client_flags::ClientFlags;
-    use crate::process::MessageType;
     use crate::server::server_client_lost;
     use crate::ui::prompt::Prompt;
     use bstr::BString;
+    use soma_tmux_ipc::message;
     use std::rc::Rc;
 
     /// C server-client.c:400,408 frees TTY before final unref; Rust currently waits for close before Closed.
@@ -128,7 +138,7 @@ mod tests {
         crate::command::test_support::initialize_options(&core);
         let mut driver = crate::app::driver::RoleDriver::start(root).unwrap();
         let (socket, _peer) = UnixStream::pair().unwrap();
-        let key = create_client_from_fd(&core, socket.into(), &mut driver.io_context());
+        let key = connect_client(&core, &mut driver, socket.into());
         let (terminal, terminal_peer) = UnixStream::pair().unwrap();
         terminal_peer
             .set_nonblocking(true)
@@ -245,7 +255,7 @@ mod tests {
             [b"wait-for loss-channel".as_slice(), b"wait-for -E client-detached", b"wait-for -E client-closed"]
         {
             let (socket, _peer) = UnixStream::pair().unwrap();
-            let key = create_client_from_fd(&core, socket.into(), &mut driver.io_context());
+            let key = connect_client(&core, &mut driver, socket.into());
             let view = ClientView::new(clients, key);
             view.update(|client| {
                 client.identify_name(Some(BString::from("waiting-client")));
@@ -277,12 +287,17 @@ mod tests {
                                     .running(crate::queue::QueueOwner::Client(key)),
                                 current.get()
                             );
-                            assert_eq!(
-                                clients.with_clients(|clients| clients
-                                    .client(key)
-                                    .unwrap()
-                                    .exit_status()),
-                                0,
+                            assert!(
+                                clients.with_clients(|clients| matches!(
+                                    clients
+                                        .client(key)
+                                        .unwrap()
+                                        .exit_reply(),
+                                    ExitReply::Exit {
+                                        status: 0,
+                                        ..
+                                    }
+                                )),
                                 "loss drained the queue before its notice"
                             );
                             assert!(!clients.with_clients(|clients| {
@@ -318,13 +333,10 @@ mod tests {
             server_client_lost(core.server_borrow(), key);
 
             assert_eq!(*notices.borrow(), [BString::from("client-detached"), BString::from("client-closed")]);
-            assert_eq!(
-                clients.with_clients(|clients| clients
-                    .client(key)
-                    .unwrap()
-                    .exit_status()),
-                0
-            );
+            assert!(clients.with_clients(|clients| matches!(
+                clients.client(key).unwrap().exit_reply(),
+                ExitReply::Exit { status: 0, .. }
+            )));
             for observer in observers {
                 Events::new(
                     core.events_borrow()
@@ -340,12 +352,17 @@ mod tests {
             );
             assert_eq!(clients.with_clients(|clients| clients.client_pins(key)), Some(2));
             assert_eq!(cmdq_next(core.command_borrow(), Some(key), &mut driver.io_context()), 1);
-            assert_eq!(
-                clients.with_clients(|clients| clients
-                    .client(key)
-                    .unwrap()
-                    .exit_status()),
-                1,
+            assert!(
+                clients.with_clients(|clients| matches!(
+                    clients
+                        .client(key)
+                        .unwrap()
+                        .exit_reply(),
+                    ExitReply::Exit {
+                        status: 1,
+                        ..
+                    }
+                )),
                 "lost-client continuation must execute"
             );
             assert_eq!(clients.with_clients(|clients| clients.client_pins(key)), Some(0));
@@ -382,7 +399,7 @@ mod tests {
         crate::command::test_support::initialize_options(&core);
         let mut driver = crate::app::driver::RoleDriver::start(root).unwrap();
         let (socket, _peer) = UnixStream::pair().unwrap();
-        let key = create_client_from_fd(&core, socket.into(), &mut driver.io_context());
+        let key = connect_client(&core, &mut driver, socket.into());
         let view = ClientView::new(clients, key);
         view.retain();
         let (stdin, mut stdin_peer) = UnixStream::pair().unwrap();
@@ -440,7 +457,7 @@ mod tests {
 
         assert_eq!(calls.get(), 1);
         assert!(
-            peer.send(MessageType::MSG_READY, &[], None)
+            peer.send(&message::Ready.encode(), None)
                 .is_err()
         );
         assert_eq!(
@@ -520,7 +537,7 @@ mod tests {
             .set_default(crate::config::options::OptionDef::find(b"extended-keys").unwrap(), None);
         let mut driver = crate::app::driver::RoleDriver::start(root).unwrap();
         let (socket, _socket_peer) = UnixStream::pair().unwrap();
-        let key = create_client_from_fd(&core, socket.into(), &mut driver.io_context());
+        let key = connect_client(&core, &mut driver, socket.into());
         let view = ClientView::new(clients, key);
         let peer = view
             .read(Client::peer_sender)
@@ -590,7 +607,7 @@ mod tests {
                         );
                         assert!(
                             prompt_peer
-                                .send(MessageType::MSG_READY, &[], None)
+                                .send(&message::Ready.encode(), None)
                                 .is_ok()
                         );
                         prompt_log
@@ -647,7 +664,7 @@ mod tests {
                         .with_registry(|_| ());
                     assert!(
                         notification_peer
-                            .send(MessageType::MSG_READY, &[], None)
+                            .send(&message::Ready.encode(), None)
                             .is_ok()
                     );
                     notification_log
@@ -661,7 +678,7 @@ mod tests {
         server_client_lost(core.server_borrow(), key);
 
         assert!(
-            peer.send(MessageType::MSG_READY, &[], None)
+            peer.send(&message::Ready.encode(), None)
                 .is_err()
         );
         assert_eq!(clients.with_clients(|clients| clients.client_pins(key)), Some(2));
@@ -706,7 +723,7 @@ mod tests {
         core.mux_borrow()
             .with_registry(|_| ());
         assert!(
-            peer.send(MessageType::MSG_READY, &[], None)
+            peer.send(&message::Ready.encode(), None)
                 .is_err()
         );
         log.borrow_mut()
@@ -775,7 +792,7 @@ mod tests {
                     .contains(rustix::fs::OFlags::NONBLOCK)
             );
             // When
-            let key = create_client_from_fd(&core, stream.into(), &mut driver.io_context());
+            let key = connect_client(&core, &mut driver, stream.into());
             // Then
             assert!(
                 rustix::fs::fcntl_getfl(&observed)

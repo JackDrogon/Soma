@@ -89,6 +89,12 @@ gate:
 typecheck *args:
     cargo check --workspace --locked --all-targets --keep-going {{ args }}
 
+# IPC boundary rules decided from the typed HIR of soma-unit in every checked build (docs/tmux-ipc-design.md §6);
+# pass --run-root for a fixed evidence directory
+[group('quality')]
+ipc-boundary *args:
+    python3 -B tests/source/ipc_boundary.py {{ args }}
+
 # Type-check the libraries (every context crate plus the unit-test crate's whole-tree lib), without test code:
 # the fast loop while editing, one line per diagnostic
 [group('quality')]
@@ -259,7 +265,7 @@ test-quick *args:
 # Unit tests only (the `soma-unit` crate), in the default feature set (the sub-agent end gate)
 [group('test')]
 test-lib *args:
-    cargo nextest run --locked -p soma-unit --lib {{ args }}
+    cargo nextest run --locked -p soma-unit -p soma-tmux-ipc --lib {{ args }}
 
 # Run the tests with the plain libtest harness (fallback when nextest is missing)
 [group('test')]

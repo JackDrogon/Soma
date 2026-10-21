@@ -3334,10 +3334,9 @@ mod tests {
 
         mod cycle_deadlines {
             use crate::app::driver::RoleDriver;
+            use crate::app::test_support::connect_client;
             use crate::format::{FormatFlags, FormatTag, FormatTree};
-            use crate::ipc::AcceptedConnection;
             use crate::runtime::{DeadlineKind, DeadlineOwner};
-            use crate::server::client_lifecycle::create as create_client;
 
             /// Given raw cycle frames, when status is expanded repeatedly, then one timer is armed without resetting it.
             #[test]
@@ -3358,14 +3357,8 @@ mod tests {
                     .borrow_mut()
                     .set_default(definition, None);
                 let mut driver = RoleDriver::start(owner).unwrap();
-                let (socket, _peer) = tokio::net::UnixStream::pair().unwrap();
-                let client = create_client(
-                    core.server_borrow(),
-                    AcceptedConnection::new(socket),
-                    driver
-                        .io_context()
-                        .process_io(),
-                );
+                let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+                let client = connect_client(&core, &mut driver, socket.into());
                 let owner = DeadlineOwner::Client(client);
                 let mut tree = FormatTree::new_no_jobs(
                     core.format_borrow(),

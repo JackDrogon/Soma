@@ -337,7 +337,7 @@ fn with_fd<R>(
 /// Reads terminal geometry and dispatches its cell/pixel snapshot after releasing the fd borrow.
 /// Port of `tty_resize()`. Missing/failed size reads use 80x24 with unknown cell pixels;
 /// successful zero dimensions use the same per-axis fallback and may request pixel sizes.
-pub(crate) fn resize(server: ServerBorrow<'_>, key: ClientKey, resources: &IoResources) {
+pub fn resize(server: ServerBorrow<'_>, key: ClientKey, resources: &IoResources) {
     let clients = server.clients();
     // Step 1: resolve geometry while the descriptor is borrowed.
     let reported = with_fd(server, key, resources, terminal_size).flatten();
@@ -1193,11 +1193,9 @@ mod tests {
     fn failed_open_releases_new_and_old_registrations_before_close_completes() {
         use crate::app::core::test_support::test_core;
         use crate::app::driver::RoleDriver;
+        use crate::client::ClientView;
         use crate::client::test_support::register_test_client;
-        use crate::client::{ClientView, dispatch_client_message};
-        use crate::ipc::{PeerMessage, PeerMessageHeader};
         use crate::kernel::error::Message;
-        use crate::process::MessageType;
 
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
@@ -1205,7 +1203,7 @@ mod tests {
         let core = owner.shared_state();
         crate::command::test_support::initialize_options(&core);
         let key = register_test_client(&core, b"failed-open");
-        let mut driver = RoleDriver::start(owner).unwrap();
+        let _driver = RoleDriver::start(owner).unwrap();
         let term = create_term(
             core.server_borrow(),
             key,
@@ -1224,27 +1222,7 @@ mod tests {
             tty.insert_flags(TtyFlags::OPENED);
             tty.feed_input(b"retained-input");
         });
-        let name = b"failed\0";
-        let message_type = MessageType::MSG_IDENTIFY_TERM;
-        let mut message = PeerMessage::from_parts(
-            PeerMessageHeader {
-                message_type: u32::from(message_type),
-                encoded_len: (crate::ipc::codec::WIRE_HEADER_LEN + name.len()) as u32,
-                peer_id: 0,
-                process_id: 0,
-            },
-            name.to_vec(),
-            None,
-        );
-        dispatch_client_message(
-            &client,
-            message_type,
-            &mut message,
-            driver
-                .io_context()
-                .process_io(),
-        )
-        .unwrap();
+        crate::client::ClientIdentify::new(clients, key).term(b"failed");
         assert_eq!(
             clients
                 .tty()

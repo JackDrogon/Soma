@@ -458,13 +458,11 @@ mod tests {
     mod cwd_selection {
         use super::super::FormatBorrow;
         use crate::app::core::CoreState;
-        use crate::app::driver::dispatch_server_client_frame as server_client_dispatch;
         use crate::app::driver::{RoleDriver, run_role};
-        use crate::client::test_support::{register_test_client, register_test_client_with_session, session};
-        use crate::ipc::{PeerMessage, PeerMessageHeader};
+        use crate::client::test_support::{
+            identify_cwd, register_test_client, register_test_client_with_session, session,
+        };
         use crate::kernel::model_key::ClientKey;
-        use crate::process::MessageType;
-        use crate::server::ServerIo;
         use bstr::BString;
         use std::cell::Cell;
 
@@ -506,22 +504,6 @@ mod tests {
             }
         }
 
-        fn identify_cwd(core: &CoreState, io: &mut ServerIo<'_>, client: ClientKey, path: &[u8]) {
-            let mut payload = path.to_vec();
-            payload.push(0);
-            let mut message = PeerMessage::from_parts(
-                PeerMessageHeader {
-                    message_type: u32::from(MessageType::MSG_IDENTIFY_CWD),
-                    encoded_len: (crate::ipc::codec::WIRE_HEADER_LEN + payload.len()) as u32,
-                    peer_id: 0,
-                    process_id: 0,
-                },
-                payload,
-                None,
-            );
-            server_client_dispatch(core, client, Some(&mut message), io.process_io());
-        }
-
         #[test]
         fn startup_cwd_has_priority_only_before_config_finishes() {
             run_role(|| async {
@@ -530,11 +512,10 @@ mod tests {
                 let core = root.as_ref();
                 let mut driver = RoleDriver::start(owner).unwrap();
                 {
-                    let mut io = driver.io_context();
                     let startup = register_test_client(core, b"startup");
                     let owner = register_test_client(core, b"owner");
-                    identify_cwd(core, &mut io, startup, b"/");
-                    identify_cwd(core, &mut io, owner, b"/bin");
+                    identify_cwd(core, &mut driver, startup, b"/");
+                    identify_cwd(core, &mut driver, owner, b"/bin");
                     core.mux_borrow()
                         .globals()
                         .set_cfg_client(Some(startup));
@@ -569,11 +550,10 @@ mod tests {
                 let core = root.as_ref();
                 let mut driver = RoleDriver::start(owner).unwrap();
                 {
-                    let mut io = driver.io_context();
                     let session = session(core, b"cwd-session");
                     let owner = register_test_client_with_session(core, b"owner", session);
                     let startup = register_test_client(core, b"startup-without-cwd");
-                    identify_cwd(core, &mut io, owner, b"/bin");
+                    identify_cwd(core, &mut driver, owner, b"/bin");
                     core.mux_borrow()
                         .globals()
                         .set_cfg_client(Some(startup));

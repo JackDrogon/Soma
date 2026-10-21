@@ -49,9 +49,7 @@ pub(crate) fn finish_client_loss(server: ServerBorrow<'_>, key: ClientKey) {
     release_waits_and_notify(server, key);
     // Step 3: stop attached resources and retire format jobs before closing the peer.
     close_loss_resources(server, key);
-    let peer = client.take_loss_peer();
-    // The driver retires the socket at its next re-entry boundary after the sender is removed.
-    peer.close();
+    client.close_loss_peer();
     // Step 4: release the owner at its existing barrier, then refresh server attachment state.
     if !server
         .control()

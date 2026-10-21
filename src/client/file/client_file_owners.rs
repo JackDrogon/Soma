@@ -3,9 +3,9 @@ use std::cell::{Cell, RefCell};
 use super::client_file_io::ClientFileIo;
 use crate::client::file::{ClientFile, ClientFileRegistry};
 use crate::kernel::model_key::ClientFileKey;
-use crate::process::PeerSender;
 use crate::runtime::pending_work::PendingWork;
 use crate::runtime::turn_queue::TurnQueue;
+use crate::tmux_transport::PeerSender;
 
 /// Exhaustion of the role-local file protocol's positive stream-number range.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

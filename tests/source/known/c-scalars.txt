@@ -14,8 +14,9 @@ src/app/role/server.rs	int-enum status #2
 src/server/server_actions.rs	int-enum status #1
 # Process exit status for `-h`/usage errors.
 src/app/main.rs	int-enum status #1
-# Private IPC wire field: the peer message type number exchanged with clients.
-src/ipc/peer_message.rs	int-enum message_type #1
+# 2026-10-21 connection stage 2: the client's exit status (C `c->retval`), sent as the `int` of `MSG_EXIT`; it moved from
+# `PeerIdentity::retval` into `ExitReply::Exit`, where the rule now sees its field name.
+src/client/exit_reply.rs	int-enum status #1
 # Raw `waitpid` status of the pane's process (`#{pane_dead_status}`, remain-on-exit) and the OSC 133 command exit
 # byte reported by the program in the pane.
 src/mux/window/pane.rs	int-enum status #1

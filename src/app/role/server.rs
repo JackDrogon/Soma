@@ -35,13 +35,13 @@ use crate::command::key::bind::key_bindings_init;
 use crate::config::options::OptionOwner;
 use crate::config::widths::update_widths;
 use crate::emulator::keys::input_key_build;
-use crate::ipc::run_listener;
 use crate::platform::log::log_get_level;
 use crate::platform::write_stderr;
 use crate::runtime::flow::{ResourceEpoch, ResourceFlowProducer};
 use crate::runtime::{
     IoTaskKind, ModelLink, QuiesceIntent, QuiesceOutcome, ResourceLifecycle, TaskMetadata, UnregisteredResource,
 };
+use crate::tmux_transport::{create_listener, run_listener};
 use crate::tty::tty_create_log;
 use crate::ui::prompt::history_view::PromptHistoryView;
 use jiff::Timestamp;
@@ -152,13 +152,9 @@ impl ServerListenerState {
                 accepted_count += 1;
                 continue;
             }
-            let client_key = crate::server::client_lifecycle::create(
-                server,
-                accepted.connection,
-                driver
-                    .io_context()
-                    .process_io(),
-            );
+            let (mut io, peers) = driver.io_context_and_peers();
+            let client_key =
+                crate::server::client_lifecycle::create(server, accepted.connection, peers, io.process_io());
             let client_pack = core.client_borrow();
             client_pack.with_clients_mut(|clients| {
                 let client = clients
@@ -204,7 +200,14 @@ impl ServerListenerState {
                 .mux(),
             server.socket_path(),
         );
-        if let Ok(listener) = server_socket.create_listener(flags) {
+        // Bound first: the path borrow must end before `update` reads the path again.
+        let created = create_listener(
+            &server
+                .socket_path()
+                .borrow(),
+            flags,
+        );
+        if let Ok(listener) = created {
             self.install(listener, driver);
             server_socket.update();
         }
@@ -305,7 +308,10 @@ async fn server_role_main(
     let socket_path = socket_path
         .borrow()
         .clone();
-    driver.install_process(Process::start(&socket_path, b"server", signals.original()), server_signal);
+    driver.install_process(
+        Process::start(&socket_path, b"server", signals.original(), soma_tmux_ipc::PROTOCOL_VERSION),
+        server_signal,
+    );
     server_signal(core_state, Signal::SIGCHLD as i32, driver.io_state());
     if let Err(error) = signals.restore() {
         crate::fatal!(fatal_io_error(error), "restoring Tokio server signals failed");
@@ -401,7 +407,14 @@ fn start_server_listener(
             .mux(),
         server.socket_path(),
     );
-    let socket_error = match server_socket.create_listener(flags) {
+    // Bound first: the path borrow must end before `update` reads the path again.
+    let created = create_listener(
+        &server
+            .socket_path()
+            .borrow(),
+        flags,
+    );
+    let socket_error = match created {
         Ok(socket) => {
             listener.install(socket, driver);
             server_socket.update();
@@ -410,12 +423,12 @@ fn start_server_listener(
         Err(cause) => Some(cause),
     };
     let client_key = if !flags.intersects(ClientFlags::NO_FORK) {
+        let (mut io, peers) = driver.io_context_and_peers();
         let key = create_client_from_fd(
             core_state.client_borrow(),
             fd.expect("forked server has no client descriptor"),
-            driver
-                .io_context()
-                .process_io(),
+            peers,
+            io.process_io(),
         );
         crate::server::client_lifecycle::initialize_view(server, key);
         Some(key)
@@ -1240,13 +1253,16 @@ pub(crate) mod tests {
                         Some(wait)
                     );
                     clients.with_clients(|clients| {
-                        assert_eq!(
+                        assert!(matches!(
                             clients
                                 .client(client)
                                 .unwrap()
-                                .exit_status(),
-                            23
-                        )
+                                .exit_reply(),
+                            crate::client::ExitReply::Exit {
+                                status: 23,
+                                ..
+                            }
+                        ))
                     });
                     log.borrow_mut()
                         .push(if key == selected[1] {
@@ -1315,7 +1331,7 @@ pub(crate) mod tests {
     mod maintenance {
         use super::super::*;
         use crate::client::test_support::register_test_client;
-        use crate::client::{ClientExitType, ClientView};
+        use crate::client::{ClientView, ExitReply};
         use crate::runtime::{DeadlineKind, DeadlineOwner};
         use bstr::BString;
 
@@ -1362,7 +1378,7 @@ pub(crate) mod tests {
                         .flags()
                         .contains(ClientFlags::EXIT)
                 );
-                assert_eq!(client.exit_type(), ClientExitType::Shutdown);
+                assert_eq!(client.exit_reply(), &ExitReply::Shutdown);
                 assert_eq!(client.session_key(), None);
             });
         }
@@ -1380,11 +1396,7 @@ pub(crate) mod tests {
                 let mut peers = Vec::new();
                 for suspended in [false, true] {
                     let (socket, peer) = std::os::unix::net::UnixStream::pair().unwrap();
-                    let key = crate::client::test_support::create_client_from_fd(
-                        &core,
-                        socket.into(),
-                        &mut driver.io_context(),
-                    );
+                    let key = crate::app::test_support::connect_client(&core, &mut driver, socket.into());
                     let term = crate::server::client_terminal::create_term(
                         core.server_borrow(),
                         key,
@@ -1422,14 +1434,8 @@ pub(crate) mod tests {
                         .contains(ClientFlags::EXIT)
                 }));
                 // The ordinary client acknowledges shutdown by disconnecting; the suspended one is already lost.
-                crate::server::server_client_dispatch(
-                    core.server_borrow(),
-                    keys[0],
-                    None,
-                    driver
-                        .io_context()
-                        .process_io(),
-                );
+                let (mut io, peers) = driver.io_context_and_peers();
+                crate::connection::dispatch(core.command_borrow(), keys[0], None, peers, io.process_io());
                 assert!(!clients.with_clients(|clients| clients.has_active_clients()));
                 assert_eq!(
                     clients
@@ -1880,13 +1886,12 @@ pub(crate) mod tests {
             core.set_socket_path(BString::from(path.clone()));
             // When
             let server = core.server_borrow();
-            let result = ServerSocket::new(
-                server.state(),
-                core.mux_borrow()
-                    .mux(),
-                server.socket_path(),
-            )
-            .create_listener(ClientFlags::empty());
+            let result = create_listener(
+                &server
+                    .socket_path()
+                    .borrow(),
+                ClientFlags::empty(),
+            );
             // Then
             let Err(message) = result else {
                 panic!("oversized socket path created a listener")

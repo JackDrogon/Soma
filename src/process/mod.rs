@@ -6,7 +6,6 @@ pub mod job_launch;
 mod job_registry;
 mod job_transport;
 pub(crate) mod pane;
-mod peer_sender;
 mod pipe_pane_spawn_data;
 mod prepared_argv;
 mod prepared_environment;
@@ -16,7 +15,6 @@ mod process;
 mod process_environment;
 mod process_io;
 pub mod process_state;
-pub mod protocol;
 #[cfg(test)]
 pub(crate) mod test_support;
 
@@ -33,7 +31,6 @@ pub use pane::{
     EditorFile, PaneIo, PaneProcess, PaneProcessRecord, PaneProcessRegistry, PaneResize, PaneSpawnData,
     fork_pane_pty,
 };
-pub use peer_sender::PeerSender;
 pub use pipe_pane_spawn_data::{PipePaneSpawnData, pipe_pane_child_exec};
 pub use prepared_argv::ChildArgv;
 pub use prepared_argv::PreparedArgv;
@@ -41,15 +38,7 @@ pub use prepared_environment::PreparedEnvironmentVariant;
 pub use prepared_environment::{PreparedEnvironment, PwdMode};
 pub use prepared_exec::{ChildExec, PreparedExec};
 pub use prepared_shell_argv0::PreparedShellArgv0;
-pub use process::Peer;
-pub use process::PeerId;
-#[cfg(soma_internal_resource_probe)]
-pub use process::census;
-pub use process::{
-    DaemonFork, PeerTarget, PeerWrite, Process, proc_clear_signals, proc_fork_and_daemon,
-    reset_signal_dispositions,
-};
+pub use process::{DaemonFork, Process, proc_clear_signals, proc_fork_and_daemon, reset_signal_dispositions};
 pub(crate) use process::{PROC_SIGNAL_DEFAULTS_AFTER_BACKEND, PROC_SIGNAL_DEFAULTS_BEFORE_BACKEND};
 pub use process_environment::ProcessEnvironment;
 pub use process_io::ProcessIo;
-pub use protocol::{MessageType, PROTOCOL_VERSION};

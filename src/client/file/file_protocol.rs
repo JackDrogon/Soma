@@ -1,11 +1,6 @@
-use crate::ipc::WIRE_INT_SIZE;
-use crate::ipc::codec::{MAX_IMSGSIZE, WIRE_HEADER_LEN};
-
 pub(super) const STDIN_FD: i32 = 0;
 pub(super) const STDOUT_FD: i32 = 1;
 pub(super) const STDERR_FD: i32 = 2;
-pub(super) const STREAM_MESSAGE_SIZE: usize = WIRE_INT_SIZE;
-pub(super) const MAX_FILE_PAYLOAD: usize = MAX_IMSGSIZE as usize - WIRE_HEADER_LEN;
 
 /// Appends payload while allocating at least one byte for an initially empty
 /// buffer, preserving the empty-file convention of the former evbuffer path.

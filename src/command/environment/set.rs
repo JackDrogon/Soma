@@ -382,7 +382,8 @@ mod tests {
 
     mod sending {
         use super::*;
-        use crate::client::test_support::{self, create_client_from_fd};
+        use crate::app::test_support::connect_client;
+        use crate::client::test_support;
         use crate::kernel::client_flags::ClientFlags;
         use crate::kernel::model_key::PaneKey;
         use crate::mux::session::Sessions;
@@ -441,7 +442,7 @@ mod tests {
                 |core, driver| {
                     target_pane(core);
                     let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
-                    let client = create_client_from_fd(core, socket.into(), &mut driver.io_context());
+                    let client = connect_client(core, driver, socket.into());
                     let view = ClientView::new(core.client_borrow(), client);
                     set_client_session(
                         core.server_borrow(),

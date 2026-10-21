@@ -181,7 +181,7 @@ class ArchitectureTests(unittest.TestCase):
             "src/unit.rs": "app",
             "src/main.rs": "app",
         }
-        for context in ("command", "config", "control", "events", "format", "ipc", "mux",
+        for context in ("command", "config", "control", "events", "format", "tmux_transport", "mux",
                         "platform", "process", "runtime", "ui", "kernel", "tty", "emulator",
                           "buffer", "server", "client", "text", "language", "parser", "queue"):
             cases[f"src/{context}/nested/item.rs"] = context
@@ -221,7 +221,8 @@ class ArchitectureTests(unittest.TestCase):
         })
 
     def test_given_the_edge_table_when_checked_then_infrastructure_and_same_layer_directions_hold(self):
-        for source, target in (("runtime", "platform"), ("ipc", "runtime"), ("process", "ipc"),
+        for source, target in (("runtime", "platform"), ("tmux_transport", "runtime"),
+                               ("client", "tmux_transport"), ("server", "tmux_transport"),
                                ("mux", "config"), ("emulator", "buffer"), ("buffer", "runtime"),
                                ("command", "server"), ("client", "tty"), ("server", "events"),
                                ("ui", "format"), ("control", "client"), ("server", "format"),
@@ -234,7 +235,9 @@ class ArchitectureTests(unittest.TestCase):
                                ("events", "client")):
             with self.subTest(source=source, target=target):
                 self.assertIn(target, check.ALLOWED_DEPS[source])
-        for source, target in (("platform", "runtime"), ("runtime", "ipc"), ("ipc", "process"),
+        for source, target in (("platform", "runtime"), ("runtime", "tmux_transport"), ("tmux_transport", "process"),
+                               # Only the endpoints reach the tmux transport (docs/tmux-ipc-design.md §1).
+                               ("process", "tmux_transport"), ("mux", "tmux_transport"), ("command", "tmux_transport"), ("format", "tmux_transport"),
                                ("config", "mux"), ("buffer", "emulator"), ("emulator", "mux"),
                                ("tty", "ui"), ("ui", "command"), ("client", "ui"),
                                # M-APP MACLI-1 removed the client -> control/events back edges (cycle with format/events).
@@ -1067,22 +1070,30 @@ type Allowed = Result<Array<{ ('>', ',', "Result<A, B>") }>>;
     def test_single_mod_dir_requires_mod_rs(self):
         self.assertEqual(self.single_mod_scan("src/client/foo/foo.rs"), "")
 
-    def crate_manifest_scan(self, crates):
-        """crates: context -> (manifest soma-* deps, crate-root imported contexts)."""
+    def crate_manifest_scan(self, crates, allowed=None, extra_packages=()):
+        """crates: context -> (dependencies, crate-root imports), as `cargo metadata` would report them.
+
+        A dependency is a context name (a normal `soma-<ctx>` dependency) or a metadata record overriding one; an
+        import is a context name (`use soma_<ctx>::<ctx>;`) or a whole `use` path.
+        """
+        packages = list(extra_packages)
         for context, (declared, imported) in crates.items():
             directory = self.root / "src" / context
             directory.mkdir(parents=True, exist_ok=True)
-            dependencies = "".join(f"soma-{name}.workspace = true\n" for name in declared)
-            (directory / "Cargo.toml").write_text(
-                f'[package]\nname = "soma-{context}"\n\n[dependencies]\nbstr.workspace = true\n{dependencies}',
-                encoding="utf-8",
-            )
-            imports = "".join(f"use soma_{name}::{name};\n" for name in imported)
+            imports = "".join(f"use {name};\n" if "::" in name else f"use soma_{name}::{name};\n" for name in imported)
             (directory / "lib.rs").write_text(
                 f"use soma_platform::log_debug;\n{imports}\n#[path = \"mod.rs\"]\npub mod {context};\n", encoding="utf-8"
             )
-        allowed = {"text": set(), "kernel": {"text"}, "mux": {"kernel", "text"}}
-        with mock.patch.object(check, "ALLOWED_DEPS", allowed):
+            dependencies = [{"name": "bstr", "rename": None, "kind": None, "target": None}]
+            for dependency in declared:
+                record = {"name": f"soma-{dependency.replace('_', '-')}"} if isinstance(dependency, str) else dependency
+                dependencies.append({"rename": None, "kind": None, "target": None, **record})
+            packages.append({"name": f"soma-{context.replace('_', '-')}", "manifest_path": str(directory / "Cargo.toml"),
+                             "dependencies": dependencies})
+        if allowed is None:
+            allowed = {"text": set(), "kernel": {"text"}, "mux": {"kernel", "text"}}
+        with (mock.patch.object(check, "ALLOWED_DEPS", allowed),
+              mock.patch.object(check, "cargo_metadata", return_value={"packages": packages})):
             return check.scan_crate_manifest(self.root)
 
     def test_crate_manifest_accepts_matching_declarations_and_imports(self):
@@ -1098,11 +1109,38 @@ type Allowed = Result<Array<{ ('>', ',', "Result<A, B>") }>>;
         })
         self.assertEqual(output, "kernel\timport-mismatch\ttext\nmux\timport-mismatch\ttext\ntext\tmanifest-edge\tkernel\n")
 
+    def test_crate_manifest_accepts_a_dependency_used_only_through_its_macros(self):
+        output = self.crate_manifest_scan({
+            "kernel": ((), ()),
+            "tmux_transport": (("kernel",), ("soma_kernel::{fatal, log_debug}",)),
+            "mux": (("kernel",), ()),
+        }, allowed={"kernel": set(), "tmux_transport": {"kernel"}, "mux": {"kernel"}})
+        # Declared and never used at the root is still reported.
+        self.assertEqual(output, "mux\timport-mismatch\tkernel\n")
+
     def test_crate_manifest_missing_crate_root_raises(self):
-        (self.root / "src/text").mkdir(parents=True)
-        (self.root / "src/text/Cargo.toml").write_text('[package]\nname = "soma-text"\n', encoding="utf-8")
-        with mock.patch.object(check, "ALLOWED_DEPS", {"text": set()}), self.assertRaises(FileNotFoundError):
+        package = {"name": "soma-text", "manifest_path": str(self.root / "src/text/Cargo.toml"), "dependencies": []}
+        with (mock.patch.object(check, "ALLOWED_DEPS", {"text": set()}),
+              mock.patch.object(check, "cargo_metadata", return_value={"packages": [package]}),
+              self.assertRaises(FileNotFoundError)):
             check.scan_crate_manifest(self.root)
+
+    def test_crate_manifest_counts_every_dependency_table_and_resolves_renames(self):
+        output = self.crate_manifest_scan({
+            "text": (({"name": "soma-kernel", "kind": "build"},), ()),
+            "kernel": (({"name": "soma-text", "rename": "plain"},), ("plain::text",)),
+            "mux": (("kernel", {"name": "soma-ui", "kind": "dev"}, {"name": "soma-app", "target": "cfg(unix)"}),
+                    ("kernel",)),
+        })
+        self.assertEqual(output, "mux\timport-mismatch\tapp\nmux\tmanifest-edge\tapp\nmux\tmanifest-edge\tui\n"
+                                 "text\tmanifest-edge\tkernel\n")
+
+    def test_crate_manifest_rejects_members_outside_the_policy(self):
+        stray = {"name": "soma-stray", "manifest_path": str(self.root / "src/stray/Cargo.toml"), "dependencies": []}
+        with self.assertRaisesRegex(ValueError, "outside the dependency policy"):
+            self.crate_manifest_scan({"text": ((), ())}, allowed={"text": set()}, extra_packages=[stray])
+        with self.assertRaisesRegex(ValueError, "without a workspace member"):
+            self.crate_manifest_scan({"text": ((), ())}, allowed={"text": set(), "kernel": set()})
 
     def field_privacy_scan(self, source, pod_lines=""):
         path = self.root / "src/mux/item.rs"
@@ -1136,6 +1174,28 @@ type Allowed = Result<Array<{ ('>', ',', "Result<A, B>") }>>;
     def test_field_privacy_listed_struct_that_vanished_is_an_error(self):
         with self.assertRaisesRegex(ValueError, "not found"):
             self.field_privacy_scan("struct Size { width: u32 }\n", "src/mux/item.rs\tGone\tR3\n")
+
+    def test_crate_manifest_reports_the_protocol_crate_outside_its_users_in_any_table(self):
+        protocol = {"name": "soma-tmux-ipc", "manifest_path": str(self.root / "crates/soma-tmux-ipc/Cargo.toml"),
+                    "dependencies": [{"name": "signal-hook-registry", "rename": None, "kind": None, "target": None}]}
+        output = self.crate_manifest_scan({
+            "client": (({"name": "soma-tmux-ipc"},), ()),
+            "mux": (({"name": "soma-tmux-ipc", "kind": "dev"},), ()),
+            "kernel": (({"name": "soma-tmux-ipc", "target": "cfg(unix)"},), ()),
+            "text": (({"name": "soma-tmux-ipc", "rename": "wire"},), ()),
+        }, allowed={"client": set(), "mux": set(), "kernel": set(), "text": set()}, extra_packages=[protocol])
+        self.assertEqual(output, "kernel\tmanifest-edge\tsoma_tmux_ipc\nmux\tmanifest-edge\tsoma_tmux_ipc\n"
+                                 "soma_tmux_ipc\tmanifest-edge\tsignal_hook_registry\n"
+                                 "text\tmanifest-edge\tsoma_tmux_ipc\n")
+
+    def test_crate_manifest_maps_hyphenated_packages_to_underscored_contexts(self):
+        self.assertEqual(self.crate_manifest_scan({
+            "tmux_transport": (("kernel",), ("kernel",)),
+            "kernel": ((), ()),
+            "client": (("tmux_transport",), ("tmux_transport",)),
+            "mux": (("tmux_transport",), ()),
+        }, allowed={"tmux_transport": {"kernel"}, "kernel": set(), "client": {"tmux_transport"}, "mux": set()}),
+            "mux\timport-mismatch\ttmux_transport\nmux\tmanifest-edge\ttmux_transport\n")
 
     def test_single_mod_dir_rule_is_registered_and_ratchets(self):
         self.assertEqual(len(check.RULES), 25)

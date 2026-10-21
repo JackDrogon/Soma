@@ -6,7 +6,7 @@ use crate::client::file::ClientFiles;
 #[cfg(soma_internal_resource_probe)]
 use crate::control::ControlClients;
 #[cfg(soma_internal_resource_probe)]
-use crate::process::{JobRegistry, Process};
+use crate::process::JobRegistry;
 #[cfg(soma_internal_resource_probe)]
 use crate::runtime::IoResources;
 #[cfg(soma_internal_resource_probe)]
@@ -27,13 +27,14 @@ use crate::runtime::{EndpointOwner, NativeEndpoint};
 /// more: it rides a witness while it is in flight, and a dispatch consumer
 /// that keeps one -- identification parking stdin or stdout on a client --
 /// moves it into a carrier of its own rather than storing a plain number, so
-/// that family only declares as well.
+/// that family only declares as well. The peer table belongs to the driver,
+/// an endpoint, so it reports through `census_peers` at its place in the walk.
 #[cfg(soma_internal_resource_probe)]
 pub(crate) fn collect(
     core: &CoreState,
     resources: &IoResources,
     jobs: &JobRegistry,
-    process: &Process,
+    census_peers: impl FnOnce(&mut ResourceCensus),
     data: (&DataEntrySender, &DataEntryReceiver),
 ) -> NativeResourceSnapshot {
     let mut census = ResourceCensus::new();
@@ -45,7 +46,7 @@ pub(crate) fn collect(
     ControlClients::new(core.control_borrow()).census(&mut census);
     jobs.census(&mut census);
     ClientFiles::new(core.client_borrow()).census_client_files(&mut census);
-    crate::process::census(process, &mut census);
+    census_peers(&mut census);
     census_ttys(core, &mut census);
     census.cover(OwnerFamily::Transit);
     census.cover(OwnerFamily::TransportLocals);
@@ -203,7 +204,7 @@ mod tests {
                 "ControlClients::new(core.control_borrow())",
                 "jobs.census(",
                 "ClientFiles::new(core.client_borrow())",
-                "crate::process::census(",
+                "census_peers(",
                 "census_ttys(",
                 "OwnerFamily::Transit",
                 "OwnerFamily::TransportLocals",

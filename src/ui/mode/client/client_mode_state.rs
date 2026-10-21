@@ -590,8 +590,8 @@ mod tests {
     /// Losing a row-only client queues it once on rebuild and reclaims only at the driver boundary.
     #[test]
     fn lost_client_row_pin_is_reclaimed_at_driver_boundary_without_leaks() {
-        use crate::client::test_support::create_client_from_fd;
-        use crate::process::Process;
+        use crate::app::test_support::connect_client;
+        use crate::test_support::started_process;
         use std::os::unix::net::UnixStream;
 
         let runtime = crate::runtime::build_current_thread().unwrap();
@@ -615,7 +615,7 @@ mod tests {
         Sessions::new(core.mux_borrow()).commit_current(session, Some(link));
         let mut driver = RoleDriver::start(owner).unwrap();
         driver.install_process(
-            Process::start(b"", b"row-client-loss", nix::sys::signal::SigSet::empty()),
+            started_process(b"row-client-loss", nix::sys::signal::SigSet::empty()),
             |_, _, _| {},
         );
         let clients = core.client_borrow();
@@ -626,7 +626,7 @@ mod tests {
         });
         for with_rows in [false, true] {
             let (socket, _remote) = UnixStream::pair().unwrap();
-            let key = create_client_from_fd(&core, socket.into(), &mut driver.io_context());
+            let key = connect_client(&core, &mut driver, socket.into());
             clients.with_registry_and_clients_mut(|models, clients| {
                 let client = clients
                     .client_mut(key)
@@ -671,9 +671,9 @@ mod tests {
     /// Detach and suspend keys resolve row clients synchronously, including tagged snapshots.
     #[test]
     fn detach_and_suspend_keys_read_clients_within_the_same_call() {
+        use crate::client::{DetachMode, ExitReply};
         use crate::command::interaction::mode::client::window_client_mode_key;
         use crate::kernel::key::KeyModifiers;
-        use crate::process::MessageType;
         use crate::ui::mode::descriptor::ModeKeyArgs;
 
         for key in ['d', 'D', 'x', 'X', 'z', 'Z'] {
@@ -718,19 +718,23 @@ mod tests {
                                     .client(client_key)
                                     .expect("same-call row client");
                                 if targeted && !matches!(key, 'z' | 'Z') {
-                                    let message = if matches!(key, 'd' | 'D') {
-                                        MessageType::MSG_DETACH
+                                    let mode = if matches!(key, 'd' | 'D') {
+                                        DetachMode::Detach
                                     } else {
-                                        MessageType::MSG_DETACHKILL
+                                        DetachMode::KillParent
                                     };
                                     assert!(
                                         client
                                             .flags()
                                             .contains(ClientFlags::EXIT)
                                     );
-                                    let (actual, session_name) = client.detach_message();
-                                    assert_eq!(u32::from(actual), u32::from(message));
-                                    assert_eq!(session_name, b"key-rows");
+                                    assert_eq!(
+                                        client.exit_reply(),
+                                        &ExitReply::Detach {
+                                            mode,
+                                            session: BString::from(b"key-rows")
+                                        }
+                                    );
                                 } else {
                                     assert!(
                                         !client

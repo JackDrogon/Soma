@@ -2,7 +2,6 @@
 
 use super::server_lock::{LockOutcome, ServerLock};
 use crate::app::role::server::server_start;
-use crate::server::ServerSocket;
 
 use crate::app::CoreOwner;
 use crate::app::core::CoreState;
@@ -11,15 +10,13 @@ use crate::client::file::FileScope;
 use crate::client::file::{
     ClientFiles, file_read_cancel, file_read_open, file_write_close, file_write_data, file_write_open,
 };
-use crate::ipc::CommandMessage;
-use crate::ipc::PeerMessage;
 use crate::language::ArgValue;
 use crate::language::CmdEntryFlags;
-use crate::process::MessageType;
 use crate::process::exec::execve_prepared;
-use crate::process::{PROTOCOL_VERSION, PeerSender, PeerTarget, Process, reset_signal_dispositions};
 use crate::process::{PreparedArgv, ProcessEnvironment, proc_clear_signals};
+use crate::process::{Process, reset_signal_dispositions};
 use crate::server::ServerIo;
+use crate::tmux_transport::{PeerMessage, PeerSender, PeerTarget, SOCKET_PATH_CAPACITY};
 use crate::tty::features::TerminalFeatures;
 use bstr::BString;
 use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, kill};
@@ -29,8 +26,10 @@ use rustix::termios::{
     ControlModes, InputModes, LocalModes, OptionalActions, OutputModes, SpecialCodeIndex, Termios, tcgetattr,
     ttyname,
 };
+use soma_tmux_ipc::message;
+use soma_tmux_ipc::{MessageType, Outgoing};
 use std::cell::{Cell, RefCell};
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 use std::io::{self, IsTerminal};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, IntoRawFd, OwnedFd};
 use std::os::unix::ffi::OsStringExt;
@@ -38,13 +37,12 @@ use std::os::unix::ffi::OsStringExt;
 use crate::app::main::find_cwd;
 use crate::control::control_wait_exit;
 use crate::fatal;
-use crate::ipc::codec::{MAX_IMSGSIZE, WIRE_HEADER_LEN};
 use crate::kernel::client_flags::ClientFlags;
 use crate::kernel::error::{ClientError, Error, Message, Result};
 use crate::log_debug;
 use crate::platform::apply_termios;
-use crate::platform::bytes::{build_c_string, c_string_bytes, error_text};
-use crate::platform::log::LogBytes;
+use crate::platform::bytes::{build_c_string, error_text};
+use crate::platform::log::{LogBytes, log_argv_bytes};
 use crate::platform::shell::shell_argv0;
 use crate::platform::{close_from, flush_stdout, set_blocking, write_stderr, write_stdout};
 use crate::runtime::BootstrapSignals;
@@ -52,6 +50,7 @@ use crate::runtime::probe::record_shutdown_completed;
 #[cfg(feature = "usdt-probes")]
 use crate::runtime::trace::{self, ROLE_CLIENT};
 use crate::tty::term::TermCaps;
+use soma_tmux_ipc::PROTOCOL_VERSION;
 
 /// Pre-runtime startup policy derived from client flags; connect-only never takes a startup lock.
 /// Corresponds to the start/no-start/no-fork checks in tmux `client_connect()` and `server_start()`.
@@ -91,7 +90,7 @@ impl ServerStartMode {
         let mut locked = false;
         let mut lock = None;
         let path_bytes = path.to_bytes();
-        if path_bytes.len() >= ServerSocket::PATH_CAPACITY {
+        if path_bytes.len() >= SOCKET_PATH_CAPACITY {
             return Err(ClientConnectError::new(core, rustix::io::Errno::NAMETOOLONG.into()));
         }
         let address = match SocketAddrUnix::new(path) {
@@ -214,12 +213,6 @@ struct ClientExecCommand {
     command: BString,
 }
 
-/// Optional status and message updates from tmux `MSG_EXIT`; absent values preserve existing role state.
-struct ClientExitUpdate {
-    exit_value: Option<i32>,
-    message: Option<BString>,
-}
-
 /// Process-local client state corresponding to tmux `client.c` globals, not a server-side `struct client`.
 /// Owns its peer sender and exit/exec bytes; attachment changes only after `MSG_READY`, and pending
 /// exits wait for role-scoped file writes to finish before requesting process shutdown.
@@ -326,7 +319,7 @@ pub fn client_main(
         let socket_path = socket_path
             .borrow()
             .clone();
-        Process::start(&socket_path, b"client", signals.original())
+        Process::start(&socket_path, b"client", signals.original(), PROTOCOL_VERSION)
     };
     flags.insert(ClientFlags::WRITE_ACK);
     crate::log_debug!("flags are {:#x}", flags.bits());
@@ -448,11 +441,11 @@ async fn client_role_main(
         }
     };
     driver.install_process(process, client_signal);
-    let mut io = driver.io_context();
-    let (process, resources, ready) = io
-        .process_io()
-        .process_resources_and_peer_ready();
-    let peer = process.add_peer_fd(fd, PeerTarget::Client, resources, ready);
+    let (mut io, peers) = driver.io_context_and_peers();
+    let resources = io
+        .io()
+        .resources_mut();
+    let peer = peers.add_peer_fd(fd, PeerTarget::Client, resources);
     state.install_client_role(ClientRole::new(peer, flags, shell_command));
     client_signal(state, Signal::SIGCHLD as i32, driver.io_state());
     if let Err(error) = signals.restore() {
@@ -576,24 +569,26 @@ fn send_initial_command(
     arguments: &[&CStr],
 ) -> std::result::Result<(), i32> {
     if message_type == MessageType::MSG_COMMAND {
-        let arguments = arguments
-            .iter()
-            .map(|argument| BString::from(argument.to_bytes()))
-            .collect();
-        let payload = match CommandMessage::new(arguments).encode() {
-            Ok(payload) => payload,
-            Err(_) => {
+        log_argv_bytes(
+            arguments
+                .iter()
+                .map(|word| word.to_bytes()),
+            c"cmd_pack_argv",
+        );
+        let outgoing = match message::Command::encode(arguments) {
+            Ok(outgoing) => outgoing,
+            Err(message::CommandTooLong) => {
                 let error = Error::from(ClientError::ConnectionCommandTooLong);
                 write_stderr(&[&error.message(), b"\n"]);
                 return Err(1);
             }
         };
-        if let Err(error) = core.with_client_role(|role| role.send(message_type, &payload)) {
+        if let Err(error) = core.with_client_role(|role| role.send(&outgoing)) {
             write_stderr(&[&error.message(), b"\n"]);
             return Err(1);
         }
     } else if message_type == MessageType::MSG_SHELL {
-        let _ = core.with_client_role(|role| role.send(message_type, &[]));
+        let _ = core.with_client_role(|role| role.send(&message::ShellRequest.encode()));
     }
     Ok(())
 }
@@ -743,7 +738,7 @@ fn client_signal(state: &CoreState, signal: i32, io_state: &mut IoState) {
             state.with_client_role(|role| {
                 role.set_exit_reason(ClientExitReason::LostTty);
                 role.set_exit_value(1);
-                let _ = role.send(MessageType::MSG_EXITING, &[]);
+                let _ = role.send(&message::Exiting.encode());
             });
         }
         Signal::SIGTERM => {
@@ -752,19 +747,19 @@ fn client_signal(state: &CoreState, signal: i32, io_state: &mut IoState) {
                     role.set_exit_reason(ClientExitReason::Terminated);
                 }
                 role.set_exit_value(1);
-                let _ = role.send(MessageType::MSG_EXITING, &[]);
+                let _ = role.send(&message::Exiting.encode());
             });
         }
         Signal::SIGWINCH => {
             state.with_client_role(|role| {
-                let _ = role.send(MessageType::MSG_RESIZE, &[]);
+                let _ = role.send(&message::Resize.encode());
             });
         }
         Signal::SIGCONT => {
             let action = SigAction::new(SigHandler::SigIgn, SaFlags::SA_RESTART, SigSet::empty());
             reset_signal_dispositions(&[Signal::SIGTSTP], &action);
             state.with_client_role(|role| {
-                let _ = role.send(MessageType::MSG_WAKEUP, &[]);
+                let _ = role.send(&message::Wakeup.encode());
             });
             state.with_client_role(|role| role.set_suspended(false));
         }
@@ -793,59 +788,6 @@ pub(crate) fn client_dispatch(state: &CoreState, message: Option<&mut PeerMessag
         state.with_client_role(|role| role.dispatch_wait(state, message, &mut io));
     };
 }
-/// Decode tmux `client_dispatch_exit_message()` updates without mutating role state.
-/// Empty input preserves status/reason; a partial status returns `None`. Trailing message bytes force
-/// the final byte to act as a NUL and stop at an earlier NUL, preserving upstream C-string semantics.
-fn client_exit_from_wire(payload: &[u8]) -> Option<ClientExitUpdate> {
-    if payload.len() < size_of::<i32>() && !payload.is_empty() {
-        return None;
-    }
-    let exit_value = if payload.len() >= size_of::<i32>() {
-        let bytes = payload[..size_of::<i32>()]
-            .try_into()
-            .expect("validated exit status changed length");
-        Some(i32::from_ne_bytes(bytes))
-    } else {
-        None
-    };
-    let exit_message = if payload.len() > size_of::<i32>() {
-        let message = &payload[size_of::<i32>()..payload.len() - 1];
-        Some(BString::from(c_string_bytes(message)))
-    } else {
-        None
-    };
-    Some(ClientExitUpdate {
-        exit_value,
-        message: exit_message,
-    })
-}
-
-/// Decode `MSG_EXEC` into owned command/shell bytes. Return `None` without a final NUL or separate
-/// shell slot; after the command's first NUL the shell stops at its own first NUL, as tmux does.
-fn client_exec_from_wire(payload: &[u8]) -> Option<ClientExecCommand> {
-    if payload.last() != Some(&0) {
-        return None;
-    }
-    let command_end = payload
-        .iter()
-        .position(|byte| *byte == 0)?;
-    if command_end + 1 == payload.len() {
-        return None;
-    }
-    Some(ClientExecCommand {
-        command: BString::from(&payload[..command_end]),
-        shell: BString::from(c_string_bytes(&payload[command_end + 1..])),
-    })
-}
-
-/// Decode a caller-validated native u64 `MSG_FLAGS`, retaining unknown bits for future peer messages.
-fn client_flags_from_wire(payload: &[u8]) -> ClientFlags {
-    let bytes = payload
-        .try_into()
-        .expect("validated client flags payload changed length");
-    ClientFlags::from_bits_retain(u64::from_ne_bytes(bytes))
-}
-
 impl ClientRole {
     /// Initialize the waiting role around its registered peer, retaining `-c` bytes for `MSG_SHELL`.
     fn new(peer: PeerSender, flags: ClientFlags, shell_command: Option<BString>) -> Self {
@@ -1003,9 +945,9 @@ impl ClientRole {
     }
 
     /// Queue a descriptor-free peer message, mapping send failure to the client command-send error.
-    fn send(&self, message_type: MessageType, payload: &[u8]) -> Result<()> {
+    fn send(&self, message: &Outgoing) -> Result<()> {
         self.peer
-            .send(message_type, payload, None)
+            .send(message, None)
             .map_err(|_| ClientError::ConnectionCommandSend.into())
     }
 
@@ -1026,40 +968,61 @@ impl ClientRole {
             .flags()
             .bits();
         let feature_bits = features.bits();
-        let _ = peer.send(MessageType::MSG_IDENTIFY_LONGFLAGS, &flags.to_ne_bytes(), None);
-        let _ = peer.send(MessageType::MSG_IDENTIFY_LONGFLAGS, &flags.to_ne_bytes(), None);
-        let _ = peer.send(MessageType::MSG_IDENTIFY_TERM, term_name.to_bytes_with_nul(), None);
-        let _ = peer.send(MessageType::MSG_IDENTIFY_FEATURES, &feature_bits.to_ne_bytes(), None);
-        let _ = peer.send(MessageType::MSG_IDENTIFY_TTYNAME, tty_name.to_bytes_with_nul(), None);
+        let flags = message::IdentifyLongFlags {
+            flags,
+        };
+        let _ = peer.send(&flags.encode(), None);
+        let _ = peer.send(&flags.encode(), None);
+        let term = message::IdentifyTerm {
+            term: term_name.to_bytes(),
+        };
+        let _ = peer.send(&term.encode(), None);
+        let features = message::IdentifyFeatures {
+            features: feature_bits,
+        };
+        let _ = peer.send(&features.encode(), None);
+        let tty_name = message::IdentifyTtyName {
+            name: tty_name.to_bytes(),
+        };
+        let _ = peer.send(&tty_name.encode(), None);
         let cwd = build_c_string(|writer| writer.bytes(cwd));
-        let _ = peer.send(MessageType::MSG_IDENTIFY_CWD, cwd.as_bytes_with_nul(), None);
+        let cwd = message::IdentifyCwd {
+            cwd: cwd.as_bytes(),
+        };
+        let _ = peer.send(&cwd.encode(), None);
         for capability in capabilities {
-            let _ = peer.send(MessageType::MSG_IDENTIFY_TERMINFO, capability.to_bytes_with_nul(), None);
+            let term_info = message::IdentifyTermInfo {
+                capability: capability.to_bytes(),
+            };
+            let _ = peer.send(&term_info.encode(), None);
         }
         let stdin = rustix::io::dup(std::io::stdin()).unwrap_or_else(|error| crate::fatal!(error, "dup failed"));
-        if let Err(Some(stdin)) = peer.send(MessageType::MSG_IDENTIFY_STDIN, &[], Some(stdin)) {
+        if let Err(Some(stdin)) = peer.send(&message::IdentifyStdin.encode(), Some(stdin)) {
             let _ = stdin.into_raw_fd();
         }
         let stdout =
             rustix::io::dup(std::io::stdout()).unwrap_or_else(|error| crate::fatal!(error, "dup failed"));
-        if let Err(Some(stdout)) = peer.send(MessageType::MSG_IDENTIFY_STDOUT, &[], Some(stdout)) {
+        if let Err(Some(stdout)) = peer.send(&message::IdentifyStdout.encode(), Some(stdout)) {
             let _ = stdout.into_raw_fd();
         }
         let pid = std::process::id() as i32;
-        let _ = peer.send(MessageType::MSG_IDENTIFY_CLIENTPID, &pid.to_ne_bytes(), None);
+        let pid = message::IdentifyClientPid {
+            pid,
+        };
+        let _ = peer.send(&pid.encode(), None);
         for (name, value) in std::env::vars_os() {
             let mut variable = name.into_vec();
             variable.push(b'=');
             variable.extend_from_slice(&value.into_vec());
             let variable = build_c_string(|writer| writer.bytes(&variable));
-            let variable_len = variable
-                .as_bytes_with_nul()
-                .len();
-            if variable_len <= (MAX_IMSGSIZE as usize) - WIRE_HEADER_LEN {
-                let _ = peer.send(MessageType::MSG_IDENTIFY_ENVIRON, variable.as_bytes_with_nul(), None);
+            let entry = message::IdentifyEnviron {
+                entry: variable.as_bytes(),
+            };
+            if entry.fits() {
+                let _ = peer.send(&entry.encode(), None);
             }
         }
-        let _ = peer.send(MessageType::MSG_IDENTIFY_DONE, &[], None);
+        let _ = peer.send(&message::IdentifyDone.encode(), None);
     }
 
     /// Port of the exit tail of `client_main()`: print the reason and control framing, optionally wait
@@ -1113,14 +1076,14 @@ impl ClientRole {
     /// Port of `client_dispatch_exit_message()`: apply present wire status and reason fields while
     /// preserving omitted values. Invalid partial status is fatal before either field changes.
     fn dispatch_exit_message(&self, payload: &[u8]) {
-        let Some(update) = client_exit_from_wire(payload) else {
+        let Ok(update) = message::Exit::decode(payload) else {
             crate::fatalx!("bad MSG_EXIT size");
         };
-        if let Some(exit_value) = update.exit_value {
+        if let Some(exit_value) = update.status {
             self.set_exit_value(exit_value);
         }
         if let Some(exit_message) = update.message {
-            self.set_exit_reason(ClientExitReason::Message(exit_message));
+            self.set_exit_reason(ClientExitReason::Message(BString::from(exit_message)));
         }
     }
 
@@ -1133,9 +1096,6 @@ impl ClientRole {
             self.set_pledge_applied();
         }
         let header = message.header();
-        let payload_length = message
-            .payload()
-            .len();
         // Step 2: finish this message's handshake or file effects before the next peer frame.
         match MessageType::try_from(header.message_type).ok() {
             Some(MessageType::MSG_EXIT | MessageType::MSG_SHUTDOWN) => {
@@ -1148,19 +1108,19 @@ impl ClientRole {
                 }
             }
             Some(MessageType::MSG_READY) => {
-                if payload_length != 0 {
+                if message::Ready::decode(message.payload()).is_err() {
                     crate::fatalx!("bad MSG_READY size");
                 }
                 self.set_attached();
-                let _ = self.send(MessageType::MSG_RESIZE, &[]);
+                let _ = self.send(&message::Resize.encode());
             }
             Some(MessageType::MSG_VERSION) => {
-                if payload_length != 0 {
+                if message::Version::decode(message.payload()).is_err() {
                     crate::fatalx!("bad MSG_VERSION size");
                 }
                 let error = Error::from(ClientError::ConnectionProtocolMismatch {
                     client: PROTOCOL_VERSION,
-                    server: header.peer_id & 0xff,
+                    server: header.version(),
                 });
                 write_stderr(&[&error.message(), b"\n"]);
                 self.set_exit_value(1);
@@ -1175,7 +1135,7 @@ impl ClientRole {
                 self.dispatch_shell(message.payload(), io);
             }
             Some(MessageType::MSG_DETACH | MessageType::MSG_DETACHKILL) => {
-                let _ = self.send(MessageType::MSG_EXITING, &[]);
+                let _ = self.send(&message::Exiting.encode());
             }
             Some(MessageType::MSG_EXITED) => {
                 io.process_io()
@@ -1209,23 +1169,16 @@ impl ClientRole {
     fn dispatch_attached(&self, message: &mut PeerMessage, io: &mut ServerIo<'_>) {
         // Step 1: decode only this frame; attachment has already selected the valid message set.
         let header = message.header();
-        let payload_length = message
-            .payload()
-            .len();
         // Step 2: preserve state-update, peer-handshake and signal/lock effect order within each arm.
         match MessageType::try_from(header.message_type).ok() {
             Some(MessageType::MSG_FLAGS) => {
                 self.dispatch_flags(message.payload());
             }
             Some(kind @ (MessageType::MSG_DETACH | MessageType::MSG_DETACHKILL)) => {
-                if message
-                    .payload()
-                    .last()
-                    != Some(&0)
-                {
+                let Ok(detach) = message::Detach::decode(kind, message.payload()) else {
                     crate::fatalx!("bad MSG_DETACH string");
-                }
-                let session = BString::from(c_string_bytes(message.payload()));
+                };
+                let session = BString::from(detach.session);
                 let exit_reason = if kind == MessageType::MSG_DETACHKILL {
                     ClientExitReason::DetachedHangup(session)
                 } else {
@@ -1233,25 +1186,28 @@ impl ClientRole {
                 };
                 self.set_exit_type(kind);
                 self.set_exit_reason(exit_reason);
-                let _ = self.send(MessageType::MSG_EXITING, &[]);
+                let _ = self.send(&message::Exiting.encode());
             }
             Some(MessageType::MSG_EXEC) => {
-                let Some(exec) = client_exec_from_wire(message.payload()) else {
+                let Ok(exec) = message::Exec::decode(message.payload()) else {
                     crate::fatalx!("bad MSG_EXEC string");
                 };
-                self.set_exec(exec);
+                self.set_exec(ClientExecCommand {
+                    command: BString::from(exec.command),
+                    shell: BString::from(exec.shell),
+                });
                 self.set_exit_type(MessageType::MSG_EXEC);
-                let _ = self.send(MessageType::MSG_EXITING, &[]);
+                let _ = self.send(&message::Exiting.encode());
             }
             Some(MessageType::MSG_EXIT) => {
                 self.dispatch_exit_message(message.payload());
                 if !self.has_exit_reason() {
                     self.set_exit_reason(ClientExitReason::Exited);
                 }
-                let _ = self.send(MessageType::MSG_EXITING, &[]);
+                let _ = self.send(&message::Exiting.encode());
             }
             Some(MessageType::MSG_EXITED) => {
-                if payload_length != 0 {
+                if message::Exited::decode(message.payload()).is_err() {
                     crate::fatalx!("bad MSG_EXITED size");
                 }
                 io.process_io()
@@ -1259,15 +1215,15 @@ impl ClientRole {
                     .request_exit();
             }
             Some(MessageType::MSG_SHUTDOWN) => {
-                if payload_length != 0 {
+                if message::Shutdown::decode(message.payload()).is_err() {
                     crate::fatalx!("bad MSG_SHUTDOWN size");
                 }
-                let _ = self.send(MessageType::MSG_EXITING, &[]);
+                let _ = self.send(&message::Exiting.encode());
                 self.set_exit_reason(ClientExitReason::ServerExited);
                 self.set_exit_value(1);
             }
             Some(MessageType::MSG_SUSPEND) => {
-                if payload_length != 0 {
+                if message::Suspend::decode(message.payload()).is_err() {
                     crate::fatalx!("bad MSG_SUSPEND size");
                 }
                 let action = SigAction::new(SigHandler::SigDfl, SaFlags::SA_RESTART, SigSet::empty());
@@ -1286,10 +1242,10 @@ impl ClientRole {
 
     /// Validates native-width flags before replacing them and logging, identically in both attachment states.
     fn dispatch_flags(&self, payload: &[u8]) {
-        if payload.len() != size_of::<u64>() {
+        let Ok(flags) = message::Flags::decode(payload) else {
             crate::fatalx!("bad MSG_FLAGS string");
-        }
-        let flags = client_flags_from_wire(payload);
+        };
+        let flags = ClientFlags::from_bits_retain(flags.flags);
         self.set_flags(flags);
         crate::log_debug!("new flags are {:#x}", flags.bits());
     }
@@ -1298,10 +1254,10 @@ impl ClientRole {
     /// # Panics
     /// The initiating `-c` request must have retained its command bytes.
     fn dispatch_shell(&self, payload: &[u8], io: &mut ServerIo<'_>) -> ! {
-        if payload.last() != Some(&0) {
+        let Ok(shell) = message::Shell::decode(payload) else {
             crate::fatalx!("bad MSG_SHELL string");
-        }
-        let shell = BString::from(c_string_bytes(payload));
+        };
+        let shell = BString::from(shell.shell);
         let command = self.shell_command();
         let flags = self.flags();
         let original_signal_mask = io
@@ -1365,26 +1321,222 @@ impl ClientRole {
 
     /// Runs the attached lock command with libc signal handling, then acknowledges unlock.
     fn dispatch_lock(&self, payload: &[u8]) {
-        if payload.last() != Some(&0) {
+        let Ok(lock) = message::Lock::decode(payload) else {
             crate::fatalx!("bad MSG_LOCK string");
-        }
-        // SAFETY: the live payload is NUL-terminated. system retains libc's SIGCHLD blocking
-        // and INT/QUIT handling while waiting, unlike a Rust Command replacement.
-        unsafe {
-            nix::libc::system(
-                payload
-                    .as_ptr()
-                    .cast(),
-            )
         };
-        let _ = self.send(MessageType::MSG_UNLOCK, &[]);
+        let command = CString::new(lock.command).expect("decoded C string has no NUL");
+        // SAFETY: the pointer refers to a live CString. system retains libc's SIGCHLD blocking
+        // and INT/QUIT handling while waiting, unlike a Rust Command replacement.
+        unsafe { nix::libc::system(command.as_ptr()) };
+        let _ = self.send(&message::Unlock.encode());
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::bytes::c_string_bytes;
     use crate::process::ProcessEnvironment;
+    use soma_tmux_ipc::WIRE_HEADER_LEN;
+
+    /// A live client-process peer whose other socket end observes production sends.
+    fn connected_role(
+        driver: &mut RoleDriver,
+        flags: ClientFlags,
+    ) -> (ClientRole, std::os::unix::net::UnixStream) {
+        let (socket, peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        peer.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .unwrap();
+        let (mut io, peers) = driver.io_context_and_peers();
+        let resources = io
+            .io()
+            .resources_mut();
+        let sender = peers.add_peer_fd(socket.into(), PeerTarget::Client, resources);
+        (ClientRole::new(sender, flags, None), peer)
+    }
+
+    /// Read a complete socket frame without using the production payload encoders or decoders.
+    fn read_frame(peer: &mut std::os::unix::net::UnixStream) -> (u32, Vec<u8>) {
+        use std::io::Read;
+
+        let mut header = [0; WIRE_HEADER_LEN];
+        peer.read_exact(&mut header)
+            .unwrap();
+        let kind = u32::from_ne_bytes(
+            header[..4]
+                .try_into()
+                .unwrap(),
+        );
+        let length = u32::from_ne_bytes(
+            header[4..8]
+                .try_into()
+                .unwrap(),
+        ) & !soma_tmux_ipc::IMSG_FD_MARK;
+        assert!((WIRE_HEADER_LEN as u32..=16_384).contains(&length), "invalid frame length {length}");
+        assert_eq!(&header[8..12], &8_u32.to_ne_bytes(), "frame version");
+        assert_eq!(&header[12..16], &std::process::id().to_ne_bytes(), "frame process ID");
+        let mut payload = vec![0; length as usize - WIRE_HEADER_LEN];
+        peer.read_exact(&mut payload)
+            .unwrap();
+        (kind, payload)
+    }
+
+    mod initial_command {
+        use super::*;
+        use std::io::Read;
+        use std::os::unix::net::UnixStream;
+        use std::time::Duration;
+
+        /// Given a live client peer, when the initial shell request is sent, then its frame is empty.
+        #[test]
+        fn shell_request_has_an_empty_payload() {
+            run_role(|| async {
+                // Given
+                let owner = crate::app::core::test_support::test_core();
+                let core = owner.shared_state();
+                let mut driver = RoleDriver::start(owner).unwrap();
+                let (role, mut peer) = connected_role(&mut driver, ClientFlags::empty());
+                let peer_id = role
+                    .peer
+                    .id();
+                core.install_client_role(role);
+
+                // When
+                assert_eq!(send_initial_command(&core, MessageType::MSG_SHELL, &[]), Ok(()));
+                driver
+                    .flush_peer(peer_id)
+                    .await
+                    .unwrap();
+
+                // Then
+                assert_eq!(read_frame(&mut peer), (209, Vec::new()));
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        /// Each boundary distinguishes packing failure from send rejection, including the stderr diagnostic.
+        #[test]
+        fn payload_limits_preserve_send_results_and_stderr() {
+            // Given
+            let root = crate::app::test_support::new_run_root("initial-command");
+            for (size, stderr) in [
+                (16_368, b"".as_slice()),
+                (16_369, b"failed to send command\n"),
+                (16_384, b"failed to send command\n"),
+                (16_385, b"command too long\n"),
+            ] {
+                let mut child = std::process::Command::new("/usr/bin/timeout");
+                child
+                    .args(["--kill-after=1s", "8s"])
+                    .arg(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "app::role::client::client_role::tests::initial_command::payload_limit_child",
+                        "--nocapture",
+                        "--test-threads=1",
+                    ]);
+                child
+                    .env("SOMA_INITIAL_COMMAND_PAYLOAD", size.to_string())
+                    .env("LC_ALL", "C")
+                    .current_dir(&root);
+
+                // When
+                let output = child
+                    .output()
+                    .unwrap();
+
+                // Then
+                assert!(
+                    output
+                        .status
+                        .success(),
+                    "payload {size}: {:?}\n{}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"), "child did not run");
+                assert_eq!(output.stderr, stderr, "payload {size} diagnostic");
+            }
+            std::fs::remove_dir_all(root).unwrap();
+        }
+
+        /// A subprocess captures real stderr without redirecting the parent test's standard descriptors.
+        #[test]
+        fn payload_limit_child() {
+            let Ok(size) = std::env::var("SOMA_INITIAL_COMMAND_PAYLOAD") else {
+                return;
+            };
+            let size: usize = size
+                .parse()
+                .unwrap();
+            crate::app::driver::run_role(|| async {
+                // Given
+                let owner = crate::app::core::test_support::test_core();
+                let core = owner.shared_state();
+                let mut driver = RoleDriver::start(owner).unwrap();
+                let (socket, mut peer) = UnixStream::pair().unwrap();
+                peer.set_nonblocking(true)
+                    .unwrap();
+                let sender = {
+                    let (mut io, peers) = driver.io_context_and_peers();
+                    let resources = io
+                        .io()
+                        .resources_mut();
+                    peers.add_peer_fd(socket.into(), PeerTarget::Client, resources)
+                };
+                let peer_id = sender.id();
+                core.install_client_role(ClientRole::new(sender, ClientFlags::empty(), None));
+                let word = CString::new(vec![b'x'; size - 4 - 1]).unwrap();
+
+                // When
+                let result = send_initial_command(&core, MessageType::MSG_COMMAND, &[word.as_c_str()]);
+                tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(peer_id))
+                    .await
+                    .unwrap()
+                    .unwrap();
+
+                // Then
+                assert_eq!(result, if size == 16_368 { Ok(()) } else { Err(1) }, "payload {size}");
+                if size == 16_368 {
+                    let mut header = [0; WIRE_HEADER_LEN];
+                    peer.read_exact(&mut header)
+                        .unwrap();
+                    let expected_header =
+                        [200_u32, (WIRE_HEADER_LEN + size) as u32, PROTOCOL_VERSION, std::process::id()];
+                    assert_eq!(
+                        header.as_slice(),
+                        expected_header
+                            .map(u32::to_ne_bytes)
+                            .concat()
+                    );
+                    let mut payload = vec![0; size];
+                    peer.read_exact(&mut payload)
+                        .unwrap();
+                    let mut expected = 1_i32
+                        .to_ne_bytes()
+                        .to_vec();
+                    expected.extend_from_slice(&vec![b'x'; size - 4 - 1]);
+                    expected.push(0);
+                    assert_eq!(payload, expected);
+                }
+                assert_eq!(
+                    peer.read(&mut [0])
+                        .unwrap_err()
+                        .kind(),
+                    io::ErrorKind::WouldBlock
+                );
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+    }
 
     mod server_start_mode {
         use super::super::{
@@ -1694,6 +1846,63 @@ mod tests {
         use std::os::unix::process::CommandExt;
         use std::process::Command;
 
+        /// Given an attached role, when each sending signal is dispatched, then its complete reply reaches the peer.
+        #[test]
+        fn attached_signals_send_exact_empty_frames() {
+            const ENV: &str = "SOMA_CLIENT_SIGNAL_FRAMES";
+            if std::env::var_os(ENV).is_none() {
+                let root = crate::app::test_support::new_run_root("client-signal-frames");
+                let output = crate::app::test_support::run_child(
+                    &root,
+                    ENV,
+                    "app::role::client::client_role::tests::signals::attached_signals_send_exact_empty_frames",
+                );
+                assert!(
+                    output
+                        .status
+                        .success(),
+                    "signal child: {output:?}"
+                );
+                assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"), "child did not run");
+                std::fs::remove_dir_all(root).unwrap();
+                return;
+            }
+            run_role(|| async {
+                // Given
+                let owner = crate::app::core::test_support::test_core();
+                let core = owner.shared_state();
+                let mut driver = RoleDriver::start(owner).unwrap();
+                let (role, mut peer) = connected_role(&mut driver, ClientFlags::LOGIN);
+                let peer_id = role
+                    .peer
+                    .id();
+                role.set_attached();
+                core.install_client_role(role);
+
+                for (signal, reply) in [
+                    (Signal::SIGHUP, 205),
+                    (Signal::SIGTERM, 205),
+                    (Signal::SIGWINCH, 208),
+                    (Signal::SIGCONT, 216),
+                ] {
+                    // When
+                    client_signal(&core, signal as i32, driver.io_state());
+                    driver
+                        .flush_peer(peer_id)
+                        .await
+                        .unwrap();
+
+                    // Then
+                    assert_eq!(read_frame(&mut peer), (reply, Vec::new()), "signal {signal}");
+                }
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
         /// Given a suspended attached role, when TERM and CONT arrive, then its reason survives and it wakes.
         #[test]
         fn suspended_termination_preserves_reason_and_continue_wakes() {
@@ -1703,7 +1912,7 @@ mod tests {
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
             let mut driver = RoleDriver::start(owner).unwrap();
-            let role = client_role(&mut driver.io_context());
+            let role = client_role(&mut driver);
             role.set_attached();
             role.set_suspended(true);
             role.set_exit_reason(ClientExitReason::Detached(
@@ -1774,9 +1983,116 @@ mod tests {
         use super::*;
         use rustix::termios::{ControlModes, InputModes, OutputModes, SpecialCodeIndex, tcgetattr};
         use std::io::{Read, Write};
+        use std::os::unix::ffi::OsStrExt;
         use std::os::unix::net::UnixListener;
         use std::process::{Command, Stdio};
         use std::time::{Duration, Instant};
+
+        /// Given controlled identity and environment bytes, when identifying, then every frame matches in wire order.
+        #[test]
+        fn identify_sequence_has_exact_payloads() {
+            const ENV: &str = "SOMA_IDENTIFY_FRAME_CHILD";
+            if std::env::var_os(ENV).is_none() {
+                let root = crate::app::test_support::new_run_root("identify-frames");
+                let mut command = Command::new("/usr/bin/timeout");
+                command.args(["--kill-after=1s", "8s"]);
+                command.arg(std::env::current_exe().unwrap());
+                command.args([
+                    "--exact",
+                    "app::role::client::client_role::tests::control_terminal::identify_sequence_has_exact_payloads",
+                    "--nocapture",
+                    "--test-threads=1",
+                ]);
+                command.env_clear();
+                command
+                    .env(ENV, "1")
+                    .env("EMPTY", "");
+                command.env("RAW", std::ffi::OsStr::from_bytes(b"value-\xff"));
+                command
+                    .env("TERM", "screen")
+                    .current_dir(&root);
+                let output = command
+                    .output()
+                    .unwrap();
+                assert!(
+                    output
+                        .status
+                        .success(),
+                    "identify child: {output:?}"
+                );
+                assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"), "child did not run");
+                std::fs::remove_dir_all(root).unwrap();
+                return;
+            }
+            run_role(|| async {
+                // Given
+                let owner = crate::app::core::test_support::test_core();
+                let mut driver = RoleDriver::start(owner).unwrap();
+                let flags = ClientFlags::from_bits_retain(0x8000_0040_0000_2002);
+                let (role, mut peer) = connected_role(&mut driver, flags);
+                let term = c"xterm-\xfe";
+
+                // When
+                role.send_identify(
+                    c"/dev/pts/7",
+                    term,
+                    &[c"clear=\\E[H\\E[2J", c"colors=256"],
+                    b"/work-\xff",
+                    TerminalFeatures::from_bits_retain(0x40105),
+                );
+                driver
+                    .flush_peer(
+                        role.peer
+                            .id(),
+                    )
+                    .await
+                    .unwrap();
+
+                // Then
+                let flags = 0x8000_0040_0000_2002_u64.to_ne_bytes();
+                let features = 0x40105_i32.to_ne_bytes();
+                let pid = (std::process::id() as i32).to_ne_bytes();
+                let expected: [(u32, &[u8]); 11] = [
+                    (111, &flags),
+                    (111, &flags),
+                    (101, b"xterm-\xfe\0"),
+                    (109, &features),
+                    (102, b"/dev/pts/7\0"),
+                    (108, b"/work-\xff\0"),
+                    (112, b"clear=\\E[H\\E[2J\0"),
+                    (112, b"colors=256\0"),
+                    (104, b""),
+                    (110, b""),
+                    (107, &pid),
+                ];
+                for (kind, payload) in expected {
+                    assert_eq!(read_frame(&mut peer), (kind, payload.to_vec()));
+                }
+                // Environment iteration order is not a protocol guarantee; its entries and position are.
+                let mut environment = Vec::new();
+                for _ in 0..4 {
+                    let (kind, payload) = read_frame(&mut peer);
+                    assert_eq!(kind, 105);
+                    environment.push(payload);
+                }
+                environment.sort();
+                assert_eq!(
+                    environment,
+                    [
+                        b"EMPTY=\0".to_vec(),
+                        b"RAW=value-\xff\0".to_vec(),
+                        b"SOMA_IDENTIFY_FRAME_CHILD=1\0".to_vec(),
+                        b"TERM=screen\0".to_vec(),
+                    ]
+                );
+                assert_eq!(read_frame(&mut peer), (106, Vec::new()));
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
 
         /// Given a real PTY client, when control mode starts and exits, then raw flags and saved state agree.
         #[test]
@@ -1842,7 +2158,7 @@ mod tests {
                     header[4..8]
                         .try_into()
                         .unwrap(),
-                ) & !crate::ipc::codec::IMSG_FD_MARK;
+                ) & !soma_tmux_ipc::IMSG_FD_MARK;
                 let mut payload = vec![0; length as usize - WIRE_HEADER_LEN];
                 peer.read_exact(&mut payload)
                     .unwrap();
@@ -1947,11 +2263,11 @@ mod tests {
 
     mod dispatch {
         use super::*;
-        use crate::ipc::PeerMessageHeader;
+        use soma_tmux_ipc::FrameHeader;
 
         fn wire_message(message_type: u32, payload: &[u8]) -> PeerMessage {
             PeerMessage::new(
-                PeerMessageHeader {
+                FrameHeader {
                     message_type,
                     encoded_len: (WIRE_HEADER_LEN + payload.len()) as u32,
                     peer_id: PROTOCOL_VERSION,
@@ -1960,6 +2276,62 @@ mod tests {
                 payload,
                 None,
             )
+        }
+
+        /// Given a live peer, when waiting and attached requests arrive, then each production reply is byte-exact.
+        #[test]
+        fn dispatch_replies_have_exact_empty_payloads() {
+            run_role(|| async {
+                // Given
+                let owner = crate::app::core::test_support::test_core();
+                let core = owner.shared_state();
+                let mut driver = RoleDriver::start(owner).unwrap();
+                let (role, mut peer) = connected_role(&mut driver, ClientFlags::LOGIN);
+                let peer_id = role
+                    .peer
+                    .id();
+                core.install_client_role(role);
+
+                // When / Then
+                for kind in [201, 202] {
+                    client_dispatch(&core, Some(&mut wire_message(kind, b"session\0")), &mut driver);
+                    driver
+                        .flush_peer(peer_id)
+                        .await
+                        .unwrap();
+                    assert_eq!(read_frame(&mut peer), (205, Vec::new()), "waiting detach {kind}");
+                }
+                client_dispatch(&core, Some(&mut wire_message(207, b"")), &mut driver);
+                driver
+                    .flush_peer(peer_id)
+                    .await
+                    .unwrap();
+                assert_eq!(read_frame(&mut peer), (208, Vec::new()));
+                assert!(core.with_client_role(ClientRole::is_attached));
+
+                let exit_status = 7_i32.to_ne_bytes();
+                let requests: [(u32, &[u8], u32); 6] = [
+                    (201, b"session\0", 205),
+                    (202, b"session\0", 205),
+                    (217, b"printf ok\0/bin/sh\0", 205),
+                    (203, &exit_status, 205),
+                    (210, b"", 205),
+                    (206, b"exit 0\0", 215),
+                ];
+                for (kind, payload, reply) in requests {
+                    client_dispatch(&core, Some(&mut wire_message(kind, payload)), &mut driver);
+                    driver
+                        .flush_peer(peer_id)
+                        .await
+                        .unwrap();
+                    assert_eq!(read_frame(&mut peer), (reply, Vec::new()), "attached request {kind}");
+                }
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
         }
 
         /// Given a waiting client, when unknown wire types arrive, then only its pledge state changes.
@@ -1981,7 +2353,7 @@ mod tests {
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
             let mut driver = RoleDriver::start(owner).unwrap();
-            core.install_client_role(client_role(&mut driver.io_context()));
+            core.install_client_role(client_role(&mut driver));
             if attached {
                 core.with_client_role(ClientRole::set_attached);
             }
@@ -2014,6 +2386,39 @@ mod tests {
             assert_exit_wire_status_and_reason(false, 210);
         }
 
+        /// Given a waiting client with a reason, when shutdown contains only a status, then the reason survives.
+        #[test]
+        fn waiting_four_byte_shutdown_preserves_the_previous_reason() {
+            // Given
+            let owner = crate::app::core::test_support::test_core();
+            let core = owner.shared_state();
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let mut driver = RoleDriver::start(owner).unwrap();
+            core.install_client_role(client_role(&mut driver));
+            core.with_client_role(|role| {
+                role.set_exit_value(3);
+                role.set_exit_reason(ClientExitReason::Message(BString::from(b"previous-\xff")));
+            });
+
+            // When
+            client_dispatch(&core, Some(&mut wire_message(210, &7_i32.to_ne_bytes())), &mut driver);
+
+            // Then
+            core.with_client_role(|role| {
+                assert_eq!(role.exit_value(), 7);
+                assert_eq!(role.exit_message(), Some(BString::from(b"previous-\xff")));
+                assert!(role.exit_pending());
+                assert!(role.pledge_applied());
+                assert!(!role.is_attached());
+            });
+            assert!(
+                driver
+                    .process_mut()
+                    .exit_requested()
+            );
+        }
+
         /// Given an attached client, when exit arrives, then status and reason survive without marking exit pending.
         #[test]
         fn attached_exit_keeps_wire_status_and_reason() {
@@ -2027,7 +2432,7 @@ mod tests {
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
             let mut driver = RoleDriver::start(owner).unwrap();
-            core.install_client_role(client_role(&mut driver.io_context()));
+            core.install_client_role(client_role(&mut driver));
             if attached {
                 core.with_client_role(ClientRole::set_attached);
             }
@@ -2057,7 +2462,7 @@ mod tests {
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
             let mut driver = RoleDriver::start(core).unwrap();
-            root.install_client_role(client_role(&mut driver.io_context()));
+            root.install_client_role(client_role(&mut driver));
             root.with_client_role(|role| {
                 role.set_exit_value(7);
                 role.set_exit_reason(ClientExitReason::Message(BString::from(b"reason-\xff")));
@@ -2082,10 +2487,10 @@ mod tests {
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
             let mut driver = RoleDriver::start(core).unwrap();
-            root.install_client_role(client_role(&mut driver.io_context()));
+            root.install_client_role(client_role(&mut driver));
             let flags = ClientFlags::CONTROL.bits() | (1_u64 << 63);
             let mut message = PeerMessage::new(
-                PeerMessageHeader {
+                FrameHeader {
                     message_type: u32::from(MessageType::MSG_FLAGS),
                     encoded_len: (WIRE_HEADER_LEN + size_of::<u64>()) as u32,
                     peer_id: PROTOCOL_VERSION,
@@ -2108,6 +2513,34 @@ mod tests {
             );
         }
 
+        /// Given an attached role, when READY carries a byte, then it is ignored without changing exit state.
+        #[test]
+        fn attached_ready_with_nonempty_payload_is_ignored() {
+            // Given
+            let owner = crate::app::core::test_support::test_core();
+            let core = owner.shared_state();
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            let mut driver = RoleDriver::start(owner).unwrap();
+            core.install_client_role(client_role(&mut driver));
+            core.with_client_role(|role| {
+                role.set_attached();
+                role.set_exit_value(7);
+                role.set_exit_reason(ClientExitReason::Message(BString::from(b"reason-\xff")));
+            });
+
+            // When
+            client_dispatch(&core, Some(&mut wire_message(207, b"x")), &mut driver);
+
+            // Then
+            core.with_client_role(|role| {
+                assert!(role.is_attached());
+                assert_eq!(role.exit_value(), 7);
+                assert_eq!(role.exit_message(), Some(BString::from(b"reason-\xff")));
+                assert!(!role.exit_pending());
+            });
+        }
+
         /// Given a waiting role, when server flags arrive, then pledge state is committed and wire bits survive.
         #[test]
         fn waiting_flags_commit_pledge_and_preserve_wire_bits() {
@@ -2120,10 +2553,10 @@ mod tests {
                 .unwrap();
             let _entered = runtime.enter();
             let mut driver = RoleDriver::start(core).unwrap();
-            root.install_client_role(client_role(&mut driver.io_context()));
+            root.install_client_role(client_role(&mut driver));
             let flags = ClientFlags::LOGIN.bits() | (1_u64 << 63);
             let mut message = PeerMessage::new(
-                PeerMessageHeader {
+                FrameHeader {
                     message_type: u32::from(MessageType::MSG_FLAGS),
                     encoded_len: (WIRE_HEADER_LEN + size_of::<u64>()) as u32,
                     peer_id: PROTOCOL_VERSION,
@@ -2149,9 +2582,15 @@ mod tests {
         }
     }
 
-    fn client_role(io: &mut ServerIo<'_>) -> ClientRole {
-        use crate::process::test_support::closed_sender;
-        ClientRole::new(closed_sender(io), ClientFlags::LOGIN, Some(BString::from(b"printf \xff".as_slice())))
+    fn client_role(driver: &mut RoleDriver) -> ClientRole {
+        use crate::tmux_transport::test_support::closed_sender;
+        let (mut io, peers) = driver.io_context_and_peers();
+        let sender = closed_sender(
+            peers,
+            io.io()
+                .resources_mut(),
+        );
+        ClientRole::new(sender, ClientFlags::LOGIN, Some(BString::from(b"printf \xff".as_slice())))
     }
 
     /// A role driver for tests that only need a role state, never its I/O.
@@ -2186,7 +2625,7 @@ mod tests {
     fn exit_reasons_keep_client_messages_exact() {
         let (runtime, mut driver) = role_driver(crate::app::core::test_support::test_core());
         let _entered = runtime.enter();
-        let role = client_role(&mut driver.io_context());
+        let role = client_role(&mut driver);
         assert_eq!(role.exit_message(), None);
 
         assert_exit_message(
@@ -2208,29 +2647,14 @@ mod tests {
     }
 
     #[test]
-    fn exit_message_wire_data_keeps_status_and_c_string_semantics() {
-        let status = 42_i32.to_ne_bytes();
-        let mut payload = status.to_vec();
-        payload.extend_from_slice(b"reason\0ignored");
-
-        let update = client_exit_from_wire(&payload).unwrap();
-        assert_eq!(update.exit_value, Some(42));
-        let message = update
-            .message
-            .unwrap();
-        assert_eq!(message, BString::from(b"reason".as_slice()));
-        assert!(client_exit_from_wire(&[]).is_some());
-        assert!(client_exit_from_wire(&[1, 2, 3]).is_none());
-    }
-
-    #[test]
     fn exec_wire_data_and_shell_command_are_owned_bytes() {
         let (runtime, mut driver) = role_driver(crate::app::core::test_support::test_core());
         let _entered = runtime.enter();
-        let role = client_role(&mut driver.io_context());
-        let exec = client_exec_from_wire(b"echo \xff\0/bin/sh\0trailing\0").unwrap();
-        assert_eq!(exec.command, BString::from(b"echo \xff".as_slice()));
-        assert_eq!(exec.shell, BString::from(b"/bin/sh".as_slice()));
+        let role = client_role(&mut driver);
+        let exec = ClientExecCommand {
+            command: BString::from(b"echo \xff".as_slice()),
+            shell: BString::from(b"/bin/sh".as_slice()),
+        };
         assert_eq!(role.shell_command(), BString::from(b"printf \xff".as_slice()));
 
         role.set_exec(exec);
@@ -2238,7 +2662,5 @@ mod tests {
         drop(role);
         assert_eq!(exec.command, BString::from(b"echo \xff".as_slice()));
         assert_eq!(exec.shell, BString::from(b"/bin/sh".as_slice()));
-        assert!(client_exec_from_wire(b"command\0").is_none());
-        assert!(client_exec_from_wire(b"command\0/bin/sh").is_none());
     }
 }

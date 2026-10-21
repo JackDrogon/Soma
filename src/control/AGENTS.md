@@ -3,7 +3,7 @@
 ## 概览
 
 tmux control mode（`-C`/`-CC`）的公开文本协议：命令行读入、回复分帧、pane 输出与异步通知。与
-`src/ipc/` 的私有 imsg 无关，这里的输出格式本身就是兼容性契约。
+`src/tmux_transport/` 的私有 imsg 无关，这里的输出格式本身就是兼容性契约。
 
 ## 文件地图
 

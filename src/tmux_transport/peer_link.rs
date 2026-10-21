@@ -43,7 +43,7 @@ const INITIAL_RECV_BUFFER_LEN: usize = 16 * 1024;
 /// queues that identity and wakes the role, which then services the peer --
 /// one read decoded straight out of the receive buffer, one gathered write of
 /// the frames `queue` encoded.
-pub struct PeerLink {
+pub(crate) struct PeerLink {
     stream: CoreStream,
     waker: Waker,
     codec: PeerMessageCodec,
@@ -97,7 +97,7 @@ struct Received {
 impl PeerLink {
     /// Takes a core-owned stream lease and schedules its first service to arm readiness polling.
     /// The codec, receive storage and write queue remain local to this link; no task is spawned.
-    pub fn new(source: ResourceEpoch, stream: CoreStream, ready: &Arc<EndpointReadyQueue>) -> Self {
+    pub(crate) fn new(source: ResourceEpoch, stream: CoreStream, ready: &Arc<EndpointReadyQueue>) -> Self {
         let link = Self {
             stream,
             waker: ready.waker(source),
@@ -116,7 +116,7 @@ impl PeerLink {
     }
 
     /// Schedules this peer's identity for a role turn; it performs no socket I/O or inline dispatch.
-    pub fn request_service(&self) {
+    pub(crate) fn request_service(&self) {
         self.waker
             .wake_by_ref();
     }
@@ -124,7 +124,7 @@ impl PeerLink {
     /// Encode `message` onto the write queue (upstream `imsg_compose`) and ask
     /// for the write.
     /// Encoding failure returns the original message, including its descriptor, without queuing it.
-    pub fn queue(&mut self, message: PeerMessage) -> std::result::Result<(), EncodeError> {
+    pub(crate) fn queue(&mut self, message: PeerMessage) -> std::result::Result<(), EncodeError> {
         self.outgoing
             .push_back(
                 self.codec
@@ -135,7 +135,7 @@ impl PeerLink {
     }
 
     /// Whether encoded frames still await writing, independent of current socket readiness.
-    pub fn has_pending_output(&self) -> bool {
+    pub(crate) fn has_pending_output(&self) -> bool {
         !self
             .outgoing
             .is_empty()
@@ -150,7 +150,7 @@ impl PeerLink {
     /// A read that carried descriptors never counts as short: the kernel ends
     /// a read after the message that brought them, however much is queued
     /// behind it.
-    pub fn read(&mut self) -> io::Result<PeerRead> {
+    pub(crate) fn read(&mut self) -> io::Result<PeerRead> {
         // The previous batch is fully decoded, so nothing points into the
         // buffer being replaced.
         if self.grow_recv_buffer {
@@ -207,7 +207,7 @@ impl PeerLink {
     /// The next complete frame of the current read (upstream `imsgbuf_get`),
     /// or `None` once the read is used up. A frame split across reads stays
     /// in the codec until the read that completes it.
-    pub fn next_message(&mut self) -> io::Result<Option<PeerMessage>> {
+    pub(crate) fn next_message(&mut self) -> io::Result<Option<PeerMessage>> {
         let Some(batch) = self
             .read_batch
             .as_mut()
@@ -234,7 +234,7 @@ impl PeerLink {
     /// A short write clears the write readiness and arms the waker. A full
     /// write that left frames queued -- the gather stops before a descriptor
     /// -- queues the peer for the next turn.
-    pub fn write(&mut self) -> io::Result<()> {
+    pub(crate) fn write(&mut self) -> io::Result<()> {
         if self
             .outgoing
             .is_empty()
@@ -268,7 +268,7 @@ impl PeerLink {
 
     /// Half-close the socket: the other side reads the end of the stream after
     /// the last frame already written.
-    pub fn shutdown_write(&self) -> io::Result<()> {
+    pub(crate) fn shutdown_write(&self) -> io::Result<()> {
         shutdown(
             self.stream
                 .get()
@@ -465,15 +465,14 @@ mod tests {
     use tokio::time::{Duration, timeout};
 
     use super::*;
-    use crate::ipc::PeerMessageHeader;
-    use crate::ipc::codec::{IMSG_FD_MARK, WIRE_HEADER_LEN};
     use crate::runtime::build_current_thread;
     #[cfg(soma_internal_resource_probe)]
     use crate::runtime::witness::live_counts;
     use crate::runtime::{IoResources, ModelLink, UnregisteredResource};
+    use soma_tmux_ipc::{FrameHeader, IMSG_FD_MARK, WIRE_HEADER_LEN};
 
     const RESET_CHILD_ENV: &str = "SOMA_WP8_PEER_RESET_CHILD";
-    const RESET_CHILD_TEST: &str = "ipc::peer_link::tests::real_socketpair_tail_precedes_reset_child";
+    const RESET_CHILD_TEST: &str = "tmux_transport::peer_link::tests::real_socketpair_tail_precedes_reset_child";
 
     mod socket_errors {
         use super::*;
@@ -512,7 +511,7 @@ mod tests {
 
     fn frame(message_type: u32, payload: &[u8], descriptor: Option<Descriptor<OwnedFd>>) -> PeerMessage {
         PeerMessage::new(
-            PeerMessageHeader {
+            FrameHeader {
                 message_type,
                 encoded_len: 0,
                 peer_id: 8,
@@ -1139,7 +1138,7 @@ mod tests {
                 .await;
             assert_eq!(
                 messages[0].header(),
-                PeerMessageHeader {
+                FrameHeader {
                     message_type: 21,
                     encoded_len: incoming.len() as u32,
                     peer_id: 8,

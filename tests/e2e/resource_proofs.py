@@ -365,14 +365,16 @@ SUPPORTING_CASES = (
         "runtime::io_resources::io_resources::tests::active_tty_panic_retains_root_for_tracked_restore",
         "src/runtime/io_resources/io_resources.rs",
     ),
-    _supporting("ipc::codec::tests::codec_drops_unbound_or_stale_descriptors", "src/ipc/codec.rs"),
     _supporting(
-        "ipc::codec::tests::codec_enforces_existing_maximum_and_rejects_only_malformed_lengths",
-        "src/ipc/codec.rs",
+        "tmux_transport::codec::tests::codec_drops_unbound_or_stale_descriptors", "src/tmux_transport/codec.rs"
     ),
     _supporting(
-        "ipc::codec::tests::codec_malformed_frame_reclaims_ancillary_and_queue_full_returns_owned_frame",
-        "src/ipc/codec.rs",
+        "tmux_transport::codec::tests::codec_enforces_existing_maximum_and_rejects_only_malformed_lengths",
+        "src/tmux_transport/codec.rs",
+    ),
+    _supporting(
+        "tmux_transport::codec::tests::codec_malformed_frame_reclaims_ancillary_and_queue_full_returns_owned_frame",
+        "src/tmux_transport/codec.rs",
     ),
     # The two outer wrappers of the real identify lifecycle runner. They drive
     # a real server through a shell runner and carry their own 70s deadline,

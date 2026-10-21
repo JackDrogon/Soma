@@ -1,4 +1,4 @@
-use crate::client::ClientView;
+use crate::client::{ClientView, DetachMode};
 use crate::command::queue::CmdCtx;
 use crate::command::table::{CmdExec, CmdResult};
 use crate::kernel::client_flags::ClientFlags;
@@ -6,7 +6,6 @@ use crate::kernel::error::{ClientError, Error, Result};
 use crate::kernel::queue_item::QueueFlow;
 use crate::language::Command;
 use crate::language::catalogue::client::CMD_SUSPEND_CLIENT_ENTRY;
-pub use crate::process::MessageType;
 use crate::server::ServerActions;
 use std::ptr;
 
@@ -30,17 +29,17 @@ fn cmd_detach_client_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdRes
     }
     // Step 1: validate authority before a multi-client detach can affect another client.
     validate_detach_scope(command, ctx)?;
-    // Step 2: choose the wire action once, then visit clients in their original order.
-    let message_type = if arguments.flag_count(b'P') != 0 {
-        MessageType::MSG_DETACHKILL
+    // Step 2: choose the detach mode once, then visit clients in their original order.
+    let mode = if arguments.flag_count(b'P') != 0 {
+        DetachMode::KillParent
     } else {
-        MessageType::MSG_DETACH
+        DetachMode::Detach
     };
     let detach = |client| {
         if let Some(shell_command) = arguments.get(b'E') {
             ClientView::new(command_pack.clients(), client).exec(shell_command);
         } else {
-            ServerActions::new(command_pack.server()).detach_client(client, message_type);
+            ServerActions::new(command_pack.server()).detach_client(client, mode);
         }
     };
     if arguments.flag_count(b's') != 0 {

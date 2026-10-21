@@ -1,7 +1,6 @@
 # Plain-data structs whose fields are plain `pub` (plans/field-encapsulation.md §2). Every other struct keeps
 # all fields private. Added only after lead review; columns: file, struct, reason code (R1 input record,
 # R2 sampled facts / outcome, R3 plain value, R4 static table row, R5 detached payload / handoff).
-src/client/client_messages.rs	IncomingCommand	R5
 src/client/file/client_files.rs	FileData	R5
 src/command/interaction/mode/copy/copy_argument_spec.rs	CopyArgumentSpec	R4
 src/command/parser/command_parse_input.rs	CommandParseInput	R1
@@ -41,8 +40,7 @@ src/format/draw/drawing.rs	FormatDrawInputs	R1
 src/format/expander.rs	FormatExpandState	R1
 src/format/format_start_request.rs	FormatStartRequest	R5
 src/format/pane_presentation_access.rs	PaneModeSummary	R2
-src/ipc/accepted_input.rs	AcceptedInput	R5
-src/ipc/peer_message.rs	PeerMessageHeader	R3
+src/tmux_transport/accepted_input.rs	AcceptedInput	R5
 src/kernel/cell.rs	Cell	R3
 src/kernel/colour/colour.rs	ColourEscapeFacts	R2
 src/kernel/colour/colour.rs	X11Parse	R2

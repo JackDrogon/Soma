@@ -94,6 +94,7 @@ mod tests {
     mod history_commands {
         use crate::app::core::CoreState;
         use crate::app::driver::{RoleDriver, run_role};
+        use crate::client::ExitReply;
         use crate::command::queue::cmdq_next;
         use crate::config::options::OptionOwner;
         use crate::control::test_support::{queued_client, replies};
@@ -294,7 +295,13 @@ mod tests {
                                 let client = clients
                                     .client(client)
                                     .unwrap();
-                                assert_eq!(client.exit_status(), 1);
+                                assert!(matches!(
+                                    client.exit_reply(),
+                                    ExitReply::Exit {
+                                        status: 1,
+                                        ..
+                                    }
+                                ));
                             });
                     }
                 }

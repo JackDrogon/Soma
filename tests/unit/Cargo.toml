@@ -29,6 +29,7 @@ tokio.workspace = true
 unicode-width.workspace = true
 usdt = { workspace = true, optional = true }
 xerror.workspace = true
+soma-tmux-ipc.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

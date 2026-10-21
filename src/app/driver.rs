@@ -28,16 +28,13 @@ use crate::control::{self, ControlEndpointOutcome};
 use crate::emulator::input::input_handle_deadline;
 use crate::emulator::screen_write::screen_write_handle_synchronized_output_due;
 use crate::format::{FormatStartRequest, format_shutdown_jobs};
-use crate::ipc::{
-    AcceptedInput, AcceptedInputReceiver, AcceptedInputSender, PeerMessage, accepted_input_channel,
-};
 use crate::kernel::DeferredFree;
 use crate::kernel::model_key::{ClientFileKey, ClientKey, WindowKey};
 use crate::mux::window::Panes;
 use crate::platform::log::LogBytes;
+use crate::process::Process;
 use crate::process::{JobDriverEvent, JobEventReceiver, JobEventSender, ProcessIo, job_event_channel};
 use crate::process::{JobRegistry, JobRequest, apply_job_request, job_kill_all};
-use crate::process::{PeerId, PeerTarget, PeerWrite, Process};
 use crate::runtime::RoleSignalReceivers;
 use crate::runtime::flow::{
     DataEntryReceiver, DataEntrySender, IoTaskExit, ResourceEpoch, TryDataEntry, data_entry,
@@ -46,7 +43,11 @@ use crate::runtime::{DeadlineKind, DeadlineOwner, DueDeadline};
 use crate::runtime::{EndpointEvent, EndpointOwner, EndpointReadyQueue};
 use crate::runtime::{IoContext, IoResources, IoTaskKind, TaskFailure, TaskMetadata, TrackTaskError};
 use crate::server::terminal_viewport::screen_write_handle_offset_due;
-use crate::server::{ServerIo, server_client_dispatch, server_client_handle_redraw_due, server_client_lost};
+use crate::server::{ServerIo, server_client_handle_redraw_due, server_client_lost};
+use crate::tmux_transport::{
+    AcceptedInput, AcceptedInputReceiver, AcceptedInputSender, PeerId, PeerMessage, PeerTarget, PeerWrite,
+    Peers, accepted_input_channel,
+};
 use crate::tty::TtyOutputCommand;
 use crate::tty::driver::{
     TtyDriverEvent, TtyEventReceiver, TtyEventSender, TtyTerminalCause, tty_event_channel,
@@ -87,6 +88,7 @@ fn build_role_runtime(builder: impl FnOnce() -> io::Result<Runtime>) -> io::Resu
 /// dropping this value is not a substitute for the driver's explicit async shutdown.
 pub(crate) struct IoState {
     // Peers release their socket holds before the resource table drops.
+    peers: Peers,
     process: Process,
     signal_callback: Option<SignalCallback>,
     resources: IoResources,
@@ -126,7 +128,9 @@ impl IoState {
         let (tty_event_sender, tty_event_receiver) = tty_event_channel();
         let (job_event_sender, job_event_receiver) = job_event_channel();
         let (file_event_sender, file_event_receiver) = file_event_channel();
+        let peer_ready = Arc::default();
         Self {
+            peers: Peers::new(Arc::clone(&peer_ready)),
             process: Process::default(),
             signal_callback: None,
             resources: IoResources::default(),
@@ -145,7 +149,7 @@ impl IoState {
             file_event_receiver,
             pending_file_event: None,
             endpoint_ready: Arc::default(),
-            peer_ready: Arc::default(),
+            peer_ready,
             jobs: JobRegistry::default(),
             tasks: JoinSet::new(),
             core_turn_requested: false,
@@ -156,16 +160,21 @@ impl IoState {
     /// Splits disjoint I/O facilities into a temporary synchronous view without the role root.
     /// The view borrows this state; it neither transfers resource ownership nor drives async waiting.
     pub(crate) fn context(&mut self) -> ServerIo<'_> {
+        self.context_and_peers()
+            .0
+    }
+
+    /// Borrows runtime facilities and the peer table separately so endpoints receive peers explicitly.
+    pub(crate) fn context_and_peers(&mut self) -> (ServerIo<'_>, &mut Peers) {
         let io = IoContext::new(
             &mut self.resources,
             &mut self.tasks,
             &self.data_sender,
             &self.endpoint_ready,
-            &self.peer_ready,
             &mut self.core_turn_requested,
         );
         let process = ProcessIo::new(io, &mut self.process, &mut self.jobs, &self.job_event_sender);
-        ServerIo::new(process, &self.tty_event_sender, &self.file_event_sender)
+        (ServerIo::new(process, &self.tty_event_sender, &self.file_event_sender), &mut self.peers)
     }
 
     /// Borrows the listener-to-role handoff route without adding it to a domain I/O block.
@@ -173,7 +182,7 @@ impl IoState {
         &self.accepted_input_sender
     }
 
-    /// Exclusively borrows the peer table without transferring the role's transport ownership.
+    /// Exclusively borrows the process role without transferring ownership.
     pub(crate) fn process(&mut self) -> &mut Process {
         &mut self.process
     }
@@ -185,11 +194,21 @@ impl IoState {
     /// Borrows the real flow queue pair and owners without retaining any resource.
     #[cfg(soma_internal_resource_probe)]
     pub(crate) fn resource_snapshot(&self) -> crate::runtime::census::NativeResourceSnapshot {
+        // An uninitialized process role has no peer table to report yet.
+        let census_peers = |census: &mut crate::runtime::census::ResourceCensus| {
+            if self
+                .process
+                .is_initialized()
+            {
+                self.peers
+                    .census(census);
+            }
+        };
         crate::app::resource_census::collect(
             &self.core,
             &self.resources,
             &self.jobs,
-            &self.process,
+            census_peers,
             (&self.data_sender, &self.data_receiver),
         )
     }
@@ -1313,16 +1332,29 @@ impl RoleDriver {
             .context()
     }
 
+    /// Splits the I/O view from the peer table for synchronous endpoint operations.
+    pub(crate) fn io_context_and_peers(&mut self) -> (ServerIo<'_>, &mut Peers) {
+        self.io
+            .context_and_peers()
+    }
+
     /// Borrows the role's transport owner without transferring root ownership.
     pub(super) fn io_state(&mut self) -> &mut IoState {
         &mut self.io
     }
 
-    /// Borrows the peer/process table for a synchronous role operation.
+    /// Borrows the process role for a synchronous operation.
     pub(crate) fn process_mut(&mut self) -> &mut Process {
         &mut self
             .io
             .process
+    }
+
+    /// Exclusively borrows the peer table without transferring transport ownership.
+    pub(crate) fn peers_mut(&mut self) -> &mut Peers {
+        &mut self
+            .io
+            .peers
     }
 
     /// Admits one resource task, spawns it locally and records its join obligation before returning.
@@ -1476,7 +1508,7 @@ impl RoleDriver {
     /// Errors propagate at their original stage; retirement safe points bracket I/O dispatch.
     pub(crate) async fn process_turn(&mut self) -> io::Result<()> {
         self.io
-            .process
+            .peers
             .drain_outbox();
         self.wait_for_progress()
             .await?;
@@ -1500,7 +1532,7 @@ impl RoleDriver {
         self.dispatch_io_turn()?;
         self.retire_peers();
         self.io
-            .process
+            .peers
             .drain_outbox();
         Ok(())
     }
@@ -1533,7 +1565,7 @@ impl RoleDriver {
                 || loopcb(self) != 0;
             self.retire_peers();
             self.io
-                .process
+                .peers
                 .drain_outbox();
             if exit {
                 break;
@@ -1555,11 +1587,11 @@ impl RoleDriver {
     pub(crate) async fn flush_peer(&mut self, id: PeerId) -> io::Result<()> {
         loop {
             self.io
-                .process
+                .peers
                 .drain_outbox();
             let Some(peer) = self
                 .io
-                .process
+                .peers
                 .peer(id)
             else {
                 return Err(peer_ended_with_output());
@@ -1588,11 +1620,11 @@ impl RoleDriver {
         // Dispatch can remove peers, so recheck the first pending output after every turn.
         loop {
             self.io
-                .process
+                .peers
                 .drain_outbox();
             let Some(peer) = self
                 .io
-                .process
+                .peers
                 .first_pending_peer()
             else {
                 break;
@@ -1607,12 +1639,12 @@ impl RoleDriver {
         // Half-close failure dispatch can remove another peer; resolve stable identities each time.
         for id in self
             .io
-            .process
+            .peers
             .peer_ids()
         {
             if self
                 .io
-                .process
+                .peers
                 .shutdown_peer(id)
                 .is_err()
             {
@@ -1627,7 +1659,7 @@ impl RoleDriver {
         let mut index = 0;
         while let Some(id) = self
             .io
-            .process
+            .peers
             .peer_id_at(index)
         {
             // Removal swap-fills this slot, so only surviving peers advance the cursor.
@@ -1636,7 +1668,7 @@ impl RoleDriver {
             }
         }
         self.io
-            .process
+            .peers
             .retire_peers(
                 &mut self
                     .io
@@ -1648,7 +1680,7 @@ impl RoleDriver {
     fn remove_if_client_lost(&mut self, id: PeerId) -> bool {
         let Some(client) = self
             .io
-            .process
+            .peers
             .peer_client(id)
         else {
             return false;
@@ -1664,7 +1696,7 @@ impl RoleDriver {
         });
         if !held {
             self.io
-                .process
+                .peers
                 .remove_peer(id);
         }
         !held
@@ -1674,8 +1706,8 @@ impl RoleDriver {
     fn dispatch_peer_message(&mut self, id: PeerId, message: Option<&mut PeerMessage>) {
         let Some(target) = self
             .io
-            .process
-            .begin_dispatch(id)
+            .peers
+            .begin_peer_dispatch(id)
         else {
             return;
         };
@@ -1692,39 +1724,14 @@ impl RoleDriver {
                     .io
                     .core
                     .shared_state();
-                let mut io = self.io_context();
-                dispatch_server_client_frame(&root, *client, message, io.process_io());
+                let (mut io, peers) = self.io_context_and_peers();
+                crate::connection::dispatch(root.command_borrow(), *client, message, peers, io.process_io());
             }
         }
         self.io
-            .process
-            .finish_dispatch(id, target);
+            .peers
+            .finish_peer_dispatch(id, target);
         self.remove_if_client_lost(id);
-    }
-}
-
-/// Dispatches one server-client frame and immediately executes decoded command-layer work.
-/// Identify completion reaches startup before another frame, peer restoration or any driver effects.
-pub(crate) fn dispatch_server_client_frame(
-    core: &CoreState,
-    key: ClientKey,
-    message: Option<&mut PeerMessage>,
-    io: &mut ProcessIo<'_>,
-) {
-    // Step 1: finish server/client decoding at the original peer dispatch point.
-    let handoff = server_client_dispatch(core.server_borrow(), key, message, io);
-    // Step 2: route the decoded value without adding a queue or an event-loop turn.
-    match handoff {
-        Some(crate::client::CommandHandoff::Incoming(command)) => {
-            CommandQueues::new(core.command_borrow()).submit_incoming(command);
-        }
-        Some(crate::client::CommandHandoff::StartConfig) => {
-            crate::command::configuration::start_cfg(core.command_borrow());
-        }
-        Some(crate::client::CommandHandoff::FileData(file)) => {
-            crate::command::file_operations::deliver_data(core.command_borrow(), file);
-        }
-        None => {}
     }
 }
 
@@ -1795,7 +1802,7 @@ pub(crate) fn service_peer(id: PeerId, driver: &mut RoleDriver) {
         return;
     }
     let Some(peer) = driver
-        .process_mut()
+        .peers_mut()
         .peer(id)
     else {
         return;
@@ -1808,11 +1815,11 @@ pub(crate) fn service_peer(id: PeerId, driver: &mut RoleDriver) {
         return end_peer(id, driver);
     }
     driver
-        .process_mut()
+        .peers_mut()
         .drain_outbox();
     // Step 2: one write, then end a bad peer only after its output drains.
     match driver
-        .process_mut()
+        .peers_mut()
         .write_peer(id)
     {
         Ok(PeerWrite::Continue) => {}
@@ -1825,10 +1832,10 @@ pub(crate) fn service_peer(id: PeerId, driver: &mut RoleDriver) {
 /// failure or a malformed frame, each of which upstream answers with a `NULL`
 /// dispatch.
 pub(crate) fn read_peer(id: PeerId, driver: &mut RoleDriver) -> bool {
-    use crate::ipc::PeerRead;
+    use crate::tmux_transport::PeerRead;
 
     match driver
-        .process_mut()
+        .peers_mut()
         .read_peer(id)
     {
         Ok(PeerRead::NotReady) => return true,
@@ -1837,7 +1844,7 @@ pub(crate) fn read_peer(id: PeerId, driver: &mut RoleDriver) -> bool {
     }
     loop {
         match driver
-            .process_mut()
+            .peers_mut()
             .next_frame(id)
         {
             Ok(Some(message)) => dispatch_owned_message(id, message, driver),
@@ -1859,7 +1866,7 @@ fn dispatch_owned_message(id: PeerId, mut message: PeerMessage, driver: &mut Rol
     let header = message.header();
     crate::log_debug!("peer {id:?} message {}", header.message_type);
     if !driver
-        .process_mut()
+        .peers_mut()
         .check_version(id, header)
     {
         return;
@@ -1870,7 +1877,7 @@ fn dispatch_owned_message(id: PeerId, mut message: PeerMessage, driver: &mut Rol
 /// The peer stops for good; its owner hears about it through a `None` dispatch.
 fn end_peer(id: PeerId, driver: &mut RoleDriver) {
     if driver
-        .process_mut()
+        .peers_mut()
         .end_peer(id)
     {
         driver.dispatch_peer_message(id, None);
@@ -1913,7 +1920,7 @@ mod tests {
     /// Losing a job client during synchronous formatting keeps storage until the driver's safe point.
     #[test]
     fn format_tree_does_not_change_lost_client_deferred_reclamation() {
-        use crate::client::test_support::create_client_from_fd;
+        use crate::app::test_support::connect_client;
         use crate::format::{FormatFlags, FormatTag, FormatTree};
 
         let runtime = crate::runtime::build_current_thread().unwrap();
@@ -1923,7 +1930,12 @@ mod tests {
         crate::command::test_support::initialize_options(&core);
         let mut driver = RoleDriver::start(owner).unwrap();
         driver.install_process(
-            Process::start(b"", b"format-client-loss", nix::sys::signal::SigSet::empty()),
+            Process::start(
+                b"",
+                b"format-client-loss",
+                nix::sys::signal::SigSet::empty(),
+                soma_tmux_ipc::PROTOCOL_VERSION,
+            ),
             |_, _, _| {},
         );
         let clients = core.client_borrow();
@@ -1937,7 +1949,7 @@ mod tests {
 
         for with_tree in [false, true] {
             let (socket, _remote) = StdUnixStream::pair().unwrap();
-            let key = create_client_from_fd(&core, socket.into(), &mut driver.io_context());
+            let key = connect_client(&core, &mut driver, socket.into());
             let mut tree = with_tree.then(|| {
                 FormatTree::new_no_jobs(
                     core.format_borrow(),
@@ -2017,21 +2029,31 @@ mod tests {
 
         use super::*;
         use crate::client::file::{ClientFileEvent, FileAdmission};
-        use crate::client::{Client, ClientView};
+        use crate::client::{Client, ClientSendFailed, ClientView};
         use crate::command::file_operations::probe::{self, FileProbe};
-        use crate::ipc::AcceptedConnection;
-        use crate::ipc::codec::{IMSG_FD_MARK, WIRE_HEADER_LEN};
         use crate::kernel::client_flags::ClientFlags;
-        use crate::process::{MessageType, PROTOCOL_VERSION, PeerSender};
         use crate::server::client_lifecycle::create as create_client;
+        use crate::tmux_transport::AcceptedConnection;
+        use soma_tmux_ipc::{IMSG_FD_MARK, MessageType, PROTOCOL_VERSION, WIRE_HEADER_LEN, message};
 
         /// Real server-side client and peer; only the remote socket belongs to the fixture.
         struct ConnectedClient<'a> {
             driver: &'a mut RoleDriver,
             core: Arc<CoreState>,
-            sender: PeerSender,
+            peer: PeerId,
             client: ClientKey,
             remote: StdUnixStream,
+        }
+
+        /// Whether the server end of the peer socket is open, seen from `remote`: a one-byte write succeeds while
+        /// it is open and fails with `EPIPE` once it is closed. Only for peers that read no more frames, since the
+        /// probe byte stays in the server's receive buffer.
+        fn server_end_open(remote: &StdUnixStream) -> bool {
+            match rustix::net::send(remote, b"\0", SendFlags::NOSIGNAL) {
+                Ok(_) => true,
+                Err(rustix::io::Errno::PIPE) => false,
+                Err(error) => panic!("unexpected peer socket probe error: {error}"),
+            }
         }
 
         impl<'a> ConnectedClient<'a> {
@@ -2041,7 +2063,7 @@ mod tests {
                     .core
                     .shared_state();
                 driver.install_process(
-                    Process::start(b"", b"peer-contract", nix::sys::signal::SigSet::empty()),
+                    Process::start(b"", b"peer-contract", nix::sys::signal::SigSet::empty(), PROTOCOL_VERSION),
                     |_, _, _| {},
                 );
                 let (stream, remote) = StdUnixStream::pair().unwrap();
@@ -2053,25 +2075,38 @@ mod tests {
                     .writable()
                     .await
                     .unwrap();
-                let client = create_client(
-                    core.server_borrow(),
-                    AcceptedConnection::new(stream),
-                    driver
-                        .io_context()
-                        .process_io(),
-                );
+                let (mut io, peers) = driver.io_context_and_peers();
+                let client =
+                    create_client(core.server_borrow(), AcceptedConnection::new(stream), peers, io.process_io());
                 let view = ClientView::new(core.client_borrow(), client);
                 view.retain();
-                let sender = view
-                    .read(Client::peer_sender)
+                let peer = view
+                    .read(Client::peer_id)
                     .unwrap();
                 Self {
                     driver,
                     core,
-                    sender,
+                    peer,
                     client,
                     remote,
                 }
+            }
+
+            /// Queues a server-to-client frame through the client's own send path.
+            fn queue_frame(
+                &self,
+                message_type: MessageType,
+                payload: &[u8],
+            ) -> std::result::Result<(), ClientSendFailed> {
+                let peer = ClientView::new(
+                    self.core
+                        .client_borrow(),
+                    self.client,
+                )
+                .read(Client::peer_sender)
+                .ok_or(ClientSendFailed)?;
+                peer.send_payload(message_type, payload, None)
+                    .map_err(|_| ClientSendFailed)
             }
 
             async fn send(&mut self, bytes: &[u8], descriptor: Option<OwnedFd>) {
@@ -2125,10 +2160,7 @@ mod tests {
                     callback,
                 );
                 self.driver
-                    .flush_peer(
-                        self.sender
-                            .id(),
-                    )
+                    .flush_peer(self.peer)
                     .await
                     .unwrap();
                 let mut header = [0; WIRE_HEADER_LEN];
@@ -2170,13 +2202,7 @@ mod tests {
                         .read(Client::flags)
                         .contains(ClientFlags::DEAD)
                 );
-                assert_eq!(
-                    view.read(Client::peer_id),
-                    Some(
-                        self.sender
-                            .id()
-                    )
-                );
+                assert_eq!(view.read(Client::peer_id), Some(self.peer));
             }
 
             /// Peer removal makes another terminal delivery impossible, not merely harmless to a dead owner.
@@ -2192,34 +2218,23 @@ mod tests {
                 assert_eq!(view.read(Client::peer_id), None);
                 assert!(
                     self.driver
-                        .process_mut()
-                        .peer(
-                            self.sender
-                                .id()
-                        )
+                        .peers_mut()
+                        .peer(self.peer)
                         .is_none()
                 );
                 let pins = clients.with_clients(|clients| clients.client_pins(self.client));
                 for _ in 0..2 {
-                    service_peer(
-                        self.sender
-                            .id(),
-                        self.driver,
-                    );
+                    service_peer(self.peer, self.driver);
                     assert_eq!(clients.with_clients(|clients| clients.client_pins(self.client)), pins);
                     assert!(
                         self.driver
-                            .process_mut()
-                            .peer(
-                                self.sender
-                                    .id()
-                            )
+                            .peers_mut()
+                            .peer(self.peer)
                             .is_none()
                     );
                 }
                 assert!(
-                    self.sender
-                        .send(MessageType::MSG_IDENTIFY_DONE, &[], None)
+                    self.queue_frame(MessageType::MSG_IDENTIFY_DONE, &[])
                         .is_err()
                 );
             }
@@ -2242,18 +2257,7 @@ mod tests {
                 }
                 self.driver
                     .retire_peers();
-                assert!(matches!(
-                    self.driver
-                        .io
-                        .resources
-                        .lifecycle(
-                            self.sender
-                                .id()
-                                .into_inner()
-                                .resource()
-                        ),
-                    Ok(ResourceLifecycle::Closed)
-                ));
+                assert!(!server_end_open(&self.remote), "retirement left the peer socket open");
                 let mut remaining = self
                     .driver
                     .file_done_turn_cutoff();
@@ -2425,22 +2429,13 @@ mod tests {
                             Some(descriptor.into()),
                         )
                         .await;
-                    assert!(read_peer(
-                        fixture
-                            .sender
-                            .id(),
-                        fixture.driver
-                    ));
+                    assert!(read_peer(fixture.peer, fixture.driver));
                     assert_eq!(calls.get(), 2, "one read did not synchronously dispatch every frame");
                     assert!(
                         fixture
                             .driver
-                            .process_mut()
-                            .next_frame(
-                                fixture
-                                    .sender
-                                    .id()
-                            )
+                            .peers_mut()
+                            .next_frame(fixture.peer)
                             .unwrap()
                             .is_none()
                     );
@@ -2480,24 +2475,14 @@ mod tests {
                     .await;
                 for _ in 0..32 {
                     fixture
-                        .sender
-                        .send(MessageType::MSG_IDENTIFY_DONE, &[], None)
+                        .queue_frame(MessageType::MSG_IDENTIFY_DONE, &[])
                         .unwrap();
                 }
-                service_peer(
-                    fixture
-                        .sender
-                        .id(),
-                    fixture.driver,
-                );
+                service_peer(fixture.peer, fixture.driver);
                 let peer = fixture
                     .driver
-                    .process_mut()
-                    .peer(
-                        fixture
-                            .sender
-                            .id(),
-                    )
+                    .peers_mut()
+                    .peer(fixture.peer)
                     .unwrap();
                 assert!(peer.is_bad() && !peer.is_terminal() && peer.has_pending_output());
                 fixture.assert_live();
@@ -2515,8 +2500,7 @@ mod tests {
                 );
                 assert!(
                     fixture
-                        .sender
-                        .send(MessageType::MSG_IDENTIFY_DONE, &[], None)
+                        .queue_frame(MessageType::MSG_IDENTIFY_DONE, &[])
                         .is_err()
                 );
                 assert_eq!(
@@ -2526,12 +2510,7 @@ mod tests {
                     0
                 );
 
-                service_peer(
-                    fixture
-                        .sender
-                        .id(),
-                    fixture.driver,
-                );
+                service_peer(fixture.peer, fixture.driver);
                 fixture.assert_ended_once();
                 let mut received = vec![0; 33 * WIRE_HEADER_LEN];
                 fixture
@@ -2563,9 +2542,6 @@ mod tests {
                 let mut fixture = ConnectedClient::new(&mut driver).await;
                 let called = Rc::new(Cell::new(0));
                 let observed = called.clone();
-                let sender = fixture
-                    .sender
-                    .clone();
                 let mut probe = fixture
                     .remote
                     .try_clone()
@@ -2591,8 +2567,7 @@ mod tests {
                         server_client_lost(core.server(), key.unwrap());
                         assert_eq!(view.read(Client::peer_id), None);
                         assert!(
-                            sender
-                                .send(MessageType::MSG_IDENTIFY_DONE, &[], None)
+                            view.send(&message::IdentifyDone.encode())
                                 .is_err()
                         );
                         assert_eq!(
@@ -2622,19 +2597,16 @@ mod tests {
                         None,
                     )
                     .await;
-                let resource = fixture
-                    .sender
-                    .id()
-                    .into_inner()
-                    .resource();
-                assert!(matches!(
+                // The probe clone made the shared socket nonblocking: no EOF yet means the server end is open.
+                assert_eq!(
                     fixture
-                        .driver
-                        .io
-                        .resources
-                        .lifecycle(resource),
-                    Ok(ResourceLifecycle::Active)
-                ));
+                        .remote
+                        .read(&mut [0])
+                        .unwrap_err()
+                        .kind(),
+                    ErrorKind::WouldBlock,
+                    "peer socket closed before the turn"
+                );
                 // One real turn delivers the signal, removes the owner, retires, then reaches I/O.
                 fixture
                     .driver
@@ -2678,14 +2650,7 @@ mod tests {
                     "read continued after callback removed its owner"
                 );
                 fixture.assert_ended_once();
-                assert!(matches!(
-                    fixture
-                        .driver
-                        .io
-                        .resources
-                        .lifecycle(resource),
-                    Ok(ResourceLifecycle::Closed)
-                ));
+                // Reading EOF from the remote end shows the retired peer's socket is closed.
                 fixture
                     .remote
                     .set_nonblocking(false)
@@ -2723,16 +2688,11 @@ mod tests {
                 let mut driver = start_driver();
                 let mut fixture = ConnectedClient::new(&mut driver).await;
                 fixture
-                    .sender
-                    .send(MessageType::MSG_IDENTIFY_DONE, b"ordinary", None)
+                    .queue_frame(MessageType::MSG_IDENTIFY_DONE, b"ordinary")
                     .unwrap();
                 fixture
                     .driver
-                    .flush_peer(
-                        fixture
-                            .sender
-                            .id(),
-                    )
+                    .flush_peer(fixture.peer)
                     .await
                     .unwrap();
                 let mut ordinary = vec![0; WIRE_HEADER_LEN + b"ordinary".len()];
@@ -2744,19 +2704,14 @@ mod tests {
                 assert!(
                     !fixture
                         .driver
-                        .process_mut()
-                        .peer(
-                            fixture
-                                .sender
-                                .id()
-                        )
+                        .peers_mut()
+                        .peer(fixture.peer)
                         .unwrap()
                         .has_pending_output()
                 );
                 fixture.assert_live();
                 fixture
-                    .sender
-                    .send(MessageType::MSG_IDENTIFY_DONE, b"queued", None)
+                    .queue_frame(MessageType::MSG_IDENTIFY_DONE, b"queued")
                     .unwrap();
                 fixture
                     .driver
@@ -2768,11 +2723,7 @@ mod tests {
                     .core_turn_requested = true;
                 fixture
                     .driver
-                    .flush_peer(
-                        fixture
-                            .sender
-                            .id(),
-                    )
+                    .flush_peer(fixture.peer)
                     .await
                     .unwrap();
                 assert!(
@@ -2785,12 +2736,8 @@ mod tests {
                 assert!(
                     fixture
                         .driver
-                        .process_mut()
-                        .peer(
-                            fixture
-                                .sender
-                                .id()
-                        )
+                        .peers_mut()
+                        .peer(fixture.peer)
                         .unwrap()
                         .has_pending_output()
                 );
@@ -2810,30 +2757,18 @@ mod tests {
                 assert!(
                     fixture
                         .driver
-                        .process_mut()
-                        .peer(
-                            fixture
-                                .sender
-                                .id()
-                        )
+                        .peers_mut()
+                        .peer(fixture.peer)
                         .unwrap()
                         .is_terminal()
                 );
                 fixture
                     .driver
-                    .process_mut()
-                    .remove_peer(
-                        fixture
-                            .sender
-                            .id(),
-                    );
+                    .peers_mut()
+                    .remove_peer(fixture.peer);
                 let error = fixture
                     .driver
-                    .flush_peer(
-                        fixture
-                            .sender
-                            .id(),
-                    )
+                    .flush_peer(fixture.peer)
                     .await
                     .unwrap_err();
                 assert_eq!(error.kind(), ErrorKind::BrokenPipe);
@@ -2845,21 +2780,16 @@ mod tests {
                 for shutdown in [false, true] {
                     let fixture = ConnectedClient::new(&mut driver).await;
                     fixture
-                        .sender
-                        .send(MessageType::MSG_IDENTIFY_DONE, b"pending", None)
+                        .queue_frame(MessageType::MSG_IDENTIFY_DONE, b"pending")
                         .unwrap();
                     fixture
                         .driver
-                        .process_mut()
+                        .peers_mut()
                         .drain_outbox();
                     fixture
                         .driver
-                        .process_mut()
-                        .shutdown_peer(
-                            fixture
-                                .sender
-                                .id(),
-                        )
+                        .peers_mut()
+                        .shutdown_peer(fixture.peer)
                         .unwrap();
                     let error = if shutdown {
                         fixture
@@ -2870,11 +2800,7 @@ mod tests {
                     } else {
                         fixture
                             .driver
-                            .flush_peer(
-                                fixture
-                                    .sender
-                                    .id(),
-                            )
+                            .flush_peer(fixture.peer)
                             .await
                             .unwrap_err()
                     };
@@ -2889,8 +2815,7 @@ mod tests {
                 for fail_in_io in [false, true] {
                     let fixture = ConnectedClient::new(&mut driver).await;
                     fixture
-                        .sender
-                        .send(MessageType::MSG_IDENTIFY_DONE, b"pending", None)
+                        .queue_frame(MessageType::MSG_IDENTIFY_DONE, b"pending")
                         .unwrap();
                     fixture
                         .driver
@@ -2914,11 +2839,7 @@ mod tests {
                         .core_turn_requested = fail_in_io;
                     let error = fixture
                         .driver
-                        .flush_peer(
-                            fixture
-                                .sender
-                                .id(),
-                        )
+                        .flush_peer(fixture.peer)
                         .await
                         .unwrap_err();
                     assert_eq!(error.kind(), ErrorKind::BrokenPipe);
@@ -2938,12 +2859,8 @@ mod tests {
                     assert_eq!(
                         fixture
                             .driver
-                            .process_mut()
-                            .peer(
-                                fixture
-                                    .sender
-                                    .id()
-                            )
+                            .peers_mut()
+                            .peer(fixture.peer)
                             .unwrap()
                             .has_pending_output(),
                         !fail_in_io,
@@ -2989,34 +2906,12 @@ mod tests {
                     } else {
                         rustix::net::shutdown(&fixture.remote, rustix::net::Shutdown::Read).unwrap();
                         fixture
-                            .sender
-                            .send(MessageType::MSG_IDENTIFY_DONE, b"write-error", None)
+                            .queue_frame(MessageType::MSG_IDENTIFY_DONE, b"write-error")
                             .unwrap();
                     }
-                    service_peer(
-                        fixture
-                            .sender
-                            .id(),
-                        fixture.driver,
-                    );
+                    service_peer(fixture.peer, fixture.driver);
                     fixture.assert_ended_once();
-                    assert!(
-                        matches!(
-                            fixture
-                                .driver
-                                .io
-                                .resources
-                                .lifecycle(
-                                    fixture
-                                        .sender
-                                        .id()
-                                        .into_inner()
-                                        .resource()
-                                ),
-                            Ok(ResourceLifecycle::Active)
-                        ),
-                        "retired inside the dispatch"
-                    );
+                    assert!(server_end_open(&fixture.remote), "retired inside the dispatch");
                     fixture
                         .finish()
                         .await;

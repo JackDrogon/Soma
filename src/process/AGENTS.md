@@ -19,8 +19,7 @@
 | pane 进程伴随表：`PaneProcessRegistry`（`CompanionSlots<PaneKey, PaneProcessRecord>`，只按 `PaneKey`，不铸 key） | `pane/pane_process_registry.rs` |
 | pane 字节流 `PaneIo`：PTY/pipe `NativeEndpoint`、modular 输出/pipe offset 与 base offset、ingress take/restore、未读量与 pipe 转发、PTY resize FIFO（`PaneResizes`；单项 `PaneResize` 在 `pane/pane_resizes.rs`）与 resize deadline 序号、输出代数与最后输出时间；与 `PaneProcess` 同槽（record 字段顺序 `process` → `io`），需要 app `IoContext` 的 open/service/close 编排留在调用方 | `pane/pane_io.rs` |
 | editor 临时文件唯一所有者 `EditorFile`（路径 + pid，按采样长度读原始字节，`Drop` 尽力 unlink）；完成回调槽在 `ui::pane::PaneUi` | `pane/editor_file.rs` |
-| peer 进程与信号掩码：`Process`（按值归 driver 的 `IoState`）、`Peer`、census；具体数据步骤 `read_peer`/`next_frame`、`begin_dispatch`/`finish_dispatch`、`check_version`、`write_peer`（`PeerWrite`）/`end_peer`、`drain_outbox` 与 lost-client 身份复核；逐 peer 读帧/同步派发/写入编排在 app driver；发送端 `PeerSender::send` | `process.rs`；`peer_sender.rs`；`src/app/driver.rs` |
-| 私有 IPC 协议身份：消息标签 `MessageType`、协议版本 `PROTOCOL_VERSION`（锁定的 `tests/e2e/check-identify-lifecycle.py` 按路径读取版本） | `protocol.rs` |
+| 进程角色 `Process`（按值归 driver 的 `IoState`；C `proc_start`、`proc_set_signals` 那部分）：角色名、日志、进程标题、信号处置与原始掩码、退出与初始化标记；`start` 收协议版本只为写启动日志，process 不依赖两个协议 crate。peer 表在 `src/tmux_transport/peers.rs` | `process.rs` |
 | 父侧预构造、多线程 fork 与分配器陷阱测试辅助（`ForkAwareTestAllocator` 等） | `test_support.rs` |
 
 ## fork/exec 边界
@@ -36,7 +35,5 @@
 - job 启动不接 Host 或事实查询闭包；closing 准入先于 env/shell/home 读取，准入、server 唯一准备、具体数据启动在同一同步 role turn 内完成，不 await、不执行领域回调。format FIFO 与 copy queue callback 仍在原点触发启动，失败的 owner release 仍由调用方原序处理。
 - job 输出按 `JOB_READ_QUANTUM` 分块，经有界 channel 交付；写端受背压暂停时不能丢字节，也不能饿死反向流。
 - `Close` 记为 `Cancelled`。终止原因来自真实 I/O 错误，不做合并或吞掉。
-- peer 分段只交付数据：wire/version、消息及 FD 所有权、身份与退役仍归 process；尚无完整 frame 不产生终止通知。每帧同步派发后才取下一帧，target 只恢复给原 epoch 的存活 peer。
-- app driver 的 `service_peer`/`read_peer` 按原序调用具体步骤，并直接分派 client 角色或 server client 用例；`run_process`、`process_turn`、`flush_peer`、`shutdown_peers` 与 lost-client 复核由 driver 编排，不再通过 `PeerDispatch` 借用角色循环。process 保留 pending/exit/identity 查询、`shutdown_peer` 的 half-close/terminal 提交与 `retire_peers` 的资源关闭屏障，不执行角色派发或等待。
 - job 的 update/complete delivery 沿用唯一 `JobOwner`，不 pin、不增加释放分派或 Drop 清理；registry 只收具体 `JobRegistry`/`IoResources` 数据，不收 I/O 块。complete 保持 join + terminal + reap → 一次交付 → 重查 → quiesce → finalize → `JobReleased` 的时点，取消不交付 complete。
 - 子进程回收与 job/PTY 描述符生命周期跨越本目录与 `src/app/driver.rs`；pane/window 之间的共享关系在 `src/mux/`，改动时追踪两侧清理顺序。

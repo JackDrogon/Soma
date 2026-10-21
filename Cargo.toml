@@ -9,7 +9,7 @@ members = [
     "src/platform",
     "src/runtime",
     "src/buffer",
-    "src/ipc",
+    "src/tmux_transport",
     "src/language",
     "src/config",
     "src/parser",
@@ -25,8 +25,10 @@ members = [
     "src/ui",
     "src/server",
     "src/command",
+    "src/connection",
     "src/app",
     "tests/unit",
+    "crates/soma-tmux-ipc",
 ]
 resolver = "3"
 
@@ -41,7 +43,7 @@ soma-kernel = { path = "src/kernel" }
 soma-platform = { path = "src/platform" }
 soma-runtime = { path = "src/runtime" }
 soma-buffer = { path = "src/buffer" }
-soma-ipc = { path = "src/ipc" }
+soma-tmux-transport = { path = "src/tmux_transport" }
 soma-language = { path = "src/language" }
 soma-config = { path = "src/config" }
 soma-parser = { path = "src/parser" }
@@ -57,7 +59,9 @@ soma-control = { path = "src/control" }
 soma-ui = { path = "src/ui" }
 soma-server = { path = "src/server" }
 soma-command = { path = "src/command" }
+soma-connection = { path = "src/connection" }
 soma-app = { path = "src/app" }
+soma-tmux-ipc = { path = "crates/soma-tmux-ipc" }
 nix = { version = "0.31.3", default-features = false, features = ["process", "signal"] }
 signal-hook-registry = "1.4.8"
 rustix = { version = "1.1.5", default-features = false, features = ["std", "event", "fs", "net", "pipe", "process", "pty", "rand", "stdio", "system", "termios", "thread", "time", "use-libc"] }
@@ -146,6 +150,7 @@ jiff.workspace = true
 pure-rust-locales.workspace = true
 unicode-width.workspace = true
 xerror.workspace = true
+soma-tmux-ipc.workspace = true
 criterion.workspace = true
 
 [[bench]]

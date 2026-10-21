@@ -285,6 +285,7 @@ mod tests {
 
     mod clients {
         use super::*;
+        use crate::client::ExitReply;
 
         /// Given a client without credentials, when ACL access is checked, then it is rejected with the fixed message.
         #[test]
@@ -311,12 +312,10 @@ mod tests {
                         .flags()
                         .contains(ClientFlags::EXIT)
                 );
-                assert_eq!(
-                    client
-                        .exit_message()
-                        .map(|message| message.as_ref()),
-                    Some(b"access not allowed".as_slice())
-                );
+                assert!(matches!(
+                    client.exit_reply(),
+                    ExitReply::Exit { message: Some(message), .. } if message == b"access not allowed"
+                ));
             });
             assert!(!acl.join(&mut Client::empty()));
         }

@@ -580,11 +580,7 @@ pub(crate) mod tests {
                                 .insert_flags(PaneFlags::EMPTY)
                         });
                     let (socket, _peer) = UnixStream::pair().unwrap();
-                    let client = crate::client::test_support::create_client_from_fd(
-                        &core,
-                        socket.into(),
-                        &mut driver.io_context(),
-                    );
+                    let client = crate::app::test_support::connect_client(&core, &mut driver, socket.into());
                     let state = QueueState::new(
                         Some(crate::kernel::target::ResolvedTarget {
                             pane: Some(pane),

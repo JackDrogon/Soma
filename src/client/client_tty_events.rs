@@ -140,12 +140,12 @@ impl ClientTtyEvents<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::test_support::connect_client;
     use crate::client::ClientView;
-    use crate::client::test_support::create_client_from_fd;
     use crate::kernel::DeferredFree;
     use crate::kernel::client_flags::ClientFlags;
     use crate::runtime::{ModelLink, UnregisteredResource};
-    use crate::server::{server_client_dispatch, server_client_loop};
+    use crate::server::server_client_loop;
     use crate::tty::{TtyFlags, TtyOutputCommand};
     use crate::ui::prompt::Prompt;
     use std::rc::Rc;
@@ -247,7 +247,7 @@ mod tests {
             }
             let mut driver = crate::app::driver::RoleDriver::start(root).unwrap();
             let (socket, _peer) = UnixStream::pair().unwrap();
-            let key = create_client_from_fd(&core, socket.into(), &mut driver.io_context());
+            let key = connect_client(&core, &mut driver, socket.into());
             let (terminal, mut terminal_peer) = UnixStream::pair().unwrap();
             terminal_peer
                 .set_nonblocking(true)
@@ -331,14 +331,8 @@ mod tests {
                 .unwrap_or_else(|_| panic!("terminal queue full"));
 
             driver.dispatch_tty_events();
-            server_client_dispatch(
-                core.server_borrow(),
-                key,
-                None,
-                driver
-                    .io_context()
-                    .process_io(),
-            );
+            let (mut io, peers) = driver.io_context_and_peers();
+            crate::connection::dispatch(core.command_borrow(), key, None, peers, io.process_io());
 
             clients.with_clients(|clients| {
                 let client = clients

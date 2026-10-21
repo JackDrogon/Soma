@@ -10,10 +10,9 @@ use crate::kernel::model_key::{ClientKey, SessionKey, WindowKey};
 use crate::kernel::pane_id::PaneId;
 use crate::kernel::theme::ClientTheme;
 use crate::mux::options::OptionView;
-use crate::process::MessageType;
-use crate::process::{PeerId, PeerSender, Process};
 use crate::runtime::deadline_state::DeadlineState;
 use crate::runtime::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner};
+use crate::tmux_transport::{PeerId, PeerSender};
 use crate::tty::client_terminal::ClientTerminal;
 use crate::tty::keys::tty_keys_build;
 use crate::tty::{TtyFlags, TtyOutputCommand, TtyOutputContext, TtyOutputOptions};
@@ -24,6 +23,7 @@ use crate::text::number::scan_unsigned_prefix;
 use bstr::{BStr, BString};
 use nix::unistd::Pid;
 use std::collections::VecDeque;
+use std::ffi::CString;
 use std::os::fd::{OwnedFd, RawFd};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -100,7 +100,7 @@ impl IdentifiedDescriptors {
 ///
 /// The process driver owns the peer socket and terminal resource; this component owns only send capability,
 /// pending identify descriptors and captured exit bytes. The aggregate performs drain and close sequencing.
-pub(crate) struct Connection {
+pub(crate) struct PeerIdentity {
     name: Option<BString>,
     peer: Option<PeerSender>,
     /// Accepted socket credentials, with `u32::MAX` standing for an unavailable identity.
@@ -116,19 +116,15 @@ pub(crate) struct Connection {
     /// closes.
     fd: Option<RawFd>,
     identified: IdentifiedDescriptors,
-    retval: i32,
     creation_time: Timestamp,
     /// Stable tie-break token for the exit deadline, not a scheduled time or an armed-state indicator.
     exit_deadline_order: Option<DeadlineDispatchOrder>,
-    exit_type: ClientExitType,
-    exit_msgtype: Option<MessageType>,
-    exit_session: BString,
-    exit_message: Option<BString>,
-    /// Latches loss before callbacks can re-enter teardown; it is never reset on this connection.
+    exit_reply: ExitReply,
+    /// Latches loss before callbacks can re-enter teardown; it is never reset for this peer identity.
     teardown_started: bool,
 }
 
-impl Default for Connection {
+impl Default for PeerIdentity {
     fn default() -> Self {
         Self {
             name: None,
@@ -139,19 +135,15 @@ impl Default for Connection {
             pid: Pid::from_raw(0),
             fd: Some(0),
             identified: IdentifiedDescriptors::default(),
-            retval: 0,
             creation_time: Timestamp::UNIX_EPOCH,
             exit_deadline_order: None,
-            exit_type: ClientExitType::default(),
-            exit_msgtype: None,
-            exit_session: BString::default(),
-            exit_message: None,
+            exit_reply: ExitReply::default(),
             teardown_started: false,
         }
     }
 }
 
-impl Connection {
+impl PeerIdentity {
     /// Builds an unidentified slot; accept-time setup must supply credentials, timestamps, peer and deadline order.
     pub(crate) fn new() -> Self {
         Self::default()
@@ -294,70 +286,14 @@ impl Connection {
         self.exit_deadline_order = Some(order);
     }
 
-    /// Status serialized in a normal `MSG_EXIT`, initially zero; detach/shutdown use separate frame kinds.
-    pub(crate) fn exit_status(&self) -> i32 {
-        self.retval
+    /// Borrows the complete pending reply, including its captured bytes.
+    pub(crate) fn exit_reply(&self) -> &ExitReply {
+        &self.exit_reply
     }
 
-    /// Stores the normal-exit status without requesting exit or changing its frame kind.
-    pub(crate) fn set_exit_status(&mut self, code: i32) {
-        self.retval = code;
-    }
-
-    /// Frame policy for pending exit: return status, server shutdown, or captured detach request.
-    pub(crate) fn exit_type(&self) -> ClientExitType {
-        self.exit_type
-    }
-
-    /// Changes exit framing only; detach policy additionally requires `request_detach` to capture its payload.
-    pub(crate) fn set_exit_type(&mut self, exit_type: ClientExitType) {
-        self.exit_type = exit_type;
-    }
-
-    /// Borrows the optional reason serialized with MSG_EXIT; an empty reason
-    /// still produces a present C-string field, unlike `None`.
-    pub(crate) fn exit_message(&self) -> Option<&BStr> {
-        self.exit_message
-            .as_ref()
-            .map(|message| BStr::new(message.as_slice()))
-    }
-
-    /// Owns a normal-exit reason, including an empty C-string field; does not itself request exit.
-    pub(crate) fn set_exit_message(&mut self, message: BString) {
-        self.exit_message = Some(message);
-    }
-
-    /// Commits detach data after the root has requested exit and resolved the session's name.
-    pub(crate) fn request_detach(&mut self, message_type: MessageType, session_name: BString) {
-        self.exit_type = ClientExitType::Detach;
-        self.exit_msgtype = Some(message_type);
-        self.exit_session = session_name;
-    }
-
-    /// Borrows the committed detach frame type and captured session name.
-    /// Requires a prior detach request; later session rename/destruction must
-    /// not alter the bytes eventually sent to the peer.
-    ///
-    /// # Panics
-    /// Panics if no detach request has supplied the frame type.
-    pub(crate) fn detach_message(&self) -> (MessageType, &[u8]) {
-        (
-            self.exit_msgtype
-                .expect("detach requested without a message type"),
-            self.exit_session(),
-        )
-    }
-
-    /// Session name captured by the detach request; empty until a detach is requested.
-    pub(crate) fn exit_session(&self) -> &[u8] {
-        &self.exit_session
-    }
-
-    /// Clears the captured session bytes before releasing the reason, without resetting exit policy or status.
-    pub(crate) fn clear_exit_state(&mut self) {
-        self.exit_session
-            .clear();
-        self.exit_message = None;
+    /// Changes the pending reply without requesting exit or running lifecycle effects.
+    pub(crate) fn exit_reply_mut(&mut self) -> &mut ExitReply {
+        &mut self.exit_reply
     }
 
     /// Whether loss has already crossed its one-way admission boundary, even while callbacks retain the client.
@@ -385,7 +321,7 @@ impl Connection {
 /// queue, file and event pins keep storage alive through callbacks, and final
 /// reclamation waits for terminal/control close barriers and deferred free.
 pub struct Client {
-    connection: Connection,
+    peer_identity: PeerIdentity,
     pause_age: u32,
     terminal: ClientTerminal,
     input: Input,
@@ -422,9 +358,9 @@ impl Drop for Client {
 }
 
 impl Client {
-    /// Lends connection state for identification and lifecycle updates.
-    pub(crate) fn connection_mut(&mut self) -> &mut Connection {
-        &mut self.connection
+    /// Lends peer identity state for identification and lifecycle updates.
+    pub(crate) fn peer_identity_mut(&mut self) -> &mut PeerIdentity {
+        &mut self.peer_identity
     }
 
     /// Lends input state for deadline setup and paste expiration.
@@ -472,11 +408,11 @@ impl Client {
     /// Keeps peer/identified descriptor destruction before terminal and prompt teardown.
     fn release_connection_owners(&mut self) {
         drop(
-            self.connection
+            self.peer_identity
                 .take_peer(),
         );
         let (stdin, stdout) = self
-            .connection
+            .peer_identity
             .take_identified();
         drop(stdin);
         drop(stdout);
@@ -515,7 +451,7 @@ impl Client {
     /// A client with no peer, session, terminal resource, or pending work.
     pub(crate) fn empty() -> Client {
         Client {
-            connection: Connection::new(),
+            peer_identity: PeerIdentity::new(),
             pause_age: 0,
             terminal: ClientTerminal::new(),
             input: Input::new(),
@@ -563,13 +499,13 @@ impl Client {
     /// Borrows the assigned raw client name; before identification returns empty
     /// bytes without inventing a process/TTY name.
     pub fn name(&self) -> &[u8] {
-        self.connection
+        self.peer_identity
             .name()
     }
 
     /// Commits the identified name, using the process identity when no terminal name was supplied.
     pub(super) fn identify_name(&mut self, terminal_name: Option<BString>) {
-        self.connection
+        self.peer_identity
             .identify_name(terminal_name);
         crate::log_debug!("client {self:p} name is {}", LogBytes::new(self.name()));
     }
@@ -584,31 +520,31 @@ impl Client {
     /// Snapshots the accepted peer identity, or `None` after its sender is
     /// removed during loss; the process driver owns the underlying socket.
     pub fn peer_id(&self) -> Option<PeerId> {
-        self.connection
+        self.peer_identity
             .peer_id()
     }
 
     /// Clones peer send capability beyond this borrow; `None` once loss has removed the stored sender.
-    pub fn peer_sender(&self) -> Option<PeerSender> {
-        self.connection
+    pub(crate) fn peer_sender(&self) -> Option<PeerSender> {
+        self.peer_identity
             .peer_sender()
     }
 
     /// The immutable user identity captured when the peer was accepted.
     pub fn peer_uid(&self) -> u32 {
-        self.connection
+        self.peer_identity
             .peer_uid()
     }
 
     /// The immutable group identity captured when the peer was accepted.
     pub fn peer_gid(&self) -> u32 {
-        self.connection
+        self.peer_identity
             .peer_gid()
     }
 
     /// Lends descriptors still owned by identification; taking a slot transfers ownership, not a raw-fd alias.
     pub fn identified(&mut self) -> &mut IdentifiedDescriptors {
-        self.connection
+        self.peer_identity
             .identified()
     }
 
@@ -643,8 +579,8 @@ impl Client {
     /// Port of `server_client_is_bracket_paste()`: applies timing/flag transitions using
     /// this client's diagnostic name; delimiters return false, contents true.
     pub fn is_bracket_paste(&mut self, core: ClientBorrow<'_>, key: Key) -> bool {
-        let (connection, input, flags) = (&self.connection, &mut self.input, &mut self.flags);
-        let name = connection.name();
+        let (identity, input, flags) = (&self.peer_identity, &mut self.input, &mut self.flags);
+        let name = identity.name();
         let now = core
             .clock()
             .now();
@@ -668,8 +604,8 @@ impl Client {
             .tty()
             .term()
             .has(TtyCode::TTYC_ENBP);
-        let (connection, input, flags) = (&self.connection, &mut self.input, &mut self.flags);
-        let name = connection.name();
+        let (identity, input, flags) = (&self.peer_identity, &mut self.input, &mut self.flags);
+        let name = identity.name();
         let now = core
             .clock()
             .now();
@@ -712,7 +648,7 @@ impl Client {
             return;
         }
         let order = self
-            .connection
+            .peer_identity
             .exit_deadline_order()
             .expect("client missing exit deadline order");
         let at = Instant::now() + Duration::from_secs(10);
@@ -727,12 +663,13 @@ impl Client {
             .clear_key_table()
     }
 
-    /// Clears loss-time connection and input state, transferring the table for release after the borrow.
+    /// Clears loss-time peer identity and input state, transferring the table for release after the borrow.
     pub fn clear_loss_state(&mut self) -> Option<KeyTableRef> {
         self.path = None;
         self.cwd = None;
-        self.connection
-            .clear_exit_state();
+        self.peer_identity
+            .exit_reply_mut()
+            .release_bytes();
         self.clear_key_table()
     }
 
@@ -953,14 +890,14 @@ impl Client {
 
     /// Client-reported process ID, not the server PID or a pane child; zero before PID identification.
     pub fn pid(&self) -> Pid {
-        self.connection
+        self.peer_identity
             .pid()
     }
 
     /// Borrows the cached raw peer user name; `None` means the UID lookup has
     /// not supplied a name, while an empty cached name remains `Some`.
     pub fn user(&self) -> Option<&BStr> {
-        self.connection
+        self.peer_identity
             .user()
     }
 
@@ -979,7 +916,7 @@ impl Client {
 
     /// Wall-clock accept time used for client ordering; an uninitialized client uses the Unix epoch.
     pub fn creation_time(&self) -> Timestamp {
-        self.connection
+        self.peer_identity
             .creation_time()
     }
 
@@ -1101,29 +1038,16 @@ impl Client {
         self.format_cycle_deadline_order = Some(order);
     }
 
-    /// Status for normal `MSG_EXIT` framing, initially zero; independent of detach/shutdown frame selection.
-    pub fn exit_status(&self) -> i32 {
-        self.connection
-            .exit_status()
-    }
-
-    /// Pending exit's frame policy; merely inspecting it neither requests exit nor waits for output to drain.
-    pub fn exit_type(&self) -> ClientExitType {
-        self.connection
-            .exit_type()
-    }
-
-    /// Borrows the optional reason serialized with MSG_EXIT; an empty reason
-    /// still produces a present C-string field, unlike `None`.
-    pub fn exit_message(&self) -> Option<&BStr> {
-        self.connection
-            .exit_message()
+    /// Borrows the pending reply; inspecting it neither requests exit nor waits for output to drain.
+    pub fn exit_reply(&self) -> &ExitReply {
+        self.peer_identity
+            .exit_reply()
     }
 
     /// Borrows the numeric TTY descriptor alias; it never owns or closes the
     /// resource. `None` is set before identify handoff and after resource close.
     pub fn fd(&self) -> Option<RawFd> {
-        self.connection
+        self.peer_identity
             .fd()
     }
 
@@ -1140,13 +1064,13 @@ impl Client {
 
     /// The name the client identified with; `None` differs from an empty name in logs.
     pub fn assigned_name(&self) -> Option<&BStr> {
-        self.connection
+        self.peer_identity
             .assigned_name()
     }
 
     /// Caches the user name looked up from the peer uid; later reads reuse it.
     pub fn remember_user(&mut self, user: BString) -> &BStr {
-        self.connection
+        self.peer_identity
             .remember_user(user)
     }
 
@@ -1157,9 +1081,11 @@ impl Client {
     }
 
     /// Records normal-exit status without requesting exit or changing detach/shutdown policy.
+    /// Detach and shutdown ignore the status because C never sends it in those replies.
     pub fn set_exit_status(&mut self, code: i32) {
-        self.connection
-            .set_exit_status(code);
+        self.peer_identity
+            .exit_reply_mut()
+            .set_status(code);
     }
 
     /// Requests loop-driven exit after pending output drains; does not close transports or destroy the session.
@@ -1168,20 +1094,26 @@ impl Client {
             .insert(ClientFlags::EXIT);
     }
 
-    /// Stores the message before requesting exit; return status and exit kind remain unchanged.
+    /// Stores a normal-exit message before requesting exit; status and reply kind remain unchanged.
+    /// Detach and shutdown ignore the message because C never sends it in those replies.
     pub fn exit_with_message(&mut self, message: BString) {
-        self.connection
-            .set_exit_message(message);
+        self.peer_identity
+            .exit_reply_mut()
+            .set_message(message);
         self.flags
             .insert(ClientFlags::EXIT);
     }
 
     /// Commits detach after the root view resolves the attached session's name.
-    pub fn request_detach(&mut self, message_type: MessageType, session_name: BString) {
+    pub fn request_detach(&mut self, mode: DetachMode, session_name: BString) {
         self.flags
             .insert(ClientFlags::EXIT);
-        self.connection
-            .request_detach(message_type, session_name);
+        *self
+            .peer_identity
+            .exit_reply_mut() = ExitReply::Detach {
+            mode,
+            session: session_name,
+        };
     }
 
     /// Selects the server-shutdown exit frame and requests exit; output drain
@@ -1189,8 +1121,9 @@ impl Client {
     pub fn request_shutdown_exit(&mut self) {
         self.flags
             .insert(ClientFlags::EXIT);
-        self.connection
-            .set_exit_type(ClientExitType::Shutdown);
+        *self
+            .peer_identity
+            .exit_reply_mut() = ExitReply::Shutdown;
     }
 
     /// Adds only redraw parts; callers retain responsibility for when rendering runs.
@@ -1396,7 +1329,7 @@ impl Client {
     /// Clears only the borrowed descriptor alias after resource handoff/close,
     /// never closing the resource table's independently owned descriptor.
     pub fn forget_fd(&mut self) {
-        self.connection
+        self.peer_identity
             .forget_fd();
     }
 
@@ -1473,19 +1406,8 @@ impl Client {
 
     /// Whether loss is already admitted; recursive loss callbacks must not start teardown again.
     pub(super) fn teardown_started(&self) -> bool {
-        self.connection
+        self.peer_identity
             .teardown_started()
-    }
-
-    /// Borrows the committed detach frame type and captured session name.
-    /// Requires a prior detach request; later session rename/destruction must
-    /// not alter the bytes eventually sent to the peer.
-    ///
-    /// # Panics
-    /// Panics if no detach request has captured its frame type.
-    pub fn detach_message(&self) -> (MessageType, &[u8]) {
-        self.connection
-            .detach_message()
     }
 
     /// Port of `file_can_print()`: file stdout/stderr is available only to
@@ -1541,13 +1463,8 @@ impl Client {
         }
     }
 
-    /// Port of `server_client_dispatch_shell()`: sends the validated global
-    /// default shell (or fallback) as MSG_SHELL, then kills that registered
-    /// client's peer even if sending was rejected.
-    ///
-    /// # Panics
-    /// Panics if the client/peer is missing or required storage is incompatibly borrowed.
-    pub(super) fn dispatch_shell(core: ClientBorrow<'_>, key: ClientKey, process: &mut Process) {
+    /// Selects the validated global default shell, falling back to `PATH_BSHELL` when invalid.
+    pub fn default_shell(core: ClientBorrow<'_>) -> CString {
         let mut shell = core
             .options()
             .at(OptionOwner::GlobalSession)
@@ -1557,16 +1474,7 @@ impl Client {
                 .to_bytes()
                 .into();
         }
-        let shell = build_c_string(|writer| writer.bytes(&shell));
-        let peer = core.with_clients(|clients| {
-            clients
-                .client(key)
-                .expect("shell client disappeared")
-                .peer_sender()
-                .expect("live client is missing its peer")
-        });
-        let _ = peer.send(MessageType::MSG_SHELL, shell.as_bytes_with_nul(), None);
-        process.kill_peer(peer.id());
+        build_c_string(|writer| writer.bytes(&shell))
     }
 
     /// Port of `server_client_control_flags()`: resolves named control flags
@@ -1687,7 +1595,7 @@ impl<'a> ClientOutput<'a> {
                 .expect("TTY client is not registered");
             let flags = client.flags;
             let name = client
-                .connection
+                .peer_identity
                 .name();
             let theme = client.theme;
             let (tty, written, discarded) = client
@@ -1729,8 +1637,8 @@ use crate::kernel::key::Key;
 use crate::kernel::key::MouseLocation;
 use crate::platform::PATH_BSHELL;
 
-use super::ClientExitType;
 use super::input::Input;
+use super::{DetachMode, ExitReply};
 
 #[cfg(test)]
 mod tests {
@@ -2163,7 +2071,7 @@ mod tests {
                 .unwrap();
             let mut client = Client::empty();
             client
-                .connection
+                .peer_identity
                 .set_fd(terminal.as_raw_fd());
             assert_eq!(client.fd(), Some(terminal.as_raw_fd()));
             // When
@@ -2217,9 +2125,8 @@ mod tests {
         }
     }
 
-    mod connection {
-        use super::super::{ClientExitType, Connection};
-        use crate::process::MessageType;
+    mod peer_identity {
+        use super::super::{DetachMode, ExitReply, PeerIdentity};
         use crate::runtime::DeadlineDispatchOrder;
         use crate::runtime::witness::Descriptor;
         use bstr::{BStr, BString};
@@ -2231,53 +2138,47 @@ mod tests {
 
         #[test]
         fn new_matches_unidentified_connection_defaults() {
-            let mut connection = Connection::new();
-            assert_eq!(connection.assigned_name(), None);
-            assert_eq!(connection.name(), b"");
-            assert_eq!(connection.peer_id(), None);
+            let mut identity = PeerIdentity::new();
+            assert_eq!(identity.assigned_name(), None);
+            assert_eq!(identity.name(), b"");
+            assert_eq!(identity.peer_id(), None);
             assert!(
-                connection
+                identity
                     .peer_sender()
                     .is_none()
             );
-            assert_eq!(connection.peer_uid(), u32::MAX);
-            assert_eq!(connection.peer_gid(), u32::MAX);
-            assert_eq!(connection.user(), None);
-            assert_eq!(connection.pid(), Pid::from_raw(0));
-            assert_eq!(connection.fd(), Some(0));
-            assert_eq!(connection.creation_time(), Timestamp::UNIX_EPOCH);
-            assert_eq!(connection.exit_status(), 0);
-            assert_eq!(connection.exit_type(), ClientExitType::Return);
-            assert_eq!(connection.exit_deadline_order(), None);
-            assert!(
-                connection
-                    .exit_msgtype
-                    .is_none()
+            assert_eq!(identity.peer_uid(), u32::MAX);
+            assert_eq!(identity.peer_gid(), u32::MAX);
+            assert_eq!(identity.user(), None);
+            assert_eq!(identity.pid(), Pid::from_raw(0));
+            assert_eq!(identity.fd(), Some(0));
+            assert_eq!(identity.creation_time(), Timestamp::UNIX_EPOCH);
+            assert_eq!(
+                identity.exit_reply(),
+                &ExitReply::Exit {
+                    status: 0,
+                    message: None
+                }
             );
+            assert_eq!(identity.exit_deadline_order(), None);
+            assert!(!identity.teardown_started());
             assert!(
-                connection
-                    .exit_session
-                    .is_empty()
-            );
-            assert_eq!(connection.exit_message(), None);
-            assert!(!connection.teardown_started());
-            assert!(
-                !connection
+                !identity
                     .identified()
                     .has_stdin()
             );
             assert!(
-                !connection
+                !identity
                     .identified()
                     .has_stdout()
             );
             assert!(
-                connection
+                identity
                     .take_peer()
                     .is_none()
             );
             assert!(
-                connection
+                identity
                     .take_peer()
                     .is_none()
             );
@@ -2285,67 +2186,74 @@ mod tests {
 
         #[test]
         fn identity_and_exit_state_round_trip_raw_bytes() {
-            let mut connection = Connection::new();
-            connection.set_pid(Pid::from_raw(42));
-            connection.identify_name(None);
-            assert_eq!(connection.name(), b"client-42");
-            connection.identify_name(Some(BString::from(b"name-\xff")));
-            assert_eq!(connection.assigned_name(), Some(BStr::new(b"name-\xff")));
-            connection.identify_name(Some(BString::default()));
-            assert_eq!(connection.assigned_name(), Some(BStr::new(b"")));
-            connection.set_peer_uid(123);
-            connection.set_peer_gid(456);
-            assert_eq!(connection.peer_uid(), 123);
-            assert_eq!(connection.peer_gid(), 456);
-            assert_eq!(connection.remember_user(BString::from(b"user-\xfe")), BStr::new(b"user-\xfe"));
-            assert_eq!(connection.user(), Some(BStr::new(b"user-\xfe")));
+            let mut identity = PeerIdentity::new();
+            identity.set_pid(Pid::from_raw(42));
+            identity.identify_name(None);
+            assert_eq!(identity.name(), b"client-42");
+            identity.identify_name(Some(BString::from(b"name-\xff")));
+            assert_eq!(identity.assigned_name(), Some(BStr::new(b"name-\xff")));
+            identity.identify_name(Some(BString::default()));
+            assert_eq!(identity.assigned_name(), Some(BStr::new(b"")));
+            identity.set_peer_uid(123);
+            identity.set_peer_gid(456);
+            assert_eq!(identity.peer_uid(), 123);
+            assert_eq!(identity.peer_gid(), 456);
+            assert_eq!(identity.remember_user(BString::from(b"user-\xfe")), BStr::new(b"user-\xfe"));
+            assert_eq!(identity.user(), Some(BStr::new(b"user-\xfe")));
             let time = Timestamp::new(123, 456_000).unwrap();
-            connection.set_creation_time(time);
-            assert_eq!(connection.creation_time(), time);
+            identity.set_creation_time(time);
+            assert_eq!(identity.creation_time(), time);
             let order = DeadlineDispatchOrder::new(7).unwrap();
-            connection.set_exit_deadline_order(order);
-            assert_eq!(connection.exit_deadline_order(), Some(order));
-            connection.set_exit_status(7);
-            connection.set_exit_type(ClientExitType::Shutdown);
-            assert_eq!(connection.exit_type(), ClientExitType::Shutdown);
-            connection.request_detach(MessageType::MSG_DETACHKILL, BString::from(b"session-\xff"));
-            connection.set_exit_message(BString::default());
-            assert_eq!(connection.exit_message(), Some(BStr::new(b"")));
-            assert!(
-                connection
-                    .detach_message()
-                    .0
-                    == MessageType::MSG_DETACHKILL
-            );
+            identity.set_exit_deadline_order(order);
+            assert_eq!(identity.exit_deadline_order(), Some(order));
+            identity
+                .exit_reply_mut()
+                .set_status(7);
+            identity
+                .exit_reply_mut()
+                .set_message(BString::default());
             assert_eq!(
-                connection
-                    .detach_message()
-                    .1,
-                b"session-\xff"
+                identity.exit_reply(),
+                &ExitReply::Exit {
+                    status: 7,
+                    message: Some(BString::default())
+                }
             );
-            connection.clear_exit_state();
-            assert!(
-                connection
-                    .detach_message()
-                    .0
-                    == MessageType::MSG_DETACHKILL
-            );
+            *identity.exit_reply_mut() = ExitReply::Shutdown;
+            assert_eq!(identity.exit_reply(), &ExitReply::Shutdown);
+            *identity.exit_reply_mut() = ExitReply::Detach {
+                mode: DetachMode::KillParent,
+                session: BString::from(b"session-\xff"),
+            };
+            identity
+                .exit_reply_mut()
+                .set_message(BString::default());
             assert_eq!(
-                connection
-                    .detach_message()
-                    .1,
-                b""
+                identity.exit_reply(),
+                &ExitReply::Detach {
+                    mode: DetachMode::KillParent,
+                    session: BString::from(b"session-\xff")
+                }
             );
-            assert_eq!(connection.exit_message(), None);
-            assert_eq!(connection.exit_status(), 7);
-            assert_eq!(connection.exit_type(), ClientExitType::Detach);
-            connection.set_teardown_started();
-            assert!(connection.teardown_started());
+            identity
+                .exit_reply_mut()
+                .release_bytes();
+            let released = ExitReply::Detach {
+                mode: DetachMode::KillParent,
+                session: BString::default(),
+            };
+            assert_eq!(identity.exit_reply(), &released);
+            identity
+                .exit_reply_mut()
+                .set_status(7);
+            assert_eq!(identity.exit_reply(), &released);
+            identity.set_teardown_started();
+            assert!(identity.teardown_started());
         }
 
         #[test]
         fn take_identified_empties_both_slots_without_closing_the_taken_owners() {
-            let mut connection = Connection::new();
+            let mut identity = PeerIdentity::new();
             let (stdin, mut stdin_peer) = UnixStream::pair().unwrap();
             let (stdout, mut stdout_peer) = UnixStream::pair().unwrap();
             stdin_peer
@@ -2356,24 +2264,24 @@ mod tests {
                 .unwrap();
             let stdin_fd = stdin.as_raw_fd();
             let stdout_fd = stdout.as_raw_fd();
-            connection
+            identity
                 .identified()
                 .replace_stdin(Some(Descriptor::owned(stdin.into())));
-            connection
+            identity
                 .identified()
                 .replace_stdout(Some(Descriptor::owned(stdout.into())));
-            let (stdin, stdout) = connection.take_identified();
+            let (stdin, stdout) = identity.take_identified();
             assert!(
-                !connection
+                !identity
                     .identified()
                     .has_stdin()
             );
             assert!(
-                !connection
+                !identity
                     .identified()
                     .has_stdout()
             );
-            let (empty_stdin, empty_stdout) = connection.take_identified();
+            let (empty_stdin, empty_stdout) = identity.take_identified();
             assert!(empty_stdin.is_none() && empty_stdout.is_none());
             let stdin = stdin
                 .unwrap()
@@ -2423,8 +2331,9 @@ mod tests {
 
     use super::*;
     use crate::app::core::CoreState;
+    use crate::app::test_support::connect_client;
     use crate::client::file::{ClientFiles, FileScope};
-    use crate::client::test_support::{self, create_client_from_fd};
+    use crate::client::test_support;
     use crate::client::{ClientView, KeyEvent};
     use crate::command::interaction::key_dispatch::server_client_handle_key;
     use crate::control::ControlClients;
@@ -2433,6 +2342,7 @@ mod tests {
     use crate::runtime::witness::Descriptor;
     use crate::server::ServerActions;
     use crate::ui::prompt::Prompt;
+    use soma_tmux_ipc::MessageType;
     use std::rc::Rc;
     use test_support::register_test_client;
 
@@ -2549,23 +2459,23 @@ mod tests {
                 .set_default(crate::config::options::OptionDef::find(b"extended-keys").unwrap(), None);
             let mut driver = crate::app::driver::RoleDriver::start(root).unwrap();
             let (socket, _peer) = UnixStream::pair().unwrap();
-            let key = create_client_from_fd(&core, socket.into(), &mut driver.io_context());
+            let key = connect_client(&core, &mut driver, socket.into());
             let client = ClientView::new(clients, key);
             client.update(|client| {
                 let peer = client
-                    .connection
+                    .peer_identity
                     .take_peer()
                     .expect("accepted client missing peer");
                 assert_eq!(client.peer_id(), None);
                 assert!(
                     client
-                        .connection
+                        .peer_identity
                         .take_peer()
                         .is_none()
                 );
                 let id = peer.id();
                 client
-                    .connection
+                    .peer_identity
                     .set_peer(peer);
                 assert_eq!(client.peer_id(), Some(id));
             });
@@ -3163,7 +3073,7 @@ mod tests {
         fn read_exit_frame(peer: &mut std::os::unix::net::UnixStream) -> (u32, Vec<u8>) {
             use std::io::Read;
 
-            let mut header = [0; crate::ipc::codec::WIRE_HEADER_LEN];
+            let mut header = [0; soma_tmux_ipc::WIRE_HEADER_LEN];
             peer.read_exact(&mut header)
                 .unwrap();
             let message_type = u32::from_ne_bytes(
@@ -3181,6 +3091,389 @@ mod tests {
             peer.read_exact(&mut payload)
                 .unwrap();
             (message_type, payload)
+        }
+
+        /// The deferred lock command reaches the peer with exactly one NUL after terminal suspension.
+        #[test]
+        fn lock_frame_terminates_the_deferred_command_once() {
+            use crate::platform::pty::open_pty;
+            use crate::server::client_loop::server_client_loop;
+            use std::os::unix::net::UnixStream;
+
+            crate::app::driver::run_role(|| async {
+                let root = crate::app::core::test_support::test_core();
+                let core = root.shared_state();
+                crate::command::test_support::initialize_options(&core);
+                let session = test_support::session(&core, b"lock");
+                core.mux_borrow()
+                    .with_registry_mut(|registry| {
+                        let session = registry
+                            .session_mut(session)
+                            .unwrap();
+                        session
+                            .options_mut()
+                            .set_string(b"lock-command", b"vlock", false);
+                    });
+                let mut driver = crate::app::driver::RoleDriver::start(root).unwrap();
+                let (socket, mut peer) = UnixStream::pair().unwrap();
+                peer.set_nonblocking(true)
+                    .unwrap();
+                let key = connect_client(&core, &mut driver, socket.into());
+                let view = ClientView::new(core.client_borrow(), key);
+                view.update(Client::request_exit);
+                let (_master, slave) = open_pty(None, None)
+                    .unwrap()
+                    .into_parts();
+                test_support::identify_terminal(&core, &mut driver, key, slave);
+                view.update(|client| {
+                    client.apply_flags(ClientFlags::empty(), ClientFlags::EXIT);
+                    client.commit_attachment(None, Some(session));
+                    client
+                        .tty_mut()
+                        .insert_flags(TtyFlags::STARTED);
+                });
+                let peer_id = view
+                    .read(Client::peer_id)
+                    .unwrap();
+
+                ServerActions::new(core.server_borrow()).lock_client(key);
+                server_client_loop(core.server_borrow(), &mut driver.io_context());
+
+                assert!(view.read(|client| {
+                    client
+                        .flags()
+                        .contains(ClientFlags::SUSPENDED)
+                }));
+                tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(peer_id))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(read_exit_frame(&mut peer), (u32::from(MessageType::MSG_LOCK), b"vlock\0".to_vec()));
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        /// Exec sends the command followed by the selected default shell as two literal wire strings.
+        #[test]
+        fn exec_frame_preserves_command_and_default_shell() {
+            use std::os::unix::net::UnixStream;
+
+            crate::app::driver::run_role(|| async {
+                let root = crate::app::core::test_support::test_core();
+                let core = root.shared_state();
+                crate::command::test_support::initialize_options(&core);
+                let globals = core
+                    .mux_borrow()
+                    .globals();
+                globals
+                    .global_session_options()
+                    .borrow_mut()
+                    .set_string(b"default-shell", b"/bin/sh", false);
+                let mut driver = crate::app::driver::RoleDriver::start(root).unwrap();
+                let (socket, mut peer) = UnixStream::pair().unwrap();
+                peer.set_nonblocking(true)
+                    .unwrap();
+                let key = connect_client(&core, &mut driver, socket.into());
+                let view = ClientView::new(core.client_borrow(), key);
+                let peer_id = view
+                    .read(Client::peer_id)
+                    .unwrap();
+
+                view.exec(b"cmd");
+
+                tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(peer_id))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    read_exit_frame(&mut peer),
+                    (u32::from(MessageType::MSG_EXEC), b"cmd\0/bin/sh\0".to_vec())
+                );
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        /// Given named flags and retained high bits, when committed, then the peer receives all eight bytes.
+        #[test]
+        fn flags_frame_contains_the_committed_bits() {
+            use std::os::unix::net::UnixStream;
+
+            crate::app::driver::run_role(|| async {
+                // Given
+                let root = crate::app::core::test_support::test_core();
+                let core = root.shared_state();
+                let mut driver = crate::app::driver::RoleDriver::start(root).unwrap();
+                let (socket, mut peer) = UnixStream::pair().unwrap();
+                peer.set_nonblocking(true)
+                    .unwrap();
+                let key = connect_client(&core, &mut driver, socket.into());
+                let view = ClientView::new(core.client_borrow(), key);
+                view.update(|client| {
+                    client.apply_flags(
+                        ClientFlags::from_bits_retain(1 << 63) | ClientFlags::UTF8,
+                        ClientFlags::empty(),
+                    );
+                });
+                let peer_id = view
+                    .read(Client::peer_id)
+                    .unwrap();
+
+                // When
+                crate::server::client_flags::set_flags(core.server_borrow(), key, b"read-only,ignore-size");
+                tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(peer_id))
+                    .await
+                    .unwrap()
+                    .unwrap();
+
+                // Then
+                let expected = (1_u64 << 63 | 0x38800)
+                    .to_ne_bytes()
+                    .to_vec();
+                assert_eq!(read_exit_frame(&mut peer), (u32::from(MessageType::MSG_FLAGS), expected));
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        /// Given a connected client, when attachment is acknowledged, then MSG_READY has no payload.
+        #[test]
+        fn ready_frame_has_no_payload() {
+            use std::os::unix::net::UnixStream;
+
+            crate::app::driver::run_role(|| async {
+                // Given
+                let root = crate::app::core::test_support::test_core();
+                let core = root.shared_state();
+                let mut driver = crate::app::driver::RoleDriver::start(root).unwrap();
+                let (socket, mut peer) = UnixStream::pair().unwrap();
+                peer.set_nonblocking(true)
+                    .unwrap();
+                let key = connect_client(&core, &mut driver, socket.into());
+                let view = ClientView::new(core.client_borrow(), key);
+                let peer_id = view
+                    .read(Client::peer_id)
+                    .unwrap();
+
+                // When
+                view.send_ready()
+                    .unwrap();
+                tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(peer_id))
+                    .await
+                    .unwrap()
+                    .unwrap();
+
+                // Then
+                assert_eq!(read_exit_frame(&mut peer), (u32::from(MessageType::MSG_READY), Vec::new()));
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        /// Given an identified terminal, when suspended then closed, then both notifications are empty frames.
+        #[test]
+        fn terminal_suspend_and_close_send_empty_frames() {
+            use crate::platform::pty::open_pty;
+            use crate::server::client_loop::server_client_loop;
+            use std::os::unix::net::UnixStream;
+
+            crate::app::driver::run_role(|| async {
+                // Given
+                let root = crate::app::core::test_support::test_core();
+                let core = root.shared_state();
+                crate::command::test_support::initialize_options(&core);
+                let session = test_support::session(&core, b"suspend");
+                let mut driver = crate::app::driver::RoleDriver::start(root).unwrap();
+                let (socket, mut peer) = UnixStream::pair().unwrap();
+                peer.set_nonblocking(true)
+                    .unwrap();
+                let key = connect_client(&core, &mut driver, socket.into());
+                let view = ClientView::new(core.client_borrow(), key);
+                view.update(Client::request_exit);
+                let (_master, slave) = open_pty(None, None)
+                    .unwrap()
+                    .into_parts();
+                test_support::identify_terminal(&core, &mut driver, key, slave);
+                view.update(|client| {
+                    client.apply_flags(ClientFlags::empty(), ClientFlags::EXIT);
+                    client.commit_attachment(None, Some(session));
+                    client
+                        .tty_mut()
+                        .insert_flags(TtyFlags::STARTED);
+                });
+                let peer_id = view
+                    .read(Client::peer_id)
+                    .unwrap();
+
+                // When
+                ServerActions::new(core.server_borrow()).suspend_client(key);
+                server_client_loop(core.server_borrow(), &mut driver.io_context());
+                tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(peer_id))
+                    .await
+                    .unwrap()
+                    .unwrap();
+
+                // Then
+                assert_eq!(read_exit_frame(&mut peer), (u32::from(MessageType::MSG_SUSPEND), Vec::new()));
+
+                // When
+                crate::server::client_terminal::close(core.server_borrow(), key);
+                server_client_loop(core.server_borrow(), &mut driver.io_context());
+                tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(peer_id))
+                    .await
+                    .unwrap()
+                    .unwrap();
+
+                // Then
+                assert_eq!(read_exit_frame(&mut peer), (u32::from(MessageType::MSG_EXITED), Vec::new()));
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        /// Given a plain detach request, when output is drained, then the session name is sent without UTF-8 conversion.
+        #[test]
+        fn detach_frame_preserves_the_raw_session_name() {
+            use std::os::unix::net::UnixStream;
+
+            crate::app::driver::run_role(|| async {
+                // Given
+                let root = crate::app::core::test_support::test_core();
+                let core = root.shared_state();
+                let mut driver = crate::app::driver::RoleDriver::start(root).unwrap();
+                let (socket, mut peer) = UnixStream::pair().unwrap();
+                peer.set_nonblocking(true)
+                    .unwrap();
+                let key = connect_client(&core, &mut driver, socket.into());
+                let view = ClientView::new(core.client_borrow(), key);
+                let peer_id = view
+                    .read(Client::peer_id)
+                    .unwrap();
+                view.update(|client| client.request_detach(DetachMode::Detach, BString::from(b"session-\xfe")));
+
+                // When
+                crate::server::client_loop::check_exit(core.server_borrow(), key, false);
+                tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(peer_id))
+                    .await
+                    .unwrap()
+                    .unwrap();
+
+                // Then
+                assert_eq!(
+                    read_exit_frame(&mut peer),
+                    (u32::from(MessageType::MSG_DETACH), b"session-\xfe\0".to_vec())
+                );
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        /// A write to remote stdout keeps the explicit path tail, even though fd already selects stdout.
+        #[test]
+        fn write_stdout_open_frame_includes_the_literal_path() {
+            use std::os::unix::net::UnixStream;
+
+            crate::app::driver::run_role(|| async {
+                // Given
+                let root = crate::app::core::test_support::test_core();
+                let core = root.shared_state();
+                let mut driver = crate::app::driver::RoleDriver::start(root).unwrap();
+                let (socket, mut peer) = UnixStream::pair().unwrap();
+                peer.set_nonblocking(true)
+                    .unwrap();
+                let key = connect_client(&core, &mut driver, socket.into());
+                let view = ClientView::new(core.client_borrow(), key);
+                assert!(!view.read(|client| {
+                    client
+                        .flags()
+                        .intersects(ClientFlags::ATTACHED | ClientFlags::CONTROL)
+                }));
+                let peer_id = view
+                    .read(Client::peer_id)
+                    .unwrap();
+
+                // When
+                ClientFiles::new(core.client_borrow()).write(
+                    Some(key),
+                    b"-",
+                    rustix::fs::OFlags::APPEND,
+                    b"raw\0\xff",
+                    false,
+                );
+                tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(peer_id))
+                    .await
+                    .unwrap()
+                    .unwrap();
+
+                // Then
+                let (kind, payload) = read_exit_frame(&mut peer);
+                let mut expected = [3_i32.to_ne_bytes(), 1_i32.to_ne_bytes(), 0x400_i32.to_ne_bytes()].concat();
+                expected.extend_from_slice(b"-\0");
+                assert_eq!(kind, u32::from(MessageType::MSG_WRITE_OPEN));
+                assert_eq!(payload, expected);
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        /// Persistent stdout opens omit the path entirely, unlike writes to the literal path `-`.
+        #[test]
+        fn print_stdout_open_frame_has_no_path_tail() {
+            use crate::client::file::FileOutput;
+            use std::os::unix::net::UnixStream;
+
+            crate::app::driver::run_role(|| async {
+                // Given
+                let root = crate::app::core::test_support::test_core();
+                let core = root.shared_state();
+                let mut driver = crate::app::driver::RoleDriver::start(root).unwrap();
+                let (socket, mut peer) = UnixStream::pair().unwrap();
+                peer.set_nonblocking(true)
+                    .unwrap();
+                let key = connect_client(&core, &mut driver, socket.into());
+                let view = ClientView::new(core.client_borrow(), key);
+                let peer_id = view
+                    .read(Client::peer_id)
+                    .unwrap();
+
+                // When
+                ClientFiles::new(core.client_borrow()).print_file_bytes(key, FileOutput::Stdout, b"raw\0\xff");
+                tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(peer_id))
+                    .await
+                    .unwrap()
+                    .unwrap();
+
+                // Then
+                let expected = [1_i32.to_ne_bytes(), 1_i32.to_ne_bytes(), 0_i32.to_ne_bytes()].concat();
+                assert_eq!(read_exit_frame(&mut peer), (u32::from(MessageType::MSG_WRITE_OPEN), expected));
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
         }
 
         /// Given undrained control and file output, when exit is repeated then forced,
@@ -3207,11 +3500,21 @@ mod tests {
                     .borrow_mut()
                     .set_default(crate::config::options::OptionDef::find(b"extended-keys").unwrap(), None);
                 let mut driver = crate::app::driver::RoleDriver::start(root).unwrap();
-                for kind in [ClientExitType::Return, ClientExitType::Detach, ClientExitType::Shutdown] {
+                for expected in [
+                    ExitReply::Exit {
+                        status: 7,
+                        message: Some(BString::from(b"reason-\xff")),
+                    },
+                    ExitReply::Detach {
+                        mode: DetachMode::KillParent,
+                        session: BString::from(b"session-\xfe"),
+                    },
+                    ExitReply::Shutdown,
+                ] {
                     let (socket, mut peer) = UnixStream::pair().unwrap();
                     peer.set_nonblocking(true)
                         .unwrap();
-                    let key = create_client_from_fd(&core, socket.into(), &mut driver.io_context());
+                    let key = connect_client(&core, &mut driver, socket.into());
                     let view = ClientView::new(clients, key);
                     let peer_id = view
                         .read(Client::peer_id)
@@ -3238,13 +3541,17 @@ mod tests {
                         client.apply_flags(ClientFlags::CONTROL, ClientFlags::empty());
                         client.set_exit_status(7);
                         client.exit_with_message(BString::from(b"reason-\xff"));
-                        match kind {
-                            ClientExitType::Return => {}
-                            ClientExitType::Detach => {
-                                client
-                                    .request_detach(MessageType::MSG_DETACHKILL, BString::from(b"session-\xfe"));
+                        match &expected {
+                            ExitReply::Exit {
+                                ..
+                            } => {}
+                            ExitReply::Detach {
+                                mode,
+                                session,
+                            } => {
+                                client.request_detach(*mode, session.clone());
                             }
-                            ClientExitType::Shutdown => client.request_shutdown_exit(),
+                            ExitReply::Shutdown => client.request_shutdown_exit(),
                         }
                     });
                     controls
@@ -3262,6 +3569,7 @@ mod tests {
                     let log = Rc::new(RefCell::new(Vec::new()));
                     let callback_core = core.clone();
                     let callback_log = Rc::clone(&log);
+                    let callback_expected = expected.clone();
                     let prompt = Prompt::new(
                         core.ui_borrow()
                             .prompt(),
@@ -3276,7 +3584,7 @@ mod tests {
                                                 .client(key)
                                                 .unwrap();
                                             assert!(client.teardown_started());
-                                            assert_eq!(client.exit_message(), Some(BStr::new(b"reason-\xff")));
+                                            assert_eq!(client.exit_reply(), &callback_expected);
                                         });
                                     callback_log
                                         .borrow_mut()
@@ -3317,12 +3625,7 @@ mod tests {
                             .flags()
                             .contains(ClientFlags::EXITED)
                     }));
-                    assert_eq!(
-                        view.read(|client| client
-                            .exit_message()
-                            .map(BString::from)),
-                        Some(BString::from(b"reason-\xff"))
-                    );
+                    view.read(|client| assert_eq!(client.exit_reply(), &expected));
                     assert_eq!(ClientFiles::new(clients).pending_bytes(file), 11);
                     assert!(
                         !store
@@ -3337,20 +3640,22 @@ mod tests {
                         .await
                         .unwrap()
                         .unwrap();
-                    let expected = match kind {
-                        ClientExitType::Return => {
+                    let expected_frame = match &expected {
+                        ExitReply::Exit {
+                            ..
+                        } => {
                             let mut payload = 7_i32
                                 .to_ne_bytes()
                                 .to_vec();
                             payload.extend_from_slice(b"reason-\xff\0");
                             (u32::from(MessageType::MSG_EXIT), payload)
                         }
-                        ClientExitType::Detach => {
-                            (u32::from(MessageType::MSG_DETACHKILL), b"session-\xfe\0".to_vec())
-                        }
-                        ClientExitType::Shutdown => (u32::from(MessageType::MSG_SHUTDOWN), Vec::new()),
+                        ExitReply::Detach {
+                            ..
+                        } => (u32::from(MessageType::MSG_DETACHKILL), b"session-\xfe\0".to_vec()),
+                        ExitReply::Shutdown => (u32::from(MessageType::MSG_SHUTDOWN), Vec::new()),
                     };
-                    assert_eq!(read_exit_frame(&mut peer), expected, "exit kind {kind:?}");
+                    assert_eq!(read_exit_frame(&mut peer), expected_frame, "exit kind {expected:?}");
                     assert_eq!(
                         std::io::Read::read(&mut peer, &mut [0])
                             .unwrap_err()
@@ -3362,11 +3667,24 @@ mod tests {
 
                     crate::server::server_client_lost(core.server_borrow(), key);
 
-                    assert!(view.read(|client| {
-                        client
-                            .exit_message()
-                            .is_none()
-                    }));
+                    let released = match expected {
+                        ExitReply::Exit {
+                            status,
+                            ..
+                        } => ExitReply::Exit {
+                            status,
+                            message: None,
+                        },
+                        ExitReply::Detach {
+                            mode,
+                            ..
+                        } => ExitReply::Detach {
+                            mode,
+                            session: BString::default(),
+                        },
+                        ExitReply::Shutdown => ExitReply::Shutdown,
+                    };
+                    view.read(|client| assert_eq!(client.exit_reply(), &released));
                     assert_eq!(
                         *log.borrow(),
                         ["one raw exit frame sent with reason retained", "prompt freed before reason cleared"]
@@ -3392,19 +3710,17 @@ mod tests {
             .unwrap();
         }
 
-        /// Given an attached client with a message and return status, when messages request exit, then EXIT is set and bytes are replaced but status and exit kind remain.
+        /// A return reply replaces its message bytes without changing status or flags other than EXIT.
         #[test]
-        fn exit_message_preserves_bytes_status_and_exit_kind() {
+        fn exit_reply_message_preserves_bytes_and_status() {
             // Given
             let mut client = Client::empty();
             client.flags = ClientFlags::ATTACHED;
             client.set_exit_status(7);
             client
-                .connection
-                .set_exit_type(ClientExitType::Detach);
-            client
-                .connection
-                .set_exit_message(BString::from(b"previous"));
+                .peer_identity
+                .exit_reply_mut()
+                .set_message(BString::from(b"previous"));
 
             for message in [b"denied-\xff".as_slice(), b""] {
                 // When
@@ -3412,14 +3728,32 @@ mod tests {
 
                 // Then
                 assert_eq!(
-                    client
-                        .exit_message()
-                        .map(|message| message.as_ref()),
-                    Some(message),
-                    "exit message changed"
+                    client.exit_reply(),
+                    &ExitReply::Exit {
+                        status: 7,
+                        message: Some(BString::from(message))
+                    },
+                    "exit message or status changed"
                 );
-                assert_eq!(client.exit_status(), 7, "exit status changed");
-                assert_eq!(client.exit_type(), ClientExitType::Detach, "exit kind changed");
+                assert_eq!(client.flags, ClientFlags::ATTACHED | ClientFlags::EXIT, "state bits changed");
+            }
+        }
+
+        /// A detach reply ignores return messages because their bytes can never reach the wire.
+        #[test]
+        fn exit_reply_ignores_return_messages_after_detach() {
+            let mut client = Client::empty();
+            client.flags = ClientFlags::ATTACHED;
+            client.request_detach(DetachMode::Detach, BString::from(b"session-\xff"));
+            client.flags = ClientFlags::ATTACHED;
+            let expected = client
+                .exit_reply()
+                .clone();
+
+            for message in [b"denied-\xff".as_slice(), b""] {
+                client.exit_with_message(BString::from(message));
+
+                assert_eq!(client.exit_reply(), &expected, "detach reply changed");
                 assert_eq!(client.flags, ClientFlags::ATTACHED | ClientFlags::EXIT, "state bits changed");
             }
         }
@@ -3686,7 +4020,7 @@ mod tests {
             let session = test_support::session(&core, b"work-\xff");
             let key = test_support::register_test_client_with_session(&core, b"attached", session);
             // When
-            ServerActions::new(core.server_borrow()).detach_client(key, MessageType::MSG_DETACHKILL);
+            ServerActions::new(core.server_borrow()).detach_client(key, DetachMode::KillParent);
             let client = core
                 .client_borrow()
                 .with_clients_mut(|clients| {
@@ -3703,20 +4037,13 @@ mod tests {
                     .contains(ClientFlags::EXIT),
                 "detach did not request exit"
             );
-            assert_eq!(client.exit_type(), ClientExitType::Detach, "exit kind changed");
-            assert!(
-                client
-                    .detach_message()
-                    .0
-                    == MessageType::MSG_DETACHKILL,
-                "detach message changed"
-            );
             assert_eq!(
-                client
-                    .detach_message()
-                    .1,
-                b"work-\xff",
-                "session name changed"
+                client.exit_reply(),
+                &ExitReply::Detach {
+                    mode: DetachMode::KillParent,
+                    session: BString::from(b"work-\xff")
+                },
+                "exit kind or session name changed"
             );
             assert!(
                 client
@@ -3739,7 +4066,7 @@ mod tests {
                 Some(session),
             );
             // When
-            ServerActions::new(core.server_borrow()).detach_client(key, MessageType::MSG_DETACHKILL);
+            ServerActions::new(core.server_borrow()).detach_client(key, DetachMode::KillParent);
             let client = core
                 .client_borrow()
                 .with_clients_mut(|clients| {
@@ -3750,13 +4077,10 @@ mod tests {
                         .expect("detached client fixture")
                 });
             // Then
-            assert_eq!(client.exit_type(), ClientExitType::Return, "pending exit was replaced");
-            assert!(
-                client
-                    .connection
-                    .exit_session()
-                    .is_empty(),
-                "second detach stored a session name"
+            assert_eq!(
+                client.exit_reply(),
+                &ExitReply::default(),
+                "second detach replaced the pending exit or stored a session name"
             );
         }
     }

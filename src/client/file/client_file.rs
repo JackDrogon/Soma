@@ -2,7 +2,7 @@ use super::client_file_io::ClientFileIo;
 use super::file_protocol::file_append;
 use super::file_stream::FileStream;
 use crate::kernel::model_key::ClientKey;
-use crate::process::PeerSender;
+use crate::tmux_transport::PeerSender;
 use bstr::{BStr, BString};
 use std::io;
 

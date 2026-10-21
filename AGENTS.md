@@ -53,7 +53,10 @@ Soma 是基于固定 tmux 基线 C2Rust 翻译的终端复用器，长期方向�
 | hook/通知事件                                                                                             | `src/events/`                                                                      |
 | 共享内核：几何、错误、颜色/样式/属性、命名规则、按键名、packed 字符身份、环境变量、theme、typed 模型 key 与 event sink 身份、client wire flags、目标与按键事件纯值；静态 UTF-8 诊断 | `src/kernel/`，字符编码在 `packed_char.rs`，key 在 `model_key.rs`，flags 在 `client_flags.rs`，目标与事件在 `target.rs`、`key_event.rs`；见 [kernel 指南](src/kernel/AGENTS.md) |
 | 纯文本工具：UTF-8 编解码、宽度表与文本处理、vis/unvis、strtonum、C 空白判断                               | `src/text/`，见 [text 指南](src/text/AGENTS.md)                                    |
-| 进程/PTY/job、私有 IPC、control mode                                                                      | `src/process/`、`src/ipc/`、`src/control/`                                         |
+| 进程/PTY/job、control mode                                                                                | `src/process/`、`src/control/`                                                     |
+| 每个 client 连接的入站协议分发（server 侧一帧一个 `match`：解码 → 调 client/server/command 操作 → 回包；协议错误判定） | `src/connection/`（`soma-connection`），见 [connection 指南](src/connection/AGENTS.md) |
+| tmux 私有协议的传输（imsg 帧编解码、peer 表 `Peers` 与链路、监听 socket 与接纳；只有两端依赖）              | `src/tmux_transport/`（`soma-tmux-transport`）                                     |
+| tmux 私有协议的无状态规则（消息类型号、协议版本、帧头布局与上限、每种消息的载荷编解码 `message::*` 与 `Outgoing`；只有传输与两端依赖）；其他协议（如 web）另建自己的 crate | `crates/soma-tmux-ipc/`，设计见 `docs/tmux-ipc-design.md`；边界检查 `just ipc-boundary` |
 | 终端输入、屏幕                                                                                            | `src/emulator/`                                                                    |
 | TTY、terminfo                                                                                             | `src/tty/`，terminfo 在 `src/tty/terminfo/`                                        |
 | 窗口模式与状态栏                                                                                          | `src/ui/`                                                                          |
@@ -69,7 +72,7 @@ Soma 是基于固定 tmux 基线 C2Rust 翻译的终端复用器，长期方向�
   `627cc9f96f8c8b1754acca77c43024497bd36e5a`；本阶段验收平台为 Linux x86_64，生成代码使用
   `edition 2024`， 首次翻译用 `nightly-2026-03-03`；当前构建工具链以 `rust-toolchain.toml`
   为准（`nightly-2026-09-24`，含 `rust-analyzer`、`rust-src` 组件）。crate
-  布局以固定生成器的实际输出为起点，现按上下文拆成 22 个 crate；`rustc-check-cfg` 由 `[workspace.lints]` 声明；
+  布局以固定生成器的实际输出为起点，现按上下文拆成 23 个 crate（2026-10-21 加入 `connection`）；`rustc-check-cfg` 由 `[workspace.lints]` 声明；
   不设 `build.rs`，不添加原生链接；不使用原 tmux C core 补洞。
 - 需要时再明确做出这些决定，并把已采纳的决定记录到长期维护的项目文档中。不要把当前主机平台或参考检出说成产品层面的支持承诺。
 - 参考检出里的上游构建命令和指引针对的是 tmux，不是 Soma。

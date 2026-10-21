@@ -3,7 +3,6 @@
 
 use soma_config::config;
 use soma_emulator::emulator;
-use soma_ipc::ipc;
 use soma_kernel::kernel;
 use soma_mux::mux;
 use soma_platform::platform;
@@ -12,6 +11,7 @@ use soma_process::process;
 use soma_queue::queue;
 use soma_runtime::runtime;
 use soma_text::text;
+use soma_tmux_transport::tmux_transport;
 use soma_tty::tty;
 
 #[path = "mod.rs"]

@@ -25,8 +25,8 @@ HARNESS_SPEC.loader.exec_module(HARNESS)
 
 SESSION = b"identify-lifecycle"
 RUN_LIMIT_SECONDS = 35.0
-PROTOCOL_SOURCE = Path("src/process/protocol.rs")
-CODEC_SOURCE = Path("src/ipc/codec.rs")
+PROTOCOL_SOURCE = Path("crates/soma-tmux-ipc/src/message_type.rs")
+CODEC_SOURCE = Path("crates/soma-tmux-ipc/src/frame.rs")
 HEADER = struct.Struct("=IIII")
 
 HARNESS.SESSION = SESSION
@@ -71,7 +71,7 @@ class Protocol:
             r"pub(?:\(crate\))? const WIRE_HEADER_LEN: usize = 4 \* size_of::<u32>\(\);"
         )
         if len(header_contract.findall(codec_source)) != 1 or HEADER.size != 16:
-            raise HARNESS.CheckFailure("Python wire header does not match src/ipc/codec.rs")
+            raise HARNESS.CheckFailure("Python wire header does not match crates/soma-tmux-ipc/src/frame.rs")
 
         self.sources = {
             str(path): hashlib.sha256(path.read_bytes()).hexdigest()
