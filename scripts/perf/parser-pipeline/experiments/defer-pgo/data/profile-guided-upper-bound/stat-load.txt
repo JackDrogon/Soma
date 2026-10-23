@@ -1,0 +1,8 @@
+per iteration                      basea          pgoa          pgob         baseb
+iterations                           341           349           271           338
+cycles:u                       3.982e+07    3.9551e+07    4.6344e+07    4.0481e+07
+instructions:u                1.2311e+08    1.0189e+08    1.0195e+08    1.2294e+08
+ls_bad_status2.stli_other:u    3.6971e+06    4.9759e+06    4.3985e+06    3.6977e+06
+branch-misses:u               1.1626e+05    1.0379e+05     1.177e+05    1.1803e+05
+de_dis_uop_queue_empty_di0:u    1.7192e+06    1.4897e+06    2.8772e+06    1.8372e+06
+op_cache_hit_miss.op_cache_miss:u    1.3872e+06    1.4174e+06    1.8125e+06    1.3956e+06

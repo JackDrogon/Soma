@@ -1,0 +1,22 @@
+--- a/src/command/parser/mod.rs
++++ b/src/command/parser/mod.rs
+@@ -212,6 +212,19 @@
+     }
+ }
+ 
++/// The grammar alone, without building, for the benchmark: how many commands it read.
++#[cfg(test)]
++pub(crate) fn grammar_only(
++    core: &CoreState,
++    bytes: &[u8],
++    input: &mut CommandParseInput,
++) -> crate::error::Result<usize> {
++    input.with_context(core, |context| {
++        let commands = context.parse(Source::buffer(bytes))?;
++        Ok(commands.len())
++    })
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;

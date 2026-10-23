@@ -11,6 +11,7 @@ use super::tty_native::TtyNativeLifecycle;
 use super::tty_output::{TtyOutput, is_printable};
 use super::tty_viewport::TtyViewport;
 use super::{TtyEffects, TtyOutputCommand, TtyOutputContext};
+use crate::deadline::{DeadlineKind, DeadlineOwner, DeadlineState};
 use crate::emulator::drawing_context::DrawingFacts;
 use crate::emulator::drawing_source::DrawingSource;
 use crate::emulator::grid::LineFlags;
@@ -22,16 +23,15 @@ use crate::kernel::cell::{Cell, CellFlags, GRID_DEFAULT_CELL};
 use crate::kernel::client_flags::ClientFlags;
 use crate::kernel::colour::{AnsiColour, Colour};
 use crate::kernel::geometry::{Point, Rect, Size};
-use crate::kernel::identity::ResourceId;
 use crate::kernel::model_key::ClientKey;
 use crate::kernel::mouse::mouse_button;
 use crate::kernel::theme::ClientTheme;
 use crate::platform::log::LogBytes;
 #[cfg(soma_internal_resource_probe)]
-use crate::runtime::census::ResourceCensus;
-use crate::runtime::deadline_state::DeadlineState;
+use crate::runtime::census::{OwnerFamily, ResourceCensus};
 use crate::runtime::flow::{ResourceEpoch, TransportProgress};
-use crate::runtime::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, QuiesceIntent};
+use crate::runtime::identity::ResourceId;
+use crate::runtime::{DeadlineDispatchOrder, QuiesceIntent};
 use crate::text::utf8::Utf8Char;
 use crate::tty::TtyCode;
 use crate::tty::acs::{AcsDrawing, tty_acs_get, tty_acs_reverse_get};
@@ -473,7 +473,7 @@ impl TtyNative {
     }
 
     /// Installs the driver's sender and matching shared progress owner without starting a task.
-    pub(in crate::tty) fn connect_output(&mut self, output: TtyOutputSender, progress: Rc<TransportProgress>) {
+    pub(crate) fn connect_output(&mut self, output: TtyOutputSender, progress: Rc<TransportProgress>) {
         self.output = Some(output);
         self.progress = Some(progress);
     }
@@ -1796,7 +1796,7 @@ impl Tty {
     /// Redraws a small scroll region line by line; obscured or large regions use the target redraw.
     /// Port of `tty_redraw_region()`; affected rows are recorded as an effect, not invoked under
     /// the output borrow. Incremental drawing requires all rows of the region to have been captured.
-    pub(in crate::tty) fn redraw_region(&mut self, out: &mut TtyOutputContext<'_>, context: &DrawingFacts) {
+    pub(crate) fn redraw_region(&mut self, out: &mut TtyOutputContext<'_>, context: &DrawingFacts) {
         let name = LogBytes::new(out.name());
         let large = context.scroll_lower() < context.scroll_upper()
             || context.scroll_lower() - context.scroll_upper()
@@ -1827,7 +1827,7 @@ impl Tty {
     /// Switches OSC 8 hyperlinks only when the requested link and known screen links require it.
     /// Port of `tty_hyperlink()`. Commits the requested link before lookup; no registry means no bytes,
     /// while a missing/unknown link in a supplied registry emits a close sequence.
-    pub(in crate::tty) fn hyperlink(
+    pub(crate) fn hyperlink(
         &mut self,
         out: &mut TtyOutputContext<'_>,
         cell: &Cell,
@@ -1860,7 +1860,7 @@ impl Tty {
 
     /// Changes cursor colour only when its resolved RGB value differs from the cache.
     /// Port of `tty_force_cursor_colour()`; theme mapping precedes RGB conversion and non-RGB resets.
-    pub(in crate::tty) fn force_cursor_colour_output(&mut self, out: &mut TtyOutputContext<'_>, colour: Colour) {
+    pub(crate) fn force_cursor_colour_output(&mut self, out: &mut TtyOutputContext<'_>, colour: Colour) {
         let rgb = out
             .map_theme_colour(colour)
             .to_rgb();
@@ -1886,7 +1886,7 @@ impl Tty {
     /// Resets emitted attributes and hyperlinks, then remembers the default cell.
     /// Port of `tty_reset()`. Closes a cached link, exits ACS if needed, then emits SGR0 before
     /// clearing the current cache; an already-default current cell emits nothing.
-    pub(in crate::tty) fn reset_output(&mut self, out: &mut TtyOutputContext<'_>) {
+    pub(crate) fn reset_output(&mut self, out: &mut TtyOutputContext<'_>) {
         let cell = *self
             .attributes
             .current();
@@ -1918,7 +1918,7 @@ impl Tty {
     /// Invalidates all drawing caches before restoring the started terminal's known state.
     /// Port of `tty_invalidate()`; unstarted terminals only update caches. Started terminals reset
     /// attributes, cursor mode, cursor position, scroll region and margins in that order.
-    pub(in crate::tty) fn invalidate_output(&mut self, out: &mut TtyOutputContext<'_>) {
+    pub(crate) fn invalidate_output(&mut self, out: &mut TtyOutputContext<'_>) {
         self.attributes
             .invalidate();
         self.cursor_x = None;
@@ -1959,7 +1959,7 @@ impl Tty {
     /// Updates the scroll-region cache and output together when the terminal supports it.
     /// Port of `tty_region()`; unchanged/unsupported bounds emit nothing. Repositions a cursor past
     /// the right edge before CSR, then forgets its position because CSR invalidates it.
-    pub(in crate::tty) fn region_output(&mut self, out: &mut TtyOutputContext<'_>, upper: u32, lower: u32) {
+    pub(crate) fn region_output(&mut self, out: &mut TtyOutputContext<'_>, upper: u32, lower: u32) {
         let region = self
             .cursor
             .region();
@@ -1995,7 +1995,7 @@ impl Tty {
 
     /// Restores horizontal margins to the terminal's full width.
     /// Port of `tty_margin_off()`; zero-width terminals have no margins to restore.
-    pub(in crate::tty) fn margin_off_output(&mut self, out: &mut TtyOutputContext<'_>) {
+    pub(crate) fn margin_off_output(&mut self, out: &mut TtyOutputContext<'_>) {
         if let Some(last_column) = self.last_column() {
             self.margin_output(out, 0, last_column);
         }
@@ -2004,7 +2004,7 @@ impl Tty {
     /// Updates horizontal margins and forgets the cursor position they invalidate.
     /// Port of `tty_margin()`; requires DECSLRM support. Re-emits the vertical region before changed
     /// margins, using the clear-margins capability only for the full terminal width.
-    pub(in crate::tty) fn margin_output(&mut self, out: &mut TtyOutputContext<'_>, left: u32, right: u32) {
+    pub(crate) fn margin_output(&mut self, out: &mut TtyOutputContext<'_>, left: u32, right: u32) {
         if !self
             .term()
             .flags()
@@ -2034,7 +2034,7 @@ impl Tty {
     /// Moves the cached terminal cursor, choosing a short relative sequence when possible.
     /// Port of `tty_cursor()`; blocked, unchanged or zero-width terminals emit nothing. The automatic
     /// margin position is preserved, other columns are clamped, and movement precedes the cache update.
-    pub(in crate::tty) fn cursor_output(&mut self, out: &mut TtyOutputContext<'_>, mut column: u32, row: u32) {
+    pub(crate) fn cursor_output(&mut self, out: &mut TtyOutputContext<'_>, mut column: u32, row: u32) {
         if self
             .flags
             .contains(TtyFlags::BLOCK)
@@ -2072,7 +2072,7 @@ impl Tty {
 
     /// Queues bytes or counts them as discarded, preserving the output log boundary.
     /// Port of `tty_add()`; accepted bytes update client accounting before logging, blocked bytes do neither.
-    pub(in crate::tty) fn add(&mut self, out: &mut TtyOutputContext<'_>, bytes: &[u8]) {
+    pub(crate) fn add(&mut self, out: &mut TtyOutputContext<'_>, bytes: &[u8]) {
         out.add(
             &mut self.output,
             self.flags
@@ -2155,7 +2155,7 @@ impl Tty {
 
     /// Starts synchronized output once, unless this terminal is blocked.
     /// Port of `tty_sync_start()`; marks SYNCING even without capability bytes and returns accumulated effects.
-    pub(in crate::tty) fn sync_start(&mut self, out: &mut TtyOutputContext<'_>) -> TtyEffects {
+    pub(crate) fn sync_start(&mut self, out: &mut TtyOutputContext<'_>) -> TtyEffects {
         if self
             .flags
             .intersects(TtyFlags::BLOCK | TtyFlags::SYNCING)
@@ -2201,7 +2201,7 @@ impl Tty {
 
     /// Uses the repeat capability when available, otherwise emits its single-step equivalent.
     /// Port of `tty_emulate_repeat()`; the caller supplies terminal-valid counts and capability pairings.
-    pub(in crate::tty) fn emulate_repeat(
+    pub(crate) fn emulate_repeat(
         &mut self,
         out: &mut TtyOutputContext<'_>,
         code: TtyCode,
@@ -2335,8 +2335,7 @@ impl Tty {
             .term
             .as_deref()
             .expect("opened tty has no terminal description")
-            .string(code)
-            .to_bytes();
+            .string(code);
         if !bytes.is_empty() {
             out.add(
                 &mut self.output,
@@ -2580,6 +2579,11 @@ impl Tty {
             native: Box::default(),
         }
     }
+
+    /// Client TTYs: pending input, output backlog and submitted-but-unwritten
+    /// bytes.
+    #[cfg(soma_internal_resource_probe)]
+    pub const CENSUS_FAMILY: OwnerFamily = OwnerFamily::new("tty");
 
     /// Reports this terminal's undecoded input, transport payload, and queued output.
     #[cfg(soma_internal_resource_probe)]
@@ -2973,20 +2977,20 @@ impl Tty {
     }
 
     /// Zero-based rightmost terminal column, or `None` for a reported zero-width terminal.
-    pub(in crate::tty) fn last_column(&self) -> Option<u32> {
+    pub(crate) fn last_column(&self) -> Option<u32> {
         self.width
             .checked_sub(1)
     }
 
     /// Zero-based bottom terminal row, or `None` for a reported zero-height terminal.
-    pub(in crate::tty) fn last_row(&self) -> Option<u32> {
+    pub(crate) fn last_row(&self) -> Option<u32> {
         self.height
             .checked_sub(1)
     }
 
     /// Tests the upstream `tty_full_width` condition for using full-line operations or automatic wrap.
     /// The target must begin at terminal column zero and span at least the terminal width.
-    pub(in crate::tty) fn full_width(&self, context: &DrawingFacts) -> bool {
+    pub(crate) fn full_width(&self, context: &DrawingFacts) -> bool {
         context
             .terminal_offset()
             .x
@@ -3113,7 +3117,7 @@ impl Tty {
     /// Sends missing DA, DA2, XDA and sync queries in order, then colour queries on VT100-like terminals.
     /// Port of `tty_send_requests()`; started terminals record `now` and query flags, while other
     /// terminal kinds mark device requests complete without bytes. Startup defers requests until Start is applied.
-    pub(in crate::tty) fn send_requests(&mut self, out: &mut TtyOutputContext<'_>, now: i64) {
+    pub(crate) fn send_requests(&mut self, out: &mut TtyOutputContext<'_>, now: i64) {
         if !self
             .flags
             .contains(TtyFlags::STARTED)
@@ -3302,12 +3306,7 @@ impl Tty {
     /// Accepts colour-query repetition only when started and forced or more than thirty seconds elapsed.
     /// Port of `tty_repeat_requests()`; accepted repeats update the clock, set colour waits on VT100-like
     /// terminals and return true so the caller rearms startup expiry. Rejected repeats leave state unchanged.
-    pub(in crate::tty) fn repeat_requests(
-        &mut self,
-        out: &mut TtyOutputContext<'_>,
-        now: i64,
-        force: bool,
-    ) -> bool {
+    pub(crate) fn repeat_requests(&mut self, out: &mut TtyOutputContext<'_>, now: i64, force: bool) -> bool {
         // A backward wall-clock step keeps C's unsigned elapsed-seconds comparison.
         let seconds = (now - self.last_requests()) as u32;
         if !self
@@ -3341,7 +3340,7 @@ impl Tty {
     /// Queues an OSC 52 query once while started, marking it outstanding before returning true.
     /// Port of `tty_clipboard_query()`; false means unstarted/already waiting, with no output or state change.
     /// The caller arms expiry for accepted queries after the output borrow ends.
-    pub(in crate::tty) fn clipboard_query(&mut self, out: &mut TtyOutputContext<'_>) -> bool {
+    pub(crate) fn clipboard_query(&mut self, out: &mut TtyOutputContext<'_>) -> bool {
         if !self
             .flags
             .contains(TtyFlags::STARTED)
@@ -3484,12 +3483,7 @@ impl Tty {
 
     /// Resolves default colours before dimming: terminal reports precede theme-derived black/white.
     /// Port of `tty_dim_default_colour()`; explicit colours and defaults with unknown reports/theme are unchanged.
-    pub(in crate::tty) fn dim_default_colour_for(
-        &self,
-        colour: Colour,
-        foreground: bool,
-        theme: ClientTheme,
-    ) -> Colour {
+    pub(crate) fn dim_default_colour_for(&self, colour: Colour, foreground: bool, theme: ClientTheme) -> Colour {
         if !colour.is_default_or_terminal() {
             return colour;
         }
@@ -3533,7 +3527,7 @@ impl Tty {
     /// Whether the terminal will wrap to the requested pane position without an explicit cursor move.
     /// Ports the wrap predicate of `tty_cursor_pane_unless_wrap()`; requires a full-width wrapped target,
     /// automatic margins and a cached cursor past the right edge but not at the scroll-region bottom.
-    pub(in crate::tty) fn will_wrap(&self, context: &DrawingFacts, position: Point) -> bool {
+    pub(crate) fn will_wrap(&self, context: &DrawingFacts, position: Point) -> bool {
         let term = self.term();
         let offset = context.terminal_offset();
         context.flags().contains(DrawingFlags::WRAPPED)
@@ -3549,7 +3543,7 @@ impl Tty {
     /// Advances the cached cursor by display columns, preserving the automatic-margin position.
     /// Ports cursor accounting from `tty_putn()`; a single wrap advances the row, a larger overrun
     /// forgets both coordinates, and terminal-reported dimensions retain C's wrapping arithmetic.
-    pub(in crate::tty) fn advance_cursor(&mut self, width: u32) {
+    pub(crate) fn advance_cursor(&mut self, width: u32) {
         let end = match self.cursor_x {
             // Terminal-reported dimensions can wrap independently of bounded pane sizes.
             Some(x) => x.wrapping_add(width),
@@ -3664,8 +3658,8 @@ mod tests {
                 let mut global_options = globals
                     .global_options()
                     .borrow_mut();
-                for name in [c"terminal-overrides", c"terminal-features"] {
-                    let definition = OptionDef::find(name.to_bytes()).expect("terminal option is in the schema");
+                for name in ["terminal-overrides", "terminal-features"] {
+                    let definition = OptionDef::find(name.as_bytes()).expect("terminal option is in the schema");
                     global_options.set_default(definition, None);
                 }
             }
@@ -3868,21 +3862,20 @@ mod tests {
 
     mod tty_native {
         use super::super::{
-            DeadlineOwner, QuiesceIntent, Rc, ResourceEpoch, ResourceId, TransportProgress, Tty, TtyNative,
-            TtyNativeLifecycle,
+            DeadlineOwner, QuiesceIntent, Rc, TransportProgress, Tty, TtyNative, TtyNativeLifecycle,
         };
         use crate::kernel::client_flags::ClientFlags;
 
         mod registration {
             use super::*;
-            use crate::kernel::identity::IoEpoch;
+            use crate::runtime::test_support;
 
             /// Given an unopened transport, when registered, then its resource and deadline share one epoch.
             #[test]
             fn registration_sets_the_resource_and_deadline_owner() {
                 // Given
-                let resource = ResourceId::new(1, 1).unwrap();
-                let source = ResourceEpoch::new(resource, IoEpoch::INITIAL);
+                let resource = test_support::resource(1);
+                let source = test_support::resource_epoch(resource, test_support::INITIAL_EPOCH);
                 let mut native = TtyNative::default();
                 assert_eq!(
                     native.lifecycle,
@@ -3904,7 +3897,7 @@ mod tests {
                     native.deadline_owner(),
                     Some(DeadlineOwner::Tty {
                         resource,
-                        epoch: IoEpoch::INITIAL,
+                        epoch: test_support::INITIAL_EPOCH,
                     }),
                     "deadline owner differs from transport"
                 );
@@ -4168,10 +4161,10 @@ mod tests {
 
     mod tty_deadlines {
         use super::super::{DeadlineDispatchOrder, DeadlineKind, TtyDeadlines};
+        use crate::deadline::DueDeadline;
         use crate::kernel::client_flags::ClientFlags;
-        use crate::kernel::identity::IoEpoch;
-        use crate::runtime::DueDeadline;
-        use crate::runtime::flow::{ResourceEpoch, TransportProgress};
+        use crate::runtime::flow::TransportProgress;
+        use crate::runtime::test_support;
         use crate::server::client_terminal;
         use crate::tty::test_support::Fixture;
         use crate::tty::{Tty, TtyFlags};
@@ -4181,7 +4174,7 @@ mod tests {
 
         mod dispatch_orders {
             use super::*;
-            use crate::runtime::deadline_state::DeadlineState;
+            use crate::deadline::DeadlineState;
 
             /// Given two TTYs, when requesting each deadline rank repeatedly, then ranks stay distinct and stable.
             #[test]
@@ -4416,11 +4409,9 @@ mod tests {
                 .tty_mut()
                 .native
                 .register(
-                    ResourceEpoch::new(
+                    test_support::resource_epoch(
                         resource,
-                        IoEpoch::INITIAL
-                            .checked_next()
-                            .unwrap(),
+                        test_support::next_epoch(test_support::INITIAL_EPOCH),
                     ),
                     Rc::new(TransportProgress::default()),
                 );

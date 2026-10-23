@@ -20,7 +20,7 @@ pub struct PaneFacts {
 
 impl PaneFacts {
     /// Whether incremental scrolling would move cells under a visible scrollbar overlay.
-    pub(in crate::emulator) fn overlay_scrollbar_visible(self) -> bool {
+    pub(crate) fn overlay_scrollbar_visible(self) -> bool {
         self.scrollbar_visible && self.scrollbar_overlay
     }
 }

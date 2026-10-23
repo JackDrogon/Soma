@@ -1,0 +1,8 @@
+    25.22%  [.] <parser::command::arguments::CommandPrinter>::finish                                                                                -      -            
+    20.70%  [.] <parser::terminal::utf8::Utf8State>::strvis                                                                                         -      -            
+    13.41%  [.] <parser::terminal::utf8::TextPieces as core::iter::traits::iterator::Iterator>::next                                                -      -            
+     9.21%  [.] parser::command::arguments::args_escape                                                                                             -      -            
+     8.78%  [.] __memmove_avx_unaligned_erms                                                                                                        -      -            
+     8.27%  [.] parser::platform::compat::vis::encode                                                                                               -      -            
+     3.51%  [.] <parser::command::arguments::ArgsPrintFrame>::new                                                                                   -      -            
+     2.15%  [.] cfree@GLIBC_2.2.5                                                                                                                   -      -            

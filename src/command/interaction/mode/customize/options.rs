@@ -6,7 +6,7 @@ use crate::config::options::{
 };
 use crate::kernel::error::{Error, Message, Result, UiError};
 use crate::kernel::model_key::ClientKey;
-use crate::platform::bytes::build_c_string;
+use crate::platform::bytes::built_bytes;
 use crate::server::option_changes::OptionChanges;
 use crate::ui::mode::customize::customize_item::{
     CustomizeItem, CustomizeItemKind, CustomizeOptionKind, CustomizeScope,
@@ -126,8 +126,8 @@ fn store_array_option(
                 {
                     index += 1;
                 }
-                let key = build_c_string(|out| write!(out, "{index}"));
-                Some(option.array_key(key.as_bytes()))
+                let key = built_bytes(|out| write!(out, "{index}"));
+                Some(option.array_key(&key))
             })?;
             let key = match key {
                 Ok(key) => key,
@@ -737,6 +737,7 @@ mod tests {
         use crate::ui::mode::customize::customize_options::window_customize_option_value;
         use crate::ui::mode::customize::customize_owner::CustomizeOwnerName;
         use crate::ui::mode::customize::lifecycle::WINDOW_CUSTOMIZE_MODE;
+        use crate::ui::mode::list::ObjectTag;
         use bstr::BString;
 
         /// Given a live server option row, when edited, unset or reset, then parsing and schema defaults stay intact.
@@ -808,7 +809,7 @@ mod tests {
                     assert!(
                         snapshot
                             .tree()
-                            .set_current(group),
+                            .set_current(ObjectTag::Value(group)),
                         "server option group is visible"
                     );
                     assert!(
@@ -825,11 +826,11 @@ mod tests {
                         .clear_prompt();
                     snapshot
                         .tree()
-                        .expand(core.ui_borrow(), group);
+                        .expand(core.ui_borrow(), ObjectTag::Value(group));
                     assert!(
                         snapshot
                             .tree()
-                            .set_current(option.tag),
+                            .set_current(ObjectTag::Value(option.tag)),
                         "server option row is visible"
                     );
                     assert!(
@@ -895,7 +896,7 @@ mod tests {
                     assert!(
                         snapshot
                             .tree()
-                            .set_current(option.tag)
+                            .set_current(ObjectTag::Value(option.tag))
                     );
                     state
                         .borrow_mut()
@@ -926,7 +927,7 @@ mod tests {
                     assert!(
                         snapshot
                             .tree()
-                            .set_current(option.tag)
+                            .set_current(ObjectTag::Value(option.tag))
                     );
                     crate::command::interaction::mode::list::TreeInput::new(snapshot.tree()).handle_key(
                         core.command_borrow(),
@@ -1048,14 +1049,14 @@ mod tests {
                             registrations - 1
                         );
                         assert!(crate::app::core::test_support::with_monitors_mut(core, |sets| {
-                            sets.monitor_mut(key)
+                            sets.get_mut(key)
                                 .is_none()
                         }));
                         assert!(
                             !mux.deadlines()
                                 .is_armed(
-                                    crate::runtime::DeadlineOwner::Monitor(key),
-                                    crate::runtime::DeadlineKind::MonitorSubscriptions,
+                                    crate::deadline::DeadlineOwner::Monitor(key),
+                                    crate::deadline::DeadlineKind::MonitorSubscriptions,
                                 )
                         );
                     }

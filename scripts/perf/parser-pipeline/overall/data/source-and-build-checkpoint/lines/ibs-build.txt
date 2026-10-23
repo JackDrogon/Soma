@@ -1,0 +1,16 @@
+kcycles/iter          p9
+TOTAL rounds  p9=98351
+FUNCTIONS
+TOTAL            98350.5
+                    -1.3  default
+                     1.3  libglib-2.0.so.0.9000.0:g_hash_table_lookup
+                   791.2  run
+                    12.9  set_len<ParseCommand, alloc::alloc::Global>
+                  1787.4  libc.so.6:_int_free_merge_chunk
+LINES
+TOTAL            98350.5
+                    15.5  registry/src/mirrors.tuna.tsinghua.edu.cn-4dc01642fd091eda/smallvec-1.16.2/src/lib.rs:697  [heap_mut<[parser::command::arguments::ArgValue; 2]>]
+                    72.2  registry/src/mirrors.tuna.tsinghua.edu.cn-4dc01642fd091eda/smallvec-1.16.2/src/lib.rs:1065  [triple_mut<[parser::command::arguments::ArgValue; 2]>]
+                    77.3  src/rust/library/alloc/src/raw_vec/mod.rs:635  [non_null<Global, parser::command::parser::tree::ListBuilder>]
+                    -1.3  registry/src/mirrors.tuna.tsinghua.edu.cn-4dc01642fd091eda/criterion-0.8.2/src/benchmark_group.rs:382  [drop<WallTime>]
+                    43.8  src/rust/library/core/src/ptr/mod.rs:848  [<SmallVec<[parser::command::arguments::ArgValue; 1]>>]

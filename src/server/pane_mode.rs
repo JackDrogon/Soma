@@ -149,12 +149,12 @@ fn finish_entry(server: ServerBorrow<'_>, ticket: EntryTicket, initialized: Opti
         .previous
         .map(|mode| {
             mode.name()
-                .to_bytes()
+                .as_bytes()
         });
     let name = ticket
         .descriptor
         .name()
-        .to_bytes();
+        .as_bytes();
     let actions = ServerActions::new(server);
     actions.redraw_window_borders(window);
     actions.status_window(window);
@@ -341,12 +341,12 @@ mod tests {
         fn free(_context: &mut ModeCtx<'_>, _args: ()) {}
 
         static MODE: ModeFixture = {
-            let mut mode = ModeFixture::new(&MODE, c"activation", WindowPanesFlags::empty(), free);
+            let mut mode = ModeFixture::new(&MODE, "activation", WindowPanesFlags::empty(), free);
             mode.set_formats(Some(formats));
             mode
         };
         static REJECTED_MODE: ModeFixture =
-            ModeFixture::new(&REJECTED_MODE, c"rejected", WindowPanesFlags::empty(), free);
+            ModeFixture::new(&REJECTED_MODE, "rejected", WindowPanesFlags::empty(), free);
 
         fn trace_transitions(core: &CoreState, pane: PaneKey) -> Rc<RefCell<Vec<&'static str>>> {
             let trace = Rc::new(RefCell::new(Vec::new()));
@@ -801,12 +801,12 @@ mod tests {
                 context.set_prefix(42);
             }
             static NEXT: ModeFixture = {
-                let mut mode = ModeFixture::new(&NEXT, c"next", WindowPanesFlags::empty(), free);
+                let mut mode = ModeFixture::new(&NEXT, "next", WindowPanesFlags::empty(), free);
                 mode.set_resize(Some(resize_next));
                 mode
             };
             static CURRENT: ModeFixture =
-                ModeFixture::new(&CURRENT, c"current", WindowPanesFlags::empty(), free_current);
+                ModeFixture::new(&CURRENT, "current", WindowPanesFlags::empty(), free_current);
 
             let core = crate::app::core::test_support::test_core();
             let (_, pane, _) = crate::mux::test_support::split_window(&core, 80, 24);

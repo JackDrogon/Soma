@@ -4,7 +4,7 @@ use bstr::BString;
 
 use crate::kernel::error::{Error, Message};
 use crate::kernel::queue_item::QueueItemId;
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 
 /// Config loading state owned by one client or server role root.
 /// Replaces tmux's `cfg_*` globals with ordered causes, startup files and a single waiting queue item.

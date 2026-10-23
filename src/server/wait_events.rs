@@ -3,7 +3,7 @@ use crate::events::Notification;
 use crate::format::{FormatContext, FormatFlags, FormatTag, FormatTree, format_true};
 use crate::kernel::error::bytes::build_bytes;
 use crate::kernel::queue_item::QueueItemId;
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 
 /// Executes one event waiter at its dispatch point, preserving `cmd_wait_for_event_cb()` ordering.
 pub(crate) fn handle(server: ServerBorrow<'_>, notification: &Notification, item: QueueItemId) {

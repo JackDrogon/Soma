@@ -1,0 +1,705 @@
+file	csv_row
+typed-input-source/abba-default-2/b3a.base.csv	# started on Tue Oct  6 12:09:45 2026
+typed-input-source/abba-default-2/b3a.base.csv	
+typed-input-source/abba-default-2/b3a.base.csv	468494104,,cycles:u,192494176,100.00,,
+typed-input-source/abba-default-2/b3a.base.csv	1251452870,,instructions:u,192494176,100.00,,
+typed-input-source/abba-default-2/b3a.base.csv	48298083,,ls_bad_status2.stli_other:u,192494176,100.00,,
+typed-input-source/abba-default-2/b3a.base.csv	1375296,,branch-misses:u,192494176,100.00,,
+typed-input-source/abba-default-2/b3a.base.csv	21565250,,de_dis_uop_queue_empty_di0:u,192494176,100.00,,
+typed-input-source/abba-default-2/b3a.base.csv	16,,probe_parser:ctxparse_b3a,192494176,100.00,,
+typed-input-source/abba-default-2/b3a.run.csv	# started on Tue Oct  6 12:09:46 2026
+typed-input-source/abba-default-2/b3a.run.csv	
+typed-input-source/abba-default-2/b3a.run.csv	14407712604,,cycles:u,4295960668,100.00,,
+typed-input-source/abba-default-2/b3a.run.csv	47440592377,,instructions:u,4295960668,100.00,,
+typed-input-source/abba-default-2/b3a.run.csv	981922119,,ls_bad_status2.stli_other:u,4295960668,100.00,,
+typed-input-source/abba-default-2/b3a.run.csv	55282290,,branch-misses:u,4295960668,100.00,,
+typed-input-source/abba-default-2/b3a.run.csv	768103978,,de_dis_uop_queue_empty_di0:u,4295960668,100.00,,
+typed-input-source/abba-default-2/b3a.run.csv	24172,,probe_parser:ctxparse_b3a,4295960668,100.00,,
+typed-input-source/abba-default-2/b3b.base.csv	# started on Tue Oct  6 12:09:50 2026
+typed-input-source/abba-default-2/b3b.base.csv	
+typed-input-source/abba-default-2/b3b.base.csv	474987362,,cycles:u,194714459,100.00,,
+typed-input-source/abba-default-2/b3b.base.csv	1251446751,,instructions:u,194714459,100.00,,
+typed-input-source/abba-default-2/b3b.base.csv	47759061,,ls_bad_status2.stli_other:u,194714459,100.00,,
+typed-input-source/abba-default-2/b3b.base.csv	1385041,,branch-misses:u,194714459,100.00,,
+typed-input-source/abba-default-2/b3b.base.csv	22093636,,de_dis_uop_queue_empty_di0:u,194714459,100.00,,
+typed-input-source/abba-default-2/b3b.base.csv	16,,probe_parser:ctxparse_b3b,194714459,100.00,,
+typed-input-source/abba-default-2/b3b.run.csv	# started on Tue Oct  6 12:09:51 2026
+typed-input-source/abba-default-2/b3b.run.csv	
+typed-input-source/abba-default-2/b3b.run.csv	14205626149,,cycles:u,4228154757,100.00,,
+typed-input-source/abba-default-2/b3b.run.csv	48123256702,,instructions:u,4228154757,100.00,,
+typed-input-source/abba-default-2/b3b.run.csv	1007608260,,ls_bad_status2.stli_other:u,4228154757,100.00,,
+typed-input-source/abba-default-2/b3b.run.csv	55884407,,branch-misses:u,4228154757,100.00,,
+typed-input-source/abba-default-2/b3b.run.csv	633932786,,de_dis_uop_queue_empty_di0:u,4228154757,100.00,,
+typed-input-source/abba-default-2/b3b.run.csv	24529,,probe_parser:ctxparse_b3b,4228154757,100.00,,
+typed-input-source/abba-default-2/basea.base.csv	# started on Tue Oct  6 12:09:40 2026
+typed-input-source/abba-default-2/basea.base.csv	
+typed-input-source/abba-default-2/basea.base.csv	488091236,,cycles:u,200376771,100.00,,
+typed-input-source/abba-default-2/basea.base.csv	1272106716,,instructions:u,200376771,100.00,,
+typed-input-source/abba-default-2/basea.base.csv	48044546,,ls_bad_status2.stli_other:u,200376771,100.00,,
+typed-input-source/abba-default-2/basea.base.csv	1384199,,branch-misses:u,200376771,100.00,,
+typed-input-source/abba-default-2/basea.base.csv	22724680,,de_dis_uop_queue_empty_di0:u,200376771,100.00,,
+typed-input-source/abba-default-2/basea.base.csv	16,,probe_parser:ctxparse_basea,200376771,100.00,,
+typed-input-source/abba-default-2/basea.run.csv	# started on Tue Oct  6 12:09:41 2026
+typed-input-source/abba-default-2/basea.run.csv	
+typed-input-source/abba-default-2/basea.run.csv	15014957592,,cycles:u,4470715542,100.00,,
+typed-input-source/abba-default-2/basea.run.csv	45481363802,,instructions:u,4470715542,100.00,,
+typed-input-source/abba-default-2/basea.run.csv	775422461,,ls_bad_status2.stli_other:u,4470715542,100.00,,
+typed-input-source/abba-default-2/basea.run.csv	53703929,,branch-misses:u,4470715542,100.00,,
+typed-input-source/abba-default-2/basea.run.csv	1075428034,,de_dis_uop_queue_empty_di0:u,4470715542,100.00,,
+typed-input-source/abba-default-2/basea.run.csv	21721,,probe_parser:ctxparse_basea,4470715542,100.00,,
+typed-input-source/abba-default-2/baseb.base.csv	# started on Tue Oct  6 12:09:55 2026
+typed-input-source/abba-default-2/baseb.base.csv	
+typed-input-source/abba-default-2/baseb.base.csv	508463703,,cycles:u,204722354,100.00,,
+typed-input-source/abba-default-2/baseb.base.csv	1272105578,,instructions:u,204722354,100.00,,
+typed-input-source/abba-default-2/baseb.base.csv	46283594,,ls_bad_status2.stli_other:u,204722354,100.00,,
+typed-input-source/abba-default-2/baseb.base.csv	1406905,,branch-misses:u,204722354,100.00,,
+typed-input-source/abba-default-2/baseb.base.csv	27196669,,de_dis_uop_queue_empty_di0:u,204722354,100.00,,
+typed-input-source/abba-default-2/baseb.base.csv	16,,probe_parser:ctxparse_baseb,204722354,100.00,,
+typed-input-source/abba-default-2/baseb.run.csv	# started on Tue Oct  6 12:09:56 2026
+typed-input-source/abba-default-2/baseb.run.csv	
+typed-input-source/abba-default-2/baseb.run.csv	13951159604,,cycles:u,4156953824,100.00,,
+typed-input-source/abba-default-2/baseb.run.csv	43346813192,,instructions:u,4156953824,100.00,,
+typed-input-source/abba-default-2/baseb.run.csv	718287040,,ls_bad_status2.stli_other:u,4156953824,100.00,,
+typed-input-source/abba-default-2/baseb.run.csv	50491838,,branch-misses:u,4156953824,100.00,,
+typed-input-source/abba-default-2/baseb.run.csv	934583505,,de_dis_uop_queue_empty_di0:u,4156953824,100.00,,
+typed-input-source/abba-default-2/baseb.run.csv	20673,,probe_parser:ctxparse_baseb,4156953824,100.00,,
+typed-input-source/abba-default-3/b3a.base.csv	# started on Tue Oct  6 12:11:28 2026
+typed-input-source/abba-default-3/b3a.base.csv	
+typed-input-source/abba-default-3/b3a.base.csv	469180856,,cycles:u,196854464,100.00,,
+typed-input-source/abba-default-3/b3a.base.csv	1251452759,,instructions:u,196854464,100.00,,
+typed-input-source/abba-default-3/b3a.base.csv	48176322,,ls_bad_status2.stli_other:u,196854464,100.00,,
+typed-input-source/abba-default-3/b3a.base.csv	1379570,,branch-misses:u,196854464,100.00,,
+typed-input-source/abba-default-3/b3a.base.csv	21565932,,de_dis_uop_queue_empty_di0:u,196854464,100.00,,
+typed-input-source/abba-default-3/b3a.base.csv	16,,probe_parser:ctxparse_b3a,196854464,100.00,,
+typed-input-source/abba-default-3/b3a.run.csv	# started on Tue Oct  6 12:11:29 2026
+typed-input-source/abba-default-3/b3a.run.csv	
+typed-input-source/abba-default-3/b3a.run.csv	14156441634,,cycles:u,4221467276,100.00,,
+typed-input-source/abba-default-3/b3a.run.csv	47977910663,,instructions:u,4221467276,100.00,,
+typed-input-source/abba-default-3/b3a.run.csv	1020030370,,ls_bad_status2.stli_other:u,4221467276,100.00,,
+typed-input-source/abba-default-3/b3a.run.csv	56770893,,branch-misses:u,4221467276,100.00,,
+typed-input-source/abba-default-3/b3a.run.csv	619250471,,de_dis_uop_queue_empty_di0:u,4221467276,100.00,,
+typed-input-source/abba-default-3/b3a.run.csv	24453,,probe_parser:ctxparse_b3a,4221467276,100.00,,
+typed-input-source/abba-default-3/b3b.base.csv	# started on Tue Oct  6 12:11:33 2026
+typed-input-source/abba-default-3/b3b.base.csv	
+typed-input-source/abba-default-3/b3b.base.csv	467410668,,cycles:u,194062904,100.00,,
+typed-input-source/abba-default-3/b3b.base.csv	1251451289,,instructions:u,194062904,100.00,,
+typed-input-source/abba-default-3/b3b.base.csv	48421401,,ls_bad_status2.stli_other:u,194062904,100.00,,
+typed-input-source/abba-default-3/b3b.base.csv	1378362,,branch-misses:u,194062904,100.00,,
+typed-input-source/abba-default-3/b3b.base.csv	21641120,,de_dis_uop_queue_empty_di0:u,194062904,100.00,,
+typed-input-source/abba-default-3/b3b.base.csv	16,,probe_parser:ctxparse_b3b,194062904,100.00,,
+typed-input-source/abba-default-3/b3b.run.csv	# started on Tue Oct  6 12:11:34 2026
+typed-input-source/abba-default-3/b3b.run.csv	
+typed-input-source/abba-default-3/b3b.run.csv	14200731107,,cycles:u,4226102695,100.00,,
+typed-input-source/abba-default-3/b3b.run.csv	48044816372,,instructions:u,4226102695,100.00,,
+typed-input-source/abba-default-3/b3b.run.csv	999312013,,ls_bad_status2.stli_other:u,4226102695,100.00,,
+typed-input-source/abba-default-3/b3b.run.csv	56253138,,branch-misses:u,4226102695,100.00,,
+typed-input-source/abba-default-3/b3b.run.csv	651213550,,de_dis_uop_queue_empty_di0:u,4226102695,100.00,,
+typed-input-source/abba-default-3/b3b.run.csv	24488,,probe_parser:ctxparse_b3b,4226102695,100.00,,
+typed-input-source/abba-default-3/basea.base.csv	# started on Tue Oct  6 12:11:23 2026
+typed-input-source/abba-default-3/basea.base.csv	
+typed-input-source/abba-default-3/basea.base.csv	480568479,,cycles:u,196955674,100.00,,
+typed-input-source/abba-default-3/basea.base.csv	1272105309,,instructions:u,196955674,100.00,,
+typed-input-source/abba-default-3/basea.base.csv	47344441,,ls_bad_status2.stli_other:u,196955674,100.00,,
+typed-input-source/abba-default-3/basea.base.csv	1402053,,branch-misses:u,196955674,100.00,,
+typed-input-source/abba-default-3/basea.base.csv	22133064,,de_dis_uop_queue_empty_di0:u,196955674,100.00,,
+typed-input-source/abba-default-3/basea.base.csv	16,,probe_parser:ctxparse_basea,196955674,100.00,,
+typed-input-source/abba-default-3/basea.run.csv	# started on Tue Oct  6 12:11:24 2026
+typed-input-source/abba-default-3/basea.run.csv	
+typed-input-source/abba-default-3/basea.run.csv	14095995310,,cycles:u,4194956733,100.00,,
+typed-input-source/abba-default-3/basea.run.csv	45752332539,,instructions:u,4194956733,100.00,,
+typed-input-source/abba-default-3/basea.run.csv	795924077,,ls_bad_status2.stli_other:u,4194956733,100.00,,
+typed-input-source/abba-default-3/basea.run.csv	52957579,,branch-misses:u,4194956733,100.00,,
+typed-input-source/abba-default-3/basea.run.csv	789381746,,de_dis_uop_queue_empty_di0:u,4194956733,100.00,,
+typed-input-source/abba-default-3/basea.run.csv	21854,,probe_parser:ctxparse_basea,4194956733,100.00,,
+typed-input-source/abba-default-3/baseb.base.csv	# started on Tue Oct  6 12:11:38 2026
+typed-input-source/abba-default-3/baseb.base.csv	
+typed-input-source/abba-default-3/baseb.base.csv	476739896,,cycles:u,195026891,100.00,,
+typed-input-source/abba-default-3/baseb.base.csv	1272103818,,instructions:u,195026891,100.00,,
+typed-input-source/abba-default-3/baseb.base.csv	47435419,,ls_bad_status2.stli_other:u,195026891,100.00,,
+typed-input-source/abba-default-3/baseb.base.csv	1383487,,branch-misses:u,195026891,100.00,,
+typed-input-source/abba-default-3/baseb.base.csv	21349564,,de_dis_uop_queue_empty_di0:u,195026891,100.00,,
+typed-input-source/abba-default-3/baseb.base.csv	16,,probe_parser:ctxparse_baseb,195026891,100.00,,
+typed-input-source/abba-default-3/baseb.run.csv	# started on Tue Oct  6 12:11:39 2026
+typed-input-source/abba-default-3/baseb.run.csv	
+typed-input-source/abba-default-3/baseb.run.csv	14096400356,,cycles:u,4191454438,100.00,,
+typed-input-source/abba-default-3/baseb.run.csv	45856232072,,instructions:u,4191454438,100.00,,
+typed-input-source/abba-default-3/baseb.run.csv	804246766,,ls_bad_status2.stli_other:u,4191454438,100.00,,
+typed-input-source/abba-default-3/baseb.run.csv	52615032,,branch-misses:u,4191454438,100.00,,
+typed-input-source/abba-default-3/baseb.run.csv	811751647,,de_dis_uop_queue_empty_di0:u,4191454438,100.00,,
+typed-input-source/abba-default-3/baseb.run.csv	21905,,probe_parser:ctxparse_baseb,4191454438,100.00,,
+typed-input-source/abba-example/b3a.base.csv	# started on Tue Oct  6 12:10:25 2026
+typed-input-source/abba-example/b3a.base.csv	
+typed-input-source/abba-example/b3a.base.csv	471526216,,cycles:u,198763383,100.00,,
+typed-input-source/abba-example/b3a.base.csv	1251448870,,instructions:u,198763383,100.00,,
+typed-input-source/abba-example/b3a.base.csv	47889885,,ls_bad_status2.stli_other:u,198763383,100.00,,
+typed-input-source/abba-example/b3a.base.csv	1385917,,branch-misses:u,198763383,100.00,,
+typed-input-source/abba-example/b3a.base.csv	22133866,,de_dis_uop_queue_empty_di0:u,198763383,100.00,,
+typed-input-source/abba-example/b3a.base.csv	16,,probe_parser:ctxparse_b3a,198763383,100.00,,
+typed-input-source/abba-example/b3a.run.csv	# started on Tue Oct  6 12:10:26 2026
+typed-input-source/abba-example/b3a.run.csv	
+typed-input-source/abba-example/b3a.run.csv	12735147081,,cycles:u,4244030542,100.00,,
+typed-input-source/abba-example/b3a.run.csv	42335758747,,instructions:u,4244030542,100.00,,
+typed-input-source/abba-example/b3a.run.csv	790112679,,ls_bad_status2.stli_other:u,4244030542,100.00,,
+typed-input-source/abba-example/b3a.run.csv	18920051,,branch-misses:u,4244030542,100.00,,
+typed-input-source/abba-example/b3a.run.csv	738448020,,de_dis_uop_queue_empty_di0:u,4244030542,100.00,,
+typed-input-source/abba-example/b3a.run.csv	477600,,probe_parser:ctxparse_b3a,4244030542,100.00,,
+typed-input-source/abba-example/b3b.base.csv	# started on Tue Oct  6 12:10:30 2026
+typed-input-source/abba-example/b3b.base.csv	
+typed-input-source/abba-example/b3b.base.csv	474089864,,cycles:u,214496917,100.00,,
+typed-input-source/abba-example/b3b.base.csv	1251453573,,instructions:u,214496917,100.00,,
+typed-input-source/abba-example/b3b.base.csv	47624413,,ls_bad_status2.stli_other:u,214496917,100.00,,
+typed-input-source/abba-example/b3b.base.csv	1422568,,branch-misses:u,214496917,100.00,,
+typed-input-source/abba-example/b3b.base.csv	23019323,,de_dis_uop_queue_empty_di0:u,214496917,100.00,,
+typed-input-source/abba-example/b3b.base.csv	16,,probe_parser:ctxparse_b3b,214496917,100.00,,
+typed-input-source/abba-example/b3b.run.csv	# started on Tue Oct  6 12:10:31 2026
+typed-input-source/abba-example/b3b.run.csv	
+typed-input-source/abba-example/b3b.run.csv	12862328466,,cycles:u,4277910814,100.00,,
+typed-input-source/abba-example/b3b.run.csv	42713443515,,instructions:u,4277910814,100.00,,
+typed-input-source/abba-example/b3b.run.csv	803406554,,ls_bad_status2.stli_other:u,4277910814,100.00,,
+typed-input-source/abba-example/b3b.run.csv	18488061,,branch-misses:u,4277910814,100.00,,
+typed-input-source/abba-example/b3b.run.csv	725577943,,de_dis_uop_queue_empty_di0:u,4277910814,100.00,,
+typed-input-source/abba-example/b3b.run.csv	481990,,probe_parser:ctxparse_b3b,4277910814,100.00,,
+typed-input-source/abba-example/basea.base.csv	# started on Tue Oct  6 12:10:21 2026
+typed-input-source/abba-example/basea.base.csv	
+typed-input-source/abba-example/basea.base.csv	477794138,,cycles:u,201081947,100.00,,
+typed-input-source/abba-example/basea.base.csv	1272107211,,instructions:u,201081947,100.00,,
+typed-input-source/abba-example/basea.base.csv	47016487,,ls_bad_status2.stli_other:u,201081947,100.00,,
+typed-input-source/abba-example/basea.base.csv	1389679,,branch-misses:u,201081947,100.00,,
+typed-input-source/abba-example/basea.base.csv	21597612,,de_dis_uop_queue_empty_di0:u,201081947,100.00,,
+typed-input-source/abba-example/basea.base.csv	16,,probe_parser:ctxparse_basea,201081947,100.00,,
+typed-input-source/abba-example/basea.run.csv	# started on Tue Oct  6 12:10:21 2026
+typed-input-source/abba-example/basea.run.csv	
+typed-input-source/abba-example/basea.run.csv	12727101861,,cycles:u,4187924118,100.00,,
+typed-input-source/abba-example/basea.run.csv	41139821327,,instructions:u,4187924118,100.00,,
+typed-input-source/abba-example/basea.run.csv	592441014,,ls_bad_status2.stli_other:u,4187924118,100.00,,
+typed-input-source/abba-example/basea.run.csv	21295908,,branch-misses:u,4187924118,100.00,,
+typed-input-source/abba-example/basea.run.csv	886819803,,de_dis_uop_queue_empty_di0:u,4187924118,100.00,,
+typed-input-source/abba-example/basea.run.csv	434610,,probe_parser:ctxparse_basea,4187924118,100.00,,
+typed-input-source/abba-example/baseb.base.csv	# started on Tue Oct  6 12:10:36 2026
+typed-input-source/abba-example/baseb.base.csv	
+typed-input-source/abba-example/baseb.base.csv	477606599,,cycles:u,193633796,100.00,,
+typed-input-source/abba-example/baseb.base.csv	1272108644,,instructions:u,193633796,100.00,,
+typed-input-source/abba-example/baseb.base.csv	47078121,,ls_bad_status2.stli_other:u,193633796,100.00,,
+typed-input-source/abba-example/baseb.base.csv	1380075,,branch-misses:u,193633796,100.00,,
+typed-input-source/abba-example/baseb.base.csv	21536820,,de_dis_uop_queue_empty_di0:u,193633796,100.00,,
+typed-input-source/abba-example/baseb.base.csv	16,,probe_parser:ctxparse_baseb,193633796,100.00,,
+typed-input-source/abba-example/baseb.run.csv	# started on Tue Oct  6 12:10:36 2026
+typed-input-source/abba-example/baseb.run.csv	
+typed-input-source/abba-example/baseb.run.csv	12687695217,,cycles:u,4157515691,100.00,,
+typed-input-source/abba-example/baseb.run.csv	40486743616,,instructions:u,4157515691,100.00,,
+typed-input-source/abba-example/baseb.run.csv	588270531,,ls_bad_status2.stli_other:u,4157515691,100.00,,
+typed-input-source/abba-example/baseb.run.csv	19593806,,branch-misses:u,4157515691,100.00,,
+typed-input-source/abba-example/baseb.run.csv	877775270,,de_dis_uop_queue_empty_di0:u,4157515691,100.00,,
+typed-input-source/abba-example/baseb.run.csv	427489,,probe_parser:ctxparse_baseb,4157515691,100.00,,
+typed-input-source/abba-load/b3a.base.csv	# started on Tue Oct  6 12:10:45 2026
+typed-input-source/abba-load/b3a.base.csv	
+typed-input-source/abba-load/b3a.base.csv	469333103,,cycles:u,191846112,100.00,,
+typed-input-source/abba-load/b3a.base.csv	1251534861,,instructions:u,191846112,100.00,,
+typed-input-source/abba-load/b3a.base.csv	48329971,,ls_bad_status2.stli_other:u,191846112,100.00,,
+typed-input-source/abba-load/b3a.base.csv	1383598,,branch-misses:u,191846112,100.00,,
+typed-input-source/abba-load/b3a.base.csv	21243628,,de_dis_uop_queue_empty_di0:u,191846112,100.00,,
+typed-input-source/abba-load/b3a.base.csv	16,,probe_parser:ctxparse_b3a,191846112,100.00,,
+typed-input-source/abba-load/b3a.run.csv	# started on Tue Oct  6 12:10:46 2026
+typed-input-source/abba-load/b3a.run.csv	
+typed-input-source/abba-load/b3a.run.csv	14381709147,,cycles:u,4263488243,100.00,,
+typed-input-source/abba-load/b3a.run.csv	44066028184,,instructions:u,4263488243,100.00,,
+typed-input-source/abba-load/b3a.run.csv	1377939593,,ls_bad_status2.stli_other:u,4263488243,100.00,,
+typed-input-source/abba-load/b3a.run.csv	44257271,,branch-misses:u,4263488243,100.00,,
+typed-input-source/abba-load/b3a.run.csv	602941500,,de_dis_uop_queue_empty_di0:u,4263488243,100.00,,
+typed-input-source/abba-load/b3a.run.csv	393,,probe_parser:ctxparse_b3a,4263488243,100.00,,
+typed-input-source/abba-load/b3b.base.csv	# started on Tue Oct  6 12:10:50 2026
+typed-input-source/abba-load/b3b.base.csv	
+typed-input-source/abba-load/b3b.base.csv	470729520,,cycles:u,194481837,100.00,,
+typed-input-source/abba-load/b3b.base.csv	1251535906,,instructions:u,194481837,100.00,,
+typed-input-source/abba-load/b3b.base.csv	48059700,,ls_bad_status2.stli_other:u,194481837,100.00,,
+typed-input-source/abba-load/b3b.base.csv	1380256,,branch-misses:u,194481837,100.00,,
+typed-input-source/abba-load/b3b.base.csv	21414825,,de_dis_uop_queue_empty_di0:u,194481837,100.00,,
+typed-input-source/abba-load/b3b.base.csv	16,,probe_parser:ctxparse_b3b,194481837,100.00,,
+typed-input-source/abba-load/b3b.run.csv	# started on Tue Oct  6 12:10:51 2026
+typed-input-source/abba-load/b3b.run.csv	
+typed-input-source/abba-load/b3b.run.csv	14288247172,,cycles:u,4231971696,100.00,,
+typed-input-source/abba-load/b3b.run.csv	44179658857,,instructions:u,4231971696,100.00,,
+typed-input-source/abba-load/b3b.run.csv	1391732583,,ls_bad_status2.stli_other:u,4231971696,100.00,,
+typed-input-source/abba-load/b3b.run.csv	44029051,,branch-misses:u,4231971696,100.00,,
+typed-input-source/abba-load/b3b.run.csv	569757053,,de_dis_uop_queue_empty_di0:u,4231971696,100.00,,
+typed-input-source/abba-load/b3b.run.csv	394,,probe_parser:ctxparse_b3b,4231971696,100.00,,
+typed-input-source/abba-load/basea.base.csv	# started on Tue Oct  6 12:10:41 2026
+typed-input-source/abba-load/basea.base.csv	
+typed-input-source/abba-load/basea.base.csv	480806519,,cycles:u,196353142,100.00,,
+typed-input-source/abba-load/basea.base.csv	1272104762,,instructions:u,196353142,100.00,,
+typed-input-source/abba-load/basea.base.csv	47295414,,ls_bad_status2.stli_other:u,196353142,100.00,,
+typed-input-source/abba-load/basea.base.csv	1376584,,branch-misses:u,196353142,100.00,,
+typed-input-source/abba-load/basea.base.csv	22623714,,de_dis_uop_queue_empty_di0:u,196353142,100.00,,
+typed-input-source/abba-load/basea.base.csv	16,,probe_parser:ctxparse_basea,196353142,100.00,,
+typed-input-source/abba-load/basea.run.csv	# started on Tue Oct  6 12:10:41 2026
+typed-input-source/abba-load/basea.run.csv	
+typed-input-source/abba-load/basea.run.csv	14130484210,,cycles:u,4185276845,100.00,,
+typed-input-source/abba-load/basea.run.csv	42316043142,,instructions:u,4185276845,100.00,,
+typed-input-source/abba-load/basea.run.csv	1269489942,,ls_bad_status2.stli_other:u,4185276845,100.00,,
+typed-input-source/abba-load/basea.run.csv	42637567,,branch-misses:u,4185276845,100.00,,
+typed-input-source/abba-load/basea.run.csv	647550597,,de_dis_uop_queue_empty_di0:u,4185276845,100.00,,
+typed-input-source/abba-load/basea.run.csv	366,,probe_parser:ctxparse_basea,4185276845,100.00,,
+typed-input-source/abba-load/baseb.base.csv	# started on Tue Oct  6 12:10:55 2026
+typed-input-source/abba-load/baseb.base.csv	
+typed-input-source/abba-load/baseb.base.csv	481703148,,cycles:u,200505653,100.00,,
+typed-input-source/abba-load/baseb.base.csv	1272110879,,instructions:u,200505653,100.00,,
+typed-input-source/abba-load/baseb.base.csv	46643920,,ls_bad_status2.stli_other:u,200505653,100.00,,
+typed-input-source/abba-load/baseb.base.csv	1391563,,branch-misses:u,200505653,100.00,,
+typed-input-source/abba-load/baseb.base.csv	23744951,,de_dis_uop_queue_empty_di0:u,200505653,100.00,,
+typed-input-source/abba-load/baseb.base.csv	16,,probe_parser:ctxparse_baseb,200505653,100.00,,
+typed-input-source/abba-load/baseb.run.csv	# started on Tue Oct  6 12:10:56 2026
+typed-input-source/abba-load/baseb.run.csv	
+typed-input-source/abba-load/baseb.run.csv	14275996448,,cycles:u,4233401952,100.00,,
+typed-input-source/abba-load/baseb.run.csv	42550561192,,instructions:u,4233401952,100.00,,
+typed-input-source/abba-load/baseb.run.csv	1280721079,,ls_bad_status2.stli_other:u,4233401952,100.00,,
+typed-input-source/abba-load/baseb.run.csv	42768047,,branch-misses:u,4233401952,100.00,,
+typed-input-source/abba-load/baseb.run.csv	656915658,,de_dis_uop_queue_empty_di0:u,4233401952,100.00,,
+typed-input-source/abba-load/baseb.run.csv	368,,probe_parser:ctxparse_baseb,4233401952,100.00,,
+typed-input-source/abba-long/b3a.base.csv	# started on Tue Oct  6 12:10:05 2026
+typed-input-source/abba-long/b3a.base.csv	
+typed-input-source/abba-long/b3a.base.csv	466414054,,cycles:u,191914314,100.00,,
+typed-input-source/abba-long/b3a.base.csv	1251534756,,instructions:u,191914314,100.00,,
+typed-input-source/abba-long/b3a.base.csv	48286796,,ls_bad_status2.stli_other:u,191914314,100.00,,
+typed-input-source/abba-long/b3a.base.csv	1370935,,branch-misses:u,191914314,100.00,,
+typed-input-source/abba-long/b3a.base.csv	20898298,,de_dis_uop_queue_empty_di0:u,191914314,100.00,,
+typed-input-source/abba-long/b3a.base.csv	16,,probe_parser:ctxparse_b3a,191914314,100.00,,
+typed-input-source/abba-long/b3a.run.csv	# started on Tue Oct  6 12:10:05 2026
+typed-input-source/abba-long/b3a.run.csv	
+typed-input-source/abba-long/b3a.run.csv	15489585837,,cycles:u,4617474126,100.00,,
+typed-input-source/abba-long/b3a.run.csv	56801659524,,instructions:u,4617474126,100.00,,
+typed-input-source/abba-long/b3a.run.csv	2638121605,,ls_bad_status2.stli_other:u,4617474126,100.00,,
+typed-input-source/abba-long/b3a.run.csv	9154685,,branch-misses:u,4617474126,100.00,,
+typed-input-source/abba-long/b3a.run.csv	137517250,,de_dis_uop_queue_empty_di0:u,4617474126,100.00,,
+typed-input-source/abba-long/b3a.run.csv	22172,,probe_parser:ctxparse_b3a,4617474126,100.00,,
+typed-input-source/abba-long/b3b.base.csv	# started on Tue Oct  6 12:10:10 2026
+typed-input-source/abba-long/b3b.base.csv	
+typed-input-source/abba-long/b3b.base.csv	470534834,,cycles:u,191508112,100.00,,
+typed-input-source/abba-long/b3b.base.csv	1251537977,,instructions:u,191508112,100.00,,
+typed-input-source/abba-long/b3b.base.csv	47812869,,ls_bad_status2.stli_other:u,191508112,100.00,,
+typed-input-source/abba-long/b3b.base.csv	1385557,,branch-misses:u,191508112,100.00,,
+typed-input-source/abba-long/b3b.base.csv	22006087,,de_dis_uop_queue_empty_di0:u,191508112,100.00,,
+typed-input-source/abba-long/b3b.base.csv	16,,probe_parser:ctxparse_b3b,191508112,100.00,,
+typed-input-source/abba-long/b3b.run.csv	# started on Tue Oct  6 12:10:11 2026
+typed-input-source/abba-long/b3b.run.csv	
+typed-input-source/abba-long/b3b.run.csv	15472474561,,cycles:u,4617751613,100.00,,
+typed-input-source/abba-long/b3b.run.csv	56691388006,,instructions:u,4617751613,100.00,,
+typed-input-source/abba-long/b3b.run.csv	2625166222,,ls_bad_status2.stli_other:u,4617751613,100.00,,
+typed-input-source/abba-long/b3b.run.csv	9115215,,branch-misses:u,4617751613,100.00,,
+typed-input-source/abba-long/b3b.run.csv	162756127,,de_dis_uop_queue_empty_di0:u,4617751613,100.00,,
+typed-input-source/abba-long/b3b.run.csv	22128,,probe_parser:ctxparse_b3b,4617751613,100.00,,
+typed-input-source/abba-long/basea.base.csv	# started on Tue Oct  6 12:10:00 2026
+typed-input-source/abba-long/basea.base.csv	
+typed-input-source/abba-long/basea.base.csv	484765767,,cycles:u,193401308,100.00,,
+typed-input-source/abba-long/basea.base.csv	1272107862,,instructions:u,193401308,100.00,,
+typed-input-source/abba-long/basea.base.csv	47458730,,ls_bad_status2.stli_other:u,193401308,100.00,,
+typed-input-source/abba-long/basea.base.csv	1392587,,branch-misses:u,193401308,100.00,,
+typed-input-source/abba-long/basea.base.csv	22084014,,de_dis_uop_queue_empty_di0:u,193401308,100.00,,
+typed-input-source/abba-long/basea.base.csv	16,,probe_parser:ctxparse_basea,193401308,100.00,,
+typed-input-source/abba-long/basea.run.csv	# started on Tue Oct  6 12:10:01 2026
+typed-input-source/abba-long/basea.run.csv	
+typed-input-source/abba-long/basea.run.csv	13589653576,,cycles:u,4060182672,100.00,,
+typed-input-source/abba-long/basea.run.csv	52313713402,,instructions:u,4060182672,100.00,,
+typed-input-source/abba-long/basea.run.csv	2044289181,,ls_bad_status2.stli_other:u,4060182672,100.00,,
+typed-input-source/abba-long/basea.run.csv	8222029,,branch-misses:u,4060182672,100.00,,
+typed-input-source/abba-long/basea.run.csv	163973948,,de_dis_uop_queue_empty_di0:u,4060182672,100.00,,
+typed-input-source/abba-long/basea.run.csv	19290,,probe_parser:ctxparse_basea,4060182672,100.00,,
+typed-input-source/abba-long/baseb.base.csv	# started on Tue Oct  6 12:10:16 2026
+typed-input-source/abba-long/baseb.base.csv	
+typed-input-source/abba-long/baseb.base.csv	477983462,,cycles:u,197168704,100.00,,
+typed-input-source/abba-long/baseb.base.csv	1272107029,,instructions:u,197168704,100.00,,
+typed-input-source/abba-long/baseb.base.csv	46810525,,ls_bad_status2.stli_other:u,197168704,100.00,,
+typed-input-source/abba-long/baseb.base.csv	1400754,,branch-misses:u,197168704,100.00,,
+typed-input-source/abba-long/baseb.base.csv	22795541,,de_dis_uop_queue_empty_di0:u,197168704,100.00,,
+typed-input-source/abba-long/baseb.base.csv	16,,probe_parser:ctxparse_baseb,197168704,100.00,,
+typed-input-source/abba-long/baseb.run.csv	# started on Tue Oct  6 12:10:16 2026
+typed-input-source/abba-long/baseb.run.csv	
+typed-input-source/abba-long/baseb.run.csv	13904464293,,cycles:u,4147748753,100.00,,
+typed-input-source/abba-long/baseb.run.csv	54503820645,,instructions:u,4147748753,100.00,,
+typed-input-source/abba-long/baseb.run.csv	2066695549,,ls_bad_status2.stli_other:u,4147748753,100.00,,
+typed-input-source/abba-long/baseb.run.csv	8491975,,branch-misses:u,4147748753,100.00,,
+typed-input-source/abba-long/baseb.run.csv	133296777,,de_dis_uop_queue_empty_di0:u,4147748753,100.00,,
+typed-input-source/abba-long/baseb.run.csv	20117,,probe_parser:ctxparse_baseb,4147748753,100.00,,
+typed-input-source/abba-synthetic/b3a.base.csv	# started on Tue Oct  6 12:08:26 2026
+typed-input-source/abba-synthetic/b3a.base.csv	
+typed-input-source/abba-synthetic/b3a.base.csv	469279524,,cycles:u,192495541,100.00,,
+typed-input-source/abba-synthetic/b3a.base.csv	1251452264,,instructions:u,192495541,100.00,,
+typed-input-source/abba-synthetic/b3a.base.csv	48500634,,ls_bad_status2.stli_other:u,192495541,100.00,,
+typed-input-source/abba-synthetic/b3a.base.csv	1370716,,branch-misses:u,192495541,100.00,,
+typed-input-source/abba-synthetic/b3a.base.csv	20933874,,de_dis_uop_queue_empty_di0:u,192495541,100.00,,
+typed-input-source/abba-synthetic/b3a.base.csv	16,,probe_parser:ctxparse_b3a,192495541,100.00,,
+typed-input-source/abba-synthetic/b3a.run.csv	# started on Tue Oct  6 12:08:27 2026
+typed-input-source/abba-synthetic/b3a.run.csv	
+typed-input-source/abba-synthetic/b3a.run.csv	14267957676,,cycles:u,4229671400,100.00,,
+typed-input-source/abba-synthetic/b3a.run.csv	46629122156,,instructions:u,4229671400,100.00,,
+typed-input-source/abba-synthetic/b3a.run.csv	944466134,,ls_bad_status2.stli_other:u,4229671400,100.00,,
+typed-input-source/abba-synthetic/b3a.run.csv	60605166,,branch-misses:u,4229671400,100.00,,
+typed-input-source/abba-synthetic/b3a.run.csv	764143734,,de_dis_uop_queue_empty_di0:u,4229671400,100.00,,
+typed-input-source/abba-synthetic/b3a.run.csv	828,,probe_parser:ctxparse_b3a,4229671400,100.00,,
+typed-input-source/abba-synthetic/b3b.base.csv	# started on Tue Oct  6 12:08:31 2026
+typed-input-source/abba-synthetic/b3b.base.csv	
+typed-input-source/abba-synthetic/b3b.base.csv	468601859,,cycles:u,192342664,100.00,,
+typed-input-source/abba-synthetic/b3b.base.csv	1251449982,,instructions:u,192342664,100.00,,
+typed-input-source/abba-synthetic/b3b.base.csv	48214827,,ls_bad_status2.stli_other:u,192342664,100.00,,
+typed-input-source/abba-synthetic/b3b.base.csv	1371849,,branch-misses:u,192342664,100.00,,
+typed-input-source/abba-synthetic/b3b.base.csv	21593410,,de_dis_uop_queue_empty_di0:u,192342664,100.00,,
+typed-input-source/abba-synthetic/b3b.base.csv	16,,probe_parser:ctxparse_b3b,192342664,100.00,,
+typed-input-source/abba-synthetic/b3b.run.csv	# started on Tue Oct  6 12:08:32 2026
+typed-input-source/abba-synthetic/b3b.run.csv	
+typed-input-source/abba-synthetic/b3b.run.csv	14204867781,,cycles:u,4210813619,100.00,,
+typed-input-source/abba-synthetic/b3b.run.csv	46684857178,,instructions:u,4210813619,100.00,,
+typed-input-source/abba-synthetic/b3b.run.csv	942218658,,ls_bad_status2.stli_other:u,4210813619,100.00,,
+typed-input-source/abba-synthetic/b3b.run.csv	59673763,,branch-misses:u,4210813619,100.00,,
+typed-input-source/abba-synthetic/b3b.run.csv	741685340,,de_dis_uop_queue_empty_di0:u,4210813619,100.00,,
+typed-input-source/abba-synthetic/b3b.run.csv	829,,probe_parser:ctxparse_b3b,4210813619,100.00,,
+typed-input-source/abba-synthetic/basea.base.csv	# started on Tue Oct  6 12:08:22 2026
+typed-input-source/abba-synthetic/basea.base.csv	
+typed-input-source/abba-synthetic/basea.base.csv	485860957,,cycles:u,201136450,100.00,,
+typed-input-source/abba-synthetic/basea.base.csv	1272106909,,instructions:u,201136450,100.00,,
+typed-input-source/abba-synthetic/basea.base.csv	45601239,,ls_bad_status2.stli_other:u,201136450,100.00,,
+typed-input-source/abba-synthetic/basea.base.csv	1397194,,branch-misses:u,201136450,100.00,,
+typed-input-source/abba-synthetic/basea.base.csv	25130324,,de_dis_uop_queue_empty_di0:u,201136450,100.00,,
+typed-input-source/abba-synthetic/basea.base.csv	16,,probe_parser:ctxparse_basea,201136450,100.00,,
+typed-input-source/abba-synthetic/basea.run.csv	# started on Tue Oct  6 12:08:22 2026
+typed-input-source/abba-synthetic/basea.run.csv	
+typed-input-source/abba-synthetic/basea.run.csv	14166371951,,cycles:u,4199623326,100.00,,
+typed-input-source/abba-synthetic/basea.run.csv	44530278221,,instructions:u,4199623326,100.00,,
+typed-input-source/abba-synthetic/basea.run.csv	752592781,,ls_bad_status2.stli_other:u,4199623326,100.00,,
+typed-input-source/abba-synthetic/basea.run.csv	57488894,,branch-misses:u,4199623326,100.00,,
+typed-input-source/abba-synthetic/basea.run.csv	886456509,,de_dis_uop_queue_empty_di0:u,4199623326,100.00,,
+typed-input-source/abba-synthetic/basea.run.csv	742,,probe_parser:ctxparse_basea,4199623326,100.00,,
+typed-input-source/abba-synthetic/baseb.base.csv	# started on Tue Oct  6 12:08:36 2026
+typed-input-source/abba-synthetic/baseb.base.csv	
+typed-input-source/abba-synthetic/baseb.base.csv	479351205,,cycles:u,197429689,100.00,,
+typed-input-source/abba-synthetic/baseb.base.csv	1272103559,,instructions:u,197429689,100.00,,
+typed-input-source/abba-synthetic/baseb.base.csv	47492723,,ls_bad_status2.stli_other:u,197429689,100.00,,
+typed-input-source/abba-synthetic/baseb.base.csv	1377553,,branch-misses:u,197429689,100.00,,
+typed-input-source/abba-synthetic/baseb.base.csv	21313957,,de_dis_uop_queue_empty_di0:u,197429689,100.00,,
+typed-input-source/abba-synthetic/baseb.base.csv	16,,probe_parser:ctxparse_baseb,197429689,100.00,,
+typed-input-source/abba-synthetic/baseb.run.csv	# started on Tue Oct  6 12:08:37 2026
+typed-input-source/abba-synthetic/baseb.run.csv	
+typed-input-source/abba-synthetic/baseb.run.csv	14149888924,,cycles:u,4192257967,100.00,,
+typed-input-source/abba-synthetic/baseb.run.csv	44887824260,,instructions:u,4192257967,100.00,,
+typed-input-source/abba-synthetic/baseb.run.csv	754888166,,ls_bad_status2.stli_other:u,4192257967,100.00,,
+typed-input-source/abba-synthetic/baseb.run.csv	58137694,,branch-misses:u,4192257967,100.00,,
+typed-input-source/abba-synthetic/baseb.run.csv	841205505,,de_dis_uop_queue_empty_di0:u,4192257967,100.00,,
+typed-input-source/abba-synthetic/baseb.run.csv	748,,probe_parser:ctxparse_baseb,4192257967,100.00,,
+typed-input-source/cold-default/b3a.base.csv	# started on Tue Oct  6 12:17:16 2026
+typed-input-source/cold-default/b3a.base.csv	
+typed-input-source/cold-default/b3a.base.csv	473874364,,cycles:u,193660404,100.00,,
+typed-input-source/cold-default/b3a.base.csv	1250947777,,instructions:u,193660404,100.00,,
+typed-input-source/cold-default/b3a.base.csv	48218272,,ls_bad_status2.stli_other:u,193660404,100.00,,
+typed-input-source/cold-default/b3a.base.csv	1365307,,branch-misses:u,193660404,100.00,,
+typed-input-source/cold-default/b3a.base.csv	20020450,,de_dis_uop_queue_empty_di0:u,193660404,100.00,,
+typed-input-source/cold-default/b3a.base.csv	16,,probe_parser:ctxparse_b3a,193660404,100.00,,
+typed-input-source/cold-default/b3a.run.csv	# started on Tue Oct  6 12:17:17 2026
+typed-input-source/cold-default/b3a.run.csv	
+typed-input-source/cold-default/b3a.run.csv	14348161505,,cycles:u,4221425525,100.00,,
+typed-input-source/cold-default/b3a.run.csv	48549558264,,instructions:u,4221425525,100.00,,
+typed-input-source/cold-default/b3a.run.csv	1054473192,,ls_bad_status2.stli_other:u,4221425525,100.00,,
+typed-input-source/cold-default/b3a.run.csv	56494039,,branch-misses:u,4221425525,100.00,,
+typed-input-source/cold-default/b3a.run.csv	607630973,,de_dis_uop_queue_empty_di0:u,4221425525,100.00,,
+typed-input-source/cold-default/b3a.run.csv	24796,,probe_parser:ctxparse_b3a,4221425525,100.00,,
+typed-input-source/cold-default/b3b.base.csv	# started on Tue Oct  6 12:17:21 2026
+typed-input-source/cold-default/b3b.base.csv	
+typed-input-source/cold-default/b3b.base.csv	469543590,,cycles:u,194598630,100.00,,
+typed-input-source/cold-default/b3b.base.csv	1250946102,,instructions:u,194598630,100.00,,
+typed-input-source/cold-default/b3b.base.csv	48229669,,ls_bad_status2.stli_other:u,194598630,100.00,,
+typed-input-source/cold-default/b3b.base.csv	1370321,,branch-misses:u,194598630,100.00,,
+typed-input-source/cold-default/b3b.base.csv	19527428,,de_dis_uop_queue_empty_di0:u,194598630,100.00,,
+typed-input-source/cold-default/b3b.base.csv	16,,probe_parser:ctxparse_b3b,194598630,100.00,,
+typed-input-source/cold-default/b3b.run.csv	# started on Tue Oct  6 12:17:22 2026
+typed-input-source/cold-default/b3b.run.csv	
+typed-input-source/cold-default/b3b.run.csv	14404683521,,cycles:u,4236007008,100.00,,
+typed-input-source/cold-default/b3b.run.csv	49045780284,,instructions:u,4236007008,100.00,,
+typed-input-source/cold-default/b3b.run.csv	1097781587,,ls_bad_status2.stli_other:u,4236007008,100.00,,
+typed-input-source/cold-default/b3b.run.csv	57304032,,branch-misses:u,4236007008,100.00,,
+typed-input-source/cold-default/b3b.run.csv	556811131,,de_dis_uop_queue_empty_di0:u,4236007008,100.00,,
+typed-input-source/cold-default/b3b.run.csv	25056,,probe_parser:ctxparse_b3b,4236007008,100.00,,
+typed-input-source/cold-default/basea.base.csv	# started on Tue Oct  6 12:17:11 2026
+typed-input-source/cold-default/basea.base.csv	
+typed-input-source/cold-default/basea.base.csv	471666536,,cycles:u,192637016,100.00,,
+typed-input-source/cold-default/basea.base.csv	1272103699,,instructions:u,192637016,100.00,,
+typed-input-source/cold-default/basea.base.csv	46937886,,ls_bad_status2.stli_other:u,192637016,100.00,,
+typed-input-source/cold-default/basea.base.csv	1374905,,branch-misses:u,192637016,100.00,,
+typed-input-source/cold-default/basea.base.csv	21848037,,de_dis_uop_queue_empty_di0:u,192637016,100.00,,
+typed-input-source/cold-default/basea.base.csv	16,,probe_parser:ctxparse_basea,192637016,100.00,,
+typed-input-source/cold-default/basea.run.csv	# started on Tue Oct  6 12:17:12 2026
+typed-input-source/cold-default/basea.run.csv	
+typed-input-source/cold-default/basea.run.csv	14238345219,,cycles:u,4181699371,100.00,,
+typed-input-source/cold-default/basea.run.csv	46283954326,,instructions:u,4181699371,100.00,,
+typed-input-source/cold-default/basea.run.csv	803013022,,ls_bad_status2.stli_other:u,4181699371,100.00,,
+typed-input-source/cold-default/basea.run.csv	53508851,,branch-misses:u,4181699371,100.00,,
+typed-input-source/cold-default/basea.run.csv	814811908,,de_dis_uop_queue_empty_di0:u,4181699371,100.00,,
+typed-input-source/cold-default/basea.run.csv	22115,,probe_parser:ctxparse_basea,4181699371,100.00,,
+typed-input-source/cold-default/baseb.base.csv	# started on Tue Oct  6 12:17:26 2026
+typed-input-source/cold-default/baseb.base.csv	
+typed-input-source/cold-default/baseb.base.csv	487492877,,cycles:u,197481656,100.00,,
+typed-input-source/cold-default/baseb.base.csv	1272106640,,instructions:u,197481656,100.00,,
+typed-input-source/cold-default/baseb.base.csv	47195603,,ls_bad_status2.stli_other:u,197481656,100.00,,
+typed-input-source/cold-default/baseb.base.csv	1389385,,branch-misses:u,197481656,100.00,,
+typed-input-source/cold-default/baseb.base.csv	21937340,,de_dis_uop_queue_empty_di0:u,197481656,100.00,,
+typed-input-source/cold-default/baseb.base.csv	16,,probe_parser:ctxparse_baseb,197481656,100.00,,
+typed-input-source/cold-default/baseb.run.csv	# started on Tue Oct  6 12:17:26 2026
+typed-input-source/cold-default/baseb.run.csv	
+typed-input-source/cold-default/baseb.run.csv	14331921230,,cycles:u,4206545543,100.00,,
+typed-input-source/cold-default/baseb.run.csv	46526315453,,instructions:u,4206545543,100.00,,
+typed-input-source/cold-default/baseb.run.csv	731193403,,ls_bad_status2.stli_other:u,4206545543,100.00,,
+typed-input-source/cold-default/baseb.run.csv	54333255,,branch-misses:u,4206545543,100.00,,
+typed-input-source/cold-default/baseb.run.csv	800486626,,de_dis_uop_queue_empty_di0:u,4206545543,100.00,,
+typed-input-source/cold-default/baseb.run.csv	22234,,probe_parser:ctxparse_baseb,4206545543,100.00,,
+typed-input-source/cold-example/b3a.base.csv	# started on Tue Oct  6 12:17:56 2026
+typed-input-source/cold-example/b3a.base.csv	
+typed-input-source/cold-example/b3a.base.csv	473752628,,cycles:u,188516927,100.00,,
+typed-input-source/cold-example/b3a.base.csv	1250946477,,instructions:u,188516927,100.00,,
+typed-input-source/cold-example/b3a.base.csv	48356011,,ls_bad_status2.stli_other:u,188516927,100.00,,
+typed-input-source/cold-example/b3a.base.csv	1373802,,branch-misses:u,188516927,100.00,,
+typed-input-source/cold-example/b3a.base.csv	20354415,,de_dis_uop_queue_empty_di0:u,188516927,100.00,,
+typed-input-source/cold-example/b3a.base.csv	16,,probe_parser:ctxparse_b3a,188516927,100.00,,
+typed-input-source/cold-example/b3a.run.csv	# started on Tue Oct  6 12:17:56 2026
+typed-input-source/cold-example/b3a.run.csv	
+typed-input-source/cold-example/b3a.run.csv	12813508176,,cycles:u,4205616349,100.00,,
+typed-input-source/cold-example/b3a.run.csv	43123565319,,instructions:u,4205616349,100.00,,
+typed-input-source/cold-example/b3a.run.csv	899859221,,ls_bad_status2.stli_other:u,4205616349,100.00,,
+typed-input-source/cold-example/b3a.run.csv	18374706,,branch-misses:u,4205616349,100.00,,
+typed-input-source/cold-example/b3a.run.csv	668223165,,de_dis_uop_queue_empty_di0:u,4205616349,100.00,,
+typed-input-source/cold-example/b3a.run.csv	487221,,probe_parser:ctxparse_b3a,4205616349,100.00,,
+typed-input-source/cold-example/b3b.base.csv	# started on Tue Oct  6 12:18:01 2026
+typed-input-source/cold-example/b3b.base.csv	
+typed-input-source/cold-example/b3b.base.csv	475967203,,cycles:u,193953031,100.00,,
+typed-input-source/cold-example/b3b.base.csv	1250946718,,instructions:u,193953031,100.00,,
+typed-input-source/cold-example/b3b.base.csv	48591357,,ls_bad_status2.stli_other:u,193953031,100.00,,
+typed-input-source/cold-example/b3b.base.csv	1360290,,branch-misses:u,193953031,100.00,,
+typed-input-source/cold-example/b3b.base.csv	20238293,,de_dis_uop_queue_empty_di0:u,193953031,100.00,,
+typed-input-source/cold-example/b3b.base.csv	16,,probe_parser:ctxparse_b3b,193953031,100.00,,
+typed-input-source/cold-example/b3b.run.csv	# started on Tue Oct  6 12:18:01 2026
+typed-input-source/cold-example/b3b.run.csv	
+typed-input-source/cold-example/b3b.run.csv	12940833444,,cycles:u,4220985660,100.00,,
+typed-input-source/cold-example/b3b.run.csv	43366533664,,instructions:u,4220985660,100.00,,
+typed-input-source/cold-example/b3b.run.csv	893482961,,ls_bad_status2.stli_other:u,4220985660,100.00,,
+typed-input-source/cold-example/b3b.run.csv	18086660,,branch-misses:u,4220985660,100.00,,
+typed-input-source/cold-example/b3b.run.csv	719933971,,de_dis_uop_queue_empty_di0:u,4220985660,100.00,,
+typed-input-source/cold-example/b3b.run.csv	490047,,probe_parser:ctxparse_b3b,4220985660,100.00,,
+typed-input-source/cold-example/basea.base.csv	# started on Tue Oct  6 12:17:51 2026
+typed-input-source/cold-example/basea.base.csv	
+typed-input-source/cold-example/basea.base.csv	476946348,,cycles:u,193437281,100.00,,
+typed-input-source/cold-example/basea.base.csv	1272103976,,instructions:u,193437281,100.00,,
+typed-input-source/cold-example/basea.base.csv	46888572,,ls_bad_status2.stli_other:u,193437281,100.00,,
+typed-input-source/cold-example/basea.base.csv	1469963,,branch-misses:u,193437281,100.00,,
+typed-input-source/cold-example/basea.base.csv	22272383,,de_dis_uop_queue_empty_di0:u,193437281,100.00,,
+typed-input-source/cold-example/basea.base.csv	16,,probe_parser:ctxparse_basea,193437281,100.00,,
+typed-input-source/cold-example/basea.run.csv	# started on Tue Oct  6 12:17:52 2026
+typed-input-source/cold-example/basea.run.csv	
+typed-input-source/cold-example/basea.run.csv	12794610902,,cycles:u,4168461127,100.00,,
+typed-input-source/cold-example/basea.run.csv	41673510160,,instructions:u,4168461127,100.00,,
+typed-input-source/cold-example/basea.run.csv	607283057,,ls_bad_status2.stli_other:u,4168461127,100.00,,
+typed-input-source/cold-example/basea.run.csv	20528841,,branch-misses:u,4168461127,100.00,,
+typed-input-source/cold-example/basea.run.csv	861816547,,de_dis_uop_queue_empty_di0:u,4168461127,100.00,,
+typed-input-source/cold-example/basea.run.csv	440425,,probe_parser:ctxparse_basea,4168461127,100.00,,
+typed-input-source/cold-example/baseb.base.csv	# started on Tue Oct  6 12:18:06 2026
+typed-input-source/cold-example/baseb.base.csv	
+typed-input-source/cold-example/baseb.base.csv	475351922,,cycles:u,196099615,100.00,,
+typed-input-source/cold-example/baseb.base.csv	1272137294,,instructions:u,196099615,100.00,,
+typed-input-source/cold-example/baseb.base.csv	47253725,,ls_bad_status2.stli_other:u,196099615,100.00,,
+typed-input-source/cold-example/baseb.base.csv	1389767,,branch-misses:u,196099615,100.00,,
+typed-input-source/cold-example/baseb.base.csv	22259395,,de_dis_uop_queue_empty_di0:u,196099615,100.00,,
+typed-input-source/cold-example/baseb.base.csv	16,,probe_parser:ctxparse_baseb,196099615,100.00,,
+typed-input-source/cold-example/baseb.run.csv	# started on Tue Oct  6 12:18:06 2026
+typed-input-source/cold-example/baseb.run.csv	
+typed-input-source/cold-example/baseb.run.csv	12833513959,,cycles:u,4199171902,100.00,,
+typed-input-source/cold-example/baseb.run.csv	41844886248,,instructions:u,4199171902,100.00,,
+typed-input-source/cold-example/baseb.run.csv	611397851,,ls_bad_status2.stli_other:u,4199171902,100.00,,
+typed-input-source/cold-example/baseb.run.csv	19860278,,branch-misses:u,4199171902,100.00,,
+typed-input-source/cold-example/baseb.run.csv	845562062,,de_dis_uop_queue_empty_di0:u,4199171902,100.00,,
+typed-input-source/cold-example/baseb.run.csv	442293,,probe_parser:ctxparse_baseb,4199171902,100.00,,
+typed-input-source/cold-load/b3a.base.csv	# started on Tue Oct  6 12:18:16 2026
+typed-input-source/cold-load/b3a.base.csv	
+typed-input-source/cold-load/b3a.base.csv	479061764,,cycles:u,192862086,100.00,,
+typed-input-source/cold-load/b3a.base.csv	1251034479,,instructions:u,192862086,100.00,,
+typed-input-source/cold-load/b3a.base.csv	48198999,,ls_bad_status2.stli_other:u,192862086,100.00,,
+typed-input-source/cold-load/b3a.base.csv	1371500,,branch-misses:u,192862086,100.00,,
+typed-input-source/cold-load/b3a.base.csv	20777824,,de_dis_uop_queue_empty_di0:u,192862086,100.00,,
+typed-input-source/cold-load/b3a.base.csv	16,,probe_parser:ctxparse_b3a,192862086,100.00,,
+typed-input-source/cold-load/b3a.run.csv	# started on Tue Oct  6 12:18:16 2026
+typed-input-source/cold-load/b3a.run.csv	
+typed-input-source/cold-load/b3a.run.csv	14336681668,,cycles:u,4205108879,100.00,,
+typed-input-source/cold-load/b3a.run.csv	44369841683,,instructions:u,4205108879,100.00,,
+typed-input-source/cold-load/b3a.run.csv	1441518197,,ls_bad_status2.stli_other:u,4205108879,100.00,,
+typed-input-source/cold-load/b3a.run.csv	44558897,,branch-misses:u,4205108879,100.00,,
+typed-input-source/cold-load/b3a.run.csv	546582916,,de_dis_uop_queue_empty_di0:u,4205108879,100.00,,
+typed-input-source/cold-load/b3a.run.csv	396,,probe_parser:ctxparse_b3a,4205108879,100.00,,
+typed-input-source/cold-load/b3b.base.csv	# started on Tue Oct  6 12:18:21 2026
+typed-input-source/cold-load/b3b.base.csv	
+typed-input-source/cold-load/b3b.base.csv	467265431,,cycles:u,192675338,100.00,,
+typed-input-source/cold-load/b3b.base.csv	1251035066,,instructions:u,192675338,100.00,,
+typed-input-source/cold-load/b3b.base.csv	48440840,,ls_bad_status2.stli_other:u,192675338,100.00,,
+typed-input-source/cold-load/b3b.base.csv	1355349,,branch-misses:u,192675338,100.00,,
+typed-input-source/cold-load/b3b.base.csv	20039199,,de_dis_uop_queue_empty_di0:u,192675338,100.00,,
+typed-input-source/cold-load/b3b.base.csv	16,,probe_parser:ctxparse_b3b,192675338,100.00,,
+typed-input-source/cold-load/b3b.run.csv	# started on Tue Oct  6 12:18:21 2026
+typed-input-source/cold-load/b3b.run.csv	
+typed-input-source/cold-load/b3b.run.csv	14378075768,,cycles:u,4203180841,100.00,,
+typed-input-source/cold-load/b3b.run.csv	44369833729,,instructions:u,4203180841,100.00,,
+typed-input-source/cold-load/b3b.run.csv	1439962225,,ls_bad_status2.stli_other:u,4203180841,100.00,,
+typed-input-source/cold-load/b3b.run.csv	45070502,,branch-misses:u,4203180841,100.00,,
+typed-input-source/cold-load/b3b.run.csv	545621244,,de_dis_uop_queue_empty_di0:u,4203180841,100.00,,
+typed-input-source/cold-load/b3b.run.csv	396,,probe_parser:ctxparse_b3b,4203180841,100.00,,
+typed-input-source/cold-load/basea.base.csv	# started on Tue Oct  6 12:18:11 2026
+typed-input-source/cold-load/basea.base.csv	
+typed-input-source/cold-load/basea.base.csv	476766772,,cycles:u,197884389,100.00,,
+typed-input-source/cold-load/basea.base.csv	1272105688,,instructions:u,197884389,100.00,,
+typed-input-source/cold-load/basea.base.csv	47091538,,ls_bad_status2.stli_other:u,197884389,100.00,,
+typed-input-source/cold-load/basea.base.csv	1376909,,branch-misses:u,197884389,100.00,,
+typed-input-source/cold-load/basea.base.csv	22240960,,de_dis_uop_queue_empty_di0:u,197884389,100.00,,
+typed-input-source/cold-load/basea.base.csv	16,,probe_parser:ctxparse_basea,197884389,100.00,,
+typed-input-source/cold-load/basea.run.csv	# started on Tue Oct  6 12:18:11 2026
+typed-input-source/cold-load/basea.run.csv	
+typed-input-source/cold-load/basea.run.csv	14494388048,,cycles:u,4231210795,100.00,,
+typed-input-source/cold-load/basea.run.csv	43605858592,,instructions:u,4231210795,100.00,,
+typed-input-source/cold-load/basea.run.csv	1318260687,,ls_bad_status2.stli_other:u,4231210795,100.00,,
+typed-input-source/cold-load/basea.run.csv	44403128,,branch-misses:u,4231210795,100.00,,
+typed-input-source/cold-load/basea.run.csv	655401450,,de_dis_uop_queue_empty_di0:u,4231210795,100.00,,
+typed-input-source/cold-load/basea.run.csv	377,,probe_parser:ctxparse_basea,4231210795,100.00,,
+typed-input-source/cold-load/baseb.base.csv	# started on Tue Oct  6 12:18:26 2026
+typed-input-source/cold-load/baseb.base.csv	
+typed-input-source/cold-load/baseb.base.csv	474479787,,cycles:u,194846303,100.00,,
+typed-input-source/cold-load/baseb.base.csv	1272105172,,instructions:u,194846303,100.00,,
+typed-input-source/cold-load/baseb.base.csv	47149333,,ls_bad_status2.stli_other:u,194846303,100.00,,
+typed-input-source/cold-load/baseb.base.csv	1374505,,branch-misses:u,194846303,100.00,,
+typed-input-source/cold-load/baseb.base.csv	21171851,,de_dis_uop_queue_empty_di0:u,194846303,100.00,,
+typed-input-source/cold-load/baseb.base.csv	16,,probe_parser:ctxparse_baseb,194846303,100.00,,
+typed-input-source/cold-load/baseb.run.csv	# started on Tue Oct  6 12:18:26 2026
+typed-input-source/cold-load/baseb.run.csv	
+typed-input-source/cold-load/baseb.run.csv	14643246927,,cycles:u,4278229877,100.00,,
+typed-input-source/cold-load/baseb.run.csv	44192072778,,instructions:u,4278229877,100.00,,
+typed-input-source/cold-load/baseb.run.csv	1333130624,,ls_bad_status2.stli_other:u,4278229877,100.00,,
+typed-input-source/cold-load/baseb.run.csv	44908079,,branch-misses:u,4278229877,100.00,,
+typed-input-source/cold-load/baseb.run.csv	640273078,,de_dis_uop_queue_empty_di0:u,4278229877,100.00,,
+typed-input-source/cold-load/baseb.run.csv	382,,probe_parser:ctxparse_baseb,4278229877,100.00,,
+typed-input-source/cold-long/b3a.base.csv	# started on Tue Oct  6 12:17:36 2026
+typed-input-source/cold-long/b3a.base.csv	
+typed-input-source/cold-long/b3a.base.csv	469907999,,cycles:u,194965429,100.00,,
+typed-input-source/cold-long/b3a.base.csv	1251032893,,instructions:u,194965429,100.00,,
+typed-input-source/cold-long/b3a.base.csv	48073535,,ls_bad_status2.stli_other:u,194965429,100.00,,
+typed-input-source/cold-long/b3a.base.csv	1362605,,branch-misses:u,194965429,100.00,,
+typed-input-source/cold-long/b3a.base.csv	19725447,,de_dis_uop_queue_empty_di0:u,194965429,100.00,,
+typed-input-source/cold-long/b3a.base.csv	16,,probe_parser:ctxparse_b3a,194965429,100.00,,
+typed-input-source/cold-long/b3a.run.csv	# started on Tue Oct  6 12:17:36 2026
+typed-input-source/cold-long/b3a.run.csv	
+typed-input-source/cold-long/b3a.run.csv	15262712048,,cycles:u,4500768154,100.00,,
+typed-input-source/cold-long/b3a.run.csv	58270352598,,instructions:u,4500768154,100.00,,
+typed-input-source/cold-long/b3a.run.csv	2752921603,,ls_bad_status2.stli_other:u,4500768154,100.00,,
+typed-input-source/cold-long/b3a.run.csv	9345086,,branch-misses:u,4500768154,100.00,,
+typed-input-source/cold-long/b3a.run.csv	135263591,,de_dis_uop_queue_empty_di0:u,4500768154,100.00,,
+typed-input-source/cold-long/b3a.run.csv	22758,,probe_parser:ctxparse_b3a,4500768154,100.00,,
+typed-input-source/cold-long/b3b.base.csv	# started on Tue Oct  6 12:17:41 2026
+typed-input-source/cold-long/b3b.base.csv	
+typed-input-source/cold-long/b3b.base.csv	466477556,,cycles:u,188249521,100.00,,
+typed-input-source/cold-long/b3b.base.csv	1251034509,,instructions:u,188249521,100.00,,
+typed-input-source/cold-long/b3b.base.csv	47991122,,ls_bad_status2.stli_other:u,188249521,100.00,,
+typed-input-source/cold-long/b3b.base.csv	1359172,,branch-misses:u,188249521,100.00,,
+typed-input-source/cold-long/b3b.base.csv	19924513,,de_dis_uop_queue_empty_di0:u,188249521,100.00,,
+typed-input-source/cold-long/b3b.base.csv	16,,probe_parser:ctxparse_b3b,188249521,100.00,,
+typed-input-source/cold-long/b3b.run.csv	# started on Tue Oct  6 12:17:41 2026
+typed-input-source/cold-long/b3b.run.csv	
+typed-input-source/cold-long/b3b.run.csv	15088344268,,cycles:u,4470446842,100.00,,
+typed-input-source/cold-long/b3b.run.csv	57523195557,,instructions:u,4470446842,100.00,,
+typed-input-source/cold-long/b3b.run.csv	2808973496,,ls_bad_status2.stli_other:u,4470446842,100.00,,
+typed-input-source/cold-long/b3b.run.csv	9248363,,branch-misses:u,4470446842,100.00,,
+typed-input-source/cold-long/b3b.run.csv	120153068,,de_dis_uop_queue_empty_di0:u,4470446842,100.00,,
+typed-input-source/cold-long/b3b.run.csv	22460,,probe_parser:ctxparse_b3b,4470446842,100.00,,
+typed-input-source/cold-long/basea.base.csv	# started on Tue Oct  6 12:17:31 2026
+typed-input-source/cold-long/basea.base.csv	
+typed-input-source/cold-long/basea.base.csv	475686019,,cycles:u,193555863,100.00,,
+typed-input-source/cold-long/basea.base.csv	1272103583,,instructions:u,193555863,100.00,,
+typed-input-source/cold-long/basea.base.csv	46965393,,ls_bad_status2.stli_other:u,193555863,100.00,,
+typed-input-source/cold-long/basea.base.csv	1366018,,branch-misses:u,193555863,100.00,,
+typed-input-source/cold-long/basea.base.csv	21936456,,de_dis_uop_queue_empty_di0:u,193555863,100.00,,
+typed-input-source/cold-long/basea.base.csv	16,,probe_parser:ctxparse_basea,193555863,100.00,,
+typed-input-source/cold-long/basea.run.csv	# started on Tue Oct  6 12:17:32 2026
+typed-input-source/cold-long/basea.run.csv	
+typed-input-source/cold-long/basea.run.csv	13996499964,,cycles:u,4147096985,100.00,,
+typed-input-source/cold-long/basea.run.csv	55192329038,,instructions:u,4147096985,100.00,,
+typed-input-source/cold-long/basea.run.csv	2070256360,,ls_bad_status2.stli_other:u,4147096985,100.00,,
+typed-input-source/cold-long/basea.run.csv	8590808,,branch-misses:u,4147096985,100.00,,
+typed-input-source/cold-long/basea.run.csv	124969360,,de_dis_uop_queue_empty_di0:u,4147096985,100.00,,
+typed-input-source/cold-long/basea.run.csv	20377,,probe_parser:ctxparse_basea,4147096985,100.00,,
+typed-input-source/cold-long/baseb.base.csv	# started on Tue Oct  6 12:17:46 2026
+typed-input-source/cold-long/baseb.base.csv	
+typed-input-source/cold-long/baseb.base.csv	484109030,,cycles:u,197497887,100.00,,
+typed-input-source/cold-long/baseb.base.csv	1272107086,,instructions:u,197497887,100.00,,
+typed-input-source/cold-long/baseb.base.csv	47215051,,ls_bad_status2.stli_other:u,197497887,100.00,,
+typed-input-source/cold-long/baseb.base.csv	1377091,,branch-misses:u,197497887,100.00,,
+typed-input-source/cold-long/baseb.base.csv	22002791,,de_dis_uop_queue_empty_di0:u,197497887,100.00,,
+typed-input-source/cold-long/baseb.base.csv	16,,probe_parser:ctxparse_baseb,197497887,100.00,,
+typed-input-source/cold-long/baseb.run.csv	# started on Tue Oct  6 12:17:47 2026
+typed-input-source/cold-long/baseb.run.csv	
+typed-input-source/cold-long/baseb.run.csv	13986184033,,cycles:u,4112519817,100.00,,
+typed-input-source/cold-long/baseb.run.csv	55292971755,,instructions:u,4112519817,100.00,,
+typed-input-source/cold-long/baseb.run.csv	2177743537,,ls_bad_status2.stli_other:u,4112519817,100.00,,
+typed-input-source/cold-long/baseb.run.csv	8607055,,branch-misses:u,4112519817,100.00,,
+typed-input-source/cold-long/baseb.run.csv	148525661,,de_dis_uop_queue_empty_di0:u,4112519817,100.00,,
+typed-input-source/cold-long/baseb.run.csv	20415,,probe_parser:ctxparse_baseb,4112519817,100.00,,
+typed-input-source/cold-synthetic/b3a.base.csv	# started on Tue Oct  6 12:16:57 2026
+typed-input-source/cold-synthetic/b3a.base.csv	
+typed-input-source/cold-synthetic/b3a.base.csv	464398091,,cycles:u,190041353,100.00,,
+typed-input-source/cold-synthetic/b3a.base.csv	1250943234,,instructions:u,190041353,100.00,,
+typed-input-source/cold-synthetic/b3a.base.csv	48224738,,ls_bad_status2.stli_other:u,190041353,100.00,,
+typed-input-source/cold-synthetic/b3a.base.csv	1365038,,branch-misses:u,190041353,100.00,,
+typed-input-source/cold-synthetic/b3a.base.csv	20013609,,de_dis_uop_queue_empty_di0:u,190041353,100.00,,
+typed-input-source/cold-synthetic/b3a.base.csv	16,,probe_parser:ctxparse_b3a,190041353,100.00,,
+typed-input-source/cold-synthetic/b3a.run.csv	# started on Tue Oct  6 12:16:57 2026
+typed-input-source/cold-synthetic/b3a.run.csv	
+typed-input-source/cold-synthetic/b3a.run.csv	14474840789,,cycles:u,4226007904,100.00,,
+typed-input-source/cold-synthetic/b3a.run.csv	48112819256,,instructions:u,4226007904,100.00,,
+typed-input-source/cold-synthetic/b3a.run.csv	1018290584,,ls_bad_status2.stli_other:u,4226007904,100.00,,
+typed-input-source/cold-synthetic/b3a.run.csv	62411903,,branch-misses:u,4226007904,100.00,,
+typed-input-source/cold-synthetic/b3a.run.csv	638334584,,de_dis_uop_queue_empty_di0:u,4226007904,100.00,,
+typed-input-source/cold-synthetic/b3a.run.csv	856,,probe_parser:ctxparse_b3a,4226007904,100.00,,
+typed-input-source/cold-synthetic/b3b.base.csv	# started on Tue Oct  6 12:17:01 2026
+typed-input-source/cold-synthetic/b3b.base.csv	
+typed-input-source/cold-synthetic/b3b.base.csv	468975705,,cycles:u,194122036,100.00,,
+typed-input-source/cold-synthetic/b3b.base.csv	1250946848,,instructions:u,194122036,100.00,,
+typed-input-source/cold-synthetic/b3b.base.csv	48494060,,ls_bad_status2.stli_other:u,194122036,100.00,,
+typed-input-source/cold-synthetic/b3b.base.csv	1374340,,branch-misses:u,194122036,100.00,,
+typed-input-source/cold-synthetic/b3b.base.csv	20111353,,de_dis_uop_queue_empty_di0:u,194122036,100.00,,
+typed-input-source/cold-synthetic/b3b.base.csv	16,,probe_parser:ctxparse_b3b,194122036,100.00,,
+typed-input-source/cold-synthetic/b3b.run.csv	# started on Tue Oct  6 12:17:02 2026
+typed-input-source/cold-synthetic/b3b.run.csv	
+typed-input-source/cold-synthetic/b3b.run.csv	14366706625,,cycles:u,4203593554,100.00,,
+typed-input-source/cold-synthetic/b3b.run.csv	47722393099,,instructions:u,4203593554,100.00,,
+typed-input-source/cold-synthetic/b3b.run.csv	1005897576,,ls_bad_status2.stli_other:u,4203593554,100.00,,
+typed-input-source/cold-synthetic/b3b.run.csv	61425285,,branch-misses:u,4203593554,100.00,,
+typed-input-source/cold-synthetic/b3b.run.csv	655043800,,de_dis_uop_queue_empty_di0:u,4203593554,100.00,,
+typed-input-source/cold-synthetic/b3b.run.csv	849,,probe_parser:ctxparse_b3b,4203593554,100.00,,
+typed-input-source/cold-synthetic/basea.base.csv	# started on Tue Oct  6 12:16:52 2026
+typed-input-source/cold-synthetic/basea.base.csv	
+typed-input-source/cold-synthetic/basea.base.csv	479475074,,cycles:u,199300301,100.00,,
+typed-input-source/cold-synthetic/basea.base.csv	1272110119,,instructions:u,199300301,100.00,,
+typed-input-source/cold-synthetic/basea.base.csv	47132655,,ls_bad_status2.stli_other:u,199300301,100.00,,
+typed-input-source/cold-synthetic/basea.base.csv	1380456,,branch-misses:u,199300301,100.00,,
+typed-input-source/cold-synthetic/basea.base.csv	21331994,,de_dis_uop_queue_empty_di0:u,199300301,100.00,,
+typed-input-source/cold-synthetic/basea.base.csv	16,,probe_parser:ctxparse_basea,199300301,100.00,,
+typed-input-source/cold-synthetic/basea.run.csv	# started on Tue Oct  6 12:16:52 2026
+typed-input-source/cold-synthetic/basea.run.csv	
+typed-input-source/cold-synthetic/basea.run.csv	14264557646,,cycles:u,4173009712,100.00,,
+typed-input-source/cold-synthetic/basea.run.csv	45424027971,,instructions:u,4173009712,100.00,,
+typed-input-source/cold-synthetic/basea.run.csv	768526903,,ls_bad_status2.stli_other:u,4173009712,100.00,,
+typed-input-source/cold-synthetic/basea.run.csv	58381613,,branch-misses:u,4173009712,100.00,,
+typed-input-source/cold-synthetic/basea.run.csv	843836507,,de_dis_uop_queue_empty_di0:u,4173009712,100.00,,
+typed-input-source/cold-synthetic/basea.run.csv	757,,probe_parser:ctxparse_basea,4173009712,100.00,,
+typed-input-source/cold-synthetic/baseb.base.csv	# started on Tue Oct  6 12:17:06 2026
+typed-input-source/cold-synthetic/baseb.base.csv	
+typed-input-source/cold-synthetic/baseb.base.csv	474760015,,cycles:u,198515651,100.00,,
+typed-input-source/cold-synthetic/baseb.base.csv	1272106227,,instructions:u,198515651,100.00,,
+typed-input-source/cold-synthetic/baseb.base.csv	47023599,,ls_bad_status2.stli_other:u,198515651,100.00,,
+typed-input-source/cold-synthetic/baseb.base.csv	1376247,,branch-misses:u,198515651,100.00,,
+typed-input-source/cold-synthetic/baseb.base.csv	21177604,,de_dis_uop_queue_empty_di0:u,198515651,100.00,,
+typed-input-source/cold-synthetic/baseb.base.csv	16,,probe_parser:ctxparse_baseb,198515651,100.00,,
+typed-input-source/cold-synthetic/baseb.run.csv	# started on Tue Oct  6 12:17:07 2026
+typed-input-source/cold-synthetic/baseb.run.csv	
+typed-input-source/cold-synthetic/baseb.run.csv	14331702470,,cycles:u,4186334153,100.00,,
+typed-input-source/cold-synthetic/baseb.run.csv	45185796149,,instructions:u,4186334153,100.00,,
+typed-input-source/cold-synthetic/baseb.run.csv	757211640,,ls_bad_status2.stli_other:u,4186334153,100.00,,
+typed-input-source/cold-synthetic/baseb.run.csv	57778426,,branch-misses:u,4186334153,100.00,,
+typed-input-source/cold-synthetic/baseb.run.csv	891470539,,de_dis_uop_queue_empty_di0:u,4186334153,100.00,,
+typed-input-source/cold-synthetic/baseb.run.csv	753,,probe_parser:ctxparse_baseb,4186334153,100.00,,

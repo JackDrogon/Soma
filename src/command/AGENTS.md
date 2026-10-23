@@ -115,7 +115,7 @@ server、config、control、format、mux、process 和 UI 领域协作；这是�
 | display     | `display/message.rs`                                                                   | `cmd-display-message.c`     |
 | display     | `display/menu.rs`（含 display-popup）                                                  | `cmd-display-menu.c`        |
 | flow        | `flow/if_shell.rs`（`IfShellCompletions` 按 `IfShellKey` 拥有分支状态，`IfShellState::release` 显式释放 client → else → if） | `cmd-if-shell.c`            |
-| flow        | `flow/run_shell/run_shell.rs`（状态 `RunShellState` 在 `flow/run_shell/run_shell_state.rs`；owner 存储 `RunShellRegistry` 在 `flow/run_shell/run_shell_registry.rs`，由 `flow/run_shell/run_shell_store.rs::RunShellStore` 持有，经 `RunShellStore::with_registry_mut` 借用） | `cmd-run-shell.c`           |
+| flow        | `flow/run_shell/run_shell.rs`（状态 `RunShellState` 在 `flow/run_shell/run_shell_state.rs`；owner 存储是 `flow/run_shell/run_shell_store.rs::RunShellStore` 持有的 `SlotMap<RunShellKey, RunShellState>`，经 `RunShellStore::with_registry_mut` 借用） | `cmd-run-shell.c`           |
 | flow        | `flow/source_file.rs`（直接解析、入队与读文件，glob 委托 `src/platform/glob.rs`；完成续接的 pin 记录 `SourceFiles` 由 `SourceFileKey` 显式消费或取消） | `cmd-source-file.c`         |
 | flow        | `flow/wait_for.rs`                                                                     | `cmd-wait-for.c`            |
 | server      | `server/kill.rs`（含 start-server）                                                    | `cmd-kill-server.c`         |

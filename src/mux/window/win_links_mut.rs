@@ -132,7 +132,7 @@ impl<'a> WinLinksMut<'a> {
         } else {
             index
         };
-        let link = Box::new(WinLink::new(index, session));
+        let link = WinLink::new(index, session);
         let key = registry.insert_winlink(link);
         registry
             .winlink_mut(key)

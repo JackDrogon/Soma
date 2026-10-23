@@ -1,7 +1,7 @@
 use super::customize_owner::CustomizeOwner;
 use crate::config::options::{OptionDef, OptionEntry, OptionFlags, OptionKind};
-use crate::platform::bytes::build_c_string;
 use crate::platform::text_diagnostics::LoggedCharacterTable;
+use crate::text::c_string_bytes;
 use bstr::BString;
 
 /// Owned array-element display data captured under a store borrow for later format expansion.
@@ -71,14 +71,11 @@ impl CustomizeOptionSnapshot {
         let array = annotations
             .array
             .into_iter()
-            .map(|(key, tag, changed)| {
-                let key_string = build_c_string(|output| output.bytes(&key));
-                CustomizeArraySnapshot {
-                    value: entry.to_bytes(characters, Some(key_string.to_bytes()), false),
-                    key,
-                    tag,
-                    changed,
-                }
+            .map(|(key, tag, changed)| CustomizeArraySnapshot {
+                value: entry.to_bytes(characters, Some(c_string_bytes(&key)), false),
+                key,
+                tag,
+                changed,
             })
             .collect();
         Self {

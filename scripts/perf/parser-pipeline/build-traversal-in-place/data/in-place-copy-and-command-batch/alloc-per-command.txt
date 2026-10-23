@@ -1,0 +1,10 @@
+load   default-bindings308  per command: malloc 2.89 realloc 0.39 free 2.89
+load   synthetic10k         per command: malloc 2.89 realloc 0.33 free 2.89
+build  default-bindings308  per command: malloc 2.89 realloc 0.40 free 2.89
+build  synthetic10k         per command: malloc 2.89 realloc 0.33 free 2.89
+print  default-bindings308  per command: malloc 0.09 realloc 0.04 free 0.09
+print  synthetic10k         per command: malloc 0.00 realloc 0.00 free 0.00
+copy   default-bindings308  per command: malloc 1.01 realloc 0.13 free 1.01
+copy   synthetic10k         per command: malloc 0.91 realloc 0.09 free 0.91
+drop   default-bindings308  per command: malloc 2.89 realloc 0.39 free 2.89
+drop   synthetic10k         per command: malloc 2.89 realloc 0.33 free 2.89

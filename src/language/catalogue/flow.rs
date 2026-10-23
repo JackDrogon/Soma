@@ -6,16 +6,16 @@ use crate::language::{
 
 pub static CMD_IF_SHELL_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::IfShell,
-    name: c"if-shell",
-    description: c"Run a command conditionally.",
-    alias: Some(c"if"),
+    name: "if-shell",
+    description: "Run a command conditionally.",
+    alias: Some("if"),
     args: ArgumentParseSpec {
-        template: c"bFt:",
+        template: "bFt:",
         lower: 2,
         upper: 3,
         cb: Some(cmd_if_shell_args_parse),
     },
-    usage: c"[-bF] [-t target-pane] shell-command command [command]",
+    usage: "[-bF] [-t target-pane] shell-command command [command]",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec {
         flag: Some(b't'),
@@ -27,16 +27,16 @@ pub static CMD_IF_SHELL_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_RUN_SHELL_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::RunShell,
-    name: c"run-shell",
-    description: c"Run a shell command.",
-    alias: Some(c"run"),
+    name: "run-shell",
+    description: "Run a shell command.",
+    alias: Some("run"),
     args: ArgumentParseSpec {
-        template: c"bd:Ct:Es:c:",
+        template: "bd:Ct:Es:c:",
         lower: 0,
         upper: u32::MAX,
         cb: Some(cmd_run_shell_args_parse),
     },
-    usage: c"[-bCE] [-c start-directory] [-d delay] [-t target-pane] [shell-command [argument ...]]",
+    usage: "[-bCE] [-c start-directory] [-d delay] [-t target-pane] [shell-command [argument ...]]",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec {
         flag: Some(b't'),
@@ -48,16 +48,16 @@ pub static CMD_RUN_SHELL_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_SOURCE_FILE_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::SourceFile,
-    name: c"source-file",
-    description: c"Load commands from a configuration file.",
-    alias: Some(c"source"),
+    name: "source-file",
+    description: "Load commands from a configuration file.",
+    alias: Some("source"),
     args: ArgumentParseSpec {
-        template: c"t:Fnqv",
+        template: "t:Fnqv",
         lower: 1,
         upper: u32::MAX,
         cb: None,
     },
-    usage: c"[-Fnqv] [-t target-pane] path ...",
+    usage: "[-Fnqv] [-t target-pane] path ...",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec {
         flag: Some(b't'),
@@ -69,16 +69,16 @@ pub static CMD_SOURCE_FILE_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_WAIT_FOR_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::WaitFor,
-    name: c"wait-for",
-    description: c"Wait for or signal named channels and events.",
-    alias: Some(c"wait"),
+    name: "wait-for",
+    description: "Wait for or signal named channels and events.",
+    alias: Some("wait"),
     args: ArgumentParseSpec {
-        template: c"EF:LSUlvw:",
+        template: "EF:LSUlvw:",
         lower: 1,
         upper: 1,
         cb: None,
     },
-    usage: c"[-ELSUlv] [-F format] [-w waiter] name",
+    usage: "[-ELSUlv] [-F format] [-w waiter] name",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec::NONE,
     flags: CmdEntryFlags::empty(),

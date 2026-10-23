@@ -13,36 +13,36 @@ pub const LIST_COMMANDS_TEMPLATE: &[u8] =
     b"#{command_list_name}#{?command_list_alias, (#{command_list_alias}),} #{command_list_usage}";
 const LIST_COMMANDS_HELP_TEMPLATE: &[u8] =
     b"#{p|#{command_list_name_width}:command_list_name} #{command_list_description}";
-pub(in crate::command) const CMD_LIST_COMMANDS_EXEC: CmdExec = cmd_list_commands;
+pub(crate) const CMD_LIST_COMMANDS_EXEC: CmdExec = cmd_list_commands;
 /// Replaces the command metadata keys and prints the expanded template unless it is empty.
 fn print_command_entry(entry: &CommandSpec, tree: &mut FormatTree, template: &[u8], ctx: &CmdCtx<'_, '_>) {
     tree.add(b"command_list_name", |value| {
         value.bytes(
             entry
                 .name
-                .to_bytes(),
+                .as_bytes(),
         )
     });
     tree.add(b"command_list_alias", |value| {
         value.bytes(
             entry
                 .alias
-                .unwrap_or(c"")
-                .to_bytes(),
+                .unwrap_or("")
+                .as_bytes(),
         )
     });
     tree.add(b"command_list_usage", |value| {
         value.bytes(
             entry
                 .usage
-                .to_bytes(),
+                .as_bytes(),
         )
     });
     tree.add(b"command_list_description", |value| {
         value.bytes(
             entry
                 .description
-                .to_bytes(),
+                .as_bytes(),
         )
     });
     let line = tree.expand(template);
@@ -90,7 +90,7 @@ fn cmd_list_commands(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
             .width(
                 entry
                     .name
-                    .to_bytes(),
+                    .as_bytes(),
             )
     };
     let width = match only {

@@ -24,7 +24,7 @@ use tokio::time::{Duration, sleep};
 
 use super::terminal_modes::{set_nonblocking, terminal_size};
 use crate::platform::apply_termios;
-use crate::runtime::TtyRestoreResource;
+use crate::runtime::QuiescingLease;
 use crate::runtime::flow::{IoTaskExit, ResourceEpoch, ResourceFlowProducer, TerminalCause};
 use crate::tty::terminfo::tparm::{Param, Variables, expand};
 use crate::tty::tty_state::TtyState;
@@ -69,7 +69,7 @@ pub struct TtyRestore {
     live_variables: Weak<Variables>,
     variables: Variables,
     source: ResourceEpoch,
-    resource: TtyRestoreResource,
+    resource: QuiescingLease,
     plan: RestorePlan,
     producer: ResourceFlowProducer,
 }
@@ -80,7 +80,7 @@ impl TtyRestore {
     pub fn new(
         tty: &TtyState,
         source: ResourceEpoch,
-        resource: TtyRestoreResource,
+        resource: QuiescingLease,
         plan: RestorePlan,
         producer: ResourceFlowProducer,
     ) -> Self {
@@ -179,19 +179,106 @@ async fn write_restore(fd: BorrowedFd<'_>, mut bytes: &[u8]) {
 
 #[cfg(test)]
 mod tests {
-    use std::os::fd::{AsFd, OwnedFd};
+    use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 
     use crate::platform::pty::open_pty;
     use rustix::fs::{OFlags, fcntl_getfl};
     use rustix::io::{Errno, read};
     use rustix::termios::{LocalModes, SpecialCodeIndex, tcgetattr, tcsetattr};
 
+    use tokio::task::{JoinSet, LocalSet};
     use tokio::time::timeout;
 
     use super::{OptionalActions, RestorePlan, TtyRestore, apply_termios, io, set_nonblocking, terminal_size};
     use crate::app::core::CoreState;
     use crate::runtime::flow::{ResourceFlowProducer, data_entry};
-    use crate::runtime::{IoResources, ModelLink, QuiesceIntent, UnregisteredResource};
+    use crate::runtime::test_support;
+    use crate::runtime::{
+        IoResources, IoTaskKind, ObservedTaskExit, QuiesceIntent, QuiesceOutcome, ResourceLifecycle,
+        TaskFailure, TaskMetadata, UnregisteredResource, build_current_thread,
+    };
+
+    #[test]
+    fn active_tty_panic_retains_root_for_tracked_restore() {
+        let runtime = build_current_thread().expect("failed to build test runtime");
+        let local = LocalSet::new();
+        runtime.block_on(local.run_until(async {
+            let (master, slave) = open_pty(None, None)
+                .expect("failed to create TTY panic PTY")
+                .into_parts();
+            set_nonblocking(slave.as_fd(), true).expect("failed to make TTY panic PTY nonblocking");
+            let saved_termios = tcgetattr(slave.as_fd()).expect("failed to read TTY panic termios");
+            let mut resources = IoResources::default();
+            let resource = resources
+                .try_register(UnregisteredResource::fd(slave))
+                .expect("failed to register TTY descriptor");
+            let source = resources
+                .source(resource)
+                .unwrap();
+
+            let mut tasks = JoinSet::new();
+            let metadata = TaskMetadata::new(source, IoTaskKind::ChunkedWriter);
+            test_support::reserve_task(&mut resources, metadata)
+                .unwrap_or_else(|_| panic!("failed to reserve active TTY task"));
+            let handle = tasks.spawn_local(async move {
+                panic!("injected active TTY panic");
+            });
+            let task = handle.id();
+            test_support::track_reserved_task(&mut resources, task, metadata);
+            let join_error = match tasks
+                .join_next_with_id()
+                .await
+                .expect("active TTY task vanished")
+            {
+                Ok(_) => panic!("active TTY panic unexpectedly succeeded"),
+                Err(error) => error,
+            };
+            assert!(join_error.is_panic());
+            resources
+                .observe_task_failure(task, TaskFailure::Panicked)
+                .expect("active TTY panic was not observed");
+
+            assert_eq!(
+                resources
+                    .lifecycle(resource)
+                    .unwrap(),
+                ResourceLifecycle::Quiescing(QuiesceIntent::Close),
+            );
+            let restore_lease = resources
+                .try_lease_quiescing(resource)
+                .expect("panicked active TTY lost its retained root");
+            assert!(
+                restore_lease
+                    .as_fd()
+                    .as_raw_fd()
+                    >= 0
+            );
+            let (data, _receiver) = data_entry();
+            let core = crate::app::core::test_support::test_core();
+            let restore = TtyRestore::new(
+                core.client_borrow()
+                    .tty(),
+                source,
+                restore_lease,
+                RestorePlan::new(saved_termios, None, Vec::new()),
+                ResourceFlowProducer::new(source, data),
+            );
+            let metadata = TaskMetadata::new(source, IoTaskKind::QuiesceTask);
+            test_support::reserve_task(&mut resources, metadata)
+                .unwrap_or_else(|_| panic!("failed to reserve restoration after active panic"));
+            let restore_handle = tasks.spawn_local(restore.run());
+            let restore_task = restore_handle.id();
+            test_support::track_reserved_task(&mut resources, restore_task, metadata);
+            let (_, exit) = tasks
+                .join_next_with_id()
+                .await
+                .expect("restore task vanished")
+                .expect("restore task failed after active panic");
+            assert!(matches!(resources.observe_task_exit(restore_task, exit), Ok(ObservedTaskExit::Current)));
+            assert!(matches!(resources.finish_quiesce(resource), Ok(QuiesceOutcome::Closed)));
+            drop(master);
+        }));
+    }
 
     fn restore_fixture(core: &CoreState) -> (TtyRestore, OwnedFd) {
         let (master, slave) = open_pty(None, None)
@@ -203,7 +290,7 @@ mod tests {
 
         let mut resources = IoResources::default();
         let resource = resources
-            .try_register(UnregisteredResource::fd(slave), ModelLink::Role)
+            .try_register(UnregisteredResource::fd(slave))
             .expect("failed to register restore PTY");
         let source = resources
             .source(resource)
@@ -212,7 +299,7 @@ mod tests {
             .begin_quiesce(resource, QuiesceIntent::Suspend)
             .expect("failed to quiesce restore PTY");
         let lease = resources
-            .try_lease_tty_restore(resource)
+            .try_lease_quiescing(resource)
             .expect("failed to lease restore PTY");
         let (data, _receiver) = data_entry();
         let restore = TtyRestore::new(

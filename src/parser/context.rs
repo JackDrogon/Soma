@@ -12,8 +12,8 @@ use crate::kernel::error::{CommandError, Error, Result};
 use crate::language::CmdParseFlags;
 use crate::language::{ArgString, ArgValue, ListGroupIssuer};
 use crate::language::{CmdList, CmdListPrint, Command};
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::log::LogBytes;
+use crate::text::c_string_bytes;
 use crate::text::width::WidthTable;
 use bstr::BString;
 
@@ -618,7 +618,7 @@ mod tests {
             true,
         );
         let mut tree = ParseTree::split_arguments(
-            &[ArgValue::from(c"send-keys"), ArgValue::from(c"first;"), ArgValue::from(c"pin")],
+            &[ArgValue::from("send-keys"), ArgValue::from("first;"), ArgValue::from("pin")],
             7,
         );
         let words = tree.commands()[1]
@@ -684,11 +684,11 @@ mod tests {
         let mut tree = ParseTree::default();
         tree.arguments_mut()
             .extend([
-                ParseArgument::Value(ArgValue::from(c"12345678901234567890123")),
+                ParseArgument::Value(ArgValue::from("12345678901234567890123")),
                 ParseArgument::Value(ArgValue::String(long)),
                 ParseArgument::Value(ArgValue::Commands(Rc::clone(&block))),
                 ParseArgument::Commands(7..9),
-                ParseArgument::Value(ArgValue::from(c"tail")),
+                ParseArgument::Value(ArgValue::from("tail")),
             ]);
         let mut command = CommandBuilder {
             words: 0..5,
@@ -717,7 +717,7 @@ mod tests {
         assert_eq!(Rc::strong_count(&block), 2);
         command
             .values
-            .push(ArgValue::from(c"built"));
+            .push(ArgValue::from("built"));
         assert_eq!(command.next_block(&mut tree), None);
         assert_eq!(command.values[3].string(), Some(bstr::BStr::new(b"built")));
         assert_eq!(command.values[4].string(), Some(bstr::BStr::new(b"tail")));
@@ -1036,7 +1036,7 @@ mod tests {
                 let mut expected = b"1: send-keys before".to_vec();
                 expected.resize(width as usize - b"[0/0]".len(), b' ');
                 expected.extend_from_slice(b"[0/0]");
-                assert_eq!(first_line.to_bytes(), expected);
+                assert_eq!(first_line.as_slice(), expected);
                 assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut driver.io_context()), 1);
                 driver
                     .shutdown()
@@ -1254,7 +1254,7 @@ mod tests {
                         command
                             .entry()
                             .name,
-                        c"bind-key"
+                        "bind-key"
                     );
                     assert_eq!(command.file(), Some(bstr::BStr::new(b"deep.conf")));
                     assert_eq!(command.line(), 7);
@@ -1270,7 +1270,7 @@ mod tests {
                     node.commands()[0]
                         .entry()
                         .name,
-                    c"send-keys"
+                    "send-keys"
                 );
                 eprintln!("TRACE config drop before");
                 drop(list);
@@ -1335,7 +1335,7 @@ mod tests {
         }
 
         fn raw_tree() -> ParseTree {
-            let mut tree = ParseTree::split_arguments(&[ArgValue::from(c"send-keys")], 1);
+            let mut tree = ParseTree::split_arguments(&[ArgValue::from("send-keys")], 1);
             for _ in 0..10_000 {
                 let start = tree
                     .arguments()
@@ -1579,7 +1579,7 @@ mod tests {
                 );
                 let list = Rc::get_mut(&mut list).unwrap();
                 let printed = list.print(CmdListPrint::empty());
-                list.append(parse_command(&mut [ArgValue::from(c"kill-server")], None, 0, flags).unwrap());
+                list.append(parse_command(&mut [ArgValue::from("kill-server")], None, 0, flags).unwrap());
                 assert_eq!(list.print(CmdListPrint::empty()), [printed.as_slice(), b" ;; kill-server"].concat());
                 let appended = list
                     .commands()

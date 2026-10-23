@@ -1,0 +1,18 @@
+Historical baseline: 2026-10-05; independent processes; worker stack=2097152 bytes.
+case depth status last_stage
+deep_final_rc_drop 10000 SIGABRT final_rc_drop_before
+deep_owned_drop 10000 SIGABRT owned_drop_before
+deep_print_escaped 10000 SIGABRT deep_print_before
+deep_print_no_groups 10000 SIGABRT deep_print_before
+deep_print_plain 10000 SIGABRT deep_print_before
+deep_shared_drop 10000 SIGABRT retained_final_drop_before
+deep_template_copy 10000 SIGABRT template_copy_before
+nested_print_shape 64 PASS worker_after
+deep_build_error 2499 SIGABRT build_error_before
+deep_config_build 2499 SIGABRT config_build_before
+deep_limit_error 10000 PASS limit_error_after
+deep_syntax_cleanup 2499 PASS syntax_cleanup_after
+raw_ast_drop 10000 SIGABRT raw_drop_before
+raw_error_cleanup 10000 SIGABRT raw_error_cleanup_before
+All SIGABRT cases: fatal runtime error: stack overflow, aborting.
+Summary: 14 tests run: 3 passed, 11 failed; nextest exit 100.

@@ -1,4 +1,4 @@
-use crate::text::utf8::until_nul;
+use crate::text::c_string_bytes;
 use bstr::BString;
 use std::collections::BTreeMap;
 
@@ -24,7 +24,7 @@ pub struct Environment {
 }
 
 fn environment_string(bytes: &[u8]) -> BString {
-    BString::from(until_nul(bytes))
+    BString::from(c_string_bytes(bytes))
 }
 
 impl Environment {
@@ -79,7 +79,7 @@ impl Environment {
     /// Sets a variable from `NAME=value` text split at the first `=`. Text without `=`
     /// is ignored, as tmux does.
     pub fn put(&mut self, variable: &[u8], hidden: bool) {
-        let variable = until_nul(variable);
+        let variable = c_string_bytes(variable);
         let Some(separator) = variable
             .iter()
             .position(|byte| *byte == b'=')

@@ -29,7 +29,7 @@ use crate::kernel::queue_item::QueueFlow;
 use crate::language::Command;
 use crate::language::catalogue::pane::CMD_MOVE_PANE_ENTRY;
 
-pub(in crate::command) const CMD_JOIN_PANE_EXEC: CmdExec = cmd_join_pane_exec;
+pub(crate) const CMD_JOIN_PANE_EXEC: CmdExec = cmd_join_pane_exec;
 /// Ports `cmd_join_pane_place()` from `cmd-join-pane.c`.
 /// Places an existing floating target at a named window-relative position or z-order position,
 /// then invalidates the scene, notifies, and redraws. Unknown position names are reported as errors.

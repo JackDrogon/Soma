@@ -20,7 +20,8 @@ use crate::ui::status::prompt_spec::StatusPromptSpec;
 use crate::ui::status::view::{PromptAutoAccept, StatusView};
 use bstr::BString;
 
-use crate::platform::bytes::{build_c_string, c_string_bytes};
+use crate::platform::bytes::built_bytes;
+use crate::text::c_string_bytes;
 /// Splitting must preserve empty comma-separated fields and the literal prompt's missing input.
 fn prompt_entries(
     prompts: &[u8],
@@ -140,25 +141,15 @@ pub(crate) fn handle_input(
 fn update_current_prompt(data: &CommandPromptState, command: CommandBorrow<'_>, client: Option<ClientKey>) {
     let ui = command.ui();
     let prompt = &data.prompts()[data.current()];
-    let message = build_c_string(|output| output.bytes(&prompt.prompt));
+    let message = c_string_bytes(&prompt.prompt);
     let input = prompt
         .input
         .as_ref()
-        .map(|input| build_c_string(|output| output.bytes(input)));
+        .map(|input| c_string_bytes(input));
     if let Some(pane) = data.pane() {
-        PanePrompts::new(ui, ui.prompt()).update(
-            pane,
-            message.to_bytes(),
-            input
-                .as_ref()
-                .map_or(b"".as_slice(), |input| input.to_bytes()),
-        );
+        PanePrompts::new(ui, ui.prompt()).update(pane, message, input.unwrap_or(b""));
     } else {
-        StatusView::new(ui).update_prompt(
-            client.expect("command prompt client key"),
-            Some(&message),
-            input.as_deref(),
-        );
+        StatusView::new(ui).update_prompt(client.expect("command prompt client key"), Some(message), input);
     }
 }
 
@@ -176,12 +167,12 @@ fn configure(
     let (prompts, add_space) = if let Some(prompt) = arguments.get(b'p') {
         (BString::from(prompt), true)
     } else if arguments.count() != 0 {
-        let formatted = build_c_string(|message| {
+        let formatted = built_bytes(|message| {
             message.bytes(b"(");
             message.bytes(command_name(data.state()));
             message.bytes(b")");
         });
-        (BString::from(formatted.as_bytes()), true)
+        (formatted, true)
     } else {
         (BString::from(b":"), false)
     };
@@ -238,7 +229,7 @@ fn close(command: CommandBorrow<'_>, identity: &PromptIdentity) -> PromptResult 
     PromptResult::PROMPT_CLOSE
 }
 
-pub(in crate::command) const CMD_COMMAND_PROMPT_EXEC: CmdExec = cmd_command_prompt_exec;
+pub(crate) const CMD_COMMAND_PROMPT_EXEC: CmdExec = cmd_command_prompt_exec;
 
 /// Executes `command-prompt`, port of `cmd_command_prompt_exec()` in `cmd-command-prompt.c`.
 /// Opens `-t` status or `-P` pane prompts using `-p`/`-I`, literal `-l`, `-T` kind, input-mode flags,
@@ -310,21 +301,21 @@ fn install_command_prompt(
 ) {
     let pane = data.pane();
     let prompt = &data.prompts()[0];
-    let message = build_c_string(|output| output.bytes(&prompt.prompt));
+    let message = built_bytes(|output| output.bytes(&prompt.prompt));
     let input = prompt
         .input
         .as_ref()
-        .map(|input| build_c_string(|output| output.bytes(input)));
+        .map(|input| built_bytes(|output| output.bytes(input)));
     let flags = data.flags();
     let kind = data.prompt_type();
     let continuation = PromptContinuation::CommandPrompt(data);
     if let Some(pane) = pane {
         let spec = PanePromptSpec {
             target: Some(target.snapshot()),
-            message: message.to_bytes(),
+            message: &message,
             input: input
                 .as_ref()
-                .map_or(b"".as_slice(), |input| input.to_bytes()),
+                .map_or(b"".as_slice(), |input| input.as_slice()),
             flags,
             kind,
         };
@@ -333,7 +324,9 @@ fn install_command_prompt(
         let spec = StatusPromptSpec {
             target: Some(&target.snapshot()),
             message: Some(&message),
-            input: input.as_deref(),
+            input: input
+                .as_ref()
+                .map(|input| input.as_slice()),
             flags,
             kind,
         };
@@ -368,7 +361,7 @@ pub(crate) fn set_pane_prompt(
         PanePromptNotification::Opened,
         pane,
         kind.name()
-            .to_bytes(),
+            .as_bytes(),
     );
     crate::server::event_dispatch::fire(command.server(), notification);
 }
@@ -434,9 +427,9 @@ pub(crate) mod tests {
     use std::rc::Rc;
 
     static TAIL: CommandSpec = CommandSpec {
-        name: c"test-prompt-tail",
+        name: "test-prompt-tail",
         args: ArgumentParseSpec {
-            template: c"",
+            template: "",
             lower: 2,
             upper: 2,
             cb: None,
@@ -756,7 +749,7 @@ pub(crate) mod tests {
                     });
                 let spec = StatusPromptSpec {
                     target: None,
-                    message: Some(c"one"),
+                    message: Some(b"one"),
                     input: None,
                     flags: PromptFlags::empty(),
                     kind: PromptKind::PROMPT_TYPE_COMMAND,

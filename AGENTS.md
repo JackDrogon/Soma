@@ -3,7 +3,7 @@
 ## 项目与当前阶段
 
 Soma 是基于固定 tmux 基线 C2Rust 翻译的终端复用器，长期方向是 AI 辅助工作流。 Tokio、Rust terminfo
-迁移、Rust 惯用化与 DDD 架构重组（按上下文拆成 22 个 crate）已完成；AI 集成是后续工作，不是隐含要求。
+迁移、Rust 惯用化与 DDD 架构重组（按上下文拆成 crate）已完成；AI 集成是后续工作，不是隐含要求。
 
 - 用 Rust 实现复用器，而不是把 tmux 二进制当作运行时引擎的包装层。
 - 迁移保留 tmux 的用户可见语义；结构重组只按已批准计划分阶段实施，不借此夹带无关功能或行为变化。
@@ -44,7 +44,9 @@ Soma 是基于固定 tmux 基线 C2Rust 翻译的终端复用器，长期方向�
 | server 级应用服务                                                                                         | `src/server/`，见 [server 指南](src/server/AGENTS.md)                              |
 | server 侧 client 会话与文件传输                                                                           | `src/client/`、`src/client/file/`，见 [client 指南](src/client/AGENTS.md)          |
 | paste buffer                                                                                              | `src/buffer/`，见 [buffer 指南](src/buffer/AGENTS.md)                              |
-| 事件与资源原语、原生 endpoint                                                                             | `src/runtime/`                                                                     |
+| 事件与资源原语、原生 endpoint：独立 crate `soma-runtime`（只依赖外部库与 `soma-slots`，不含领域词；各上下文 crate 根 `use soma_runtime as runtime;`，测试在本 crate 内，别的 crate 的测试经 `test-support` feature 的 `runtime::test_support`） | `crates/soma-runtime/`，见 [runtime 指南](crates/soma-runtime/AGENTS.md)            |
+| 角色定时器属于哪个领域 owner、到期做什么：`DeadlineOwner`、`DeadlineKind`、`DeadlineState`（表机制在 runtime） | `src/deadline/`                                                                    |
+| 内部资源探针的场景记录器（`cfg(soma_internal_resource_probe)`，普通构建是空孪生）                         | `src/resource_probe/`                                                              |
 | 命令、配置与按键、格式；`codepoint-widths` 默认策略/解析/刷新                                             | `src/command/`、`src/config/`（`widths.rs`）、`src/format/`                        |
 | 纯命令语言：参数值、校验与打印、命令规格/身份、命令树与列表分组 | `src/language/`，见 [language 指南](src/language/AGENTS.md) |
 | 命令解析机器：词法、语法、显式帧栈与可恢复挂起协议 | `src/parser/`，见 [parser 指南](src/parser/AGENTS.md) |
@@ -55,8 +57,9 @@ Soma 是基于固定 tmux 基线 C2Rust 翻译的终端复用器，长期方向�
 | 纯文本工具：UTF-8 编解码、宽度表与文本处理、vis/unvis、strtonum、C 空白判断                               | `src/text/`，见 [text 指南](src/text/AGENTS.md)                                    |
 | 进程/PTY/job、control mode                                                                                | `src/process/`、`src/control/`                                                     |
 | 每个 client 连接的入站协议分发（server 侧一帧一个 `match`：解码 → 调 client/server/command 操作 → 回包；协议错误判定） | `src/connection/`（`soma-connection`），见 [connection 指南](src/connection/AGENTS.md) |
-| tmux 私有协议的传输（imsg 帧编解码、peer 表 `Peers` 与链路、监听 socket 与接纳；只有两端依赖）              | `src/tmux_transport/`（`soma-tmux-transport`）                                     |
+| tmux 私有协议的传输（imsg 帧编解码、peer 表 `Peers` 与链路、监听 socket 与接纳；只有两端依赖）：独立 crate，使用方 crate 根 `use soma_tmux_transport as tmux_transport;` | `crates/soma-tmux-transport/`，设计见 `docs/transport-extraction-design.md` |
 | tmux 私有协议的无状态规则（消息类型号、协议版本、帧头布局与上限、每种消息的载荷编解码 `message::*` 与 `Outgoing`；只有传输与两端依赖）；其他协议（如 web）另建自己的 crate | `crates/soma-tmux-ipc/`，设计见 `docs/tmux-ipc-design.md`；边界检查 `just ipc-boundary` |
+| 代际 slot 存储与它的 key（kernel 经 `kernel::slots` 重导出；runtime 直接依赖） | `crates/soma-slots/`；依赖边见 `tests/source/check.py` 的 `STANDALONE_PACKAGES` |
 | 终端输入、屏幕                                                                                            | `src/emulator/`                                                                    |
 | TTY、terminfo                                                                                             | `src/tty/`，terminfo 在 `src/tty/terminfo/`                                        |
 | 窗口模式与状态栏                                                                                          | `src/ui/`                                                                          |
@@ -72,7 +75,8 @@ Soma 是基于固定 tmux 基线 C2Rust 翻译的终端复用器，长期方向�
   `627cc9f96f8c8b1754acca77c43024497bd36e5a`；本阶段验收平台为 Linux x86_64，生成代码使用
   `edition 2024`， 首次翻译用 `nightly-2026-03-03`；当前构建工具链以 `rust-toolchain.toml`
   为准（`nightly-2026-09-24`，含 `rust-analyzer`、`rust-src` 组件）。crate
-  布局以固定生成器的实际输出为起点，现按上下文拆成 23 个 crate（2026-10-21 加入 `connection`）；`rustc-check-cfg` 由 `[workspace.lints]` 声明；
+  布局以固定生成器的实际输出为起点，现按上下文拆成 23 个 crate（2026-10-21 加入 `connection`，2026-10-22 加入 `deadline`、`resource_probe`，runtime 外提为
+`crates/soma-runtime`，tmux 传输外提为 `crates/soma-tmux-transport`）；`rustc-check-cfg` 由 `[workspace.lints]` 声明；
   不设 `build.rs`，不添加原生链接；不使用原 tmux C core 补洞。
 - 需要时再明确做出这些决定，并把已采纳的决定记录到长期维护的项目文档中。不要把当前主机平台或参考检出说成产品层面的支持承诺。
 - 参考检出里的上游构建命令和指引针对的是 tmux，不是 Soma。

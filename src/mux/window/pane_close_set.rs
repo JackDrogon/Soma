@@ -5,7 +5,7 @@ use crate::mux::mux_state::MuxState;
 use crate::mux::spawn::OwnedRespawnRequest;
 use crate::process::PaneIo;
 use crate::process::process_state::ProcessState;
-use crate::runtime::{EndpointCloseError, IoResources, NativeEndpoint, begin_close_set, poll_close_set};
+use crate::runtime::{EndpointCloseError, IoResources, NativeEndpoint};
 use smallvec::SmallVec;
 
 /// Owned continuation to execute only after the selected pane endpoints retire.
@@ -22,11 +22,17 @@ pub enum PaneCloseAction {
 }
 
 impl PaneCloseAction {
-    /// Chooses present endpoint slots for this action; pipe replacement/closure excludes the pane PTY.
+    /// Chooses present endpoint slots for this action: pipe replacement/closure excludes the pane PTY, and a
+    /// respawn excludes the pipe (C `spawn_pane()` closes only the pane's PTY; `pipe-pane` keeps running).
     pub(super) fn close_set(&self, pane: &Pane, io: &PaneIo) -> PaneCloseSet {
         let mut close = PaneCloseSet::from_owner(pane, io);
-        if matches!(self, Self::PipeClose | Self::PipeCommand(_)) {
-            close.close_pty = false;
+        match self {
+            Self::PipeClose | Self::PipeCommand(_) => close.close_pty = false,
+            Self::Respawn(_) => close.keep_pipe(),
+            Self::ServerDestroy {
+                ..
+            }
+            | Self::Reclaim => {}
         }
         close
     }
@@ -54,6 +60,11 @@ impl PaneCloseSet {
     /// Non-owning pane identity whose captured endpoint slots this barrier retires.
     pub(super) fn pane(&self) -> PaneKey {
         self.pane
+    }
+
+    /// Leaves the pane's pipe endpoint open: a respawned pane keeps its `pipe-pane` (C `spawn_pane()`).
+    pub(super) fn keep_pipe(&mut self) {
+        self.close_pipe = false;
     }
 
     /// Report a close failure once while the owner retains the barrier for another turn.
@@ -105,7 +116,7 @@ impl PaneCloseSet {
     pub(super) fn take_closed_endpoints(&self, pane: &Pane, io: &mut PaneIo) -> [Option<NativeEndpoint>; 2] {
         let pane_endpoint = if self.close_pty { io.take_endpoint() } else { None };
         let pipe_endpoint = if self.close_pipe {
-            crate::runtime::probe::observe_pipe_before_drop(
+            crate::resource_probe::observe_pipe_before_drop(
                 pane.id()
                     .get(),
                 || io.pipe_queue(),
@@ -179,10 +190,10 @@ impl PaneCloseSet {
             .map(|(_, _, endpoint)| endpoint)
             .collect();
         if *started {
-            poll_close_set(resources, &mut endpoints)
+            NativeEndpoint::poll_close_set(resources, &mut endpoints)
         } else {
             *started = true;
-            begin_close_set(resources, &mut endpoints)
+            NativeEndpoint::begin_close_set(resources, &mut endpoints)
         }
     }
 }
@@ -198,7 +209,6 @@ pub(super) mod tests {
     use crate::mux::window::window_pending_lifecycle::{WindowPendingLifecycle, WindowQueuedAction};
     use crate::mux::window::{PaneRecordsMut, Panes, Windows, window_pane_request_server_destroy};
     use crate::process::{PaneProcessRecord, PaneProcessRegistry};
-    use crate::runtime::ModelLink;
     use crate::runtime::flow::ResourceEpoch;
     use crate::server::ServerIo;
     use crate::ui::prompt::Prompt;
@@ -211,7 +221,7 @@ pub(super) mod tests {
         fn advancing_pane_lifecycle_keeps_fifo_order_and_clears_exhausted_state() {
             // Given
             let mut registry = ModelRegistry::new();
-            let key = PaneRecordsMut::new(&mut registry).create_pane(Box::new(Pane::empty()));
+            let key = PaneRecordsMut::new(&mut registry).create_pane(Pane::empty());
             let pane = registry
                 .pane_mut(key)
                 .unwrap();
@@ -250,13 +260,13 @@ pub(super) mod tests {
         }
     }
 
-    pub(in crate::mux::window) mod barriers {
+    pub(crate) mod barriers {
         use super::*;
         use std::io::{ErrorKind, Read};
         use std::os::unix::net::UnixStream;
         use std::time::Duration;
 
-        pub(in crate::mux::window) mod teardown_order {
+        pub(crate) mod teardown_order {
             use super::*;
             use crate::events::{Events, probe};
             use crate::runtime::{IoTaskKind, TaskFailure, TaskMetadata};
@@ -269,27 +279,19 @@ pub(super) mod tests {
             use std::rc::Rc;
 
             /// Retains a real, independently joined task barrier without extending descriptor ownership.
-            pub(in crate::mux::window) fn block_retirement(
+            pub(crate) fn block_retirement(
                 io: &mut ServerIo<'_>,
                 source: ResourceEpoch,
             ) -> tokio::task::JoinHandle<()> {
                 let io = io.io();
                 let metadata = TaskMetadata::new(source, IoTaskKind::Pollable);
-                assert!(
-                    io.resources_mut()
-                        .try_reserve_task(metadata)
-                        .is_ok()
-                );
+                assert!(crate::runtime::test_support::reserve_task(io.resources_mut(), metadata).is_ok());
                 let task = tokio::task::spawn_local(std::future::pending::<()>());
-                io.resources_mut()
-                    .track_reserved_task(task.id(), metadata);
+                crate::runtime::test_support::track_reserved_task(io.resources_mut(), task.id(), metadata);
                 task
             }
 
-            pub(in crate::mux::window) async fn settle_barrier(
-                io: &mut ServerIo<'_>,
-                task: tokio::task::JoinHandle<()>,
-            ) {
+            pub(crate) async fn settle_barrier(io: &mut ServerIo<'_>, task: tokio::task::JoinHandle<()>) {
                 let io = io.io();
                 let id = task.id();
                 task.abort();
@@ -327,12 +329,7 @@ pub(super) mod tests {
                             .get_mut(key)
                             .unwrap()
                             .io_mut()
-                            .install_endpoint(NativeEndpoint::create(
-                                pty.into(),
-                                ModelLink::Pane(pane.id()),
-                                true,
-                                true,
-                            ));
+                            .install_endpoint(NativeEndpoint::create(pty.into(), true, true));
                         pane.record_exit_status(
                             processes
                                 .get_mut(key)
@@ -530,7 +527,7 @@ pub(super) mod tests {
         }
 
         /// A registered pane in a window with independently opened PTY and pipe endpoints.
-        pub(in crate::mux::window) fn open_pane(
+        pub(crate) fn open_pane(
             core: &crate::app::core::CoreState,
             io: &mut ServerIo<'_>,
             window: WindowKey,
@@ -543,12 +540,12 @@ pub(super) mod tests {
             }
             let settings = crate::mux::emulator_settings::default_emulator_settings().window_defaults;
             let mux = core.mux_borrow();
-            let pane = Box::new(Pane::new(mux, window, 0, 0, settings).0);
+            let pane = Pane::new(mux, window, 0, 0, settings).0;
             let mut record = PaneProcessRecord::default();
             let stream = record.io_mut();
             let id = mux.with_registry_mut(|registry| registry.allocate_pane_id());
-            stream.install_endpoint(NativeEndpoint::create(pty_socket.into(), ModelLink::Pane(id), true, true));
-            stream.start_pipe(NativeEndpoint::create(pipe_socket.into(), ModelLink::Pane(id), true, true));
+            stream.install_endpoint(NativeEndpoint::create(pty_socket.into(), true, true));
+            stream.start_pipe(NativeEndpoint::create(pipe_socket.into(), true, true));
             let (resources, ready) = io
                 .io()
                 .resources_and_endpoint_ready();
@@ -600,7 +597,7 @@ pub(super) mod tests {
                     .with_registry_mut(|registry| {
                         registry
                             .window_registry_mut()
-                            .create_window(Box::new(window_empty()))
+                            .create_window(window_empty())
                     });
                 let root = core.shared_state();
                 let mux = root.mux_borrow();
@@ -718,7 +715,7 @@ pub(super) mod tests {
                     .with_registry_mut(|registry| {
                         registry
                             .window_registry_mut()
-                            .create_window(Box::new(window_empty()))
+                            .create_window(window_empty())
                     });
                 let root = core.shared_state();
                 let mux = root.mux_borrow();
@@ -819,7 +816,7 @@ pub(super) mod tests {
                     .with_registry_mut(|registry| {
                         registry
                             .window_registry_mut()
-                            .create_window(Box::new(window_empty()))
+                            .create_window(window_empty())
                     });
                 let root = core.shared_state();
                 let mux = root.mux_borrow();
@@ -934,7 +931,7 @@ pub(super) mod tests {
             let mut registry = ModelRegistry::new();
             let window = registry
                 .window_registry_mut()
-                .create_window(Box::new(window_empty()));
+                .create_window(window_empty());
 
             // When
             let close = PaneRecords::new(&registry).window_close_set(window, &PaneProcessRegistry::default());
@@ -950,7 +947,7 @@ pub(super) mod tests {
 
         /// A registered pane without endpoints, attached to the given parent storage.
         fn pane(registry: &mut ModelRegistry, window: WindowKey) -> PaneKey {
-            let mut pane = Box::new(Pane::empty());
+            let mut pane = Pane::empty();
             pane.move_to_window(window);
             PaneRecordsMut::new(registry).create_pane(pane)
         }
@@ -962,7 +959,7 @@ pub(super) mod tests {
             let mut registry = ModelRegistry::new();
             let window = registry
                 .window_registry_mut()
-                .create_window(Box::new(window_empty()));
+                .create_window(window_empty());
             let first = pane(&mut registry, window);
             let second = pane(&mut registry, window);
             let owner = registry
@@ -994,7 +991,7 @@ pub(super) mod tests {
             let mut registry = ModelRegistry::new();
             let window = registry
                 .window_registry_mut()
-                .create_window(Box::new(window_empty()));
+                .create_window(window_empty());
             let pane = pane(&mut registry, window);
             registry
                 .window_mut(window)
@@ -1055,7 +1052,7 @@ pub(super) mod tests {
         fn pane_barrier_retains_current_action_until_advance() {
             // Given
             let mut registry = ModelRegistry::new();
-            let key = PaneRecordsMut::new(&mut registry).create_pane(Box::new(Pane::empty()));
+            let key = PaneRecordsMut::new(&mut registry).create_pane(Pane::empty());
             let pane = registry
                 .pane_mut(key)
                 .unwrap();

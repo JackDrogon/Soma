@@ -6,6 +6,7 @@ use crate::command::CommandBorrow;
 use crate::command::queue::queues::CommandQueues;
 use crate::kernel::client_flags::ClientFlags;
 use crate::kernel::error::{ClientError, Error, Result};
+use crate::kernel::log_key::LogKey;
 use crate::kernel::model_key::ClientKey;
 use crate::platform::log::log_argv_bytes;
 use crate::process::ProcessIo;
@@ -48,7 +49,7 @@ pub fn dispatch(
 /// Port of C's `bad:` path: log the invalid frame, then kill the peer (queued output still drains).
 fn reject(client: &ClientView<'_>, kind: MessageType, peers: &mut Peers) {
     let peer_id = client.read(|client| {
-        crate::log_debug!("client {client:p} invalid message type {}", u32::from(kind));
+        crate::log_debug!("client {} invalid message type {}", LogKey::new(client.key()), u32::from(kind));
         client
             .peer_id()
             .expect("live client is missing its peer")
@@ -142,7 +143,7 @@ fn shell(clients: ClientBorrow<'_>, key: ClientKey, peers: &mut Peers) {
         .expect("live client is missing its peer");
     let _ = view.send(
         &message::Shell {
-            shell: shell.as_bytes(),
+            shell: shell.as_slice(),
         }
         .encode(),
     );
@@ -214,7 +215,7 @@ fn command(command: CommandBorrow<'_>, key: ClientKey, message: &PeerMessage) ->
             arguments
                 .iter()
                 .copied(),
-            c"cmd_unpack_argv",
+            "cmd_unpack_argv",
         );
     }
     let arguments = arguments
@@ -233,12 +234,13 @@ mod tests {
     use crate::config::options::OptionOwner;
     use crate::kernel::client_flags::ClientFlags;
     use crate::tmux_transport::PeerMessage;
+    use crate::tmux_transport::test_support::received_message;
     use bstr::{BStr, BString};
     use soma_tmux_ipc::{FrameHeader, MessageType, PROTOCOL_VERSION, WIRE_HEADER_LEN, message};
     use std::os::fd::AsRawFd;
 
     fn wire_message(message_type: u32, payload: &[u8]) -> PeerMessage {
-        PeerMessage::new(
+        received_message(
             FrameHeader {
                 message_type,
                 encoded_len: (WIRE_HEADER_LEN + payload.len()) as u32,
@@ -514,7 +516,7 @@ mod tests {
                     .is_some()
             );
 
-            let command = message::Command::encode(&[c"set-option", c"-g", c"@handoff-client", c"ran"]).unwrap();
+            let command = message::Command::encode(&[b"set-option", b"-g", b"@handoff-client", b"ran"]).unwrap();
             let (mut io, peers) = driver.io_context_and_peers();
             crate::connection::dispatch(
                 core.command_borrow(),
@@ -1113,14 +1115,14 @@ mod tests {
             let peer_id = ClientView::new(core.client_borrow(), key)
                 .read(Client::peer_id)
                 .unwrap();
-            let mut request = PeerMessage::from_parts(
+            let mut request = received_message(
                 FrameHeader {
                     message_type: u32::from(MessageType::MSG_EXITING),
                     encoded_len: WIRE_HEADER_LEN as u32,
                     peer_id: 0,
                     process_id: 0,
                 },
-                Vec::new(),
+                &[],
                 None,
             );
 

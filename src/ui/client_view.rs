@@ -4,13 +4,12 @@
 //! before their callbacks are run or the owners are closed or dropped.
 
 use crate::emulator::screen::{ProgressBar, ProgressBarState};
-use crate::platform::bytes::build_c_string;
+use crate::platform::bytes::built_bytes;
 use crate::runtime::DeadlineDispatchOrder;
 use crate::ui::prompt::Prompt;
 use crate::ui::redraw::RedrawScene;
 use crate::ui::status::StatusLine;
 use bstr::{BStr, BString};
-use std::ffi::CString;
 use std::mem;
 
 /// UI-owned client presentation state without terminal I/O or callback orchestration.
@@ -54,12 +53,12 @@ impl Default for ClientViewState {
 
 impl ClientViewState {
     /// Commits changed title bytes and returns their terminal string, without emitting output.
-    pub fn commit_title(&mut self, title: BString) -> Option<CString> {
+    pub fn commit_title(&mut self, title: BString) -> Option<BString> {
         if self.title() == Some(BStr::new(title.as_slice())) {
             return None;
         }
         let title = self.set_title(title);
-        Some(build_c_string(|writer| writer.bytes(title)))
+        Some(built_bytes(|writer| writer.bytes(title)))
     }
 
     /// Borrows the cached terminal title; expansion and output remain the caller's responsibility.

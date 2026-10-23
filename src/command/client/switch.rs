@@ -20,7 +20,7 @@ use crate::queue::QueueStateFlags;
 use crate::ui::sort::sort_order_from_string;
 use bstr::BString;
 
-pub(in crate::command) const CMD_SWITCH_CLIENT_EXEC: CmdExec = cmd_switch_client_exec;
+pub(crate) const CMD_SWITCH_CLIENT_EXEC: CmdExec = cmd_switch_client_exec;
 /// Executes `switch-client`, port of `cmd_switch_client_exec()` in `cmd-switch-client.c`.
 /// Selects the `-c` client and `-t` session/pane, or cycles via `-n`/`-p`/`-l` and `-O`; `-r` toggles
 /// read-only/ignore-size, `-T` changes only the key table, `-Z` preserves zoom, and `-E` skips environment

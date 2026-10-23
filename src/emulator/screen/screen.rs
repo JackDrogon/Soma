@@ -15,7 +15,6 @@ use crate::platform::text_diagnostics::clean_name;
 use bstr::BString;
 use core::fmt;
 use std::cell::RefCell;
-use std::ffi::CString;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -127,14 +126,6 @@ impl fmt::Display for ScreenMode {
     }
 }
 
-impl From<ScreenMode> for CString {
-    /// The [`Display`](fmt::Display) text, for the C-format logs that print it
-    /// with `%s`.
-    fn from(mode: ScreenMode) -> CString {
-        CString::new(mode.to_string()).expect("mode names have no NUL")
-    }
-}
-
 /// The columns a screen's tabs stop at (tmux's `tabs` bit string), one flag
 /// per column of the grid. The screen resets this owned storage when its width changes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -193,13 +184,13 @@ pub struct WriteLine {
 
 impl WriteLine {
     /// Discards pending runs after emission or invalidation, retaining reusable ASCII byte storage.
-    pub(in crate::emulator) fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.items
             .clear();
     }
 
     /// Pending non-overlapping runs in increasing screen-column order.
-    pub(in crate::emulator) fn items(&self) -> &[CollectItem] {
+    pub(crate) fn items(&self) -> &[CollectItem] {
         &self.items
     }
 
@@ -207,7 +198,7 @@ impl WriteLine {
     ///
     /// # Panics
     /// Panics if `index` is not a live run index.
-    pub(in crate::emulator) fn remove(&mut self, index: usize) {
+    pub(crate) fn remove(&mut self, index: usize) {
         self.items
             .remove(index);
     }
@@ -216,14 +207,14 @@ impl WriteLine {
     ///
     /// # Panics
     /// Panics if the range is reversed or exceeds this row's allocated byte storage.
-    pub(in crate::emulator) fn text(&self, columns: Range<usize>) -> &[u8] {
+    pub(crate) fn text(&self, columns: Range<usize>) -> &[u8] {
         &self.data[columns]
     }
 
     /// Stores one collected ASCII byte at an in-bounds column, allocating the row only on first use.
     /// The writer provides the screen width and preserves the allocation until the write list is reset.
     /// Implements the byte-storage step of `screen_write_collect_add()`.
-    pub(in crate::emulator) fn push_byte(&mut self, column: u32, columns: u32, byte: u8) {
+    pub(crate) fn push_byte(&mut self, column: u32, columns: u32, byte: u8) {
         if self
             .data
             .is_empty()
@@ -234,7 +225,7 @@ impl WriteLine {
     }
 
     /// Appends an already ordered, non-overlapping run; overlap trimming belongs to `insert()`.
-    pub(in crate::emulator) fn push(&mut self, item: CollectItem) {
+    pub(crate) fn push(&mut self, item: CollectItem) {
         self.items
             .push(item);
     }
@@ -242,7 +233,7 @@ impl WriteLine {
     /// Inserts a nonempty run in column order, trimming overlaps and inheriting a displaced wrap.
     /// Returns the stored item with its final wrap attribution; byte storage is not moved or cleared.
     /// Port of `screen_write_collect_insert()`.
-    pub(in crate::emulator) fn insert(&mut self, mut item: CollectItem) -> CollectItem {
+    pub(crate) fn insert(&mut self, mut item: CollectItem) -> CollectItem {
         match self.trim(item.x, item.used, &mut item.wrapped) {
             Some(index) => self
                 .items
@@ -1216,7 +1207,6 @@ mod tests {
     use crate::kernel::geometry::Point;
     use crate::kernel::option_choices::ModeKeys;
     use crate::text::utf8::Utf8Char;
-    use std::ffi::CString;
     use std::ptr;
 
     #[test]
@@ -1278,7 +1268,12 @@ mod tests {
         );
         assert_eq!(name(0x200000), "", "only unassigned bits have no names");
         assert_eq!(name(0x200001), "CURSOR");
-        assert_eq!(CString::from(ScreenMode::SYNC).as_bytes(), b"SYNC");
+        assert_eq!(
+            ScreenMode::SYNC
+                .to_string()
+                .as_bytes(),
+            b"SYNC"
+        );
     }
 
     /// A screen with the server options [`Screen::reinit`] reads.
@@ -1287,7 +1282,6 @@ mod tests {
         use crate::app::role::server::tests::message::MessageFixture;
         use crate::config::options::OptionDef;
         use crate::kernel::cell::GRID_DEFAULT_CELL;
-        use std::ffi::CStr;
 
         const WIDTH: u32 = 20;
         const HEIGHT: u32 = 4;
@@ -1334,10 +1328,10 @@ mod tests {
                     .as_mut()
             }
 
-            fn set_title(&mut self, title: &CStr) {
+            fn set_title(&mut self, title: &[u8]) {
                 assert!(
                     self.get()
-                        .set_title(title.to_bytes(), false)
+                        .set_title(title, false)
                 );
             }
 
@@ -1617,8 +1611,8 @@ mod tests {
         fn title_stack_restores_titles_newest_first_and_keeps_ten() {
             let mut fixture = Fixture::new();
             for index in 0..12 {
-                let title = CString::new(format!("title {index}")).unwrap();
-                fixture.set_title(&title);
+                let title = format!("title {index}");
+                fixture.set_title(title.as_bytes());
                 fixture
                     .get()
                     .push_title();
@@ -1630,7 +1624,7 @@ mod tests {
                     .len(),
                 TITLE_STACK_LIMIT
             );
-            fixture.set_title(c"current");
+            fixture.set_title(b"current");
 
             fixture
                 .get()
@@ -1852,9 +1846,9 @@ mod tests {
                     let mut options = globals
                         .global_window_options()
                         .borrow_mut();
-                    for name in [c"cursor-colour", c"cursor-style"] {
+                    for name in ["cursor-colour", "cursor-style"] {
                         let definition =
-                            OptionDef::find(name.to_bytes()).expect("cursor option is in the schema");
+                            OptionDef::find(name.as_bytes()).expect("cursor option is in the schema");
                         options.set_default(definition, None);
                     }
                     options.set_string(b"cursor-colour", b"red", false);
@@ -2125,10 +2119,22 @@ mod tests {
     fn cursor_colour_is_stored_as_set_and_printed_as_formats_show_it() {
         let mut target = Screen::default();
         target.set_cursor_colour(Colour::Rgb(0xff, 0, 0x10));
-        assert_eq!(CString::from(target.cursor_colour).as_bytes(), b"#ff0010");
+        assert_eq!(
+            target
+                .cursor_colour
+                .to_string()
+                .as_bytes(),
+            b"#ff0010"
+        );
         target.set_cursor_colour(Colour::Unset);
         assert_eq!(target.cursor_colour, Colour::Unset);
-        assert_eq!(CString::from(target.default_cursor_colour).as_bytes(), b"none");
+        assert_eq!(
+            target
+                .default_cursor_colour
+                .to_string()
+                .as_bytes(),
+            b"none"
+        );
     }
 
     #[test]

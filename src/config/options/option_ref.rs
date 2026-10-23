@@ -1,5 +1,5 @@
 use super::{OptionDef, OptionEffects, OptionName};
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 
 /// Schema identity of an already-committed option name, without prefix or alias expansion.
 #[derive(Clone, Copy)]

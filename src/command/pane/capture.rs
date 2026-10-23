@@ -19,15 +19,14 @@ use std::ptr;
 use crate::command::queue::CmdCtx;
 use crate::kernel::cell::GRID_DEFAULT_CELL;
 use crate::kernel::colour::Colour;
-use crate::platform::bytes::build_c_string;
-use std::ffi::CString;
+use crate::platform::bytes::built_bytes;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 
 use crate::platform::text_diagnostics::WidthTableExt;
 use crate::text::vis::VisFlags;
 
-pub(in crate::command) const CMD_CAPTURE_PANE_EXEC: CmdExec = cmd_capture_pane_exec;
+pub(crate) const CMD_CAPTURE_PANE_EXEC: CmdExec = cmd_capture_pane_exec;
 /// Serializes one grid cell's bytes, flags, attributes, colours, and hyperlink identity for `-R` output.
 /// Coordinates use absolute grid rows, including history; absent hyperlink data is rendered as `NONE`.
 fn capture_cell_diagnostic(screen: &Screen, column: u32, row: u32) -> Vec<u8> {
@@ -41,23 +40,23 @@ fn capture_cell_diagnostic(screen: &Screen, column: u32, row: u32) -> Vec<u8> {
                 .as_bytes(),
             VisFlags::OCTAL | VisFlags::CSTYLE | VisFlags::TAB | VisFlags::NL,
         );
-    let data = build_c_string(|value| value.bytes(&data));
+    let data = built_bytes(|value| value.bytes(&data));
     let (link, link_id) = if let Some(hyperlink) = cell
         .link
         .and_then(|link| hyperlinks?.get(link))
     {
-        let link = build_c_string(|value| value.bytes(hyperlink.uri()));
+        let link = built_bytes(|value| value.bytes(hyperlink.uri()));
         let link_id = if hyperlink
             .internal_id()
             .is_empty()
         {
-            build_c_string(|value| value.bytes(b"NONE"))
+            built_bytes(|value| value.bytes(b"NONE"))
         } else {
-            build_c_string(|value| value.bytes(hyperlink.internal_id()))
+            built_bytes(|value| value.bytes(hyperlink.internal_id()))
         };
         (link, link_id)
     } else {
-        (build_c_string(|value| value.bytes(b"NONE")), build_c_string(|value| value.bytes(b"NONE")))
+        (built_bytes(|value| value.bytes(b"NONE")), built_bytes(|value| value.bytes(b"NONE")))
     };
     let mut flags = cell.flags;
     if matches!(cell.foreground, Colour::Palette(_)) {
@@ -66,15 +65,12 @@ fn capture_cell_diagnostic(screen: &Screen, column: u32, row: u32) -> Vec<u8> {
     if matches!(cell.background, Colour::Palette(_)) {
         flags |= CellFlags::BACKGROUND_256;
     }
-    let foreground = CString::from(cell.foreground);
-    let background = CString::from(cell.background);
-    let underline = CString::from(cell.underline_colour);
     let flag_names = flags.names();
     let attribute_names = cell
         .attributes
         .names();
     // Colour::Unset encodes as -1; C `%x` prints that bit pattern as unsigned hex.
-    build_c_string(|out| {
+    built_bytes(|out| {
         write!(
             out,
             "\t\tC {row},{column} data=({},{},",
@@ -83,7 +79,7 @@ fn capture_cell_diagnostic(screen: &Screen, column: u32, row: u32) -> Vec<u8> {
             cell.character
                 .len(),
         );
-        out.bytes(data.as_bytes());
+        out.bytes(&data);
         out.bytes(b") flags=");
         out.bytes(flag_names.as_bytes());
         write!(out, "[{:x}] attr=", flags.bits());
@@ -94,18 +90,15 @@ fn capture_cell_diagnostic(screen: &Screen, column: u32, row: u32) -> Vec<u8> {
             cell.attributes
                 .bits()
         );
-        out.bytes(foreground.as_bytes());
-        write!(out, "[{:x}] bg=", i32::from(cell.foreground) as u32);
-        out.bytes(background.as_bytes());
-        write!(out, "[{:x}] us=", i32::from(cell.background) as u32);
-        out.bytes(underline.as_bytes());
-        write!(out, "[{:x}] link=", i32::from(cell.underline_colour) as u32);
-        out.bytes(link.as_bytes());
+        write!(out, "{}[{:x}] bg=", cell.foreground, i32::from(cell.foreground) as u32);
+        write!(out, "{}[{:x}] us=", cell.background, i32::from(cell.background) as u32);
+        write!(out, "{}[{:x}] link=", cell.underline_colour, i32::from(cell.underline_colour) as u32);
+        out.bytes(&link);
         out.bytes(b" linkid=");
-        out.bytes(link_id.as_bytes());
+        out.bytes(&link_id);
         out.bytes(b"\n");
     })
-    .into_bytes()
+    .into()
 }
 /// Captures the base grid's diagnostic header, every history/visible line, and all width-sized cells.
 /// Includes OSC 133 marks on marked lines without mutating the screen.
@@ -113,16 +106,16 @@ fn capture_grid_diagnostics(screen: &Screen) -> Vec<u8> {
     let grid = screen.grid();
     let mut buffer = Vec::new();
     let total = grid.history_size() + grid.height();
-    let header = build_c_string(|out| {
+    let header = built_bytes(|out| {
         writeln!(out, "G {}x{} ({}/{})", grid.width(), grid.height(), grid.history_size(), grid.history_limit(),);
     });
-    buffer.extend_from_slice(header.as_bytes());
+    buffer.extend_from_slice(&header);
     for row in 0..total {
         let line = grid.line(row);
         let flag_names = line
             .flags()
             .names();
-        let line = build_c_string(|out| {
+        let line = built_bytes(|out| {
             write!(out, "\tL {row} (");
             if row < grid.history_size() {
                 out.bytes(b"-");
@@ -156,7 +149,7 @@ fn capture_grid_diagnostics(screen: &Screen) -> Vec<u8> {
             }
             out.bytes(b"\n");
         });
-        buffer.extend_from_slice(line.as_bytes());
+        buffer.extend_from_slice(&line);
         for column in 0..grid.width() {
             let cell = capture_cell_diagnostic(screen, column, row);
             buffer.extend_from_slice(&cell);

@@ -14,21 +14,20 @@ use crate::kernel::error::bytes::{ByteWriter, build_bytes};
 use crate::kernel::geometry::Point;
 use crate::kernel::model_key::PaneKey;
 use crate::kernel::option_choices::ModeKeys;
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 use crate::ui::UiBorrow;
 use crate::ui::mode::descriptor::ModeInitArgs;
 use crate::ui::mode::panes::WindowPanesFlags;
 use crate::ui::mode::{ModeCtx, ModeKind, descriptor::WindowModeDescriptor};
 use std::cell::RefCell;
-use std::ffi::CStr;
 use std::rc::Rc;
 
 /// Copy-mode presentation metadata; its typed kind distinguishes it from command-output view mode.
 pub static WINDOW_COPY_MODE: WindowModeDescriptor =
-    WindowModeDescriptor::new(ModeKind::Copy, c"copy-mode", WindowPanesFlags::empty());
+    WindowModeDescriptor::new(ModeKind::Copy, "copy-mode", WindowPanesFlags::empty());
 /// Command-output view metadata; backing and parser ownership remain in the installed state.
 pub static WINDOW_VIEW_MODE: WindowModeDescriptor =
-    WindowModeDescriptor::new(ModeKind::View, c"view-mode", WindowPanesFlags::empty());
+    WindowModeDescriptor::new(ModeKind::View, "view-mode", WindowPanesFlags::empty());
 
 /// Installs the shared copy/view presentation before either initializer prepares its backing.
 pub fn window_copy_common_init(context: &ModeCtx<'_>, viewmode: bool) -> Rc<RefCell<CopyModeState>> {
@@ -163,7 +162,7 @@ pub fn window_copy_mode_is_current(context: &ModeCtx<'_>) -> bool {
 /// Remove this instance's deadline owner before releasing search, jump, parser and screen resources.
 /// Requires installed copy/view state; the state allocation can outlive this callback but is no longer usable.
 /// Port of `window_copy_free()`.
-pub(in crate::ui::mode) fn window_copy_mode_teardown(context: &mut ModeCtx<'_>) {
+pub(crate) fn window_copy_mode_teardown(context: &mut ModeCtx<'_>) {
     let (_, owner) = context.deadline_owner();
     let mux = context
         .ui()
@@ -245,7 +244,7 @@ pub fn window_copy_size_changed_ctx(context: &mut ModeCtx<'_>) {
 }
 /// Reflow copy/view backing, invalidate size-dependent selection/search state, then redraw the screen.
 /// Requires installed live state and valid screen dimensions. Port of `window_copy_resize()`.
-pub(in crate::ui::mode) fn window_copy_mode_resize(context: &mut ModeCtx<'_>, (width, height): (u32, u32)) {
+pub(crate) fn window_copy_mode_resize(context: &mut ModeCtx<'_>, (width, height): (u32, u32)) {
     let state = context.state::<CopyModeState>();
     state
         .borrow_mut()
@@ -255,7 +254,7 @@ pub(in crate::ui::mode) fn window_copy_mode_resize(context: &mut ModeCtx<'_>, (w
 }
 /// Choose the copy-mode key table from the live window's current `mode-keys` option.
 /// Does not mutate state; view mode uses the same tables. Port of `window_copy_key_table()`.
-pub(in crate::ui::mode) fn window_copy_mode_key_table(context: &mut ModeCtx<'_>) -> &'static CStr {
+pub(crate) fn window_copy_mode_key_table(context: &mut ModeCtx<'_>) -> &'static str {
     let keys = ModeKeys::from(
         context
             .input()
@@ -263,9 +262,9 @@ pub(in crate::ui::mode) fn window_copy_mode_key_table(context: &mut ModeCtx<'_>)
             .number(b"mode-keys"),
     );
     if keys == ModeKeys::Vi {
-        return c"copy-mode-vi";
+        return "copy-mode-vi";
     }
-    c"copy-mode"
+    "copy-mode"
 }
 
 #[cfg(test)]

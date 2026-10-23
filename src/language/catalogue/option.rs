@@ -6,16 +6,16 @@ use crate::language::{
 
 pub static CMD_SET_HOOK_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::SetHook,
-    name: c"set-hook",
-    description: c"Set or remove a hook.",
+    name: "set-hook",
+    description: "Set or remove a hook.",
     alias: None,
     args: ArgumentParseSpec {
-        template: c"agpERTt:uB:w",
+        template: "agpERTt:uB:w",
         lower: 0,
         upper: 2,
         cb: Some(cmd_set_option_args_parse),
     },
-    usage: c"[-agpERTuw] [-B name:what:format] [-t target-pane] [hook] [command]",
+    usage: "[-agpERTuw] [-B name:what:format] [-t target-pane] [hook] [command]",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec {
         flag: Some(b't'),
@@ -27,16 +27,16 @@ pub static CMD_SET_HOOK_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_SET_OPTION_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::SetOption,
-    name: c"set-option",
-    description: c"Set a server, session, or pane option.",
-    alias: Some(c"set"),
+    name: "set-option",
+    description: "Set a server, session, or pane option.",
+    alias: Some("set"),
     args: ArgumentParseSpec {
-        template: c"aFgopqst:uUw",
+        template: "aFgopqst:uUw",
         lower: 1,
         upper: 2,
         cb: Some(cmd_set_option_args_parse),
     },
-    usage: c"[-aFgopqsuUw] [-t target-pane] option [value]",
+    usage: "[-aFgopqsuUw] [-t target-pane] option [value]",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec {
         flag: Some(b't'),
@@ -48,16 +48,16 @@ pub static CMD_SET_OPTION_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_SET_WINDOW_OPTION_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::SetWindowOption,
-    name: c"set-window-option",
-    description: c"Set a window option.",
-    alias: Some(c"setw"),
+    name: "set-window-option",
+    description: "Set a window option.",
+    alias: Some("setw"),
     args: ArgumentParseSpec {
-        template: c"aFgoqt:u",
+        template: "aFgoqt:u",
         lower: 1,
         upper: 2,
         cb: Some(cmd_set_option_args_parse),
     },
-    usage: c"[-aFgoqu] [-t target-window] option [value]",
+    usage: "[-aFgoqu] [-t target-window] option [value]",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec {
         flag: Some(b't'),
@@ -69,16 +69,16 @@ pub static CMD_SET_WINDOW_OPTION_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_SHOW_HOOKS_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::ShowHooks,
-    name: c"show-hooks",
-    description: c"Show hooks.",
+    name: "show-hooks",
+    description: "Show hooks.",
     alias: None,
     args: ArgumentParseSpec {
-        template: c"BF:gpt:w",
+        template: "BF:gpt:w",
         lower: 0,
         upper: 1,
         cb: None,
     },
-    usage: c"[-Bgpw] [-F format] [-t target-pane] [hook]",
+    usage: "[-Bgpw] [-F format] [-t target-pane] [hook]",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec {
         flag: Some(b't'),
@@ -90,16 +90,16 @@ pub static CMD_SHOW_HOOKS_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_SHOW_OPTIONS_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::ShowOptions,
-    name: c"show-options",
-    description: c"Show server, session, or pane options.",
-    alias: Some(c"show"),
+    name: "show-options",
+    description: "Show server, session, or pane options.",
+    alias: Some("show"),
     args: ArgumentParseSpec {
-        template: c"AgF:Hpqst:vw",
+        template: "AgF:Hpqst:vw",
         lower: 0,
         upper: 1,
         cb: None,
     },
-    usage: c"[-AgHpqsvw] [-F format] [-t target-pane] [option]",
+    usage: "[-AgHpqsvw] [-F format] [-t target-pane] [option]",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec {
         flag: Some(b't'),
@@ -111,16 +111,16 @@ pub static CMD_SHOW_OPTIONS_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_SHOW_WINDOW_OPTIONS_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::ShowWindowOptions,
-    name: c"show-window-options",
-    description: c"Show window options.",
-    alias: Some(c"showw"),
+    name: "show-window-options",
+    description: "Show window options.",
+    alias: Some("showw"),
     args: ArgumentParseSpec {
-        template: c"F:gvt:",
+        template: "F:gvt:",
         lower: 0,
         upper: 1,
         cb: None,
     },
-    usage: c"[-gv] [-F format] [-t target-window] [option]",
+    usage: "[-gv] [-F format] [-t target-window] [option]",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec {
         flag: Some(b't'),

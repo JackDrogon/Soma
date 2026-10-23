@@ -1,8 +1,8 @@
 use super::input_parser::InputDeadlineState;
 use super::{InputOwner, InputParser};
+use crate::deadline::InputDeadlineOwner;
 use crate::emulator::input_borrow::InputBorrow;
 use crate::emulator::screen_write::screen_write_stop_sync;
-use crate::runtime::InputDeadlineOwner;
 use std::cell::Cell;
 
 /// Keeps a role-owned parser registered until its pane or mode releases it.

@@ -1077,14 +1077,14 @@ mod tests {
             let pane = core
                 .mux_borrow()
                 .with_registry_and_screens_mut(|registry, records| {
-                    let window = Box::new(test_support::window(&core, Size::default()));
+                    let window = test_support::window(&core, Size::default());
                     let window = WindowRegistryMut::new(registry).create_window(window);
                     registry
                         .pin_window(window)
                         .unwrap();
                     let settings = crate::mux::emulator_settings::default_emulator_settings().window_defaults;
                     let (pane, screens, _, _) = Pane::new(core.mux_borrow(), window, 0, 0, settings);
-                    let pane = PaneRecordsMut::new(registry).create_pane(Box::new(pane));
+                    let pane = PaneRecordsMut::new(registry).create_pane(pane);
                     records
                         .register(pane, screens)
                         .unwrap();

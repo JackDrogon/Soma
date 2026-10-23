@@ -1,5 +1,3 @@
-use std::ffi::CStr;
-
 use crate::format::FormatTree;
 use crate::kernel::model_key::PaneKey;
 use crate::mux::options::OptionView;
@@ -26,10 +24,7 @@ pub enum ModeKind {
 impl ModeKind {
     /// Releases UI-owned mode resources after the caller ends the entry-store borrow.
     /// Returns redraw and zoom requests for immediate settlement by the caller.
-    pub(in crate::ui::mode) fn free(
-        self,
-        context: &mut crate::ui::mode::ModeCtx<'_>,
-    ) -> crate::ui::mode::ModeFreed {
+    pub(super) fn free(self, context: &mut crate::ui::mode::ModeCtx<'_>) -> crate::ui::mode::ModeFreed {
         use crate::ui::mode::{buffer, client, clock, copy, customize, panes, switch, tree};
         match self {
             Self::Copy | Self::View => {
@@ -51,7 +46,7 @@ impl ModeKind {
     }
 
     /// Resizes the exact mode's presentation without selecting an input handler.
-    pub(in crate::ui::mode) fn resize(self, context: &mut ModeCtx<'_>, size: (u32, u32)) {
+    pub(super) fn resize(self, context: &mut ModeCtx<'_>, size: (u32, u32)) {
         use crate::ui::mode::{buffer, client, clock, copy, customize, panes, switch, tree};
         match self {
             Self::Copy | Self::View => copy::mode::window_copy_mode_resize(context, size),
@@ -67,7 +62,7 @@ impl ModeKind {
     }
 
     /// Refreshes list presentations; other kinds have no maintenance update.
-    pub(in crate::ui::mode) fn update(self, context: &mut ModeCtx<'_>) {
+    pub(super) fn update(self, context: &mut ModeCtx<'_>) {
         use crate::ui::mode::{buffer, client, customize, tree};
         match self {
             Self::Tree => tree::window_tree_mode_state::window_tree_mode_update(context),
@@ -80,7 +75,7 @@ impl ModeKind {
     }
 
     /// Refreshes cached copy/view selection styles without interpreting input.
-    pub(in crate::ui::mode) fn style_changed(self, context: &mut ModeCtx<'_>) {
+    pub(super) fn style_changed(self, context: &mut ModeCtx<'_>) {
         use crate::ui::mode::copy::window_copy_mode_style_changed;
         match self {
             Self::Copy | Self::View => window_copy_mode_style_changed(context),
@@ -96,7 +91,7 @@ impl ModeKind {
     }
 
     /// Adds copy/view presentation values to the caller's format tree.
-    pub(in crate::ui) fn formats(
+    pub(crate) fn formats(
         self,
         panes: &PaneUiState,
         pane: PaneKey,
@@ -124,7 +119,7 @@ impl ModeKind {
     }
 
     /// Resolves the live copy/view key table; other kinds handle keys directly.
-    pub(in crate::ui::mode) fn key_table(self, context: &mut ModeCtx<'_>) -> Option<&'static CStr> {
+    pub(super) fn key_table(self, context: &mut ModeCtx<'_>) -> Option<&'static str> {
         use crate::ui::mode::copy::mode::window_copy_mode_key_table;
         match self {
             Self::Copy | Self::View => Some(window_copy_mode_key_table(context)),

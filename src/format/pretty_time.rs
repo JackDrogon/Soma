@@ -39,7 +39,7 @@ impl PrettyTime {
         }
         let age = now - self.timestamp;
         let format = if age < 86400 {
-            if self.seconds { c"%H:%M:%S" } else { c"%H:%M" }
+            if self.seconds { "%H:%M:%S" } else { "%H:%M" }
         } else if calendar
             .calendar()
             .year()
@@ -54,7 +54,7 @@ impl PrettyTime {
                     .month()
             || age < 28 * 86400
         {
-            c"%a%d"
+            "%a%d"
         } else if calendar
             .calendar()
             .year()
@@ -81,11 +81,11 @@ impl PrettyTime {
                         .calendar()
                         .month()
         {
-            c"%d%b"
+            "%d%b"
         } else {
-            c"%h%y"
+            "%h%y"
         };
-        calendar.write(&mut buffer, format);
+        calendar.write(&mut buffer, format.as_bytes());
         copied_value(&buffer)
     }
 }

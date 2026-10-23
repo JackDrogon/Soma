@@ -1,4 +1,4 @@
-use std::ffi::CString;
+use bstr::BString;
 
 bitflags::bitflags! {
     /// Creation and mutable editing policies corresponding to tmux's `PROMPT_*` flags.
@@ -25,7 +25,7 @@ impl PromptFlags {
     // Format consumers match the upstream names, independently of Rust identifiers.
     /// Builds the comma-separated upstream names for set flags in their fixed format-visible order.
     /// Port of `prompt_flags_to_string()`; unset flags contribute nothing.
-    pub(super) fn format_names(self) -> CString {
+    pub(super) fn format_names(self) -> BString {
         let mut names = Vec::new();
         for (flag, name) in [
             (Self::SINGLE, "SINGLE"),
@@ -46,7 +46,7 @@ impl PromptFlags {
                 names.push(name);
             }
         }
-        CString::new(names.join(",")).expect("prompt flag names contain no NUL")
+        BString::from(names.join(","))
     }
 }
 
@@ -62,16 +62,16 @@ mod tests {
             assert_eq!(
                 PromptFlags::empty()
                     .format_names()
-                    .as_bytes(),
+                    .as_slice(),
                 b""
             );
             assert_eq!(
                 (PromptFlags::SINGLE | PromptFlags::COMMAND_MODE)
                     .format_names()
-                    .as_bytes(),
+                    .as_slice(),
                 b"SINGLE,COMMANDMODE"
             );
-            assert_eq!(PromptFlags::all().format_names().as_bytes(),
+            assert_eq!(PromptFlags::all().format_names().as_slice(),
                 b"SINGLE,NUMERIC,INCREMENTAL,NOFORMAT,KEY,ACCEPT,QUOTENEXT,BSPACE_EXIT,NOFREEZE,COMMANDMODE,ISPANE,ISMODE,EDITARROWS");
             for (flags, expected) in
                 [(PromptFlags::IS_PANE, b"ISPANE".as_slice()), (PromptFlags::IS_MODE, b"ISMODE")]
@@ -79,7 +79,7 @@ mod tests {
                 assert_eq!(
                     flags
                         .format_names()
-                        .as_bytes(),
+                        .as_slice(),
                     expected
                 );
             }

@@ -1,0 +1,2 @@
+src/command/cmd.rs	private: mod test_support: .entry | let mut command = Command::new(registered.entry, Args::default(), file, line, parse_flags)
+src/command/cmd.rs	private: mod test_support: .flag_rules | command.parse_arguments(values, &registered.flag_rules)?;

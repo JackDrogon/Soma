@@ -389,7 +389,7 @@ mod tests {
                 let pane = core
                     .mux_borrow()
                     .with_registry_mut(|registry| {
-                        let pane = PaneRecordsMut::new(registry).create_pane(Box::new(Pane::empty()));
+                        let pane = PaneRecordsMut::new(registry).create_pane(Pane::empty());
                         registry.detach_pane_index(pane);
                         assert!(
                             registry

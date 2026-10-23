@@ -6,13 +6,12 @@ use crate::format::{FormatContext, FormatFlags, FormatTag, format_true};
 use crate::kernel::client_flags::ClientFlags;
 use crate::kernel::model_key::ClientPin;
 use crate::kernel::sort::{SortCriteria, SortOrder};
-use crate::ui::mode::list::object_tag;
-use crate::ui::mode::list::{ModeTree, ModeTreeHelp, TreeDraw, TreeItem, TreeMode};
+use crate::ui::mode::list::{ModeTree, ModeTreeHelp, ObjectTag, TreeDraw, TreeItem, TreeMode};
 use crate::ui::mode::panes::WindowPanesFlags;
 use crate::ui::mode::{ModeCtx, ModeFreed, ModeKind, descriptor::WindowModeDescriptor, state::ModeStateScreen};
 use crate::ui::sort::sort_get_clients;
 use bstr::{BStr, BString, ByteSlice};
-use std::{ffi::CStr, rc::Rc};
+use std::rc::Rc;
 
 use crate::kernel::key::Key;
 
@@ -46,9 +45,9 @@ impl ModeStateScreen for ClientModeState {
     }
 }
 
-pub const WINDOW_CLIENT_DEFAULT_COMMAND: &CStr = c"detach-client -t '%%'";
-pub const WINDOW_CLIENT_DEFAULT_KEY_FORMAT: &CStr =
-    c"#{?#{e|<:#{line},10},#{line},#{e|<:#{line},36},M-#{a:#{e|+:97,#{e|-:#{line},10}}}}";
+pub const WINDOW_CLIENT_DEFAULT_COMMAND: &str = "detach-client -t '%%'";
+pub const WINDOW_CLIENT_DEFAULT_KEY_FORMAT: &str =
+    "#{?#{e|<:#{line},10},#{line},#{e|<:#{line},36},M-#{a:#{e|+:97,#{e|-:#{line},10}}}}";
 pub const WINDOW_CLIENT_MENU_ITEMS: [(&[u8], Key); 8] = [
     (b"Detach", Key::from_char('d')),
     (b"Detach Tagged", Key::from_char('D')),
@@ -60,7 +59,7 @@ pub const WINDOW_CLIENT_MENU_ITEMS: [(&[u8], Key); 8] = [
     (b"Cancel", Key::from_char('q')),
 ];
 pub static WINDOW_CLIENT_MODE: WindowModeDescriptor =
-    WindowModeDescriptor::new(ModeKind::Client, c"client-mode", WindowPanesFlags::empty());
+    WindowModeDescriptor::new(ModeKind::Client, "client-mode", WindowPanesFlags::empty());
 static WINDOW_CLIENT_ORDER_SEQUENCE: [SortOrder; 5] = [
     SortOrder::SORT_NAME,
     SortOrder::SORT_SIZE,
@@ -191,13 +190,7 @@ impl ClientModeState {
                     continue;
                 }
             }
-            let tag = ui
-                .clients()
-                .with_clients(|clients| {
-                    clients
-                        .client(key)
-                        .map_or(0, object_tag)
-                });
+            let tag = ObjectTag::Client(key);
             let mut formats = FormatTree::new_for_keys(
                 ui.formats(),
                 FormatContext::Jobs,
@@ -242,7 +235,7 @@ impl TreeMode for ClientModeState {
         context: &mut ModeCtx<'_>,
         tree: &ModeTree,
         sort: &mut SortCriteria,
-        _tag: &mut u64,
+        _tag: &mut ObjectTag,
         filter: Option<&BStr>,
     ) {
         Self::build_rows(context, tree, sort, filter);
@@ -302,7 +295,7 @@ impl TreeMode for ClientModeState {
 }
 /// Closes tree routing before returning all candidate pins, as in `window_client_free()`.
 /// Returns the zoom the tree applied, for the caller to undo.
-pub(in crate::ui::mode) fn window_client_mode_teardown(context: &mut ModeCtx<'_>) -> ModeFreed {
+pub(crate) fn window_client_mode_teardown(context: &mut ModeCtx<'_>) -> ModeFreed {
     // Step 1: close routing and synchronously discard tree rows before releasing their clients.
     let state = context.state::<ClientModeState>();
     let tree = state
@@ -323,7 +316,7 @@ pub(in crate::ui::mode) fn window_client_mode_teardown(context: &mut ModeCtx<'_>
 
 /// Resizes, rebuilds and redraws the client tree outside the mode-state borrow.
 /// Port of `window_client_resize()`.
-pub(in crate::ui::mode) fn window_client_mode_resize(context: &mut ModeCtx<'_>, (sx, sy): (u32, u32)) {
+pub(crate) fn window_client_mode_resize(context: &mut ModeCtx<'_>, (sx, sy): (u32, u32)) {
     let tree = context
         .state::<ClientModeState>()
         .borrow()
@@ -334,7 +327,7 @@ pub(in crate::ui::mode) fn window_client_mode_resize(context: &mut ModeCtx<'_>, 
 
 /// Rebuilds client rows, draws the current preview and schedules pane redraw.
 /// Port of `window_client_update()`.
-pub(in crate::ui::mode) fn window_client_mode_update(context: &mut ModeCtx<'_>) {
+pub(crate) fn window_client_mode_update(context: &mut ModeCtx<'_>) {
     let state = context.state::<ClientModeState>();
     let tree = {
         let state = state.borrow();

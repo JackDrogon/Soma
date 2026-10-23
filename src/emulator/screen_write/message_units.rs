@@ -1,6 +1,6 @@
 use crate::kernel::error::bytes::{ByteWriter, build_bytes};
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::text_diagnostics::Utf8CharExt;
+use crate::text::c_string_bytes;
 use crate::text::utf8::{Utf8Char, Utf8DecodeStatus};
 use crate::text::width::WidthTable;
 

@@ -15,7 +15,7 @@ use crate::kernel::queue_item::QueueFlow;
 use crate::language::Command;
 use crate::language::catalogue::buffer::CMD_SHOW_BUFFER_ENTRY;
 
-pub(in crate::command) const CMD_SAVE_BUFFER_EXEC: CmdExec = cmd_save_buffer_exec;
+pub(crate) const CMD_SAVE_BUFFER_EXEC: CmdExec = cmd_save_buffer_exec;
 /// Executes `save-buffer` and `show-buffer`, port of `cmd_save_buffer_exec()` in `cmd-save-buffer.c`.
 /// Selects `-b` or the newest buffer, prints to attached/control clients or writes the expanded path
 /// (`-a` appends). Missing buffers fail immediately; file writes wait and report errors on completion.
@@ -106,11 +106,7 @@ fn write_buffer_data(command: &Command, ctx: &CmdCtx<'_, '_>, path: &[u8], buffe
 }
 
 /// Reports a save failure before resuming the waiting item; nonterminal events do nothing.
-pub(in crate::command) fn on_file_save(
-    item: QueueItemHandle<'_>,
-    queue: &QueueStore,
-    event: ClientFileEvent<'_>,
-) -> usize {
+pub(crate) fn on_file_save(item: QueueItemHandle<'_>, queue: &QueueStore, event: ClientFileEvent<'_>) -> usize {
     let ClientFileEvent::Done {
         path,
         result,

@@ -1,0 +1,897 @@
+file	csv_row
+assembled-word-marks/assembled-word-marks-abba-blocks/basea.base.csv	# started on Tue Oct  6 15:41:18 2026
+assembled-word-marks/assembled-word-marks-abba-blocks/basea.base.csv	
+assembled-word-marks/assembled-word-marks-abba-blocks/basea.base.csv	472104880,,cycles:u,191653203,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/basea.base.csv	1238239763,,instructions:u,191653203,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/basea.base.csv	44268263,,ls_bad_status2.stli_other:u,191653203,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/basea.base.csv	1378492,,branch-misses:u,191653203,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/basea.base.csv	21710139,,de_dis_uop_queue_empty_di0:u,191653203,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/basea.base.csv	16,,probe_parser:ctxparse_basea,191653203,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/basea.run.csv	# started on Tue Oct  6 15:41:18 2026
+assembled-word-marks/assembled-word-marks-abba-blocks/basea.run.csv	
+assembled-word-marks/assembled-word-marks-abba-blocks/basea.run.csv	14291163749,,cycles:u,4258625735,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/basea.run.csv	53668505969,,instructions:u,4258625735,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/basea.run.csv	1252857566,,ls_bad_status2.stli_other:u,4258625735,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/basea.run.csv	10866959,,branch-misses:u,4258625735,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/basea.run.csv	327157367,,de_dis_uop_queue_empty_di0:u,4258625735,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/basea.run.csv	15008,,probe_parser:ctxparse_basea,4258625735,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/baseb.base.csv	# started on Tue Oct  6 15:41:32 2026
+assembled-word-marks/assembled-word-marks-abba-blocks/baseb.base.csv	
+assembled-word-marks/assembled-word-marks-abba-blocks/baseb.base.csv	458081085,,cycles:u,192631436,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/baseb.base.csv	1238242979,,instructions:u,192631436,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/baseb.base.csv	44223614,,ls_bad_status2.stli_other:u,192631436,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/baseb.base.csv	1386585,,branch-misses:u,192631436,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/baseb.base.csv	20450963,,de_dis_uop_queue_empty_di0:u,192631436,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/baseb.base.csv	16,,probe_parser:ctxparse_baseb,192631436,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/baseb.run.csv	# started on Tue Oct  6 15:41:33 2026
+assembled-word-marks/assembled-word-marks-abba-blocks/baseb.run.csv	
+assembled-word-marks/assembled-word-marks-abba-blocks/baseb.run.csv	14276052196,,cycles:u,4253788099,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/baseb.run.csv	53584634663,,instructions:u,4253788099,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/baseb.run.csv	1280583245,,ls_bad_status2.stli_other:u,4253788099,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/baseb.run.csv	10833912,,branch-misses:u,4253788099,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/baseb.run.csv	343349765,,de_dis_uop_queue_empty_di0:u,4253788099,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/baseb.run.csv	14984,,probe_parser:ctxparse_baseb,4253788099,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/ga.base.csv	# started on Tue Oct  6 15:41:23 2026
+assembled-word-marks/assembled-word-marks-abba-blocks/ga.base.csv	
+assembled-word-marks/assembled-word-marks-abba-blocks/ga.base.csv	465631154,,cycles:u,193957607,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/ga.base.csv	1243563837,,instructions:u,193957607,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/ga.base.csv	42934303,,ls_bad_status2.stli_other:u,193957607,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/ga.base.csv	1377110,,branch-misses:u,193957607,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/ga.base.csv	23379240,,de_dis_uop_queue_empty_di0:u,193957607,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/ga.base.csv	16,,probe_parser:ctxparse_ga,193957607,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/ga.run.csv	# started on Tue Oct  6 15:41:23 2026
+assembled-word-marks/assembled-word-marks-abba-blocks/ga.run.csv	
+assembled-word-marks/assembled-word-marks-abba-blocks/ga.run.csv	13874051623,,cycles:u,4129321569,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/ga.run.csv	51411497909,,instructions:u,4129321569,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/ga.run.csv	1274303049,,ls_bad_status2.stli_other:u,4129321569,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/ga.run.csv	10129067,,branch-misses:u,4129321569,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/ga.run.csv	282893296,,de_dis_uop_queue_empty_di0:u,4129321569,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/ga.run.csv	13740,,probe_parser:ctxparse_ga,4129321569,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/gb.base.csv	# started on Tue Oct  6 15:41:28 2026
+assembled-word-marks/assembled-word-marks-abba-blocks/gb.base.csv	
+assembled-word-marks/assembled-word-marks-abba-blocks/gb.base.csv	462687680,,cycles:u,187180647,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/gb.base.csv	1243557389,,instructions:u,187180647,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/gb.base.csv	43441038,,ls_bad_status2.stli_other:u,187180647,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/gb.base.csv	1363358,,branch-misses:u,187180647,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/gb.base.csv	23147138,,de_dis_uop_queue_empty_di0:u,187180647,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/gb.base.csv	16,,probe_parser:ctxparse_gb,187180647,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/gb.run.csv	# started on Tue Oct  6 15:41:28 2026
+assembled-word-marks/assembled-word-marks-abba-blocks/gb.run.csv	
+assembled-word-marks/assembled-word-marks-abba-blocks/gb.run.csv	13876828139,,cycles:u,4128775417,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/gb.run.csv	51575969844,,instructions:u,4128775417,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/gb.run.csv	1180453604,,ls_bad_status2.stli_other:u,4128775417,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/gb.run.csv	10136457,,branch-misses:u,4128775417,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/gb.run.csv	331301903,,de_dis_uop_queue_empty_di0:u,4128775417,100.00,,
+assembled-word-marks/assembled-word-marks-abba-blocks/gb.run.csv	13785,,probe_parser:ctxparse_gb,4128775417,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/basea.base.csv	# started on Tue Oct  6 15:40:28 2026
+assembled-word-marks/assembled-word-marks-abba-default/basea.base.csv	
+assembled-word-marks/assembled-word-marks-abba-default/basea.base.csv	458839986,,cycles:u,190642099,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/basea.base.csv	1238245455,,instructions:u,190642099,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/basea.base.csv	45110696,,ls_bad_status2.stli_other:u,190642099,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/basea.base.csv	1382738,,branch-misses:u,190642099,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/basea.base.csv	20445612,,de_dis_uop_queue_empty_di0:u,190642099,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/basea.base.csv	16,,probe_parser:ctxparse_basea,190642099,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/basea.run.csv	# started on Tue Oct  6 15:40:29 2026
+assembled-word-marks/assembled-word-marks-abba-default/basea.run.csv	
+assembled-word-marks/assembled-word-marks-abba-default/basea.run.csv	14195420647,,cycles:u,4225103418,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/basea.run.csv	47653113653,,instructions:u,4225103418,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/basea.run.csv	971318129,,ls_bad_status2.stli_other:u,4225103418,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/basea.run.csv	56507032,,branch-misses:u,4225103418,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/basea.run.csv	756520919,,de_dis_uop_queue_empty_di0:u,4225103418,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/basea.run.csv	24333,,probe_parser:ctxparse_basea,4225103418,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/baseb.base.csv	# started on Tue Oct  6 15:40:43 2026
+assembled-word-marks/assembled-word-marks-abba-default/baseb.base.csv	
+assembled-word-marks/assembled-word-marks-abba-default/baseb.base.csv	454871024,,cycles:u,188184202,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/baseb.base.csv	1238240784,,instructions:u,188184202,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/baseb.base.csv	44050011,,ls_bad_status2.stli_other:u,188184202,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/baseb.base.csv	1379453,,branch-misses:u,188184202,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/baseb.base.csv	20026239,,de_dis_uop_queue_empty_di0:u,188184202,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/baseb.base.csv	16,,probe_parser:ctxparse_baseb,188184202,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/baseb.run.csv	# started on Tue Oct  6 15:40:43 2026
+assembled-word-marks/assembled-word-marks-abba-default/baseb.run.csv	
+assembled-word-marks/assembled-word-marks-abba-default/baseb.run.csv	14149859138,,cycles:u,4213614461,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/baseb.run.csv	47305767819,,instructions:u,4213614461,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/baseb.run.csv	956396306,,ls_bad_status2.stli_other:u,4213614461,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/baseb.run.csv	56015899,,branch-misses:u,4213614461,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/baseb.run.csv	779903176,,de_dis_uop_queue_empty_di0:u,4213614461,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/baseb.run.csv	24151,,probe_parser:ctxparse_baseb,4213614461,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/ga.base.csv	# started on Tue Oct  6 15:40:33 2026
+assembled-word-marks/assembled-word-marks-abba-default/ga.base.csv	
+assembled-word-marks/assembled-word-marks-abba-default/ga.base.csv	461068648,,cycles:u,190204405,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/ga.base.csv	1243560795,,instructions:u,190204405,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/ga.base.csv	43522601,,ls_bad_status2.stli_other:u,190204405,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/ga.base.csv	1359377,,branch-misses:u,190204405,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/ga.base.csv	22433081,,de_dis_uop_queue_empty_di0:u,190204405,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/ga.base.csv	16,,probe_parser:ctxparse_ga,190204405,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/ga.run.csv	# started on Tue Oct  6 15:40:34 2026
+assembled-word-marks/assembled-word-marks-abba-default/ga.run.csv	
+assembled-word-marks/assembled-word-marks-abba-default/ga.run.csv	13947143996,,cycles:u,4151956147,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/ga.run.csv	47178246714,,instructions:u,4151956147,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/ga.run.csv	954146956,,ls_bad_status2.stli_other:u,4151956147,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/ga.run.csv	46062491,,branch-misses:u,4151956147,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/ga.run.csv	713235731,,de_dis_uop_queue_empty_di0:u,4151956147,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/ga.run.csv	23671,,probe_parser:ctxparse_ga,4151956147,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/gb.base.csv	# started on Tue Oct  6 15:40:38 2026
+assembled-word-marks/assembled-word-marks-abba-default/gb.base.csv	
+assembled-word-marks/assembled-word-marks-abba-default/gb.base.csv	460232025,,cycles:u,187111452,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/gb.base.csv	1243560246,,instructions:u,187111452,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/gb.base.csv	43196198,,ls_bad_status2.stli_other:u,187111452,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/gb.base.csv	1356923,,branch-misses:u,187111452,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/gb.base.csv	22626351,,de_dis_uop_queue_empty_di0:u,187111452,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/gb.base.csv	16,,probe_parser:ctxparse_gb,187111452,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/gb.run.csv	# started on Tue Oct  6 15:40:38 2026
+assembled-word-marks/assembled-word-marks-abba-default/gb.run.csv	
+assembled-word-marks/assembled-word-marks-abba-default/gb.run.csv	13939653380,,cycles:u,4150696567,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/gb.run.csv	47050130419,,instructions:u,4150696567,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/gb.run.csv	951265365,,ls_bad_status2.stli_other:u,4150696567,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/gb.run.csv	45863449,,branch-misses:u,4150696567,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/gb.run.csv	726498604,,de_dis_uop_queue_empty_di0:u,4150696567,100.00,,
+assembled-word-marks/assembled-word-marks-abba-default/gb.run.csv	23605,,probe_parser:ctxparse_gb,4150696567,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/basea.base.csv	# started on Tue Oct  6 15:41:57 2026
+assembled-word-marks/assembled-word-marks-abba-load/basea.base.csv	
+assembled-word-marks/assembled-word-marks-abba-load/basea.base.csv	461157323,,cycles:u,189438084,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/basea.base.csv	1238245182,,instructions:u,189438084,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/basea.base.csv	44240960,,ls_bad_status2.stli_other:u,189438084,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/basea.base.csv	1378658,,branch-misses:u,189438084,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/basea.base.csv	20732250,,de_dis_uop_queue_empty_di0:u,189438084,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/basea.base.csv	16,,probe_parser:ctxparse_basea,189438084,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/basea.run.csv	# started on Tue Oct  6 15:41:58 2026
+assembled-word-marks/assembled-word-marks-abba-load/basea.run.csv	
+assembled-word-marks/assembled-word-marks-abba-load/basea.run.csv	14033897412,,cycles:u,4160161740,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/basea.run.csv	44620034816,,instructions:u,4160161740,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/basea.run.csv	945922733,,ls_bad_status2.stli_other:u,4160161740,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/basea.run.csv	46756857,,branch-misses:u,4160161740,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/basea.run.csv	685345968,,de_dis_uop_queue_empty_di0:u,4160161740,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/basea.run.csv	413,,probe_parser:ctxparse_basea,4160161740,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/baseb.base.csv	# started on Tue Oct  6 15:42:12 2026
+assembled-word-marks/assembled-word-marks-abba-load/baseb.base.csv	
+assembled-word-marks/assembled-word-marks-abba-load/baseb.base.csv	455585985,,cycles:u,188822543,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/baseb.base.csv	1238242134,,instructions:u,188822543,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/baseb.base.csv	44233715,,ls_bad_status2.stli_other:u,188822543,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/baseb.base.csv	1378892,,branch-misses:u,188822543,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/baseb.base.csv	20104806,,de_dis_uop_queue_empty_di0:u,188822543,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/baseb.base.csv	16,,probe_parser:ctxparse_baseb,188822543,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/baseb.run.csv	# started on Tue Oct  6 15:42:12 2026
+assembled-word-marks/assembled-word-marks-abba-load/baseb.run.csv	
+assembled-word-marks/assembled-word-marks-abba-load/baseb.run.csv	14087423856,,cycles:u,4168996306,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/baseb.run.csv	45712863459,,instructions:u,4168996306,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/baseb.run.csv	970097657,,ls_bad_status2.stli_other:u,4168996306,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/baseb.run.csv	47466651,,branch-misses:u,4168996306,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/baseb.run.csv	664152619,,de_dis_uop_queue_empty_di0:u,4168996306,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/baseb.run.csv	423,,probe_parser:ctxparse_baseb,4168996306,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/ga.base.csv	# started on Tue Oct  6 15:42:02 2026
+assembled-word-marks/assembled-word-marks-abba-load/ga.base.csv	
+assembled-word-marks/assembled-word-marks-abba-load/ga.base.csv	462428502,,cycles:u,185495832,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/ga.base.csv	1243565810,,instructions:u,185495832,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/ga.base.csv	43436466,,ls_bad_status2.stli_other:u,185495832,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/ga.base.csv	1353459,,branch-misses:u,185495832,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/ga.base.csv	22675637,,de_dis_uop_queue_empty_di0:u,185495832,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/ga.base.csv	16,,probe_parser:ctxparse_ga,185495832,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/ga.run.csv	# started on Tue Oct  6 15:42:03 2026
+assembled-word-marks/assembled-word-marks-abba-load/ga.run.csv	
+assembled-word-marks/assembled-word-marks-abba-load/ga.run.csv	14256558623,,cycles:u,4226278420,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/ga.run.csv	45896229241,,instructions:u,4226278420,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/ga.run.csv	978245001,,ls_bad_status2.stli_other:u,4226278420,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/ga.run.csv	45429855,,branch-misses:u,4226278420,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/ga.run.csv	681069117,,de_dis_uop_queue_empty_di0:u,4226278420,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/ga.run.csv	421,,probe_parser:ctxparse_ga,4226278420,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/gb.base.csv	# started on Tue Oct  6 15:42:07 2026
+assembled-word-marks/assembled-word-marks-abba-load/gb.base.csv	
+assembled-word-marks/assembled-word-marks-abba-load/gb.base.csv	464739212,,cycles:u,191967676,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/gb.base.csv	1243557054,,instructions:u,191967676,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/gb.base.csv	42991858,,ls_bad_status2.stli_other:u,191967676,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/gb.base.csv	1386566,,branch-misses:u,191967676,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/gb.base.csv	23248164,,de_dis_uop_queue_empty_di0:u,191967676,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/gb.base.csv	16,,probe_parser:ctxparse_gb,191967676,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/gb.run.csv	# started on Tue Oct  6 15:42:07 2026
+assembled-word-marks/assembled-word-marks-abba-load/gb.run.csv	
+assembled-word-marks/assembled-word-marks-abba-load/gb.run.csv	14264803247,,cycles:u,4226583314,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/gb.run.csv	45675588948,,instructions:u,4226583314,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/gb.run.csv	967869820,,ls_bad_status2.stli_other:u,4226583314,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/gb.run.csv	45221959,,branch-misses:u,4226583314,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/gb.run.csv	715652058,,de_dis_uop_queue_empty_di0:u,4226583314,100.00,,
+assembled-word-marks/assembled-word-marks-abba-load/gb.run.csv	419,,probe_parser:ctxparse_gb,4226583314,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/basea.base.csv	# started on Tue Oct  6 15:40:58 2026
+assembled-word-marks/assembled-word-marks-abba-long/basea.base.csv	
+assembled-word-marks/assembled-word-marks-abba-long/basea.base.csv	477564993,,cycles:u,196662935,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/basea.base.csv	1238242532,,instructions:u,196662935,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/basea.base.csv	44218523,,ls_bad_status2.stli_other:u,196662935,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/basea.base.csv	1399473,,branch-misses:u,196662935,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/basea.base.csv	22972125,,de_dis_uop_queue_empty_di0:u,196662935,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/basea.base.csv	16,,probe_parser:ctxparse_basea,196662935,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/basea.run.csv	# started on Tue Oct  6 15:40:58 2026
+assembled-word-marks/assembled-word-marks-abba-long/basea.run.csv	
+assembled-word-marks/assembled-word-marks-abba-long/basea.run.csv	15398695573,,cycles:u,4589655011,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/basea.run.csv	56755784393,,instructions:u,4589655011,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/basea.run.csv	2738715148,,ls_bad_status2.stli_other:u,4589655011,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/basea.run.csv	9179462,,branch-misses:u,4589655011,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/basea.run.csv	163864310,,de_dis_uop_queue_empty_di0:u,4589655011,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/basea.run.csv	22159,,probe_parser:ctxparse_basea,4589655011,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/baseb.base.csv	# started on Tue Oct  6 15:41:12 2026
+assembled-word-marks/assembled-word-marks-abba-long/baseb.base.csv	
+assembled-word-marks/assembled-word-marks-abba-long/baseb.base.csv	462236177,,cycles:u,191377729,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/baseb.base.csv	1238248021,,instructions:u,191377729,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/baseb.base.csv	44135181,,ls_bad_status2.stli_other:u,191377729,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/baseb.base.csv	1383938,,branch-misses:u,191377729,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/baseb.base.csv	20366418,,de_dis_uop_queue_empty_di0:u,191377729,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/baseb.base.csv	16,,probe_parser:ctxparse_baseb,191377729,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/baseb.run.csv	# started on Tue Oct  6 15:41:13 2026
+assembled-word-marks/assembled-word-marks-abba-long/baseb.run.csv	
+assembled-word-marks/assembled-word-marks-abba-long/baseb.run.csv	15453687310,,cycles:u,4607736485,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/baseb.run.csv	57267274923,,instructions:u,4607736485,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/baseb.run.csv	2899389811,,ls_bad_status2.stli_other:u,4607736485,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/baseb.run.csv	9221214,,branch-misses:u,4607736485,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/baseb.run.csv	131455927,,de_dis_uop_queue_empty_di0:u,4607736485,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/baseb.run.csv	22363,,probe_parser:ctxparse_baseb,4607736485,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/ga.base.csv	# started on Tue Oct  6 15:41:03 2026
+assembled-word-marks/assembled-word-marks-abba-long/ga.base.csv	
+assembled-word-marks/assembled-word-marks-abba-long/ga.base.csv	470082969,,cycles:u,193556104,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/ga.base.csv	1243560906,,instructions:u,193556104,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/ga.base.csv	43511754,,ls_bad_status2.stli_other:u,193556104,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/ga.base.csv	1372463,,branch-misses:u,193556104,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/ga.base.csv	24529096,,de_dis_uop_queue_empty_di0:u,193556104,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/ga.base.csv	16,,probe_parser:ctxparse_ga,193556104,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/ga.run.csv	# started on Tue Oct  6 15:41:04 2026
+assembled-word-marks/assembled-word-marks-abba-long/ga.run.csv	
+assembled-word-marks/assembled-word-marks-abba-long/ga.run.csv	13393520295,,cycles:u,3995128809,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/ga.run.csv	50499063740,,instructions:u,3995128809,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/ga.run.csv	2527407807,,ls_bad_status2.stli_other:u,3995128809,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/ga.run.csv	7490986,,branch-misses:u,3995128809,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/ga.run.csv	127220807,,de_dis_uop_queue_empty_di0:u,3995128809,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/ga.run.csv	17379,,probe_parser:ctxparse_ga,3995128809,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/gb.base.csv	# started on Tue Oct  6 15:41:08 2026
+assembled-word-marks/assembled-word-marks-abba-long/gb.base.csv	
+assembled-word-marks/assembled-word-marks-abba-long/gb.base.csv	462188911,,cycles:u,189825255,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/gb.base.csv	1243560167,,instructions:u,189825255,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/gb.base.csv	43355905,,ls_bad_status2.stli_other:u,189825255,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/gb.base.csv	1364624,,branch-misses:u,189825255,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/gb.base.csv	22867175,,de_dis_uop_queue_empty_di0:u,189825255,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/gb.base.csv	16,,probe_parser:ctxparse_gb,189825255,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/gb.run.csv	# started on Tue Oct  6 15:41:08 2026
+assembled-word-marks/assembled-word-marks-abba-long/gb.run.csv	
+assembled-word-marks/assembled-word-marks-abba-long/gb.run.csv	12637443507,,cycles:u,3769220017,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/gb.run.csv	37427155708,,instructions:u,3769220017,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/gb.run.csv	2516108328,,ls_bad_status2.stli_other:u,3769220017,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/gb.run.csv	5835159,,branch-misses:u,3769220017,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/gb.run.csv	107491492,,de_dis_uop_queue_empty_di0:u,3769220017,100.00,,
+assembled-word-marks/assembled-word-marks-abba-long/gb.run.csv	12771,,probe_parser:ctxparse_gb,3769220017,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/basea.base.csv	# started on Tue Oct  6 15:41:38 2026
+assembled-word-marks/assembled-word-marks-abba-multi/basea.base.csv	
+assembled-word-marks/assembled-word-marks-abba-multi/basea.base.csv	457402578,,cycles:u,186116694,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/basea.base.csv	1238243431,,instructions:u,186116694,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/basea.base.csv	44251410,,ls_bad_status2.stli_other:u,186116694,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/basea.base.csv	1377979,,branch-misses:u,186116694,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/basea.base.csv	20481095,,de_dis_uop_queue_empty_di0:u,186116694,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/basea.base.csv	16,,probe_parser:ctxparse_basea,186116694,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/basea.run.csv	# started on Tue Oct  6 15:41:38 2026
+assembled-word-marks/assembled-word-marks-abba-multi/basea.run.csv	
+assembled-word-marks/assembled-word-marks-abba-multi/basea.run.csv	14040252632,,cycles:u,4165270699,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/basea.run.csv	40282749927,,instructions:u,4165270699,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/basea.run.csv	895041046,,ls_bad_status2.stli_other:u,4165270699,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/basea.run.csv	3880571,,branch-misses:u,4165270699,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/basea.run.csv	264655996,,de_dis_uop_queue_empty_di0:u,4165270699,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/basea.run.csv	2307,,probe_parser:ctxparse_basea,4165270699,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/baseb.base.csv	# started on Tue Oct  6 15:41:52 2026
+assembled-word-marks/assembled-word-marks-abba-multi/baseb.base.csv	
+assembled-word-marks/assembled-word-marks-abba-multi/baseb.base.csv	456093735,,cycles:u,189084375,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/baseb.base.csv	1238242204,,instructions:u,189084375,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/baseb.base.csv	45092503,,ls_bad_status2.stli_other:u,189084375,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/baseb.base.csv	1372558,,branch-misses:u,189084375,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/baseb.base.csv	20725093,,de_dis_uop_queue_empty_di0:u,189084375,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/baseb.base.csv	16,,probe_parser:ctxparse_baseb,189084375,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/baseb.run.csv	# started on Tue Oct  6 15:41:53 2026
+assembled-word-marks/assembled-word-marks-abba-multi/baseb.run.csv	
+assembled-word-marks/assembled-word-marks-abba-multi/baseb.run.csv	14110497755,,cycles:u,4180067273,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/baseb.run.csv	39993000451,,instructions:u,4180067273,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/baseb.run.csv	883280202,,ls_bad_status2.stli_other:u,4180067273,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/baseb.run.csv	3863763,,branch-misses:u,4180067273,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/baseb.run.csv	357526837,,de_dis_uop_queue_empty_di0:u,4180067273,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/baseb.run.csv	2290,,probe_parser:ctxparse_baseb,4180067273,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/ga.base.csv	# started on Tue Oct  6 15:41:42 2026
+assembled-word-marks/assembled-word-marks-abba-multi/ga.base.csv	
+assembled-word-marks/assembled-word-marks-abba-multi/ga.base.csv	470808617,,cycles:u,193756553,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/ga.base.csv	1243562866,,instructions:u,193756553,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/ga.base.csv	44046398,,ls_bad_status2.stli_other:u,193756553,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/ga.base.csv	1358895,,branch-misses:u,193756553,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/ga.base.csv	23316611,,de_dis_uop_queue_empty_di0:u,193756553,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/ga.base.csv	16,,probe_parser:ctxparse_ga,193756553,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/ga.run.csv	# started on Tue Oct  6 15:41:43 2026
+assembled-word-marks/assembled-word-marks-abba-multi/ga.run.csv	
+assembled-word-marks/assembled-word-marks-abba-multi/ga.run.csv	14221419329,,cycles:u,4217186791,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/ga.run.csv	41274084298,,instructions:u,4217186791,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/ga.run.csv	1000393714,,ls_bad_status2.stli_other:u,4217186791,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/ga.run.csv	3886387,,branch-misses:u,4217186791,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/ga.run.csv	176043763,,de_dis_uop_queue_empty_di0:u,4217186791,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/ga.run.csv	2337,,probe_parser:ctxparse_ga,4217186791,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/gb.base.csv	# started on Tue Oct  6 15:41:47 2026
+assembled-word-marks/assembled-word-marks-abba-multi/gb.base.csv	
+assembled-word-marks/assembled-word-marks-abba-multi/gb.base.csv	463104234,,cycles:u,191508267,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/gb.base.csv	1243560189,,instructions:u,191508267,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/gb.base.csv	43040507,,ls_bad_status2.stli_other:u,191508267,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/gb.base.csv	1357888,,branch-misses:u,191508267,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/gb.base.csv	24102379,,de_dis_uop_queue_empty_di0:u,191508267,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/gb.base.csv	16,,probe_parser:ctxparse_gb,191508267,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/gb.run.csv	# started on Tue Oct  6 15:41:48 2026
+assembled-word-marks/assembled-word-marks-abba-multi/gb.run.csv	
+assembled-word-marks/assembled-word-marks-abba-multi/gb.run.csv	14236375074,,cycles:u,4217142425,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/gb.run.csv	41187834350,,instructions:u,4217142425,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/gb.run.csv	971149025,,ls_bad_status2.stli_other:u,4217142425,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/gb.run.csv	3886306,,branch-misses:u,4217142425,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/gb.run.csv	192572823,,de_dis_uop_queue_empty_di0:u,4217142425,100.00,,
+assembled-word-marks/assembled-word-marks-abba-multi/gb.run.csv	2332,,probe_parser:ctxparse_gb,4217142425,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/basea.base.csv	# started on Tue Oct  6 15:40:09 2026
+assembled-word-marks/assembled-word-marks-abba-synthetic/basea.base.csv	
+assembled-word-marks/assembled-word-marks-abba-synthetic/basea.base.csv	459229787,,cycles:u,192337799,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/basea.base.csv	1238272271,,instructions:u,192337799,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/basea.base.csv	43987348,,ls_bad_status2.stli_other:u,192337799,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/basea.base.csv	1374761,,branch-misses:u,192337799,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/basea.base.csv	20891393,,de_dis_uop_queue_empty_di0:u,192337799,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/basea.base.csv	16,,probe_parser:ctxparse_basea,192337799,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/basea.run.csv	# started on Tue Oct  6 15:40:09 2026
+assembled-word-marks/assembled-word-marks-abba-synthetic/basea.run.csv	
+assembled-word-marks/assembled-word-marks-abba-synthetic/basea.run.csv	14161238996,,cycles:u,4198908940,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/basea.run.csv	46481795473,,instructions:u,4198908940,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/basea.run.csv	932988639,,ls_bad_status2.stli_other:u,4198908940,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/basea.run.csv	58229706,,branch-misses:u,4198908940,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/basea.run.csv	815759047,,de_dis_uop_queue_empty_di0:u,4198908940,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/basea.run.csv	827,,probe_parser:ctxparse_basea,4198908940,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/baseb.base.csv	# started on Tue Oct  6 15:40:23 2026
+assembled-word-marks/assembled-word-marks-abba-synthetic/baseb.base.csv	
+assembled-word-marks/assembled-word-marks-abba-synthetic/baseb.base.csv	456253861,,cycles:u,188902396,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/baseb.base.csv	1238275449,,instructions:u,188902396,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/baseb.base.csv	44071388,,ls_bad_status2.stli_other:u,188902396,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/baseb.base.csv	1386783,,branch-misses:u,188902396,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/baseb.base.csv	21255100,,de_dis_uop_queue_empty_di0:u,188902396,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/baseb.base.csv	16,,probe_parser:ctxparse_baseb,188902396,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/baseb.run.csv	# started on Tue Oct  6 15:40:24 2026
+assembled-word-marks/assembled-word-marks-abba-synthetic/baseb.run.csv	
+assembled-word-marks/assembled-word-marks-abba-synthetic/baseb.run.csv	14218162403,,cycles:u,4214954561,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/baseb.run.csv	46705001710,,instructions:u,4214954561,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/baseb.run.csv	933430790,,ls_bad_status2.stli_other:u,4214954561,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/baseb.run.csv	59138710,,branch-misses:u,4214954561,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/baseb.run.csv	816335872,,de_dis_uop_queue_empty_di0:u,4214954561,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/baseb.run.csv	831,,probe_parser:ctxparse_baseb,4214954561,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/ga.base.csv	# started on Tue Oct  6 15:40:13 2026
+assembled-word-marks/assembled-word-marks-abba-synthetic/ga.base.csv	
+assembled-word-marks/assembled-word-marks-abba-synthetic/ga.base.csv	463391919,,cycles:u,193028850,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/ga.base.csv	1243557961,,instructions:u,193028850,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/ga.base.csv	43423972,,ls_bad_status2.stli_other:u,193028850,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/ga.base.csv	1355295,,branch-misses:u,193028850,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/ga.base.csv	22733802,,de_dis_uop_queue_empty_di0:u,193028850,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/ga.base.csv	16,,probe_parser:ctxparse_ga,193028850,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/ga.run.csv	# started on Tue Oct  6 15:40:14 2026
+assembled-word-marks/assembled-word-marks-abba-synthetic/ga.run.csv	
+assembled-word-marks/assembled-word-marks-abba-synthetic/ga.run.csv	14015958328,,cycles:u,4156004290,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/ga.run.csv	46373538927,,instructions:u,4156004290,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/ga.run.csv	890643832,,ls_bad_status2.stli_other:u,4156004290,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/ga.run.csv	53647204,,branch-misses:u,4156004290,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/ga.run.csv	796789541,,de_dis_uop_queue_empty_di0:u,4156004290,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/ga.run.csv	811,,probe_parser:ctxparse_ga,4156004290,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/gb.base.csv	# started on Tue Oct  6 15:40:18 2026
+assembled-word-marks/assembled-word-marks-abba-synthetic/gb.base.csv	
+assembled-word-marks/assembled-word-marks-abba-synthetic/gb.base.csv	461728539,,cycles:u,190225045,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/gb.base.csv	1243564189,,instructions:u,190225045,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/gb.base.csv	44002597,,ls_bad_status2.stli_other:u,190225045,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/gb.base.csv	1354940,,branch-misses:u,190225045,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/gb.base.csv	22791198,,de_dis_uop_queue_empty_di0:u,190225045,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/gb.base.csv	16,,probe_parser:ctxparse_gb,190225045,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/gb.run.csv	# started on Tue Oct  6 15:40:19 2026
+assembled-word-marks/assembled-word-marks-abba-synthetic/gb.run.csv	
+assembled-word-marks/assembled-word-marks-abba-synthetic/gb.run.csv	14006521458,,cycles:u,4152579086,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/gb.run.csv	46487104058,,instructions:u,4152579086,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/gb.run.csv	895746732,,ls_bad_status2.stli_other:u,4152579086,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/gb.run.csv	53891556,,branch-misses:u,4152579086,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/gb.run.csv	761004443,,de_dis_uop_queue_empty_di0:u,4152579086,100.00,,
+assembled-word-marks/assembled-word-marks-abba-synthetic/gb.run.csv	813,,probe_parser:ctxparse_gb,4152579086,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/basea.base.csv	# started on Tue Oct  6 15:48:45 2026
+assembled-word-marks/assembled-word-marks-abba2-load/basea.base.csv	
+assembled-word-marks/assembled-word-marks-abba2-load/basea.base.csv	456336920,,cycles:u,189218276,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/basea.base.csv	1238241168,,instructions:u,189218276,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/basea.base.csv	44210189,,ls_bad_status2.stli_other:u,189218276,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/basea.base.csv	1378464,,branch-misses:u,189218276,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/basea.base.csv	21397349,,de_dis_uop_queue_empty_di0:u,189218276,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/basea.base.csv	16,,probe_parser:ctxparse_basea,189218276,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/basea.run.csv	# started on Tue Oct  6 15:48:45 2026
+assembled-word-marks/assembled-word-marks-abba2-load/basea.run.csv	
+assembled-word-marks/assembled-word-marks-abba2-load/basea.run.csv	14097490509,,cycles:u,4171569619,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/basea.run.csv	45931433186,,instructions:u,4171569619,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/basea.run.csv	970776332,,ls_bad_status2.stli_other:u,4171569619,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/basea.run.csv	47379027,,branch-misses:u,4171569619,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/basea.run.csv	667412652,,de_dis_uop_queue_empty_di0:u,4171569619,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/basea.run.csv	425,,probe_parser:ctxparse_basea,4171569619,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/baseb.base.csv	# started on Tue Oct  6 15:48:59 2026
+assembled-word-marks/assembled-word-marks-abba2-load/baseb.base.csv	
+assembled-word-marks/assembled-word-marks-abba2-load/baseb.base.csv	454323513,,cycles:u,189250302,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/baseb.base.csv	1238244403,,instructions:u,189250302,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/baseb.base.csv	44087821,,ls_bad_status2.stli_other:u,189250302,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/baseb.base.csv	1380508,,branch-misses:u,189250302,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/baseb.base.csv	20396326,,de_dis_uop_queue_empty_di0:u,189250302,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/baseb.base.csv	16,,probe_parser:ctxparse_baseb,189250302,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/baseb.run.csv	# started on Tue Oct  6 15:49:00 2026
+assembled-word-marks/assembled-word-marks-abba2-load/baseb.run.csv	
+assembled-word-marks/assembled-word-marks-abba2-load/baseb.run.csv	14168807923,,cycles:u,4193118422,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/baseb.run.csv	46040591208,,instructions:u,4193118422,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/baseb.run.csv	980055333,,ls_bad_status2.stli_other:u,4193118422,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/baseb.run.csv	48319328,,branch-misses:u,4193118422,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/baseb.run.csv	659169892,,de_dis_uop_queue_empty_di0:u,4193118422,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/baseb.run.csv	426,,probe_parser:ctxparse_baseb,4193118422,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/ga.base.csv	# started on Tue Oct  6 15:48:50 2026
+assembled-word-marks/assembled-word-marks-abba2-load/ga.base.csv	
+assembled-word-marks/assembled-word-marks-abba2-load/ga.base.csv	462734007,,cycles:u,188650104,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/ga.base.csv	1243562751,,instructions:u,188650104,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/ga.base.csv	43990165,,ls_bad_status2.stli_other:u,188650104,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/ga.base.csv	1370814,,branch-misses:u,188650104,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/ga.base.csv	23142793,,de_dis_uop_queue_empty_di0:u,188650104,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/ga.base.csv	16,,probe_parser:ctxparse_ga,188650104,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/ga.run.csv	# started on Tue Oct  6 15:48:50 2026
+assembled-word-marks/assembled-word-marks-abba2-load/ga.run.csv	
+assembled-word-marks/assembled-word-marks-abba2-load/ga.run.csv	14292114877,,cycles:u,4231332880,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/ga.run.csv	46006424209,,instructions:u,4231332880,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/ga.run.csv	982067316,,ls_bad_status2.stli_other:u,4231332880,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/ga.run.csv	45165355,,branch-misses:u,4231332880,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/ga.run.csv	689543951,,de_dis_uop_queue_empty_di0:u,4231332880,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/ga.run.csv	422,,probe_parser:ctxparse_ga,4231332880,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/gb.base.csv	# started on Tue Oct  6 15:48:55 2026
+assembled-word-marks/assembled-word-marks-abba2-load/gb.base.csv	
+assembled-word-marks/assembled-word-marks-abba2-load/gb.base.csv	466212813,,cycles:u,190383690,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/gb.base.csv	1243564585,,instructions:u,190383690,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/gb.base.csv	43248294,,ls_bad_status2.stli_other:u,190383690,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/gb.base.csv	1371050,,branch-misses:u,190383690,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/gb.base.csv	23483008,,de_dis_uop_queue_empty_di0:u,190383690,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/gb.base.csv	16,,probe_parser:ctxparse_gb,190383690,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/gb.run.csv	# started on Tue Oct  6 15:48:55 2026
+assembled-word-marks/assembled-word-marks-abba2-load/gb.run.csv	
+assembled-word-marks/assembled-word-marks-abba2-load/gb.run.csv	14316125070,,cycles:u,4233057635,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/gb.run.csv	46006426847,,instructions:u,4233057635,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/gb.run.csv	1001122009,,ls_bad_status2.stli_other:u,4233057635,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/gb.run.csv	45134083,,branch-misses:u,4233057635,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/gb.run.csv	688068543,,de_dis_uop_queue_empty_di0:u,4233057635,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-load/gb.run.csv	422,,probe_parser:ctxparse_gb,4233057635,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/basea.base.csv	# started on Tue Oct  6 15:44:54 2026
+assembled-word-marks/assembled-word-marks-abba2-synthetic/basea.base.csv	
+assembled-word-marks/assembled-word-marks-abba2-synthetic/basea.base.csv	456446006,,cycles:u,185144367,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/basea.base.csv	1238268751,,instructions:u,185144367,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/basea.base.csv	44352656,,ls_bad_status2.stli_other:u,185144367,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/basea.base.csv	1371352,,branch-misses:u,185144367,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/basea.base.csv	20406345,,de_dis_uop_queue_empty_di0:u,185144367,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/basea.base.csv	16,,probe_parser:ctxparse_basea,185144367,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/basea.run.csv	# started on Tue Oct  6 15:44:54 2026
+assembled-word-marks/assembled-word-marks-abba2-synthetic/basea.run.csv	
+assembled-word-marks/assembled-word-marks-abba2-synthetic/basea.run.csv	14219927081,,cycles:u,4207911208,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/basea.run.csv	46537637879,,instructions:u,4207911208,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/basea.run.csv	930706896,,ls_bad_status2.stli_other:u,4207911208,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/basea.run.csv	61167990,,branch-misses:u,4207911208,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/basea.run.csv	801353049,,de_dis_uop_queue_empty_di0:u,4207911208,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/basea.run.csv	828,,probe_parser:ctxparse_basea,4207911208,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/baseb.base.csv	# started on Tue Oct  6 15:45:08 2026
+assembled-word-marks/assembled-word-marks-abba2-synthetic/baseb.base.csv	
+assembled-word-marks/assembled-word-marks-abba2-synthetic/baseb.base.csv	459997019,,cycles:u,186308474,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/baseb.base.csv	1238270281,,instructions:u,186308474,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/baseb.base.csv	44276755,,ls_bad_status2.stli_other:u,186308474,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/baseb.base.csv	1391194,,branch-misses:u,186308474,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/baseb.base.csv	20626059,,de_dis_uop_queue_empty_di0:u,186308474,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/baseb.base.csv	16,,probe_parser:ctxparse_baseb,186308474,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/baseb.run.csv	# started on Tue Oct  6 15:45:09 2026
+assembled-word-marks/assembled-word-marks-abba2-synthetic/baseb.run.csv	
+assembled-word-marks/assembled-word-marks-abba2-synthetic/baseb.run.csv	14267920523,,cycles:u,4232797984,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/baseb.run.csv	46872241897,,instructions:u,4232797984,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/baseb.run.csv	934591801,,ls_bad_status2.stli_other:u,4232797984,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/baseb.run.csv	60404349,,branch-misses:u,4232797984,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/baseb.run.csv	807945936,,de_dis_uop_queue_empty_di0:u,4232797984,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/baseb.run.csv	834,,probe_parser:ctxparse_baseb,4232797984,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/ga.base.csv	# started on Tue Oct  6 15:44:58 2026
+assembled-word-marks/assembled-word-marks-abba2-synthetic/ga.base.csv	
+assembled-word-marks/assembled-word-marks-abba2-synthetic/ga.base.csv	466609292,,cycles:u,190905713,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/ga.base.csv	1243563295,,instructions:u,190905713,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/ga.base.csv	43036023,,ls_bad_status2.stli_other:u,190905713,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/ga.base.csv	1364427,,branch-misses:u,190905713,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/ga.base.csv	23499533,,de_dis_uop_queue_empty_di0:u,190905713,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/ga.base.csv	16,,probe_parser:ctxparse_ga,190905713,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/ga.run.csv	# started on Tue Oct  6 15:44:59 2026
+assembled-word-marks/assembled-word-marks-abba2-synthetic/ga.run.csv	
+assembled-word-marks/assembled-word-marks-abba2-synthetic/ga.run.csv	14021927795,,cycles:u,4156290089,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/ga.run.csv	46430275797,,instructions:u,4156290089,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/ga.run.csv	893997350,,ls_bad_status2.stli_other:u,4156290089,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/ga.run.csv	53805777,,branch-misses:u,4156290089,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/ga.run.csv	767527082,,de_dis_uop_queue_empty_di0:u,4156290089,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/ga.run.csv	812,,probe_parser:ctxparse_ga,4156290089,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/gb.base.csv	# started on Tue Oct  6 15:45:03 2026
+assembled-word-marks/assembled-word-marks-abba2-synthetic/gb.base.csv	
+assembled-word-marks/assembled-word-marks-abba2-synthetic/gb.base.csv	464478068,,cycles:u,191202640,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/gb.base.csv	1243561797,,instructions:u,191202640,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/gb.base.csv	43939609,,ls_bad_status2.stli_other:u,191202640,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/gb.base.csv	1369023,,branch-misses:u,191202640,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/gb.base.csv	22955321,,de_dis_uop_queue_empty_di0:u,191202640,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/gb.base.csv	16,,probe_parser:ctxparse_gb,191202640,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/gb.run.csv	# started on Tue Oct  6 15:45:04 2026
+assembled-word-marks/assembled-word-marks-abba2-synthetic/gb.run.csv	
+assembled-word-marks/assembled-word-marks-abba2-synthetic/gb.run.csv	14004933978,,cycles:u,4149855902,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/gb.run.csv	46203306269,,instructions:u,4149855902,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/gb.run.csv	886855758,,ls_bad_status2.stli_other:u,4149855902,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/gb.run.csv	53603022,,branch-misses:u,4149855902,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/gb.run.csv	799002669,,de_dis_uop_queue_empty_di0:u,4149855902,100.00,,
+assembled-word-marks/assembled-word-marks-abba2-synthetic/gb.run.csv	808,,probe_parser:ctxparse_gb,4149855902,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/basea.base.csv	# started on Tue Oct  6 15:52:47 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/basea.base.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/basea.base.csv	458829758,,cycles:u,187453349,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/basea.base.csv	1238281237,,instructions:u,187453349,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/basea.base.csv	44867307,,ls_bad_status2.stli_other:u,187453349,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/basea.base.csv	1415968,,branch-misses:u,187453349,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/basea.base.csv	20959240,,de_dis_uop_queue_empty_di0:u,187453349,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/basea.base.csv	16,,probe_parser:ctxparse_basea,187453349,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/basea.run.csv	# started on Tue Oct  6 15:52:47 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/basea.run.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/basea.run.csv	14297478486,,cycles:u,4248885685,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/basea.run.csv	54217568009,,instructions:u,4248885685,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/basea.run.csv	1270573072,,ls_bad_status2.stli_other:u,4248885685,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/basea.run.csv	10999512,,branch-misses:u,4248885685,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/basea.run.csv	271950542,,de_dis_uop_queue_empty_di0:u,4248885685,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/basea.run.csv	15166,,probe_parser:ctxparse_basea,4248885685,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/baseb.base.csv	# started on Tue Oct  6 15:53:01 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/baseb.base.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/baseb.base.csv	461956760,,cycles:u,189859467,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/baseb.base.csv	1238282112,,instructions:u,189859467,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/baseb.base.csv	45127453,,ls_bad_status2.stli_other:u,189859467,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/baseb.base.csv	1380992,,branch-misses:u,189859467,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/baseb.base.csv	21111997,,de_dis_uop_queue_empty_di0:u,189859467,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/baseb.base.csv	16,,probe_parser:ctxparse_baseb,189859467,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/baseb.run.csv	# started on Tue Oct  6 15:53:02 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/baseb.run.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/baseb.run.csv	14278984060,,cycles:u,4258397476,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/baseb.run.csv	53874866586,,instructions:u,4258397476,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/baseb.run.csv	1167114559,,ls_bad_status2.stli_other:u,4258397476,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/baseb.run.csv	10943832,,branch-misses:u,4258397476,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/baseb.run.csv	259414265,,de_dis_uop_queue_empty_di0:u,4258397476,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/baseb.run.csv	15068,,probe_parser:ctxparse_baseb,4258397476,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/ga.base.csv	# started on Tue Oct  6 15:52:52 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/ga.base.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/ga.base.csv	459472960,,cycles:u,184863375,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/ga.base.csv	1240687582,,instructions:u,184863375,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/ga.base.csv	42997252,,ls_bad_status2.stli_other:u,184863375,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/ga.base.csv	1345143,,branch-misses:u,184863375,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/ga.base.csv	22278665,,de_dis_uop_queue_empty_di0:u,184863375,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/ga.base.csv	16,,probe_parser:ctxparse_ga,184863375,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/ga.run.csv	# started on Tue Oct  6 15:52:52 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/ga.run.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/ga.run.csv	13912373580,,cycles:u,4139494016,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/ga.run.csv	52518122944,,instructions:u,4139494016,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/ga.run.csv	1207656677,,ls_bad_status2.stli_other:u,4139494016,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/ga.run.csv	10299363,,branch-misses:u,4139494016,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/ga.run.csv	231464546,,de_dis_uop_queue_empty_di0:u,4139494016,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/ga.run.csv	14153,,probe_parser:ctxparse_ga,4139494016,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/gb.base.csv	# started on Tue Oct  6 15:52:56 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/gb.base.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/gb.base.csv	459881860,,cycles:u,191016658,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/gb.base.csv	1240689298,,instructions:u,191016658,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/gb.base.csv	43033644,,ls_bad_status2.stli_other:u,191016658,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/gb.base.csv	1355882,,branch-misses:u,191016658,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/gb.base.csv	22585503,,de_dis_uop_queue_empty_di0:u,191016658,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/gb.base.csv	16,,probe_parser:ctxparse_gb,191016658,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/gb.run.csv	# started on Tue Oct  6 15:52:57 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/gb.run.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/gb.run.csv	13898849628,,cycles:u,4134398056,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/gb.run.csv	52623381000,,instructions:u,4134398056,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/gb.run.csv	1217139888,,ls_bad_status2.stli_other:u,4134398056,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/gb.run.csv	10296704,,branch-misses:u,4134398056,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/gb.run.csv	238321502,,de_dis_uop_queue_empty_di0:u,4134398056,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-blocks/gb.run.csv	14182,,probe_parser:ctxparse_gb,4134398056,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/basea.base.csv	# started on Tue Oct  6 15:51:58 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-default/basea.base.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-default/basea.base.csv	458306024,,cycles:u,187996587,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/basea.base.csv	1238283677,,instructions:u,187996587,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/basea.base.csv	44002788,,ls_bad_status2.stli_other:u,187996587,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/basea.base.csv	1394657,,branch-misses:u,187996587,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/basea.base.csv	20763767,,de_dis_uop_queue_empty_di0:u,187996587,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/basea.base.csv	16,,probe_parser:ctxparse_basea,187996587,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/basea.run.csv	# started on Tue Oct  6 15:51:58 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-default/basea.run.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-default/basea.run.csv	14169088733,,cycles:u,4219809602,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/basea.run.csv	47293371124,,instructions:u,4219809602,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/basea.run.csv	1019773772,,ls_bad_status2.stli_other:u,4219809602,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/basea.run.csv	56443026,,branch-misses:u,4219809602,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/basea.run.csv	755122650,,de_dis_uop_queue_empty_di0:u,4219809602,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/basea.run.csv	24160,,probe_parser:ctxparse_basea,4219809602,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/baseb.base.csv	# started on Tue Oct  6 15:52:12 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-default/baseb.base.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-default/baseb.base.csv	456699746,,cycles:u,189975100,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/baseb.base.csv	1238284499,,instructions:u,189975100,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/baseb.base.csv	44389451,,ls_bad_status2.stli_other:u,189975100,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/baseb.base.csv	1376871,,branch-misses:u,189975100,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/baseb.base.csv	20884608,,de_dis_uop_queue_empty_di0:u,189975100,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/baseb.base.csv	16,,probe_parser:ctxparse_baseb,189975100,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/baseb.run.csv	# started on Tue Oct  6 15:52:13 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-default/baseb.run.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-default/baseb.run.csv	14174344924,,cycles:u,4217846497,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/baseb.run.csv	47447855736,,instructions:u,4217846497,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/baseb.run.csv	1023656625,,ls_bad_status2.stli_other:u,4217846497,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/baseb.run.csv	57862243,,branch-misses:u,4217846497,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/baseb.run.csv	749008083,,de_dis_uop_queue_empty_di0:u,4217846497,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/baseb.run.csv	24241,,probe_parser:ctxparse_baseb,4217846497,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/ga.base.csv	# started on Tue Oct  6 15:52:02 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-default/ga.base.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-default/ga.base.csv	459301171,,cycles:u,189550026,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/ga.base.csv	1240689620,,instructions:u,189550026,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/ga.base.csv	42956765,,ls_bad_status2.stli_other:u,189550026,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/ga.base.csv	1354299,,branch-misses:u,189550026,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/ga.base.csv	22118871,,de_dis_uop_queue_empty_di0:u,189550026,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/ga.base.csv	16,,probe_parser:ctxparse_ga,189550026,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/ga.run.csv	# started on Tue Oct  6 15:52:03 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-default/ga.run.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-default/ga.run.csv	13970171294,,cycles:u,4162174709,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/ga.run.csv	47336485065,,instructions:u,4162174709,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/ga.run.csv	937084035,,ls_bad_status2.stli_other:u,4162174709,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/ga.run.csv	47516336,,branch-misses:u,4162174709,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/ga.run.csv	688267800,,de_dis_uop_queue_empty_di0:u,4162174709,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/ga.run.csv	24050,,probe_parser:ctxparse_ga,4162174709,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/gb.base.csv	# started on Tue Oct  6 15:52:07 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-default/gb.base.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-default/gb.base.csv	458168148,,cycles:u,188078088,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/gb.base.csv	1240686518,,instructions:u,188078088,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/gb.base.csv	42868686,,ls_bad_status2.stli_other:u,188078088,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/gb.base.csv	1357827,,branch-misses:u,188078088,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/gb.base.csv	22403854,,de_dis_uop_queue_empty_di0:u,188078088,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/gb.base.csv	16,,probe_parser:ctxparse_gb,188078088,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/gb.run.csv	# started on Tue Oct  6 15:52:08 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-default/gb.run.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-default/gb.run.csv	13980023434,,cycles:u,4161302203,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/gb.run.csv	47775776403,,instructions:u,4161302203,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/gb.run.csv	936083720,,ls_bad_status2.stli_other:u,4161302203,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/gb.run.csv	47364882,,branch-misses:u,4161302203,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/gb.run.csv	693943921,,de_dis_uop_queue_empty_di0:u,4161302203,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-default/gb.run.csv	24279,,probe_parser:ctxparse_gb,4161302203,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/basea.base.csv	# started on Tue Oct  6 15:53:26 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-load/basea.base.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-load/basea.base.csv	455836431,,cycles:u,188993480,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/basea.base.csv	1238271271,,instructions:u,188993480,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/basea.base.csv	44360548,,ls_bad_status2.stli_other:u,188993480,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/basea.base.csv	1381100,,branch-misses:u,188993480,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/basea.base.csv	20293220,,de_dis_uop_queue_empty_di0:u,188993480,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/basea.base.csv	16,,probe_parser:ctxparse_basea,188993480,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/basea.run.csv	# started on Tue Oct  6 15:53:26 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-load/basea.run.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-load/basea.run.csv	14097908112,,cycles:u,4178855672,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/basea.run.csv	45723277137,,instructions:u,4178855672,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/basea.run.csv	976202511,,ls_bad_status2.stli_other:u,4178855672,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/basea.run.csv	47860590,,branch-misses:u,4178855672,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/basea.run.csv	649209792,,de_dis_uop_queue_empty_di0:u,4178855672,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/basea.run.csv	423,,probe_parser:ctxparse_basea,4178855672,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/baseb.base.csv	# started on Tue Oct  6 15:53:41 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-load/baseb.base.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-load/baseb.base.csv	456661889,,cycles:u,191247835,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/baseb.base.csv	1238266885,,instructions:u,191247835,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/baseb.base.csv	44217675,,ls_bad_status2.stli_other:u,191247835,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/baseb.base.csv	1393468,,branch-misses:u,191247835,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/baseb.base.csv	21488967,,de_dis_uop_queue_empty_di0:u,191247835,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/baseb.base.csv	16,,probe_parser:ctxparse_baseb,191247835,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/baseb.run.csv	# started on Tue Oct  6 15:53:41 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-load/baseb.run.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-load/baseb.run.csv	14151942942,,cycles:u,4193838011,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/baseb.run.csv	45941913508,,instructions:u,4193838011,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/baseb.run.csv	977547083,,ls_bad_status2.stli_other:u,4193838011,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/baseb.run.csv	48201175,,branch-misses:u,4193838011,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/baseb.run.csv	655664729,,de_dis_uop_queue_empty_di0:u,4193838011,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/baseb.run.csv	425,,probe_parser:ctxparse_baseb,4193838011,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/ga.base.csv	# started on Tue Oct  6 15:53:31 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-load/ga.base.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-load/ga.base.csv	457920485,,cycles:u,188047576,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/ga.base.csv	1240688693,,instructions:u,188047576,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/ga.base.csv	43166651,,ls_bad_status2.stli_other:u,188047576,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/ga.base.csv	1365179,,branch-misses:u,188047576,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/ga.base.csv	22676910,,de_dis_uop_queue_empty_di0:u,188047576,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/ga.base.csv	16,,probe_parser:ctxparse_ga,188047576,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/ga.run.csv	# started on Tue Oct  6 15:53:31 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-load/ga.run.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-load/ga.run.csv	14055290274,,cycles:u,4163574764,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/ga.run.csv	44962989684,,instructions:u,4163574764,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/ga.run.csv	980462763,,ls_bad_status2.stli_other:u,4163574764,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/ga.run.csv	44501077,,branch-misses:u,4163574764,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/ga.run.csv	718640893,,de_dis_uop_queue_empty_di0:u,4163574764,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/ga.run.csv	415,,probe_parser:ctxparse_ga,4163574764,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/gb.base.csv	# started on Tue Oct  6 15:53:36 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-load/gb.base.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-load/gb.base.csv	460500656,,cycles:u,191430528,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/gb.base.csv	1240686835,,instructions:u,191430528,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/gb.base.csv	43120372,,ls_bad_status2.stli_other:u,191430528,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/gb.base.csv	1357491,,branch-misses:u,191430528,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/gb.base.csv	22748125,,de_dis_uop_queue_empty_di0:u,191430528,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/gb.base.csv	16,,probe_parser:ctxparse_gb,191430528,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/gb.run.csv	# started on Tue Oct  6 15:53:36 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-load/gb.run.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-load/gb.run.csv	14308457886,,cycles:u,4240974217,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/gb.run.csv	45730071713,,instructions:u,4240974217,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/gb.run.csv	993596054,,ls_bad_status2.stli_other:u,4240974217,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/gb.run.csv	45205308,,branch-misses:u,4240974217,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/gb.run.csv	736591810,,de_dis_uop_queue_empty_di0:u,4240974217,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-load/gb.run.csv	422,,probe_parser:ctxparse_gb,4240974217,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/basea.base.csv	# started on Tue Oct  6 15:52:26 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-long/basea.base.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-long/basea.base.csv	465858455,,cycles:u,193567633,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/basea.base.csv	1238270530,,instructions:u,193567633,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/basea.base.csv	43641127,,ls_bad_status2.stli_other:u,193567633,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/basea.base.csv	1388724,,branch-misses:u,193567633,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/basea.base.csv	21414466,,de_dis_uop_queue_empty_di0:u,193567633,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/basea.base.csv	16,,probe_parser:ctxparse_basea,193567633,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/basea.run.csv	# started on Tue Oct  6 15:52:27 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-long/basea.run.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-long/basea.run.csv	15441620874,,cycles:u,4604246049,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/basea.run.csv	57289826151,,instructions:u,4604246049,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/basea.run.csv	2842722826,,ls_bad_status2.stli_other:u,4604246049,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/basea.run.csv	9185995,,branch-misses:u,4604246049,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/basea.run.csv	149764535,,de_dis_uop_queue_empty_di0:u,4604246049,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/basea.run.csv	22372,,probe_parser:ctxparse_basea,4604246049,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/baseb.base.csv	# started on Tue Oct  6 15:52:41 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-long/baseb.base.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-long/baseb.base.csv	456711888,,cycles:u,185890134,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/baseb.base.csv	1238264404,,instructions:u,185890134,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/baseb.base.csv	43358891,,ls_bad_status2.stli_other:u,185890134,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/baseb.base.csv	1493526,,branch-misses:u,185890134,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/baseb.base.csv	22049804,,de_dis_uop_queue_empty_di0:u,185890134,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/baseb.base.csv	16,,probe_parser:ctxparse_baseb,185890134,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/baseb.run.csv	# started on Tue Oct  6 15:52:42 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-long/baseb.run.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-long/baseb.run.csv	15476377206,,cycles:u,4614719617,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/baseb.run.csv	57565646289,,instructions:u,4614719617,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/baseb.run.csv	2803527106,,ls_bad_status2.stli_other:u,4614719617,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/baseb.run.csv	9276718,,branch-misses:u,4614719617,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/baseb.run.csv	127873713,,de_dis_uop_queue_empty_di0:u,4614719617,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/baseb.run.csv	22482,,probe_parser:ctxparse_baseb,4614719617,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/ga.base.csv	# started on Tue Oct  6 15:52:32 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-long/ga.base.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-long/ga.base.csv	458450738,,cycles:u,190638309,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/ga.base.csv	1240689184,,instructions:u,190638309,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/ga.base.csv	43008177,,ls_bad_status2.stli_other:u,190638309,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/ga.base.csv	1354191,,branch-misses:u,190638309,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/ga.base.csv	22241032,,de_dis_uop_queue_empty_di0:u,190638309,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/ga.base.csv	16,,probe_parser:ctxparse_ga,190638309,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/ga.run.csv	# started on Tue Oct  6 15:52:32 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-long/ga.run.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-long/ga.run.csv	13588755705,,cycles:u,4048081199,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/ga.run.csv	50562583176,,instructions:u,4048081199,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/ga.run.csv	2861538785,,ls_bad_status2.stli_other:u,4048081199,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/ga.run.csv	7553103,,branch-misses:u,4048081199,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/ga.run.csv	126429274,,de_dis_uop_queue_empty_di0:u,4048081199,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/ga.run.csv	17651,,probe_parser:ctxparse_ga,4048081199,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/gb.base.csv	# started on Tue Oct  6 15:52:36 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-long/gb.base.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-long/gb.base.csv	459641928,,cycles:u,190012123,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/gb.base.csv	1240687167,,instructions:u,190012123,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/gb.base.csv	42919571,,ls_bad_status2.stli_other:u,190012123,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/gb.base.csv	1364091,,branch-misses:u,190012123,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/gb.base.csv	22293003,,de_dis_uop_queue_empty_di0:u,190012123,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/gb.base.csv	16,,probe_parser:ctxparse_gb,190012123,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/gb.run.csv	# started on Tue Oct  6 15:52:37 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-long/gb.run.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-long/gb.run.csv	13577112278,,cycles:u,4051556852,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/gb.run.csv	50593379386,,instructions:u,4051556852,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/gb.run.csv	2901728333,,ls_bad_status2.stli_other:u,4051556852,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/gb.run.csv	7520008,,branch-misses:u,4051556852,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/gb.run.csv	101582927,,de_dis_uop_queue_empty_di0:u,4051556852,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-long/gb.run.csv	17662,,probe_parser:ctxparse_gb,4051556852,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/basea.base.csv	# started on Tue Oct  6 15:53:06 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/basea.base.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/basea.base.csv	456787720,,cycles:u,190803783,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/basea.base.csv	1238278695,,instructions:u,190803783,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/basea.base.csv	44516889,,ls_bad_status2.stli_other:u,190803783,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/basea.base.csv	1392369,,branch-misses:u,190803783,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/basea.base.csv	20692034,,de_dis_uop_queue_empty_di0:u,190803783,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/basea.base.csv	16,,probe_parser:ctxparse_basea,190803783,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/basea.run.csv	# started on Tue Oct  6 15:53:07 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/basea.run.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/basea.run.csv	14047641747,,cycles:u,4167054126,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/basea.run.csv	40333917002,,instructions:u,4167054126,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/basea.run.csv	889954944,,ls_bad_status2.stli_other:u,4167054126,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/basea.run.csv	3870843,,branch-misses:u,4167054126,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/basea.run.csv	261419544,,de_dis_uop_queue_empty_di0:u,4167054126,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/basea.run.csv	2310,,probe_parser:ctxparse_basea,4167054126,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/baseb.base.csv	# started on Tue Oct  6 15:53:21 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/baseb.base.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/baseb.base.csv	454449268,,cycles:u,189554518,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/baseb.base.csv	1238280447,,instructions:u,189554518,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/baseb.base.csv	44367032,,ls_bad_status2.stli_other:u,189554518,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/baseb.base.csv	1378764,,branch-misses:u,189554518,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/baseb.base.csv	20498743,,de_dis_uop_queue_empty_di0:u,189554518,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/baseb.base.csv	16,,probe_parser:ctxparse_baseb,189554518,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/baseb.run.csv	# started on Tue Oct  6 15:53:21 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/baseb.run.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/baseb.run.csv	14032180227,,cycles:u,4159244124,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/baseb.run.csv	40402070964,,instructions:u,4159244124,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/baseb.run.csv	908472636,,ls_bad_status2.stli_other:u,4159244124,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/baseb.run.csv	3859608,,branch-misses:u,4159244124,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/baseb.run.csv	246787142,,de_dis_uop_queue_empty_di0:u,4159244124,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/baseb.run.csv	2314,,probe_parser:ctxparse_baseb,4159244124,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/ga.base.csv	# started on Tue Oct  6 15:53:11 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/ga.base.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/ga.base.csv	457685050,,cycles:u,189104827,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/ga.base.csv	1240689019,,instructions:u,189104827,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/ga.base.csv	43136471,,ls_bad_status2.stli_other:u,189104827,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/ga.base.csv	1356031,,branch-misses:u,189104827,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/ga.base.csv	21763150,,de_dis_uop_queue_empty_di0:u,189104827,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/ga.base.csv	16,,probe_parser:ctxparse_ga,189104827,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/ga.run.csv	# started on Tue Oct  6 15:53:12 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/ga.run.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/ga.run.csv	14210255920,,cycles:u,4212777408,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/ga.run.csv	41219471053,,instructions:u,4212777408,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/ga.run.csv	962123910,,ls_bad_status2.stli_other:u,4212777408,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/ga.run.csv	3872137,,branch-misses:u,4212777408,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/ga.run.csv	154752757,,de_dis_uop_queue_empty_di0:u,4212777408,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/ga.run.csv	2334,,probe_parser:ctxparse_ga,4212777408,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/gb.base.csv	# started on Tue Oct  6 15:53:16 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/gb.base.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/gb.base.csv	459267599,,cycles:u,191201862,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/gb.base.csv	1240687720,,instructions:u,191201862,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/gb.base.csv	43129562,,ls_bad_status2.stli_other:u,191201862,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/gb.base.csv	1365461,,branch-misses:u,191201862,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/gb.base.csv	22101599,,de_dis_uop_queue_empty_di0:u,191201862,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/gb.base.csv	16,,probe_parser:ctxparse_gb,191201862,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/gb.run.csv	# started on Tue Oct  6 15:53:16 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/gb.run.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/gb.run.csv	14200927100,,cycles:u,4206980847,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/gb.run.csv	41202211055,,instructions:u,4206980847,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/gb.run.csv	977238529,,ls_bad_status2.stli_other:u,4206980847,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/gb.run.csv	3874842,,branch-misses:u,4206980847,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/gb.run.csv	158946535,,de_dis_uop_queue_empty_di0:u,4206980847,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-multi/gb.run.csv	2333,,probe_parser:ctxparse_gb,4206980847,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/basea.base.csv	# started on Tue Oct  6 15:51:38 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/basea.base.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/basea.base.csv	462047135,,cycles:u,194294712,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/basea.base.csv	1238352253,,instructions:u,194294712,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/basea.base.csv	44038588,,ls_bad_status2.stli_other:u,194294712,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/basea.base.csv	1403864,,branch-misses:u,194294712,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/basea.base.csv	22644889,,de_dis_uop_queue_empty_di0:u,194294712,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/basea.base.csv	16,,probe_parser:ctxparse_basea,194294712,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/basea.run.csv	# started on Tue Oct  6 15:51:38 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/basea.run.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/basea.run.csv	14216191550,,cycles:u,4213174548,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/basea.run.csv	46370543297,,instructions:u,4213174548,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/basea.run.csv	986676360,,ls_bad_status2.stli_other:u,4213174548,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/basea.run.csv	60654683,,branch-misses:u,4213174548,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/basea.run.csv	814314714,,de_dis_uop_queue_empty_di0:u,4213174548,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/basea.run.csv	825,,probe_parser:ctxparse_basea,4213174548,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/baseb.base.csv	# started on Tue Oct  6 15:51:52 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/baseb.base.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/baseb.base.csv	453888028,,cycles:u,188524262,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/baseb.base.csv	1238346852,,instructions:u,188524262,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/baseb.base.csv	44080584,,ls_bad_status2.stli_other:u,188524262,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/baseb.base.csv	1378942,,branch-misses:u,188524262,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/baseb.base.csv	19878010,,de_dis_uop_queue_empty_di0:u,188524262,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/baseb.base.csv	16,,probe_parser:ctxparse_baseb,188524262,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/baseb.run.csv	# started on Tue Oct  6 15:51:53 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/baseb.run.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/baseb.run.csv	14158949969,,cycles:u,4190860219,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/baseb.run.csv	45422162443,,instructions:u,4190860219,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/baseb.run.csv	1003338706,,ls_bad_status2.stli_other:u,4190860219,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/baseb.run.csv	58464319,,branch-misses:u,4190860219,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/baseb.run.csv	931876014,,de_dis_uop_queue_empty_di0:u,4190860219,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/baseb.run.csv	808,,probe_parser:ctxparse_baseb,4190860219,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/ga.base.csv	# started on Tue Oct  6 15:51:43 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/ga.base.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/ga.base.csv	463291263,,cycles:u,191416751,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/ga.base.csv	1240701981,,instructions:u,191416751,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/ga.base.csv	42835696,,ls_bad_status2.stli_other:u,191416751,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/ga.base.csv	1353459,,branch-misses:u,191416751,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/ga.base.csv	24126687,,de_dis_uop_queue_empty_di0:u,191416751,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/ga.base.csv	16,,probe_parser:ctxparse_ga,191416751,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/ga.run.csv	# started on Tue Oct  6 15:51:43 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/ga.run.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/ga.run.csv	13868730434,,cycles:u,4111499680,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/ga.run.csv	44769110871,,instructions:u,4111499680,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/ga.run.csv	965041910,,ls_bad_status2.stli_other:u,4111499680,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/ga.run.csv	60005504,,branch-misses:u,4111499680,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/ga.run.csv	844777009,,de_dis_uop_queue_empty_di0:u,4111499680,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/ga.run.csv	792,,probe_parser:ctxparse_ga,4111499680,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/gb.base.csv	# started on Tue Oct  6 15:51:48 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/gb.base.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/gb.base.csv	460502581,,cycles:u,190461681,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/gb.base.csv	1240699971,,instructions:u,190461681,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/gb.base.csv	43076585,,ls_bad_status2.stli_other:u,190461681,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/gb.base.csv	1362341,,branch-misses:u,190461681,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/gb.base.csv	22240549,,de_dis_uop_queue_empty_di0:u,190461681,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/gb.base.csv	16,,probe_parser:ctxparse_gb,190461681,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/gb.run.csv	# started on Tue Oct  6 15:51:48 2026
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/gb.run.csv	
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/gb.run.csv	14013458921,,cycles:u,4153692267,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/gb.run.csv	46283677788,,instructions:u,4153692267,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/gb.run.csv	903466321,,ls_bad_status2.stli_other:u,4153692267,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/gb.run.csv	55844050,,branch-misses:u,4153692267,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/gb.run.csv	796551548,,de_dis_uop_queue_empty_di0:u,4153692267,100.00,,
+assembled-word-marks/assembled-word-marks-adjust-abba-synthetic/gb.run.csv	819,,probe_parser:ctxparse_gb,4153692267,100.00,,

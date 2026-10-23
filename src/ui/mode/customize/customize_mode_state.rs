@@ -10,13 +10,14 @@ use crate::kernel::target::ResolvedTarget;
 use crate::mux::SessionChoice;
 use crate::mux::mux_state::MuxState;
 use crate::ui::UiBorrow;
-use crate::ui::mode::list::{ModePane, ModeTree, ModeTreeHelp, TreeDraw, TreeItem, TreeMode, TreeNodeId};
+use crate::ui::mode::list::{
+    ModePane, ModeTree, ModeTreeHelp, ObjectTag, TreeDraw, TreeItem, TreeMode, TreeNodeId,
+};
 use crate::ui::mode::{ModeBorrow, ModeCtx, state::ModeStateScreen};
 use crate::ui::pane::editor_completion::SpawnEditorState;
 use crate::ui::prompt::PromptFlags;
 use bstr::{BStr, BString};
 use std::cell::RefCell;
-use std::ffi::CStr;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ptr;
 use std::rc::{Rc, Weak};
@@ -43,7 +44,7 @@ use crate::kernel::geometry::{Point, Size};
 use crate::kernel::style::Style;
 use crate::language::CmdListPrint;
 use crate::platform::TimeLocale;
-use crate::platform::bytes::build_c_string;
+use crate::platform::bytes::built_bytes;
 
 /// Pane-installed customize state, mirroring `struct window_customize_modedata`.
 /// Owns the tree handle and optional editor; row and prompt snapshots refer back weakly.
@@ -126,7 +127,7 @@ impl<'a> CustomizeEnvironment<'a> {
         let top = self
             .mode
             .tree
-            .add(None, TreeItem::None, tag, title, None, false);
+            .add(None, TreeItem::None, ObjectTag::Value(tag), title, None, false);
         self.mode
             .tree
             .disable_tag(top);
@@ -233,7 +234,7 @@ impl<'a> CustomizeEnvironment<'a> {
             .add(
                 Some(top),
                 TreeItem::Customize(Rc::from(item)),
-                item_tag,
+                ObjectTag::Value(item_tag),
                 &display_name,
                 text.as_ref()
                     .map(|value| value.as_ref() as &[u8]),
@@ -554,10 +555,10 @@ impl<'a> CustomizeDraw<'a> {
                         .winlink(target.winlink?)
                         .map(|link| link.index())
                 });
-            let label = build_c_string(|label| {
+            let label = built_bytes(|label| {
                 write!(label, "Window value (from window {}): ", index.expect("customize window link"))
             });
-            if !ui.with_writer(|borrow| preview.draw_inherited_value(borrow, draw, label.to_bytes(), &value)) {
+            if !ui.with_writer(|borrow| preview.draw_inherited_value(borrow, draw, &label, &value)) {
                 return;
             }
         }
@@ -1360,20 +1361,7 @@ impl<'a> CustomizeKeys<'a> {
     fn build_keys(&self, ui: UiBorrow<'_>, kt: &KeyTable, filter: Option<&BStr>, target: &ResolvedTarget) {
         // Step 1: create the untaggable table group and its independent format context.
         let mut count = 0;
-        let mut title = Vec::with_capacity(
-            kt.name()
-                .len()
-                + 12,
-        );
-        title.extend_from_slice(b"Key Table - ");
-        title.extend_from_slice(kt.name());
-        let top = self
-            .mode
-            .tree
-            .add(None, TreeItem::None, key_tag(kt.name(), None, CustomizeKeyPart::Binding), &title, None, false);
-        self.mode
-            .tree
-            .disable_tag(top);
+        let top = self.add_table_group(kt);
         let mut tree = FormatTree::new(ui.formats(), None, None, FormatTag::None, FormatFlags::empty());
         tree.defaults_by_key(None, target.session, target.winlink, target.pane);
         tree.add(b"is_option", |message| message.bytes(b"0"));
@@ -1421,10 +1409,11 @@ impl<'a> CustomizeKeys<'a> {
                     .format(),
             );
             let tag = key_tag(kt.name(), Some(binding.key()), CustomizeKeyPart::Binding);
+            let row = ObjectTag::Value(tag);
             let child = self
                 .mode
                 .tree
-                .add(Some(top), TreeItem::Customize(Rc::clone(&item)), tag, &expanded, None, false);
+                .add(Some(top), TreeItem::Customize(Rc::clone(&item)), row, &expanded, None, false);
             self.add_binding_details(&binding, item, child, tag);
             count += 1;
         }
@@ -1439,6 +1428,26 @@ impl<'a> CustomizeKeys<'a> {
                 .tree
                 .remove(top);
         }
+    }
+
+    /// Adds the `Key Table - <name>` group row, which cannot be tagged.
+    fn add_table_group(&self, kt: &KeyTable) -> TreeNodeId {
+        let mut title = Vec::with_capacity(
+            kt.name()
+                .len()
+                + 12,
+        );
+        title.extend_from_slice(b"Key Table - ");
+        title.extend_from_slice(kt.name());
+        let tag = ObjectTag::Value(key_tag(kt.name(), None, CustomizeKeyPart::Binding));
+        let top = self
+            .mode
+            .tree
+            .add(None, TreeItem::None, tag, &title, None, false);
+        self.mode
+            .tree
+            .disable_tag(top);
+        top
     }
 
     /// Adds command, note and repeat children in the order of `window_customize_build_keys()`.
@@ -1491,7 +1500,14 @@ impl<'a> CustomizeKeys<'a> {
         let tree = &self
             .mode
             .tree;
-        let node = tree.add(Some(parent), TreeItem::Customize(item), identity, label, Some(text), true);
+        let node = tree.add(
+            Some(parent),
+            TreeItem::Customize(item),
+            ObjectTag::Value(identity),
+            label,
+            Some(text),
+            true,
+        );
         tree.draw_as_parent(node);
         tree.disable_tag(node);
     }
@@ -1812,8 +1828,7 @@ pub enum CustomizeChange {
 pub const OPTIONS_TABLE_SERVER: i32 = 0x1;
 pub const OPTIONS_TABLE_SESSION: i32 = 0x2;
 pub const OPTIONS_TABLE_WINDOW: i32 = 0x4;
-pub const WINDOW_CUSTOMIZE_DEFAULT_FORMAT: &CStr =
-    c"#{?is_option,#{?option_is_global,,#[reverse](#{option_scope})#[default] }#[fg=themelightgrey]#[ignore]#{option_value}#{?option_unit, #{option_unit},},#{?is_environment,#[fg=themelightgrey]#[ignore]#{environment_value},#{key}}}";
+pub const WINDOW_CUSTOMIZE_DEFAULT_FORMAT: &str = "#{?is_option,#{?option_is_global,,#[reverse](#{option_scope})#[default] }#[fg=themelightgrey]#[ignore]#{option_value}#{?option_unit, #{option_unit},},#{?is_environment,#[fg=themelightgrey]#[ignore]#{environment_value},#{key}}}";
 
 impl TreeMode for CustomizeModeState {
     fn has_preview() -> bool {
@@ -1825,7 +1840,7 @@ impl TreeMode for CustomizeModeState {
         context: &mut ModeCtx<'_>,
         _tree: &ModeTree,
         _sort: &mut SortCriteria,
-        _tag: &mut u64,
+        _tag: &mut ObjectTag,
         filter: Option<&BStr>,
     ) {
         let state = context.state::<CustomizeModeState>();
@@ -2021,7 +2036,7 @@ mod tests {
                 .unwrap()
         }
 
-        fn preview_rows(core: &CoreState, tree: &ModeTree, tag: u64) -> Vec<BString> {
+        fn preview_rows(core: &CoreState, tree: &ModeTree, tag: ObjectTag) -> Vec<BString> {
             tree.resize(core.ui_borrow(), 100, 40);
             assert!(tree.set_current(tag));
             tree.draw(core.ui_borrow());
@@ -2058,11 +2073,14 @@ mod tests {
             mode.tree
                 .rebuild(core.ui_borrow());
             mode.tree
-                .expand(core.ui_borrow(), (3u64 << 62) | ((OPTIONS_TABLE_WINDOW << 1) as u64) | 1);
+                .expand(
+                    core.ui_borrow(),
+                    ObjectTag::Value((3u64 << 62) | ((OPTIONS_TABLE_WINDOW << 1) as u64) | 1),
+                );
             let option =
                 window_customize_snapshot_option(core.ui_borrow(), owner, b"@preview", None, false).unwrap();
             assert_eq!(
-                preview_rows(core, &mode.tree, option.tag),
+                preview_rows(core, &mode.tree, ObjectTag::Value(option.tag)),
                 [
                     "This option doesn't have a description.",
                     "",
@@ -2095,23 +2113,44 @@ mod tests {
                 (b"".as_slice(), false, "Variable value:"),
                 (b"ignored".as_slice(), true, "Variable is removed."),
             ] {
-                let tag = owner.with_environment_mut(mux.globals(), mux.mux(), |environment| {
+                owner.with_environment_mut(mux.globals(), mux.mux(), |environment| {
                     environment.set(b"PREVIEW", value, true);
                     if removed {
                         environment.clear(b"PREVIEW");
                     }
-                    (2_u64 << 62)
-                        | environment
-                            .find(b"PREVIEW")
-                            .unwrap()
-                            .name()
-                            .as_ptr()
-                            .expose_provenance() as u64
                 });
                 mode.tree
                     .rebuild(core.ui_borrow());
                 mode.tree
-                    .expand(core.ui_borrow(), (3u64 << 62) | (2u64 << 8) | 3);
+                    .expand(core.ui_borrow(), ObjectTag::Value((3u64 << 62) | (2u64 << 8) | 3));
+                let node = {
+                    let model = mode
+                        .tree
+                        .model()
+                        .borrow();
+                    let nodes = model
+                        .items()
+                        .snapshot_nodes();
+                    nodes
+                        .into_iter()
+                        .find(|id| {
+                            match model
+                                .item(*id)
+                                .itemdata()
+                            {
+                                TreeItem::Customize(item) => {
+                                    item.name() == b"PREVIEW".as_slice()
+                                        && item.scope() == CustomizeScope::SessionEnvironment
+                                }
+                                _ => false,
+                            }
+                        })
+                        .unwrap()
+                };
+                let tag = mode
+                    .tree
+                    .model()
+                    .reveal_search_result(node);
                 assert_eq!(
                     preview_rows(core, &mode.tree, tag),
                     [
@@ -2167,7 +2206,7 @@ mod tests {
                     .rebuild(core.ui_borrow());
                 let group = key_tag(b"preview", None, CustomizeKeyPart::Binding);
                 mode.tree
-                    .expand(core.ui_borrow(), group);
+                    .expand(core.ui_borrow(), ObjectTag::Value(group));
                 let tag = key_tag(b"preview", Some(key), CustomizeKeyPart::Binding);
                 let command = if expected_default.is_empty() {
                     "Command: display-message default"
@@ -2175,7 +2214,7 @@ mod tests {
                     "Command: display-message changed"
                 };
                 assert_eq!(
-                    preview_rows(core, &mode.tree, tag),
+                    preview_rows(core, &mode.tree, ObjectTag::Value(tag)),
                     [
                         expected_note,
                         "",

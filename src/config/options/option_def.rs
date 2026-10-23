@@ -11,10 +11,10 @@ use crate::kernel::error::{ConfigError, KernelError, Result};
 use crate::kernel::format_marker::has_format;
 use crate::kernel::key::Key;
 use crate::kernel::style::{Style, StyleLinks};
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::fnmatch;
 use crate::platform::shell::checkshell;
 use crate::platform::text_diagnostics::LoggedCharacterTable;
+use crate::text::c_string_bytes;
 use bstr::BString;
 
 /// One option's schema entry.

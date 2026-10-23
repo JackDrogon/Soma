@@ -1,8 +1,8 @@
 use crate::format::format_skip_bytes;
 use crate::kernel::cell::{Cell, GRID_DEFAULT_CELL};
 use crate::kernel::style::{Align, Style, StyleLinks};
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::text_diagnostics::Utf8CharExt;
+use crate::text::c_string_bytes;
 use crate::text::utf8::{Utf8Char, Utf8DecodeStatus};
 use crate::text::width::WidthTable;
 use bstr::BString;

@@ -1,0 +1,193 @@
+file	csv_row
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a1.base.csv	# started on Tue Oct  6 22:53:28 2026
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a1.base.csv	
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a1.base.csv	1229641780,,instructions:u,187434319,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a1.base.csv	455910859,,cycles:u,187434319,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a1.base.csv	44562501,,ls_bad_status2.stli_other:u,187434319,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a1.base.csv	1363589,,branch-misses:u,187434319,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a1.base.csv	21396401,,de_dis_uop_queue_empty_di0:u,187434319,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a1.base.csv	16,,probe_parser:ctxparse_a1,187434319,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a1.run.csv	# started on Tue Oct  6 22:53:29 2026
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a1.run.csv	
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a1.run.csv	22612344554,,instructions:u,2181548647,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a1.run.csv	7265409151,,cycles:u,2181548647,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a1.run.csv	559635616,,ls_bad_status2.stli_other:u,2181548647,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a1.run.csv	23827138,,branch-misses:u,2181548647,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a1.run.csv	347622611,,de_dis_uop_queue_empty_di0:u,2181548647,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a1.run.csv	217,,probe_parser:ctxparse_a1,2181548647,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a2.base.csv	# started on Tue Oct  6 22:53:37 2026
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a2.base.csv	
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a2.base.csv	1229640000,,instructions:u,191240989,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a2.base.csv	456933598,,cycles:u,191240989,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a2.base.csv	44394756,,ls_bad_status2.stli_other:u,191240989,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a2.base.csv	1348466,,branch-misses:u,191240989,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a2.base.csv	21098309,,de_dis_uop_queue_empty_di0:u,191240989,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a2.base.csv	16,,probe_parser:ctxparse_a2,191240989,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a2.run.csv	# started on Tue Oct  6 22:53:37 2026
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a2.run.csv	
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a2.run.csv	22825039247,,instructions:u,2182910540,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a2.run.csv	7279497107,,cycles:u,2182910540,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a2.run.csv	566144720,,ls_bad_status2.stli_other:u,2182910540,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a2.run.csv	23840393,,branch-misses:u,2182910540,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a2.run.csv	328975875,,de_dis_uop_queue_empty_di0:u,2182910540,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/a2.run.csv	219,,probe_parser:ctxparse_a2,2182910540,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b1.base.csv	# started on Tue Oct  6 22:53:31 2026
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b1.base.csv	
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b1.base.csv	1235392506,,instructions:u,196151005,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b1.base.csv	491581799,,cycles:u,196151005,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b1.base.csv	57612229,,ls_bad_status2.stli_other:u,196151005,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b1.base.csv	1354004,,branch-misses:u,196151005,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b1.base.csv	26807923,,de_dis_uop_queue_empty_di0:u,196151005,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b1.base.csv	10,,probe_parser:ctxparse_b1,196151005,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b1.run.csv	# started on Tue Oct  6 22:53:32 2026
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b1.run.csv	
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b1.run.csv	21157319415,,instructions:u,2187907690,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b1.run.csv	7287497216,,cycles:u,2187907690,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b1.run.csv	892784756,,ls_bad_status2.stli_other:u,2187907690,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b1.run.csv	20603306,,branch-misses:u,2187907690,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b1.run.csv	339323214,,de_dis_uop_queue_empty_di0:u,2187907690,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b1.run.csv	186,,probe_parser:ctxparse_b1,2187907690,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b2.base.csv	# started on Tue Oct  6 22:53:34 2026
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b2.base.csv	
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b2.base.csv	1235389821,,instructions:u,199987220,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b2.base.csv	489678323,,cycles:u,199987220,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b2.base.csv	57718668,,ls_bad_status2.stli_other:u,199987220,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b2.base.csv	1350213,,branch-misses:u,199987220,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b2.base.csv	25815289,,de_dis_uop_queue_empty_di0:u,199987220,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b2.base.csv	10,,probe_parser:ctxparse_b2,199987220,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b2.run.csv	# started on Tue Oct  6 22:53:35 2026
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b2.run.csv	
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b2.run.csv	21157313881,,instructions:u,2196247649,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b2.run.csv	7300752144,,cycles:u,2196247649,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b2.run.csv	894146621,,ls_bad_status2.stli_other:u,2196247649,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b2.run.csv	20706466,,branch-misses:u,2196247649,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b2.run.csv	332626141,,de_dis_uop_queue_empty_di0:u,2196247649,100.00,,
+streaming-prototype/stat-_build_real_synthetic10k_/block-1/stat/b2.run.csv	186,,probe_parser:ctxparse_b2,2196247649,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a1.base.csv	# started on Tue Oct  6 22:53:17 2026
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a1.base.csv	
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a1.base.csv	1229544474,,instructions:u,187494653,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a1.base.csv	456399432,,cycles:u,187494653,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a1.base.csv	44706152,,ls_bad_status2.stli_other:u,187494653,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a1.base.csv	1361778,,branch-misses:u,187494653,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a1.base.csv	21056139,,de_dis_uop_queue_empty_di0:u,187494653,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a1.base.csv	16,,probe_parser:ctxparse_a1,187494653,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a1.run.csv	# started on Tue Oct  6 22:53:17 2026
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a1.run.csv	
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a1.run.csv	24047456275,,instructions:u,2200590473,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a1.run.csv	7333613347,,cycles:u,2200590473,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a1.run.csv	480900311,,ls_bad_status2.stli_other:u,2200590473,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a1.run.csv	30253924,,branch-misses:u,2200590473,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a1.run.csv	372258882,,de_dis_uop_queue_empty_di0:u,2200590473,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a1.run.csv	425,,probe_parser:ctxparse_a1,2200590473,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a2.base.csv	# started on Tue Oct  6 22:53:25 2026
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a2.base.csv	
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a2.base.csv	1229546309,,instructions:u,193034517,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a2.base.csv	459888351,,cycles:u,193034517,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a2.base.csv	44641224,,ls_bad_status2.stli_other:u,193034517,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a2.base.csv	1358700,,branch-misses:u,193034517,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a2.base.csv	21403262,,de_dis_uop_queue_empty_di0:u,193034517,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a2.base.csv	16,,probe_parser:ctxparse_a2,193034517,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a2.run.csv	# started on Tue Oct  6 22:53:26 2026
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a2.run.csv	
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a2.run.csv	23712724590,,instructions:u,2191540811,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a2.run.csv	7323195644,,cycles:u,2191540811,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a2.run.csv	467597362,,ls_bad_status2.stli_other:u,2191540811,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a2.run.csv	30952130,,branch-misses:u,2191540811,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a2.run.csv	395721807,,de_dis_uop_queue_empty_di0:u,2191540811,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/a2.run.csv	419,,probe_parser:ctxparse_a2,2191540811,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b1.base.csv	# started on Tue Oct  6 22:53:20 2026
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b1.base.csv	
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b1.base.csv	1235452549,,instructions:u,202320055,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b1.base.csv	489686236,,cycles:u,202320055,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b1.base.csv	57635480,,ls_bad_status2.stli_other:u,202320055,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b1.base.csv	1346689,,branch-misses:u,202320055,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b1.base.csv	26103813,,de_dis_uop_queue_empty_di0:u,202320055,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b1.base.csv	10,,probe_parser:ctxparse_b1,202320055,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b1.run.csv	# started on Tue Oct  6 22:53:20 2026
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b1.run.csv	
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b1.run.csv	19987036272,,instructions:u,2187527776,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b1.run.csv	7296213285,,cycles:u,2187527776,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b1.run.csv	1076638273,,ls_bad_status2.stli_other:u,2187527776,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b1.run.csv	22482773,,branch-misses:u,2187527776,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b1.run.csv	382882484,,de_dis_uop_queue_empty_di0:u,2187527776,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b1.run.csv	312,,probe_parser:ctxparse_b1,2187527776,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b2.base.csv	# started on Tue Oct  6 22:53:22 2026
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b2.base.csv	
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b2.base.csv	1235449712,,instructions:u,200083364,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b2.base.csv	495622618,,cycles:u,200083364,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b2.base.csv	57433848,,ls_bad_status2.stli_other:u,200083364,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b2.base.csv	1358225,,branch-misses:u,200083364,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b2.base.csv	26427641,,de_dis_uop_queue_empty_di0:u,200083364,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b2.base.csv	10,,probe_parser:ctxparse_b2,200083364,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b2.run.csv	# started on Tue Oct  6 22:53:23 2026
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b2.run.csv	
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b2.run.csv	20049133027,,instructions:u,2184942597,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b2.run.csv	7299561694,,cycles:u,2184942597,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b2.run.csv	1068218212,,ls_bad_status2.stli_other:u,2184942597,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b2.run.csv	22590283,,branch-misses:u,2184942597,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b2.run.csv	379643585,,de_dis_uop_queue_empty_di0:u,2184942597,100.00,,
+streaming-prototype/stat-_lex_grammar_ast_synthetic10k_descent_/block-1/stat/b2.run.csv	313,,probe_parser:ctxparse_b2,2184942597,100.00,,
+streaming-prototype/stat-load/block-1/stat/a1.base.csv	# started on Tue Oct  6 22:54:46 2026
+streaming-prototype/stat-load/block-1/stat/a1.base.csv	
+streaming-prototype/stat-load/block-1/stat/a1.base.csv	1229600826,,instructions:u,191654620,100.00,,
+streaming-prototype/stat-load/block-1/stat/a1.base.csv	464926080,,cycles:u,191654620,100.00,,
+streaming-prototype/stat-load/block-1/stat/a1.base.csv	44396088,,ls_bad_status2.stli_other:u,191654620,100.00,,
+streaming-prototype/stat-load/block-1/stat/a1.base.csv	1372410,,branch-misses:u,191654620,100.00,,
+streaming-prototype/stat-load/block-1/stat/a1.base.csv	23530334,,de_dis_uop_queue_empty_di0:u,191654620,100.00,,
+streaming-prototype/stat-load/block-1/stat/a1.base.csv	6,,probe_parser:ctxparse_a1,191654620,100.00,,
+streaming-prototype/stat-load/block-1/stat/a1.run.csv	# started on Tue Oct  6 22:54:47 2026
+streaming-prototype/stat-load/block-1/stat/a1.run.csv	
+streaming-prototype/stat-load/block-1/stat/a1.run.csv	22839324296,,instructions:u,2189057436,100.00,,
+streaming-prototype/stat-load/block-1/stat/a1.run.csv	7293968892,,cycles:u,2189057436,100.00,,
+streaming-prototype/stat-load/block-1/stat/a1.run.csv	545691470,,ls_bad_status2.stli_other:u,2189057436,100.00,,
+streaming-prototype/stat-load/block-1/stat/a1.run.csv	23848822,,branch-misses:u,2189057436,100.00,,
+streaming-prototype/stat-load/block-1/stat/a1.run.csv	335181731,,de_dis_uop_queue_empty_di0:u,2189057436,100.00,,
+streaming-prototype/stat-load/block-1/stat/a1.run.csv	209,,probe_parser:ctxparse_a1,2189057436,100.00,,
+streaming-prototype/stat-load/block-1/stat/a2.base.csv	# started on Tue Oct  6 22:54:55 2026
+streaming-prototype/stat-load/block-1/stat/a2.base.csv	
+streaming-prototype/stat-load/block-1/stat/a2.base.csv	1229599027,,instructions:u,191139637,100.00,,
+streaming-prototype/stat-load/block-1/stat/a2.base.csv	460541839,,cycles:u,191139637,100.00,,
+streaming-prototype/stat-load/block-1/stat/a2.base.csv	44460103,,ls_bad_status2.stli_other:u,191139637,100.00,,
+streaming-prototype/stat-load/block-1/stat/a2.base.csv	1354642,,branch-misses:u,191139637,100.00,,
+streaming-prototype/stat-load/block-1/stat/a2.base.csv	21654553,,de_dis_uop_queue_empty_di0:u,191139637,100.00,,
+streaming-prototype/stat-load/block-1/stat/a2.base.csv	6,,probe_parser:ctxparse_a2,191139637,100.00,,
+streaming-prototype/stat-load/block-1/stat/a2.run.csv	# started on Tue Oct  6 22:54:55 2026
+streaming-prototype/stat-load/block-1/stat/a2.run.csv	
+streaming-prototype/stat-load/block-1/stat/a2.run.csv	22626494936,,instructions:u,2175254054,100.00,,
+streaming-prototype/stat-load/block-1/stat/a2.run.csv	7265721823,,cycles:u,2175254054,100.00,,
+streaming-prototype/stat-load/block-1/stat/a2.run.csv	539527672,,ls_bad_status2.stli_other:u,2175254054,100.00,,
+streaming-prototype/stat-load/block-1/stat/a2.run.csv	23642505,,branch-misses:u,2175254054,100.00,,
+streaming-prototype/stat-load/block-1/stat/a2.run.csv	343150178,,de_dis_uop_queue_empty_di0:u,2175254054,100.00,,
+streaming-prototype/stat-load/block-1/stat/a2.run.csv	207,,probe_parser:ctxparse_a2,2175254054,100.00,,
+streaming-prototype/stat-load/block-1/stat/b1.base.csv	# started on Tue Oct  6 22:54:49 2026
+streaming-prototype/stat-load/block-1/stat/b1.base.csv	
+streaming-prototype/stat-load/block-1/stat/b1.base.csv	1235502826,,instructions:u,197592155,100.00,,
+streaming-prototype/stat-load/block-1/stat/b1.base.csv	488705036,,cycles:u,197592155,100.00,,
+streaming-prototype/stat-load/block-1/stat/b1.base.csv	57359735,,ls_bad_status2.stli_other:u,197592155,100.00,,
+streaming-prototype/stat-load/block-1/stat/b1.base.csv	1349049,,branch-misses:u,197592155,100.00,,
+streaming-prototype/stat-load/block-1/stat/b1.base.csv	26631909,,de_dis_uop_queue_empty_di0:u,197592155,100.00,,
+streaming-prototype/stat-load/block-1/stat/b1.base.csv	6,,probe_parser:ctxparse_b1,197592155,100.00,,
+streaming-prototype/stat-load/block-1/stat/b1.run.csv	# started on Tue Oct  6 22:54:50 2026
+streaming-prototype/stat-load/block-1/stat/b1.run.csv	
+streaming-prototype/stat-load/block-1/stat/b1.run.csv	18863541731,,instructions:u,2194867891,100.00,,
+streaming-prototype/stat-load/block-1/stat/b1.run.csv	7306410785,,cycles:u,2194867891,100.00,,
+streaming-prototype/stat-load/block-1/stat/b1.run.csv	971711487,,ls_bad_status2.stli_other:u,2194867891,100.00,,
+streaming-prototype/stat-load/block-1/stat/b1.run.csv	19277591,,branch-misses:u,2194867891,100.00,,
+streaming-prototype/stat-load/block-1/stat/b1.run.csv	505714443,,de_dis_uop_queue_empty_di0:u,2194867891,100.00,,
+streaming-prototype/stat-load/block-1/stat/b1.run.csv	174,,probe_parser:ctxparse_b1,2194867891,100.00,,
+streaming-prototype/stat-load/block-1/stat/b2.base.csv	# started on Tue Oct  6 22:54:52 2026
+streaming-prototype/stat-load/block-1/stat/b2.base.csv	
+streaming-prototype/stat-load/block-1/stat/b2.base.csv	1235505769,,instructions:u,203792736,100.00,,
+streaming-prototype/stat-load/block-1/stat/b2.base.csv	491233506,,cycles:u,203792736,100.00,,
+streaming-prototype/stat-load/block-1/stat/b2.base.csv	57577714,,ls_bad_status2.stli_other:u,203792736,100.00,,
+streaming-prototype/stat-load/block-1/stat/b2.base.csv	1365860,,branch-misses:u,203792736,100.00,,
+streaming-prototype/stat-load/block-1/stat/b2.base.csv	26079670,,de_dis_uop_queue_empty_di0:u,203792736,100.00,,
+streaming-prototype/stat-load/block-1/stat/b2.base.csv	6,,probe_parser:ctxparse_b2,203792736,100.00,,
+streaming-prototype/stat-load/block-1/stat/b2.run.csv	# started on Tue Oct  6 22:54:52 2026
+streaming-prototype/stat-load/block-1/stat/b2.run.csv	
+streaming-prototype/stat-load/block-1/stat/b2.run.csv	18968458109,,instructions:u,2191477219,100.00,,
+streaming-prototype/stat-load/block-1/stat/b2.run.csv	7310640472,,cycles:u,2191477219,100.00,,
+streaming-prototype/stat-load/block-1/stat/b2.run.csv	978131054,,ls_bad_status2.stli_other:u,2191477219,100.00,,
+streaming-prototype/stat-load/block-1/stat/b2.run.csv	19264195,,branch-misses:u,2191477219,100.00,,
+streaming-prototype/stat-load/block-1/stat/b2.run.csv	506773164,,de_dis_uop_queue_empty_di0:u,2191477219,100.00,,
+streaming-prototype/stat-load/block-1/stat/b2.run.csv	175,,probe_parser:ctxparse_b2,2191477219,100.00,,

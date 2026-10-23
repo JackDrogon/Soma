@@ -1,0 +1,513 @@
+file	csv_row
+print-checkpoint/stat-load/p6a.base.csv	# started on Tue Oct  6 11:06:56 2026
+print-checkpoint/stat-load/p6a.base.csv	
+print-checkpoint/stat-load/p6a.base.csv	484392848,,cycles:u,195851471,100.00,,
+print-checkpoint/stat-load/p6a.base.csv	1316668041,,instructions:u,195851471,100.00,,
+print-checkpoint/stat-load/p6a.base.csv	50299686,,ls_bad_status2.stli_other:u,195851471,100.00,,
+print-checkpoint/stat-load/p6a.base.csv	20671471,,de_dis_uop_queue_empty_di0:u,195851471,100.00,,
+print-checkpoint/stat-load/p6a.base.csv	13013111,,op_cache_hit_miss.op_cache_miss:u,195851471,100.00,,
+print-checkpoint/stat-load/p6a.base.csv	16,,probe_parser:ctxparse_p6a,195851471,100.00,,
+print-checkpoint/stat-load/p6a.run.csv	# started on Tue Oct  6 11:06:57 2026
+print-checkpoint/stat-load/p6a.run.csv	
+print-checkpoint/stat-load/p6a.run.csv	14271196047,,cycles:u,4228470830,100.00,,
+print-checkpoint/stat-load/p6a.run.csv	44147892625,,instructions:u,4228470830,100.00,,
+print-checkpoint/stat-load/p6a.run.csv	1347628469,,ls_bad_status2.stli_other:u,4228470830,100.00,,
+print-checkpoint/stat-load/p6a.run.csv	590245318,,de_dis_uop_queue_empty_di0:u,4228470830,100.00,,
+print-checkpoint/stat-load/p6a.run.csv	496229115,,op_cache_hit_miss.op_cache_miss:u,4228470830,100.00,,
+print-checkpoint/stat-load/p6a.run.csv	364,,probe_parser:ctxparse_p6a,4228470830,100.00,,
+print-checkpoint/stat-load/p6b.base.csv	# started on Tue Oct  6 11:07:11 2026
+print-checkpoint/stat-load/p6b.base.csv	
+print-checkpoint/stat-load/p6b.base.csv	489869272,,cycles:u,198712530,100.00,,
+print-checkpoint/stat-load/p6b.base.csv	1316664488,,instructions:u,198712530,100.00,,
+print-checkpoint/stat-load/p6b.base.csv	50211351,,ls_bad_status2.stli_other:u,198712530,100.00,,
+print-checkpoint/stat-load/p6b.base.csv	20630860,,de_dis_uop_queue_empty_di0:u,198712530,100.00,,
+print-checkpoint/stat-load/p6b.base.csv	12923158,,op_cache_hit_miss.op_cache_miss:u,198712530,100.00,,
+print-checkpoint/stat-load/p6b.base.csv	16,,probe_parser:ctxparse_p6b,198712530,100.00,,
+print-checkpoint/stat-load/p6b.run.csv	# started on Tue Oct  6 11:07:11 2026
+print-checkpoint/stat-load/p6b.run.csv	
+print-checkpoint/stat-load/p6b.run.csv	14325688003,,cycles:u,4243482602,100.00,,
+print-checkpoint/stat-load/p6b.run.csv	44271083030,,instructions:u,4243482602,100.00,,
+print-checkpoint/stat-load/p6b.run.csv	1340341452,,ls_bad_status2.stli_other:u,4243482602,100.00,,
+print-checkpoint/stat-load/p6b.run.csv	605008041,,de_dis_uop_queue_empty_di0:u,4243482602,100.00,,
+print-checkpoint/stat-load/p6b.run.csv	499429031,,op_cache_hit_miss.op_cache_miss:u,4243482602,100.00,,
+print-checkpoint/stat-load/p6b.run.csv	365,,probe_parser:ctxparse_p6b,4243482602,100.00,,
+print-checkpoint/stat-load/p8a.base.csv	# started on Tue Oct  6 11:07:01 2026
+print-checkpoint/stat-load/p8a.base.csv	
+print-checkpoint/stat-load/p8a.base.csv	478881492,,cycles:u,193290934,100.00,,
+print-checkpoint/stat-load/p8a.base.csv	1298753534,,instructions:u,193290934,100.00,,
+print-checkpoint/stat-load/p8a.base.csv	48388964,,ls_bad_status2.stli_other:u,193290934,100.00,,
+print-checkpoint/stat-load/p8a.base.csv	20997695,,de_dis_uop_queue_empty_di0:u,193290934,100.00,,
+print-checkpoint/stat-load/p8a.base.csv	13077329,,op_cache_hit_miss.op_cache_miss:u,193290934,100.00,,
+print-checkpoint/stat-load/p8a.base.csv	16,,probe_parser:ctxparse_p8a,193290934,100.00,,
+print-checkpoint/stat-load/p8a.run.csv	# started on Tue Oct  6 11:07:01 2026
+print-checkpoint/stat-load/p8a.run.csv	
+print-checkpoint/stat-load/p8a.run.csv	14295224705,,cycles:u,4233385680,100.00,,
+print-checkpoint/stat-load/p8a.run.csv	44138231613,,instructions:u,4233385680,100.00,,
+print-checkpoint/stat-load/p8a.run.csv	1340525008,,ls_bad_status2.stli_other:u,4233385680,100.00,,
+print-checkpoint/stat-load/p8a.run.csv	578785256,,de_dis_uop_queue_empty_di0:u,4233385680,100.00,,
+print-checkpoint/stat-load/p8a.run.csv	417667559,,op_cache_hit_miss.op_cache_miss:u,4233385680,100.00,,
+print-checkpoint/stat-load/p8a.run.csv	364,,probe_parser:ctxparse_p8a,4233385680,100.00,,
+print-checkpoint/stat-load/p8b.base.csv	# started on Tue Oct  6 11:07:06 2026
+print-checkpoint/stat-load/p8b.base.csv	
+print-checkpoint/stat-load/p8b.base.csv	480167751,,cycles:u,194626373,100.00,,
+print-checkpoint/stat-load/p8b.base.csv	1298752666,,instructions:u,194626373,100.00,,
+print-checkpoint/stat-load/p8b.base.csv	48475988,,ls_bad_status2.stli_other:u,194626373,100.00,,
+print-checkpoint/stat-load/p8b.base.csv	21322103,,de_dis_uop_queue_empty_di0:u,194626373,100.00,,
+print-checkpoint/stat-load/p8b.base.csv	13003928,,op_cache_hit_miss.op_cache_miss:u,194626373,100.00,,
+print-checkpoint/stat-load/p8b.base.csv	16,,probe_parser:ctxparse_p8b,194626373,100.00,,
+print-checkpoint/stat-load/p8b.run.csv	# started on Tue Oct  6 11:07:06 2026
+print-checkpoint/stat-load/p8b.run.csv	
+print-checkpoint/stat-load/p8b.run.csv	14316570904,,cycles:u,4236383936,100.00,,
+print-checkpoint/stat-load/p8b.run.csv	44384422983,,instructions:u,4236383936,100.00,,
+print-checkpoint/stat-load/p8b.run.csv	1354022130,,ls_bad_status2.stli_other:u,4236383936,100.00,,
+print-checkpoint/stat-load/p8b.run.csv	565188000,,de_dis_uop_queue_empty_di0:u,4236383936,100.00,,
+print-checkpoint/stat-load/p8b.run.csv	422102706,,op_cache_hit_miss.op_cache_miss:u,4236383936,100.00,,
+print-checkpoint/stat-load/p8b.run.csv	366,,probe_parser:ctxparse_p8b,4236383936,100.00,,
+print-checkpoint/stat-parse/p6a.base.csv	# started on Tue Oct  6 11:06:36 2026
+print-checkpoint/stat-parse/p6a.base.csv	
+print-checkpoint/stat-parse/p6a.base.csv	493384560,,cycles:u,200968431,100.00,,
+print-checkpoint/stat-parse/p6a.base.csv	1316667008,,instructions:u,200968431,100.00,,
+print-checkpoint/stat-parse/p6a.base.csv	50266250,,ls_bad_status2.stli_other:u,200968431,100.00,,
+print-checkpoint/stat-parse/p6a.base.csv	21150281,,de_dis_uop_queue_empty_di0:u,200968431,100.00,,
+print-checkpoint/stat-parse/p6a.base.csv	13009140,,op_cache_hit_miss.op_cache_miss:u,200968431,100.00,,
+print-checkpoint/stat-parse/p6a.base.csv	16,,probe_parser:ctxparse_p6a,200968431,100.00,,
+print-checkpoint/stat-parse/p6a.run.csv	# started on Tue Oct  6 11:06:37 2026
+print-checkpoint/stat-parse/p6a.run.csv	
+print-checkpoint/stat-parse/p6a.run.csv	14210057623,,cycles:u,4209782028,100.00,,
+print-checkpoint/stat-parse/p6a.run.csv	46980210432,,instructions:u,4209782028,100.00,,
+print-checkpoint/stat-parse/p6a.run.csv	912870448,,ls_bad_status2.stli_other:u,4209782028,100.00,,
+print-checkpoint/stat-parse/p6a.run.csv	754669569,,de_dis_uop_queue_empty_di0:u,4209782028,100.00,,
+print-checkpoint/stat-parse/p6a.run.csv	574946851,,op_cache_hit_miss.op_cache_miss:u,4209782028,100.00,,
+print-checkpoint/stat-parse/p6a.run.csv	715,,probe_parser:ctxparse_p6a,4209782028,100.00,,
+print-checkpoint/stat-parse/p6b.base.csv	# started on Tue Oct  6 11:06:51 2026
+print-checkpoint/stat-parse/p6b.base.csv	
+print-checkpoint/stat-parse/p6b.base.csv	484360313,,cycles:u,198269492,100.00,,
+print-checkpoint/stat-parse/p6b.base.csv	1316670522,,instructions:u,198269492,100.00,,
+print-checkpoint/stat-parse/p6b.base.csv	50956786,,ls_bad_status2.stli_other:u,198269492,100.00,,
+print-checkpoint/stat-parse/p6b.base.csv	20853222,,de_dis_uop_queue_empty_di0:u,198269492,100.00,,
+print-checkpoint/stat-parse/p6b.base.csv	12983401,,op_cache_hit_miss.op_cache_miss:u,198269492,100.00,,
+print-checkpoint/stat-parse/p6b.base.csv	16,,probe_parser:ctxparse_p6b,198269492,100.00,,
+print-checkpoint/stat-parse/p6b.run.csv	# started on Tue Oct  6 11:06:52 2026
+print-checkpoint/stat-parse/p6b.run.csv	
+print-checkpoint/stat-parse/p6b.run.csv	14208230236,,cycles:u,4210935826,100.00,,
+print-checkpoint/stat-parse/p6b.run.csv	47241519618,,instructions:u,4210935826,100.00,,
+print-checkpoint/stat-parse/p6b.run.csv	917915111,,ls_bad_status2.stli_other:u,4210935826,100.00,,
+print-checkpoint/stat-parse/p6b.run.csv	732366862,,de_dis_uop_queue_empty_di0:u,4210935826,100.00,,
+print-checkpoint/stat-parse/p6b.run.csv	578150904,,op_cache_hit_miss.op_cache_miss:u,4210935826,100.00,,
+print-checkpoint/stat-parse/p6b.run.csv	719,,probe_parser:ctxparse_p6b,4210935826,100.00,,
+print-checkpoint/stat-parse/p8a.base.csv	# started on Tue Oct  6 11:06:41 2026
+print-checkpoint/stat-parse/p8a.base.csv	
+print-checkpoint/stat-parse/p8a.base.csv	485665606,,cycles:u,197649630,100.00,,
+print-checkpoint/stat-parse/p8a.base.csv	1298754913,,instructions:u,197649630,100.00,,
+print-checkpoint/stat-parse/p8a.base.csv	48618025,,ls_bad_status2.stli_other:u,197649630,100.00,,
+print-checkpoint/stat-parse/p8a.base.csv	22001120,,de_dis_uop_queue_empty_di0:u,197649630,100.00,,
+print-checkpoint/stat-parse/p8a.base.csv	12967698,,op_cache_hit_miss.op_cache_miss:u,197649630,100.00,,
+print-checkpoint/stat-parse/p8a.base.csv	16,,probe_parser:ctxparse_p8a,197649630,100.00,,
+print-checkpoint/stat-parse/p8a.run.csv	# started on Tue Oct  6 11:06:42 2026
+print-checkpoint/stat-parse/p8a.run.csv	
+print-checkpoint/stat-parse/p8a.run.csv	14209455529,,cycles:u,4208060651,100.00,,
+print-checkpoint/stat-parse/p8a.run.csv	47027662905,,instructions:u,4208060651,100.00,,
+print-checkpoint/stat-parse/p8a.run.csv	917322795,,ls_bad_status2.stli_other:u,4208060651,100.00,,
+print-checkpoint/stat-parse/p8a.run.csv	720947350,,de_dis_uop_queue_empty_di0:u,4208060651,100.00,,
+print-checkpoint/stat-parse/p8a.run.csv	493147069,,op_cache_hit_miss.op_cache_miss:u,4208060651,100.00,,
+print-checkpoint/stat-parse/p8a.run.csv	716,,probe_parser:ctxparse_p8a,4208060651,100.00,,
+print-checkpoint/stat-parse/p8b.base.csv	# started on Tue Oct  6 11:06:46 2026
+print-checkpoint/stat-parse/p8b.base.csv	
+print-checkpoint/stat-parse/p8b.base.csv	486894749,,cycles:u,200028334,100.00,,
+print-checkpoint/stat-parse/p8b.base.csv	1298752187,,instructions:u,200028334,100.00,,
+print-checkpoint/stat-parse/p8b.base.csv	48479185,,ls_bad_status2.stli_other:u,200028334,100.00,,
+print-checkpoint/stat-parse/p8b.base.csv	22342007,,de_dis_uop_queue_empty_di0:u,200028334,100.00,,
+print-checkpoint/stat-parse/p8b.base.csv	13017807,,op_cache_hit_miss.op_cache_miss:u,200028334,100.00,,
+print-checkpoint/stat-parse/p8b.base.csv	16,,probe_parser:ctxparse_p8b,200028334,100.00,,
+print-checkpoint/stat-parse/p8b.run.csv	# started on Tue Oct  6 11:06:47 2026
+print-checkpoint/stat-parse/p8b.run.csv	
+print-checkpoint/stat-parse/p8b.run.csv	14235744737,,cycles:u,4211519795,100.00,,
+print-checkpoint/stat-parse/p8b.run.csv	46897095804,,instructions:u,4211519795,100.00,,
+print-checkpoint/stat-parse/p8b.run.csv	905795338,,ls_bad_status2.stli_other:u,4211519795,100.00,,
+print-checkpoint/stat-parse/p8b.run.csv	733321815,,de_dis_uop_queue_empty_di0:u,4211519795,100.00,,
+print-checkpoint/stat-parse/p8b.run.csv	497307601,,op_cache_hit_miss.op_cache_miss:u,4211519795,100.00,,
+print-checkpoint/stat-parse/p8b.run.csv	714,,probe_parser:ctxparse_p8b,4211519795,100.00,,
+source-and-build-checkpoint/abba-build-syn/p8a.base.csv	# started on Tue Oct  6 14:06:47 2026
+source-and-build-checkpoint/abba-build-syn/p8a.base.csv	
+source-and-build-checkpoint/abba-build-syn/p8a.base.csv	481974017,,cycles:u,197062785,100.00,,
+source-and-build-checkpoint/abba-build-syn/p8a.base.csv	1298870358,,instructions:u,197062785,100.00,,
+source-and-build-checkpoint/abba-build-syn/p8a.base.csv	48065235,,ls_bad_status2.stli_other:u,197062785,100.00,,
+source-and-build-checkpoint/abba-build-syn/p8a.base.csv	1358011,,branch-misses:u,197062785,100.00,,
+source-and-build-checkpoint/abba-build-syn/p8a.base.csv	21905244,,de_dis_uop_queue_empty_di0:u,197062785,100.00,,
+source-and-build-checkpoint/abba-build-syn/p8a.base.csv	9,,probe_parser:ctxparse_p8a,197062785,100.00,,
+source-and-build-checkpoint/abba-build-syn/p8a.run.csv	# started on Tue Oct  6 14:06:47 2026
+source-and-build-checkpoint/abba-build-syn/p8a.run.csv	
+source-and-build-checkpoint/abba-build-syn/p8a.run.csv	14182054374,,cycles:u,4200484805,100.00,,
+source-and-build-checkpoint/abba-build-syn/p8a.run.csv	43384153771,,instructions:u,4200484805,100.00,,
+source-and-build-checkpoint/abba-build-syn/p8a.run.csv	1377893300,,ls_bad_status2.stli_other:u,4200484805,100.00,,
+source-and-build-checkpoint/abba-build-syn/p8a.run.csv	41251905,,branch-misses:u,4200484805,100.00,,
+source-and-build-checkpoint/abba-build-syn/p8a.run.csv	571580632,,de_dis_uop_queue_empty_di0:u,4200484805,100.00,,
+source-and-build-checkpoint/abba-build-syn/p8a.run.csv	351,,probe_parser:ctxparse_p8a,4200484805,100.00,,
+source-and-build-checkpoint/abba-build-syn/p8b.base.csv	# started on Tue Oct  6 14:07:02 2026
+source-and-build-checkpoint/abba-build-syn/p8b.base.csv	
+source-and-build-checkpoint/abba-build-syn/p8b.base.csv	492509160,,cycles:u,203620643,100.00,,
+source-and-build-checkpoint/abba-build-syn/p8b.base.csv	1298870454,,instructions:u,203620643,100.00,,
+source-and-build-checkpoint/abba-build-syn/p8b.base.csv	47092334,,ls_bad_status2.stli_other:u,203620643,100.00,,
+source-and-build-checkpoint/abba-build-syn/p8b.base.csv	1385548,,branch-misses:u,203620643,100.00,,
+source-and-build-checkpoint/abba-build-syn/p8b.base.csv	26059004,,de_dis_uop_queue_empty_di0:u,203620643,100.00,,
+source-and-build-checkpoint/abba-build-syn/p8b.base.csv	9,,probe_parser:ctxparse_p8b,203620643,100.00,,
+source-and-build-checkpoint/abba-build-syn/p8b.run.csv	# started on Tue Oct  6 14:07:02 2026
+source-and-build-checkpoint/abba-build-syn/p8b.run.csv	
+source-and-build-checkpoint/abba-build-syn/p8b.run.csv	14118225280,,cycles:u,4181383221,100.00,,
+source-and-build-checkpoint/abba-build-syn/p8b.run.csv	43384134218,,instructions:u,4181383221,100.00,,
+source-and-build-checkpoint/abba-build-syn/p8b.run.csv	1378835741,,ls_bad_status2.stli_other:u,4181383221,100.00,,
+source-and-build-checkpoint/abba-build-syn/p8b.run.csv	40996916,,branch-misses:u,4181383221,100.00,,
+source-and-build-checkpoint/abba-build-syn/p8b.run.csv	550591485,,de_dis_uop_queue_empty_di0:u,4181383221,100.00,,
+source-and-build-checkpoint/abba-build-syn/p8b.run.csv	351,,probe_parser:ctxparse_p8b,4181383221,100.00,,
+source-and-build-checkpoint/abba-build-syn/p9a.base.csv	# started on Tue Oct  6 14:06:52 2026
+source-and-build-checkpoint/abba-build-syn/p9a.base.csv	
+source-and-build-checkpoint/abba-build-syn/p9a.base.csv	461230472,,cycles:u,191958863,100.00,,
+source-and-build-checkpoint/abba-build-syn/p9a.base.csv	1238330878,,instructions:u,191958863,100.00,,
+source-and-build-checkpoint/abba-build-syn/p9a.base.csv	44442280,,ls_bad_status2.stli_other:u,191958863,100.00,,
+source-and-build-checkpoint/abba-build-syn/p9a.base.csv	1382233,,branch-misses:u,191958863,100.00,,
+source-and-build-checkpoint/abba-build-syn/p9a.base.csv	21781525,,de_dis_uop_queue_empty_di0:u,191958863,100.00,,
+source-and-build-checkpoint/abba-build-syn/p9a.base.csv	9,,probe_parser:ctxparse_p9a,191958863,100.00,,
+source-and-build-checkpoint/abba-build-syn/p9a.run.csv	# started on Tue Oct  6 14:06:52 2026
+source-and-build-checkpoint/abba-build-syn/p9a.run.csv	
+source-and-build-checkpoint/abba-build-syn/p9a.run.csv	14156680735,,cycles:u,4189911400,100.00,,
+source-and-build-checkpoint/abba-build-syn/p9a.run.csv	45289559778,,instructions:u,4189911400,100.00,,
+source-and-build-checkpoint/abba-build-syn/p9a.run.csv	993521512,,ls_bad_status2.stli_other:u,4189911400,100.00,,
+source-and-build-checkpoint/abba-build-syn/p9a.run.csv	47555405,,branch-misses:u,4189911400,100.00,,
+source-and-build-checkpoint/abba-build-syn/p9a.run.csv	744737534,,de_dis_uop_queue_empty_di0:u,4189911400,100.00,,
+source-and-build-checkpoint/abba-build-syn/p9a.run.csv	412,,probe_parser:ctxparse_p9a,4189911400,100.00,,
+source-and-build-checkpoint/abba-build-syn/p9b.base.csv	# started on Tue Oct  6 14:06:57 2026
+source-and-build-checkpoint/abba-build-syn/p9b.base.csv	
+source-and-build-checkpoint/abba-build-syn/p9b.base.csv	456400414,,cycles:u,187819896,100.00,,
+source-and-build-checkpoint/abba-build-syn/p9b.base.csv	1238329513,,instructions:u,187819896,100.00,,
+source-and-build-checkpoint/abba-build-syn/p9b.base.csv	43852371,,ls_bad_status2.stli_other:u,187819896,100.00,,
+source-and-build-checkpoint/abba-build-syn/p9b.base.csv	1384849,,branch-misses:u,187819896,100.00,,
+source-and-build-checkpoint/abba-build-syn/p9b.base.csv	22051567,,de_dis_uop_queue_empty_di0:u,187819896,100.00,,
+source-and-build-checkpoint/abba-build-syn/p9b.base.csv	9,,probe_parser:ctxparse_p9b,187819896,100.00,,
+source-and-build-checkpoint/abba-build-syn/p9b.run.csv	# started on Tue Oct  6 14:06:57 2026
+source-and-build-checkpoint/abba-build-syn/p9b.run.csv	
+source-and-build-checkpoint/abba-build-syn/p9b.run.csv	14141550292,,cycles:u,4190138046,100.00,,
+source-and-build-checkpoint/abba-build-syn/p9b.run.csv	45508203084,,instructions:u,4190138046,100.00,,
+source-and-build-checkpoint/abba-build-syn/p9b.run.csv	1000118939,,ls_bad_status2.stli_other:u,4190138046,100.00,,
+source-and-build-checkpoint/abba-build-syn/p9b.run.csv	47168795,,branch-misses:u,4190138046,100.00,,
+source-and-build-checkpoint/abba-build-syn/p9b.run.csv	740209552,,de_dis_uop_queue_empty_di0:u,4190138046,100.00,,
+source-and-build-checkpoint/abba-build-syn/p9b.run.csv	414,,probe_parser:ctxparse_p9b,4190138046,100.00,,
+source-and-build-checkpoint/abba-load-syn/p8a.base.csv	# started on Tue Oct  6 14:04:37 2026
+source-and-build-checkpoint/abba-load-syn/p8a.base.csv	
+source-and-build-checkpoint/abba-load-syn/p8a.base.csv	480095875,,cycles:u,196132927,100.00,,
+source-and-build-checkpoint/abba-load-syn/p8a.base.csv	1298866618,,instructions:u,196132927,100.00,,
+source-and-build-checkpoint/abba-load-syn/p8a.base.csv	48265556,,ls_bad_status2.stli_other:u,196132927,100.00,,
+source-and-build-checkpoint/abba-load-syn/p8a.base.csv	1362647,,branch-misses:u,196132927,100.00,,
+source-and-build-checkpoint/abba-load-syn/p8a.base.csv	21271107,,de_dis_uop_queue_empty_di0:u,196132927,100.00,,
+source-and-build-checkpoint/abba-load-syn/p8a.base.csv	16,,probe_parser:ctxparse_p8a,196132927,100.00,,
+source-and-build-checkpoint/abba-load-syn/p8a.run.csv	# started on Tue Oct  6 14:04:38 2026
+source-and-build-checkpoint/abba-load-syn/p8a.run.csv	
+source-and-build-checkpoint/abba-load-syn/p8a.run.csv	15622409372,,cycles:u,4623583395,100.00,,
+source-and-build-checkpoint/abba-load-syn/p8a.run.csv	43751296837,,instructions:u,4623583395,100.00,,
+source-and-build-checkpoint/abba-load-syn/p8a.run.csv	1283504260,,ls_bad_status2.stli_other:u,4623583395,100.00,,
+source-and-build-checkpoint/abba-load-syn/p8a.run.csv	42234896,,branch-misses:u,4623583395,100.00,,
+source-and-build-checkpoint/abba-load-syn/p8a.run.csv	887394715,,de_dis_uop_queue_empty_di0:u,4623583395,100.00,,
+source-and-build-checkpoint/abba-load-syn/p8a.run.csv	361,,probe_parser:ctxparse_p8a,4623583395,100.00,,
+source-and-build-checkpoint/abba-load-syn/p8b.base.csv	# started on Tue Oct  6 14:04:52 2026
+source-and-build-checkpoint/abba-load-syn/p8b.base.csv	
+source-and-build-checkpoint/abba-load-syn/p8b.base.csv	485952780,,cycles:u,197669528,100.00,,
+source-and-build-checkpoint/abba-load-syn/p8b.base.csv	1298865426,,instructions:u,197669528,100.00,,
+source-and-build-checkpoint/abba-load-syn/p8b.base.csv	48408340,,ls_bad_status2.stli_other:u,197669528,100.00,,
+source-and-build-checkpoint/abba-load-syn/p8b.base.csv	1370057,,branch-misses:u,197669528,100.00,,
+source-and-build-checkpoint/abba-load-syn/p8b.base.csv	21587744,,de_dis_uop_queue_empty_di0:u,197669528,100.00,,
+source-and-build-checkpoint/abba-load-syn/p8b.base.csv	16,,probe_parser:ctxparse_p8b,197669528,100.00,,
+source-and-build-checkpoint/abba-load-syn/p8b.run.csv	# started on Tue Oct  6 14:04:53 2026
+source-and-build-checkpoint/abba-load-syn/p8b.run.csv	
+source-and-build-checkpoint/abba-load-syn/p8b.run.csv	14310584727,,cycles:u,4238363901,100.00,,
+source-and-build-checkpoint/abba-load-syn/p8b.run.csv	44120404352,,instructions:u,4238363901,100.00,,
+source-and-build-checkpoint/abba-load-syn/p8b.run.csv	1331967104,,ls_bad_status2.stli_other:u,4238363901,100.00,,
+source-and-build-checkpoint/abba-load-syn/p8b.run.csv	42223935,,branch-misses:u,4238363901,100.00,,
+source-and-build-checkpoint/abba-load-syn/p8b.run.csv	614907585,,de_dis_uop_queue_empty_di0:u,4238363901,100.00,,
+source-and-build-checkpoint/abba-load-syn/p8b.run.csv	364,,probe_parser:ctxparse_p8b,4238363901,100.00,,
+source-and-build-checkpoint/abba-load-syn/p9a.base.csv	# started on Tue Oct  6 14:04:43 2026
+source-and-build-checkpoint/abba-load-syn/p9a.base.csv	
+source-and-build-checkpoint/abba-load-syn/p9a.base.csv	568507970,,cycles:u,232836625,100.00,,
+source-and-build-checkpoint/abba-load-syn/p9a.base.csv	1238332284,,instructions:u,232836625,100.00,,
+source-and-build-checkpoint/abba-load-syn/p9a.base.csv	40710632,,ls_bad_status2.stli_other:u,232836625,100.00,,
+source-and-build-checkpoint/abba-load-syn/p9a.base.csv	1458192,,branch-misses:u,232836625,100.00,,
+source-and-build-checkpoint/abba-load-syn/p9a.base.csv	36785763,,de_dis_uop_queue_empty_di0:u,232836625,100.00,,
+source-and-build-checkpoint/abba-load-syn/p9a.base.csv	16,,probe_parser:ctxparse_p9a,232836625,100.00,,
+source-and-build-checkpoint/abba-load-syn/p9a.run.csv	# started on Tue Oct  6 14:04:43 2026
+source-and-build-checkpoint/abba-load-syn/p9a.run.csv	
+source-and-build-checkpoint/abba-load-syn/p9a.run.csv	13342724203,,cycles:u,3969944316,100.00,,
+source-and-build-checkpoint/abba-load-syn/p9a.run.csv	38291245512,,instructions:u,3969944316,100.00,,
+source-and-build-checkpoint/abba-load-syn/p9a.run.csv	811905013,,ls_bad_status2.stli_other:u,3969944316,100.00,,
+source-and-build-checkpoint/abba-load-syn/p9a.run.csv	40970030,,branch-misses:u,3969944316,100.00,,
+source-and-build-checkpoint/abba-load-syn/p9a.run.csv	676521640,,de_dis_uop_queue_empty_di0:u,3969944316,100.00,,
+source-and-build-checkpoint/abba-load-syn/p9a.run.csv	355,,probe_parser:ctxparse_p9a,3969944316,100.00,,
+source-and-build-checkpoint/abba-load-syn/p9b.base.csv	# started on Tue Oct  6 14:04:47 2026
+source-and-build-checkpoint/abba-load-syn/p9b.base.csv	
+source-and-build-checkpoint/abba-load-syn/p9b.base.csv	460004748,,cycles:u,188843000,100.00,,
+source-and-build-checkpoint/abba-load-syn/p9b.base.csv	1238324361,,instructions:u,188843000,100.00,,
+source-and-build-checkpoint/abba-load-syn/p9b.base.csv	44545986,,ls_bad_status2.stli_other:u,188843000,100.00,,
+source-and-build-checkpoint/abba-load-syn/p9b.base.csv	1366169,,branch-misses:u,188843000,100.00,,
+source-and-build-checkpoint/abba-load-syn/p9b.base.csv	20095569,,de_dis_uop_queue_empty_di0:u,188843000,100.00,,
+source-and-build-checkpoint/abba-load-syn/p9b.base.csv	16,,probe_parser:ctxparse_p9b,188843000,100.00,,
+source-and-build-checkpoint/abba-load-syn/p9b.run.csv	# started on Tue Oct  6 14:04:48 2026
+source-and-build-checkpoint/abba-load-syn/p9b.run.csv	
+source-and-build-checkpoint/abba-load-syn/p9b.run.csv	14186330759,,cycles:u,4196858961,100.00,,
+source-and-build-checkpoint/abba-load-syn/p9b.run.csv	45832365128,,instructions:u,4196858961,100.00,,
+source-and-build-checkpoint/abba-load-syn/p9b.run.csv	961275781,,ls_bad_status2.stli_other:u,4196858961,100.00,,
+source-and-build-checkpoint/abba-load-syn/p9b.run.csv	48166426,,branch-misses:u,4196858961,100.00,,
+source-and-build-checkpoint/abba-load-syn/p9b.run.csv	673306221,,de_dis_uop_queue_empty_di0:u,4196858961,100.00,,
+source-and-build-checkpoint/abba-load-syn/p9b.run.csv	424,,probe_parser:ctxparse_p9b,4196858961,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p8a.base.csv	# started on Tue Oct  6 14:06:27 2026
+source-and-build-checkpoint/abba-load-syn-r2/p8a.base.csv	
+source-and-build-checkpoint/abba-load-syn-r2/p8a.base.csv	481800754,,cycles:u,197185769,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p8a.base.csv	1298742032,,instructions:u,197185769,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p8a.base.csv	48652701,,ls_bad_status2.stli_other:u,197185769,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p8a.base.csv	1374764,,branch-misses:u,197185769,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p8a.base.csv	21372571,,de_dis_uop_queue_empty_di0:u,197185769,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p8a.base.csv	16,,probe_parser:ctxparse_p8a,197185769,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p8a.run.csv	# started on Tue Oct  6 14:06:28 2026
+source-and-build-checkpoint/abba-load-syn-r2/p8a.run.csv	
+source-and-build-checkpoint/abba-load-syn-r2/p8a.run.csv	14317976429,,cycles:u,4229503265,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p8a.run.csv	44002863616,,instructions:u,4229503265,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p8a.run.csv	1332149035,,ls_bad_status2.stli_other:u,4229503265,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p8a.run.csv	42896223,,branch-misses:u,4229503265,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p8a.run.csv	615331523,,de_dis_uop_queue_empty_di0:u,4229503265,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p8a.run.csv	363,,probe_parser:ctxparse_p8a,4229503265,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p8b.base.csv	# started on Tue Oct  6 14:06:42 2026
+source-and-build-checkpoint/abba-load-syn-r2/p8b.base.csv	
+source-and-build-checkpoint/abba-load-syn-r2/p8b.base.csv	488099101,,cycles:u,196307974,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p8b.base.csv	1298742086,,instructions:u,196307974,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p8b.base.csv	48082001,,ls_bad_status2.stli_other:u,196307974,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p8b.base.csv	1378604,,branch-misses:u,196307974,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p8b.base.csv	22257976,,de_dis_uop_queue_empty_di0:u,196307974,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p8b.base.csv	16,,probe_parser:ctxparse_p8b,196307974,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p8b.run.csv	# started on Tue Oct  6 14:06:42 2026
+source-and-build-checkpoint/abba-load-syn-r2/p8b.run.csv	
+source-and-build-checkpoint/abba-load-syn-r2/p8b.run.csv	14289070937,,cycles:u,4237035911,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p8b.run.csv	44248848237,,instructions:u,4237035911,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p8b.run.csv	1340801464,,ls_bad_status2.stli_other:u,4237035911,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p8b.run.csv	41837756,,branch-misses:u,4237035911,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p8b.run.csv	568609881,,de_dis_uop_queue_empty_di0:u,4237035911,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p8b.run.csv	365,,probe_parser:ctxparse_p8b,4237035911,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p9a.base.csv	# started on Tue Oct  6 14:06:32 2026
+source-and-build-checkpoint/abba-load-syn-r2/p9a.base.csv	
+source-and-build-checkpoint/abba-load-syn-r2/p9a.base.csv	455200446,,cycles:u,190783232,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p9a.base.csv	1238210129,,instructions:u,190783232,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p9a.base.csv	44277557,,ls_bad_status2.stli_other:u,190783232,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p9a.base.csv	1372034,,branch-misses:u,190783232,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p9a.base.csv	20079535,,de_dis_uop_queue_empty_di0:u,190783232,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p9a.base.csv	16,,probe_parser:ctxparse_p9a,190783232,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p9a.run.csv	# started on Tue Oct  6 14:06:33 2026
+source-and-build-checkpoint/abba-load-syn-r2/p9a.run.csv	
+source-and-build-checkpoint/abba-load-syn-r2/p9a.run.csv	14083094400,,cycles:u,4177429016,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p9a.run.csv	45701815565,,instructions:u,4177429016,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p9a.run.csv	967117462,,ls_bad_status2.stli_other:u,4177429016,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p9a.run.csv	47901112,,branch-misses:u,4177429016,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p9a.run.csv	669603457,,de_dis_uop_queue_empty_di0:u,4177429016,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p9a.run.csv	423,,probe_parser:ctxparse_p9a,4177429016,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p9b.base.csv	# started on Tue Oct  6 14:06:37 2026
+source-and-build-checkpoint/abba-load-syn-r2/p9b.base.csv	
+source-and-build-checkpoint/abba-load-syn-r2/p9b.base.csv	458584128,,cycles:u,192553126,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p9b.base.csv	1238211367,,instructions:u,192553126,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p9b.base.csv	44152072,,ls_bad_status2.stli_other:u,192553126,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p9b.base.csv	1382658,,branch-misses:u,192553126,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p9b.base.csv	21009530,,de_dis_uop_queue_empty_di0:u,192553126,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p9b.base.csv	16,,probe_parser:ctxparse_p9b,192553126,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p9b.run.csv	# started on Tue Oct  6 14:06:38 2026
+source-and-build-checkpoint/abba-load-syn-r2/p9b.run.csv	
+source-and-build-checkpoint/abba-load-syn-r2/p9b.run.csv	14018841708,,cycles:u,4154078059,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p9b.run.csv	45483267581,,instructions:u,4154078059,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p9b.run.csv	957913667,,ls_bad_status2.stli_other:u,4154078059,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p9b.run.csv	46944602,,branch-misses:u,4154078059,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p9b.run.csv	663802611,,de_dis_uop_queue_empty_di0:u,4154078059,100.00,,
+source-and-build-checkpoint/abba-load-syn-r2/p9b.run.csv	421,,probe_parser:ctxparse_p9b,4154078059,100.00,,
+source-and-build-checkpoint/abba-parse-def/p8a.base.csv	# started on Tue Oct  6 14:03:15 2026
+source-and-build-checkpoint/abba-parse-def/p8a.base.csv	
+source-and-build-checkpoint/abba-parse-def/p8a.base.csv	481055528,,cycles:u,195656031,100.00,,
+source-and-build-checkpoint/abba-parse-def/p8a.base.csv	1298868246,,instructions:u,195656031,100.00,,
+source-and-build-checkpoint/abba-parse-def/p8a.base.csv	48159053,,ls_bad_status2.stli_other:u,195656031,100.00,,
+source-and-build-checkpoint/abba-parse-def/p8a.base.csv	1372614,,branch-misses:u,195656031,100.00,,
+source-and-build-checkpoint/abba-parse-def/p8a.base.csv	21927159,,de_dis_uop_queue_empty_di0:u,195656031,100.00,,
+source-and-build-checkpoint/abba-parse-def/p8a.base.csv	16,,probe_parser:ctxparse_p8a,195656031,100.00,,
+source-and-build-checkpoint/abba-parse-def/p8a.run.csv	# started on Tue Oct  6 14:03:15 2026
+source-and-build-checkpoint/abba-parse-def/p8a.run.csv	
+source-and-build-checkpoint/abba-parse-def/p8a.run.csv	14228698179,,cycles:u,4236042666,100.00,,
+source-and-build-checkpoint/abba-parse-def/p8a.run.csv	47033734561,,instructions:u,4236042666,100.00,,
+source-and-build-checkpoint/abba-parse-def/p8a.run.csv	921903592,,ls_bad_status2.stli_other:u,4236042666,100.00,,
+source-and-build-checkpoint/abba-parse-def/p8a.run.csv	50963952,,branch-misses:u,4236042666,100.00,,
+source-and-build-checkpoint/abba-parse-def/p8a.run.csv	759351965,,de_dis_uop_queue_empty_di0:u,4236042666,100.00,,
+source-and-build-checkpoint/abba-parse-def/p8a.run.csv	20442,,probe_parser:ctxparse_p8a,4236042666,100.00,,
+source-and-build-checkpoint/abba-parse-def/p8b.base.csv	# started on Tue Oct  6 14:03:30 2026
+source-and-build-checkpoint/abba-parse-def/p8b.base.csv	
+source-and-build-checkpoint/abba-parse-def/p8b.base.csv	532651389,,cycles:u,213768013,100.00,,
+source-and-build-checkpoint/abba-parse-def/p8b.base.csv	1298868230,,instructions:u,213768013,100.00,,
+source-and-build-checkpoint/abba-parse-def/p8b.base.csv	43125270,,ls_bad_status2.stli_other:u,213768013,100.00,,
+source-and-build-checkpoint/abba-parse-def/p8b.base.csv	1434952,,branch-misses:u,213768013,100.00,,
+source-and-build-checkpoint/abba-parse-def/p8b.base.csv	34733120,,de_dis_uop_queue_empty_di0:u,213768013,100.00,,
+source-and-build-checkpoint/abba-parse-def/p8b.base.csv	16,,probe_parser:ctxparse_p8b,213768013,100.00,,
+source-and-build-checkpoint/abba-parse-def/p8b.run.csv	# started on Tue Oct  6 14:03:30 2026
+source-and-build-checkpoint/abba-parse-def/p8b.run.csv	
+source-and-build-checkpoint/abba-parse-def/p8b.run.csv	14124336109,,cycles:u,4204159502,100.00,,
+source-and-build-checkpoint/abba-parse-def/p8b.run.csv	46993468823,,instructions:u,4204159502,100.00,,
+source-and-build-checkpoint/abba-parse-def/p8b.run.csv	922218526,,ls_bad_status2.stli_other:u,4204159502,100.00,,
+source-and-build-checkpoint/abba-parse-def/p8b.run.csv	50099915,,branch-misses:u,4204159502,100.00,,
+source-and-build-checkpoint/abba-parse-def/p8b.run.csv	725435915,,de_dis_uop_queue_empty_di0:u,4204159502,100.00,,
+source-and-build-checkpoint/abba-parse-def/p8b.run.csv	20424,,probe_parser:ctxparse_p8b,4204159502,100.00,,
+source-and-build-checkpoint/abba-parse-def/p9a.base.csv	# started on Tue Oct  6 14:03:20 2026
+source-and-build-checkpoint/abba-parse-def/p9a.base.csv	
+source-and-build-checkpoint/abba-parse-def/p9a.base.csv	458935872,,cycles:u,192657721,100.00,,
+source-and-build-checkpoint/abba-parse-def/p9a.base.csv	1238329772,,instructions:u,192657721,100.00,,
+source-and-build-checkpoint/abba-parse-def/p9a.base.csv	44141034,,ls_bad_status2.stli_other:u,192657721,100.00,,
+source-and-build-checkpoint/abba-parse-def/p9a.base.csv	1366356,,branch-misses:u,192657721,100.00,,
+source-and-build-checkpoint/abba-parse-def/p9a.base.csv	21124016,,de_dis_uop_queue_empty_di0:u,192657721,100.00,,
+source-and-build-checkpoint/abba-parse-def/p9a.base.csv	16,,probe_parser:ctxparse_p9a,192657721,100.00,,
+source-and-build-checkpoint/abba-parse-def/p9a.run.csv	# started on Tue Oct  6 14:03:20 2026
+source-and-build-checkpoint/abba-parse-def/p9a.run.csv	
+source-and-build-checkpoint/abba-parse-def/p9a.run.csv	14292475569,,cycles:u,4255007980,100.00,,
+source-and-build-checkpoint/abba-parse-def/p9a.run.csv	46415980895,,instructions:u,4255007980,100.00,,
+source-and-build-checkpoint/abba-parse-def/p9a.run.csv	965333280,,ls_bad_status2.stli_other:u,4255007980,100.00,,
+source-and-build-checkpoint/abba-parse-def/p9a.run.csv	57125711,,branch-misses:u,4255007980,100.00,,
+source-and-build-checkpoint/abba-parse-def/p9a.run.csv	837606928,,de_dis_uop_queue_empty_di0:u,4255007980,100.00,,
+source-and-build-checkpoint/abba-parse-def/p9a.run.csv	23684,,probe_parser:ctxparse_p9a,4255007980,100.00,,
+source-and-build-checkpoint/abba-parse-def/p9b.base.csv	# started on Tue Oct  6 14:03:25 2026
+source-and-build-checkpoint/abba-parse-def/p9b.base.csv	
+source-and-build-checkpoint/abba-parse-def/p9b.base.csv	462900384,,cycles:u,191595985,100.00,,
+source-and-build-checkpoint/abba-parse-def/p9b.base.csv	1238328904,,instructions:u,191595985,100.00,,
+source-and-build-checkpoint/abba-parse-def/p9b.base.csv	44229887,,ls_bad_status2.stli_other:u,191595985,100.00,,
+source-and-build-checkpoint/abba-parse-def/p9b.base.csv	1379679,,branch-misses:u,191595985,100.00,,
+source-and-build-checkpoint/abba-parse-def/p9b.base.csv	20772635,,de_dis_uop_queue_empty_di0:u,191595985,100.00,,
+source-and-build-checkpoint/abba-parse-def/p9b.base.csv	16,,probe_parser:ctxparse_p9b,191595985,100.00,,
+source-and-build-checkpoint/abba-parse-def/p9b.run.csv	# started on Tue Oct  6 14:03:25 2026
+source-and-build-checkpoint/abba-parse-def/p9b.run.csv	
+source-and-build-checkpoint/abba-parse-def/p9b.run.csv	14193188260,,cycles:u,4226312595,100.00,,
+source-and-build-checkpoint/abba-parse-def/p9b.run.csv	47612928782,,instructions:u,4226312595,100.00,,
+source-and-build-checkpoint/abba-parse-def/p9b.run.csv	995877969,,ls_bad_status2.stli_other:u,4226312595,100.00,,
+source-and-build-checkpoint/abba-parse-def/p9b.run.csv	57109577,,branch-misses:u,4226312595,100.00,,
+source-and-build-checkpoint/abba-parse-def/p9b.run.csv	732606365,,de_dis_uop_queue_empty_di0:u,4226312595,100.00,,
+source-and-build-checkpoint/abba-parse-def/p9b.run.csv	24311,,probe_parser:ctxparse_p9b,4226312595,100.00,,
+source-and-build-checkpoint/abba-parse-long/p8a.base.csv	# started on Tue Oct  6 14:04:17 2026
+source-and-build-checkpoint/abba-parse-long/p8a.base.csv	
+source-and-build-checkpoint/abba-parse-long/p8a.base.csv	486784537,,cycles:u,199651907,100.00,,
+source-and-build-checkpoint/abba-parse-long/p8a.base.csv	1298743249,,instructions:u,199651907,100.00,,
+source-and-build-checkpoint/abba-parse-long/p8a.base.csv	48866657,,ls_bad_status2.stli_other:u,199651907,100.00,,
+source-and-build-checkpoint/abba-parse-long/p8a.base.csv	1361691,,branch-misses:u,199651907,100.00,,
+source-and-build-checkpoint/abba-parse-long/p8a.base.csv	22339057,,de_dis_uop_queue_empty_di0:u,199651907,100.00,,
+source-and-build-checkpoint/abba-parse-long/p8a.base.csv	16,,probe_parser:ctxparse_p8a,199651907,100.00,,
+source-and-build-checkpoint/abba-parse-long/p8a.run.csv	# started on Tue Oct  6 14:04:17 2026
+source-and-build-checkpoint/abba-parse-long/p8a.run.csv	
+source-and-build-checkpoint/abba-parse-long/p8a.run.csv	14528897417,,cycles:u,4330903289,100.00,,
+source-and-build-checkpoint/abba-parse-long/p8a.run.csv	57665219164,,instructions:u,4330903289,100.00,,
+source-and-build-checkpoint/abba-parse-long/p8a.run.csv	2303636725,,ls_bad_status2.stli_other:u,4330903289,100.00,,
+source-and-build-checkpoint/abba-parse-long/p8a.run.csv	8244052,,branch-misses:u,4330903289,100.00,,
+source-and-build-checkpoint/abba-parse-long/p8a.run.csv	129809383,,de_dis_uop_queue_empty_di0:u,4330903289,100.00,,
+source-and-build-checkpoint/abba-parse-long/p8a.run.csv	19531,,probe_parser:ctxparse_p8a,4330903289,100.00,,
+source-and-build-checkpoint/abba-parse-long/p8b.base.csv	# started on Tue Oct  6 14:04:32 2026
+source-and-build-checkpoint/abba-parse-long/p8b.base.csv	
+source-and-build-checkpoint/abba-parse-long/p8b.base.csv	480674800,,cycles:u,196119799,100.00,,
+source-and-build-checkpoint/abba-parse-long/p8b.base.csv	1298740004,,instructions:u,196119799,100.00,,
+source-and-build-checkpoint/abba-parse-long/p8b.base.csv	48179465,,ls_bad_status2.stli_other:u,196119799,100.00,,
+source-and-build-checkpoint/abba-parse-long/p8b.base.csv	1368727,,branch-misses:u,196119799,100.00,,
+source-and-build-checkpoint/abba-parse-long/p8b.base.csv	21241162,,de_dis_uop_queue_empty_di0:u,196119799,100.00,,
+source-and-build-checkpoint/abba-parse-long/p8b.base.csv	16,,probe_parser:ctxparse_p8b,196119799,100.00,,
+source-and-build-checkpoint/abba-parse-long/p8b.run.csv	# started on Tue Oct  6 14:04:33 2026
+source-and-build-checkpoint/abba-parse-long/p8b.run.csv	
+source-and-build-checkpoint/abba-parse-long/p8b.run.csv	14529076870,,cycles:u,4327328078,100.00,,
+source-and-build-checkpoint/abba-parse-long/p8b.run.csv	57581450383,,instructions:u,4327328078,100.00,,
+source-and-build-checkpoint/abba-parse-long/p8b.run.csv	2329156465,,ls_bad_status2.stli_other:u,4327328078,100.00,,
+source-and-build-checkpoint/abba-parse-long/p8b.run.csv	8285792,,branch-misses:u,4327328078,100.00,,
+source-and-build-checkpoint/abba-parse-long/p8b.run.csv	116920099,,de_dis_uop_queue_empty_di0:u,4327328078,100.00,,
+source-and-build-checkpoint/abba-parse-long/p8b.run.csv	19502,,probe_parser:ctxparse_p8b,4327328078,100.00,,
+source-and-build-checkpoint/abba-parse-long/p9a.base.csv	# started on Tue Oct  6 14:04:22 2026
+source-and-build-checkpoint/abba-parse-long/p9a.base.csv	
+source-and-build-checkpoint/abba-parse-long/p9a.base.csv	455427057,,cycles:u,192003894,100.00,,
+source-and-build-checkpoint/abba-parse-long/p9a.base.csv	1238207055,,instructions:u,192003894,100.00,,
+source-and-build-checkpoint/abba-parse-long/p9a.base.csv	44002935,,ls_bad_status2.stli_other:u,192003894,100.00,,
+source-and-build-checkpoint/abba-parse-long/p9a.base.csv	1380568,,branch-misses:u,192003894,100.00,,
+source-and-build-checkpoint/abba-parse-long/p9a.base.csv	20410442,,de_dis_uop_queue_empty_di0:u,192003894,100.00,,
+source-and-build-checkpoint/abba-parse-long/p9a.base.csv	16,,probe_parser:ctxparse_p9a,192003894,100.00,,
+source-and-build-checkpoint/abba-parse-long/p9a.run.csv	# started on Tue Oct  6 14:04:22 2026
+source-and-build-checkpoint/abba-parse-long/p9a.run.csv	
+source-and-build-checkpoint/abba-parse-long/p9a.run.csv	15494632236,,cycles:u,4614837119,100.00,,
+source-and-build-checkpoint/abba-parse-long/p9a.run.csv	57572201416,,instructions:u,4614837119,100.00,,
+source-and-build-checkpoint/abba-parse-long/p9a.run.csv	2837398475,,ls_bad_status2.stli_other:u,4614837119,100.00,,
+source-and-build-checkpoint/abba-parse-long/p9a.run.csv	9223934,,branch-misses:u,4614837119,100.00,,
+source-and-build-checkpoint/abba-parse-long/p9a.run.csv	130844510,,de_dis_uop_queue_empty_di0:u,4614837119,100.00,,
+source-and-build-checkpoint/abba-parse-long/p9a.run.csv	22484,,probe_parser:ctxparse_p9a,4614837119,100.00,,
+source-and-build-checkpoint/abba-parse-long/p9b.base.csv	# started on Tue Oct  6 14:04:27 2026
+source-and-build-checkpoint/abba-parse-long/p9b.base.csv	
+source-and-build-checkpoint/abba-parse-long/p9b.base.csv	455166360,,cycles:u,187735122,100.00,,
+source-and-build-checkpoint/abba-parse-long/p9b.base.csv	1238210223,,instructions:u,187735122,100.00,,
+source-and-build-checkpoint/abba-parse-long/p9b.base.csv	44285098,,ls_bad_status2.stli_other:u,187735122,100.00,,
+source-and-build-checkpoint/abba-parse-long/p9b.base.csv	1383716,,branch-misses:u,187735122,100.00,,
+source-and-build-checkpoint/abba-parse-long/p9b.base.csv	20220667,,de_dis_uop_queue_empty_di0:u,187735122,100.00,,
+source-and-build-checkpoint/abba-parse-long/p9b.base.csv	16,,probe_parser:ctxparse_p9b,187735122,100.00,,
+source-and-build-checkpoint/abba-parse-long/p9b.run.csv	# started on Tue Oct  6 14:04:27 2026
+source-and-build-checkpoint/abba-parse-long/p9b.run.csv	
+source-and-build-checkpoint/abba-parse-long/p9b.run.csv	15499946233,,cycles:u,4620022170,100.00,,
+source-and-build-checkpoint/abba-parse-long/p9b.run.csv	57539625719,,instructions:u,4620022170,100.00,,
+source-and-build-checkpoint/abba-parse-long/p9b.run.csv	2825789131,,ls_bad_status2.stli_other:u,4620022170,100.00,,
+source-and-build-checkpoint/abba-parse-long/p9b.run.csv	9247936,,branch-misses:u,4620022170,100.00,,
+source-and-build-checkpoint/abba-parse-long/p9b.run.csv	140266470,,de_dis_uop_queue_empty_di0:u,4620022170,100.00,,
+source-and-build-checkpoint/abba-parse-long/p9b.run.csv	22471,,probe_parser:ctxparse_p9b,4620022170,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p8a.base.csv	# started on Tue Oct  6 14:02:55 2026
+source-and-build-checkpoint/abba-parse-syn/p8a.base.csv	
+source-and-build-checkpoint/abba-parse-syn/p8a.base.csv	490447223,,cycles:u,200284896,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p8a.base.csv	1298868144,,instructions:u,200284896,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p8a.base.csv	48697859,,ls_bad_status2.stli_other:u,200284896,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p8a.base.csv	1373118,,branch-misses:u,200284896,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p8a.base.csv	23195985,,de_dis_uop_queue_empty_di0:u,200284896,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p8a.base.csv	16,,probe_parser:ctxparse_p8a,200284896,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p8a.run.csv	# started on Tue Oct  6 14:02:56 2026
+source-and-build-checkpoint/abba-parse-syn/p8a.run.csv	
+source-and-build-checkpoint/abba-parse-syn/p8a.run.csv	14225994122,,cycles:u,4213045599,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p8a.run.csv	46897054896,,instructions:u,4213045599,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p8a.run.csv	904615783,,ls_bad_status2.stli_other:u,4213045599,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p8a.run.csv	53489463,,branch-misses:u,4213045599,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p8a.run.csv	738629047,,de_dis_uop_queue_empty_di0:u,4213045599,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p8a.run.csv	714,,probe_parser:ctxparse_p8a,4213045599,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p8b.base.csv	# started on Tue Oct  6 14:03:10 2026
+source-and-build-checkpoint/abba-parse-syn/p8b.base.csv	
+source-and-build-checkpoint/abba-parse-syn/p8b.base.csv	489899968,,cycles:u,200591916,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p8b.base.csv	1298863642,,instructions:u,200591916,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p8b.base.csv	48168328,,ls_bad_status2.stli_other:u,200591916,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p8b.base.csv	1379014,,branch-misses:u,200591916,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p8b.base.csv	21956119,,de_dis_uop_queue_empty_di0:u,200591916,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p8b.base.csv	16,,probe_parser:ctxparse_p8b,200591916,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p8b.run.csv	# started on Tue Oct  6 14:03:10 2026
+source-and-build-checkpoint/abba-parse-syn/p8b.run.csv	
+source-and-build-checkpoint/abba-parse-syn/p8b.run.csv	14270950773,,cycles:u,4225940208,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p8b.run.csv	46897078546,,instructions:u,4225940208,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p8b.run.csv	909555062,,ls_bad_status2.stli_other:u,4225940208,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p8b.run.csv	53246967,,branch-misses:u,4225940208,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p8b.run.csv	745699813,,de_dis_uop_queue_empty_di0:u,4225940208,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p8b.run.csv	714,,probe_parser:ctxparse_p8b,4225940208,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p9a.base.csv	# started on Tue Oct  6 14:03:00 2026
+source-and-build-checkpoint/abba-parse-syn/p9a.base.csv	
+source-and-build-checkpoint/abba-parse-syn/p9a.base.csv	463807444,,cycles:u,191670109,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p9a.base.csv	1238331133,,instructions:u,191670109,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p9a.base.csv	44203561,,ls_bad_status2.stli_other:u,191670109,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p9a.base.csv	1393483,,branch-misses:u,191670109,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p9a.base.csv	22245975,,de_dis_uop_queue_empty_di0:u,191670109,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p9a.base.csv	16,,probe_parser:ctxparse_p9a,191670109,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p9a.run.csv	# started on Tue Oct  6 14:03:00 2026
+source-and-build-checkpoint/abba-parse-syn/p9a.run.csv	
+source-and-build-checkpoint/abba-parse-syn/p9a.run.csv	14263126908,,cycles:u,4226118626,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p9a.run.csv	46760415153,,instructions:u,4226118626,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p9a.run.csv	949272184,,ls_bad_status2.stli_other:u,4226118626,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p9a.run.csv	59172493,,branch-misses:u,4226118626,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p9a.run.csv	805875091,,de_dis_uop_queue_empty_di0:u,4226118626,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p9a.run.csv	832,,probe_parser:ctxparse_p9a,4226118626,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p9b.base.csv	# started on Tue Oct  6 14:03:05 2026
+source-and-build-checkpoint/abba-parse-syn/p9b.base.csv	
+source-and-build-checkpoint/abba-parse-syn/p9b.base.csv	459243359,,cycles:u,192169416,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p9b.base.csv	1238332861,,instructions:u,192169416,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p9b.base.csv	44605711,,ls_bad_status2.stli_other:u,192169416,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p9b.base.csv	1377085,,branch-misses:u,192169416,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p9b.base.csv	21052897,,de_dis_uop_queue_empty_di0:u,192169416,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p9b.base.csv	16,,probe_parser:ctxparse_p9b,192169416,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p9b.run.csv	# started on Tue Oct  6 14:03:05 2026
+source-and-build-checkpoint/abba-parse-syn/p9b.run.csv	
+source-and-build-checkpoint/abba-parse-syn/p9b.run.csv	14399805234,,cycles:u,4265841887,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p9b.run.csv	46314137093,,instructions:u,4265841887,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p9b.run.csv	932495286,,ls_bad_status2.stli_other:u,4265841887,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p9b.run.csv	61240060,,branch-misses:u,4265841887,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p9b.run.csv	854365992,,de_dis_uop_queue_empty_di0:u,4265841887,100.00,,
+source-and-build-checkpoint/abba-parse-syn/p9b.run.csv	824,,probe_parser:ctxparse_p9b,4265841887,100.00,,

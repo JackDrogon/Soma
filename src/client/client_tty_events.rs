@@ -144,7 +144,7 @@ mod tests {
     use crate::client::ClientView;
     use crate::kernel::DeferredFree;
     use crate::kernel::client_flags::ClientFlags;
-    use crate::runtime::{ModelLink, UnregisteredResource};
+    use crate::runtime::UnregisteredResource;
     use crate::server::server_client_loop;
     use crate::tty::{TtyFlags, TtyOutputCommand};
     use crate::ui::prompt::Prompt;
@@ -152,8 +152,8 @@ mod tests {
 
     mod tty_dispatch {
         use super::*;
-        use crate::kernel::identity::{IoEpoch, ResourceId};
-        use crate::runtime::flow::{ResourceEpoch, TransitBytes, TransportProgress};
+        use crate::runtime::flow::{TransitBytes, TransportProgress};
+        use crate::runtime::test_support;
 
         /// Given a reused resource with a newer epoch, stale events must not reach any operation.
         #[test]
@@ -163,14 +163,10 @@ mod tests {
             let core = crate::app::core::test_support::test_core();
             let clients = core.client_borrow();
             let key = crate::client::test_support::register_test_client(&core, b"tty-epoch");
-            let resource = ResourceId::new(1, 1).unwrap();
-            let stale = ResourceEpoch::new(resource, IoEpoch::INITIAL);
-            let current = ResourceEpoch::new(
-                resource,
-                IoEpoch::INITIAL
-                    .checked_next()
-                    .unwrap(),
-            );
+            let resource = test_support::resource(1);
+            let stale = test_support::resource_epoch(resource, test_support::INITIAL_EPOCH);
+            let current =
+                test_support::resource_epoch(resource, test_support::next_epoch(test_support::INITIAL_EPOCH));
             clients.with_clients_mut(|clients| {
                 let client = clients
                     .client_mut(key)
@@ -257,7 +253,7 @@ mod tests {
                 let io = io.io();
                 let resource = io
                     .resources_mut()
-                    .try_register(UnregisteredResource::fd(terminal.into()), ModelLink::Role)
+                    .try_register(UnregisteredResource::fd(terminal.into()))
                     .unwrap();
                 (
                     io.resources()
@@ -400,7 +396,7 @@ mod tests {
             let core = root.as_ref();
             let clients = core.client_borrow();
             let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
-            let source = ResourceEpoch::new(ResourceId::new(1, 1).unwrap(), IoEpoch::INITIAL);
+            let source = test_support::resource_epoch(test_support::resource(1), test_support::INITIAL_EPOCH);
             let key = crate::control::test_support::queued_client(core);
             clients
                 .output()

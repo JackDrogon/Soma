@@ -19,7 +19,7 @@ use crate::ui::mode::copy::WINDOW_COPY_MODE;
 
 const _: [&WindowModeDescriptor; 2] = [&WINDOW_CLOCK_MODE, &WINDOW_COPY_MODE];
 
-pub(in crate::command) const CMD_COPY_MODE_EXEC: CmdExec = cmd_copy_mode_exec;
+pub(crate) const CMD_COPY_MODE_EXEC: CmdExec = cmd_copy_mode_exec;
 /// Executes `copy-mode` and `clock-mode`, port of `cmd_copy_mode_exec()` in `cmd-copy-mode.c`.
 /// Resets with `-q`, or starts the selected mode in `-t`/mouse (`-M`) context with optional `-s` source.
 /// Passes mode flags to initialization, then handles `-u`/`-d` paging and `-S` scrollbar drag with `-e`

@@ -78,7 +78,6 @@ impl Drop for MuxEffects {
 mod tests {
     use super::*;
     use crate::kernel::model_key::SessionKey;
-    use crate::kernel::slots::GenerationalKey;
 
     #[test]
     fn drain_preserves_mixed_order_after_spilling_and_allows_reuse() {

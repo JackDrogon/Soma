@@ -11,7 +11,7 @@ use crate::language::Command;
 use crate::server::acl::{ServerAcl, ServerAclPrincipal};
 use bstr::BString;
 
-pub(in crate::command) const CMD_SERVER_ACCESS_EXEC: CmdExec = cmd_server_access_exec;
+pub(crate) const CMD_SERVER_ACCESS_EXEC: CmdExec = cmd_server_access_exec;
 /// Executes `server-access`, port of `cmd_server_access_exec()` in `cmd-server-access.c`.
 /// Lists (`-l`) or resolves an expanded user/group (`-g`), allowing (`-a`), denying (`-d`), or changing
 /// read/write permissions (`-r`/`-w`). Reports missing/unknown/protected/duplicate principals and flag

@@ -10,7 +10,7 @@ use crate::kernel::client_flags::ClientFlags;
 use crate::kernel::error::{ClientError, CommandError, Error, NumberArgument, Result, UiError};
 use crate::kernel::model_key::PaneKey;
 use crate::kernel::queue_item::QueueItemId;
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 use std::ptr;
 
 use crate::command::interaction::mode::dispatch;
@@ -30,7 +30,7 @@ use crate::kernel::key::KeyModifiers;
 use crate::platform::text_diagnostics::WidthTableExt;
 use crate::text::utf8::Utf8DecodeStatus;
 
-pub(in crate::command) const CMD_SEND_KEYS_EXEC: CmdExec = cmd_send_keys_exec;
+pub(crate) const CMD_SEND_KEYS_EXEC: CmdExec = cmd_send_keys_exec;
 /// Ports `cmd_send_keys_inject_key()` from `cmd-send-keys.c`.
 /// Routes a key through `-K` client processing, a mode binding, or pane input, preserving queue insertion
 /// order via `after`. Returns the resulting insertion anchor, or `None` for failed/unbound pane-mode paths.
@@ -87,7 +87,7 @@ fn cmd_send_keys_inject_key(
         command
             .clients()
             .bindings(),
-        mode_table.to_bytes(),
+        mode_table.as_bytes(),
         true,
     )
     .expect("created mode key table should exist");
@@ -415,7 +415,7 @@ mod tests {
         use crate::kernel::geometry::Size;
         use crate::kernel::model_key::ClientKey;
         use crate::kernel::mouse::MouseEvent;
-        use crate::runtime::{ModelLink, NativeEndpoint};
+        use crate::runtime::NativeEndpoint;
         use crate::ui::mode::descriptor::ModeKeyArgs;
         use crate::ui::mode::descriptor::probe::ModeFixture;
         use crate::ui::mode::panes::WindowPanesFlags;
@@ -464,7 +464,7 @@ mod tests {
 
         static INPUT_MODE: ModeFixture = {
             let mut fixture =
-                ModeFixture::new(&INPUT_MODE, c"input-witness", WindowPanesFlags::empty(), free_mode);
+                ModeFixture::new(&INPUT_MODE, "input-witness", WindowPanesFlags::empty(), free_mode);
             fixture.set_key(Some(record_key));
             fixture
         };
@@ -593,21 +593,10 @@ mod tests {
                 .set_nonblocking(true)
                 .unwrap();
             core.mux_borrow()
-                .with_registry_and_pane_process_mut(|models, processes| {
-                    let id = models
-                        .pane(pane)
-                        .unwrap()
-                        .id();
-                    processes
-                        .get_mut(pane)
-                        .unwrap()
+                .with_pane_process_mut(pane, |record| {
+                    record
                         .io_mut()
-                        .install_endpoint(NativeEndpoint::create(
-                            writer.into(),
-                            ModelLink::Pane(id),
-                            false,
-                            true,
-                        ));
+                        .install_endpoint(NativeEndpoint::create(writer.into(), false, true));
                 });
             reader
         }

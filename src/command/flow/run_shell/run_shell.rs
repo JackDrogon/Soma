@@ -7,7 +7,7 @@ use crate::mux::SessionChoice;
 use crate::mux::session::Sessions;
 use crate::server::ServerIo;
 
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 use crate::text::parse_c_float;
 
 use std::time::Duration;
@@ -29,11 +29,11 @@ use crate::ui::mode::copy::WINDOW_VIEW_MODE;
 use crate::ui::mode::copy::mode::window_copy_add;
 use crate::ui::status::status_message_plain;
 
+use crate::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
 use crate::kernel::model_key::{ClientKey, RunShellKey, SessionKey};
 use crate::process::{JobCommand, JobFlags, JobNotifications, JobOwner, JobReleased, JobSpec};
-use crate::runtime::{DeadlineKind, DeadlineOwner, DueDeadline};
 
-pub(in crate::command) const CMD_RUN_SHELL_EXEC: CmdExec = cmd_run_shell_exec;
+pub(crate) const CMD_RUN_SHELL_EXEC: CmdExec = cmd_run_shell_exec;
 /// Ports `cmd_run_shell_print()` from `cmd-run-shell.c`.
 /// Prints a NUL-terminated output line to the selected pane's view mode, the waiting queue, or a
 /// fallback pane. Requires a registered request; silently discards output when no destination exists.
@@ -44,7 +44,7 @@ fn cmd_run_shell_print(command: CommandBorrow<'_>, key: RunShellKey, message: &[
         .run_shells()
         .with_registry_mut(|run_shells| {
             let state = run_shells
-                .run_shell_mut(key)
+                .get_mut(key)
                 .expect("printing run-shell is registered");
             (state.pane(), state.item(), state.client())
         });
@@ -146,7 +146,7 @@ fn cmd_run_shell_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult 
         run_shell_delay(seconds_fraction)
     };
     // Step 3: register the retained request before arming the deadline that may start it.
-    let owner = Box::new(RunShellState::new(RunShellInit {
+    let owner = RunShellState::new(RunShellInit {
         client,
         command: shell_command,
         prepared,
@@ -155,10 +155,10 @@ fn cmd_run_shell_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult 
         target,
         pane,
         flags,
-    }));
+    });
     let key = command_pack
         .run_shells()
-        .with_registry_mut(|run_shells| run_shells.insert_run_shell(owner));
+        .with_registry_mut(|run_shells| run_shells.insert(owner));
     mux.deadlines()
         .arm(DeadlineOwner::RunShell(key), DeadlineKind::RunShell, deadline_order, Instant::now() + start_delay);
     Ok(if wait { QueueFlow::Wait } else { QueueFlow::Normal })
@@ -219,7 +219,7 @@ pub fn cmd_run_shell_handle_deadline(command: CommandBorrow<'_>, io: &mut Server
         .run_shells()
         .with_registry_mut(|run_shells| {
             run_shells
-                .run_shell_mut(key)
+                .get_mut(key)
                 .is_some()
         });
     if exists {
@@ -239,7 +239,7 @@ fn cmd_run_shell_start(command: CommandBorrow<'_>, key: RunShellKey, io: &mut Se
         .run_shells()
         .with_registry_mut(|run_shells| {
             let state = run_shells
-                .run_shell_mut(key)
+                .get_mut(key)
                 .expect("due run-shell is registered");
             (
                 state.client(),
@@ -364,7 +364,7 @@ pub(crate) fn complete(command: CommandBorrow<'_>, output: &[u8], wait_status_bi
         .run_shells()
         .with_registry_mut(|run_shells| {
             let state = run_shells
-                .run_shell_mut(key)
+                .get_mut(key)
                 .expect("completed run-shell is registered");
             (
                 state.item(),
@@ -515,7 +515,7 @@ mod tests {
             let key = command
                 .run_shells()
                 .with_registry_mut(|shells| {
-                    shells.insert_run_shell(Box::new(RunShellState::new(RunShellInit {
+                    shells.insert(RunShellState::new(RunShellInit {
                         client: Some(pin),
                         command: Some(BString::from(if matches!(path, ReleasePath::Complete) {
                             b":".as_slice()
@@ -528,7 +528,7 @@ mod tests {
                         target,
                         pane: None,
                         flags: JobFlags::empty(),
-                    })))
+                    }))
                 });
             let mut cutoff = core.deferred_free_turn_cutoff(64);
             while core
@@ -562,7 +562,7 @@ mod tests {
                         .run_shells()
                         .with_registry_mut(|shells| {
                             shells
-                                .run_shell_mut(key)
+                                .get_mut(key)
                                 .is_some()
                         })
                 );
@@ -581,7 +581,7 @@ mod tests {
                             .run_shells()
                             .with_registry_mut(|shells| {
                                 shells
-                                    .run_shell_mut(key)
+                                    .get_mut(key)
                                     .is_some()
                             })
                     );
@@ -655,7 +655,7 @@ mod tests {
                     .run_shells()
                     .with_registry_mut(|shells| {
                         shells
-                            .run_shell_mut(key)
+                            .get_mut(key)
                             .is_none()
                     })
             );

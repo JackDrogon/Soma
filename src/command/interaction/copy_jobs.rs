@@ -1,6 +1,6 @@
 use crate::command::CommandBorrow;
 use crate::kernel::model_key::{CopyJobId, CopyJobKey, SessionKey};
-use crate::kernel::owners::Owners;
+use crate::kernel::slots::SlotMap;
 use crate::mux::session::Sessions;
 use crate::process::{JobCommand, JobFlags, JobNotifications, JobSpec};
 use crate::queue::Continuation;
@@ -19,7 +19,7 @@ struct CopyJobStart {
 /// Interaction-owned deferred copy jobs; shutdown drops records without calling other repositories.
 #[derive(Default)]
 pub struct CopyJobs {
-    starts: RefCell<Owners<CopyJobId, CopyJobStart>>,
+    starts: RefCell<SlotMap<CopyJobId, CopyJobStart>>,
 }
 
 impl CopyJobs {
@@ -42,7 +42,7 @@ impl CopyJobs {
         let id = self
             .starts
             .borrow_mut()
-            .insert(Box::new(start));
+            .insert(start);
         QueueItemBatch::continuation(
             b"window_copy_job_start",
             Continuation::StartCopyJob {
@@ -83,7 +83,7 @@ impl CopyJobs {
     }
 
     /// Retires the start identity and ends the repository borrow before IO or pin release.
-    fn take(&self, token: CopyJobKey) -> Box<CopyJobStart> {
+    fn take(&self, token: CopyJobKey) -> CopyJobStart {
         self.starts
             .borrow_mut()
             .remove(token.into_inner())

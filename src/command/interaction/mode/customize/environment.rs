@@ -172,7 +172,6 @@ pub(super) fn window_customize_unset_environment(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::CStr;
 
     mod hidden_flags {
         use super::*;
@@ -184,7 +183,7 @@ mod tests {
             let mut environment = Environment::default();
             environment.set(b"NAME", b"old", true);
             // When
-            let (value, hidden) = edited_entry(&mut environment, c"NAME", false, b"");
+            let (value, hidden) = edited_entry(&mut environment, "NAME", false, b"");
             // Then
             assert_eq!(value.as_deref(), Some(b"".as_slice()));
             assert!(hidden);
@@ -198,7 +197,7 @@ mod tests {
             environment.set(b"NAME", b"old", true);
             environment.clear(b"NAME");
             // When
-            let (value, hidden) = edited_entry(&mut environment, c"NAME", false, b"typed");
+            let (value, hidden) = edited_entry(&mut environment, "NAME", false, b"typed");
             // Then
             assert_eq!(value.as_deref(), Some(b"typed".as_slice()), "edited value must be stored");
             assert!(hidden, "live hidden flag must survive");
@@ -207,14 +206,14 @@ mod tests {
 
     fn edited_entry(
         environment: &mut Environment,
-        name: &CStr,
+        name: &str,
         saved_hidden: bool,
         typed: &[u8],
     ) -> (Option<Vec<u8>>, bool) {
-        window_customize_set_environment_value(environment, name.to_bytes(), saved_hidden, typed);
+        window_customize_set_environment_value(environment, name.as_bytes(), saved_hidden, typed);
 
         let entry = environment
-            .find(name.to_bytes())
+            .find(name.as_bytes())
             .expect("the edit must leave an entry behind");
         let value = entry
             .value()
@@ -227,7 +226,7 @@ mod tests {
         let mut environment = Environment::default();
         environment.set(b"NAME", b"old", true);
 
-        let (value, hidden) = edited_entry(&mut environment, c"NAME", false, b"new-\xfe");
+        let (value, hidden) = edited_entry(&mut environment, "NAME", false, b"new-\xfe");
         assert_eq!(value.as_deref(), Some(&b"new-\xfe"[..]));
         assert!(hidden);
     }
@@ -237,7 +236,7 @@ mod tests {
         let mut environment = Environment::default();
         environment.set(b"NAME", b"live", false);
 
-        let (value, hidden) = edited_entry(&mut environment, c"NAME", true, b"typed");
+        let (value, hidden) = edited_entry(&mut environment, "NAME", true, b"typed");
         assert_eq!(value.as_deref(), Some(&b"typed"[..]));
         assert!(!hidden);
     }
@@ -246,7 +245,7 @@ mod tests {
     fn a_missing_entry_falls_back_to_the_flag_saved_on_the_item() {
         let mut environment = Environment::default();
 
-        let (value, hidden) = edited_entry(&mut environment, c"NAME", true, b"typed");
+        let (value, hidden) = edited_entry(&mut environment, "NAME", true, b"typed");
         assert_eq!(value.as_deref(), Some(&b"typed"[..]));
         assert!(hidden);
     }
@@ -265,7 +264,7 @@ mod tests {
             .is_hidden();
         environment.unset(b"NAME");
 
-        let (value, hidden) = edited_entry(&mut environment, c"NAME", saved_hidden, b"typed");
+        let (value, hidden) = edited_entry(&mut environment, "NAME", saved_hidden, b"typed");
         assert_eq!(value.as_deref(), Some(&b"typed"[..]));
         assert!(hidden);
     }
@@ -276,7 +275,7 @@ mod tests {
         environment.set(b"NAME", b"old", true);
         environment.clear(b"NAME");
 
-        let (value, hidden) = edited_entry(&mut environment, c"NAME", false, b"typed");
+        let (value, hidden) = edited_entry(&mut environment, "NAME", false, b"typed");
         assert_eq!(value.as_deref(), Some(&b"typed"[..]));
         assert!(hidden);
     }

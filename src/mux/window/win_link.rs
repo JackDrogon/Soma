@@ -214,7 +214,7 @@ mod tests {
             .with_registry_mut(|registry| {
                 registry
                     .window_registry_mut()
-                    .create_window(Box::new(window_empty()))
+                    .create_window(window_empty())
             });
         let key = core
             .mux_borrow()

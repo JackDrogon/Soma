@@ -602,7 +602,6 @@ mod tests {
     use crate::control::control_replies::ControlLine;
     use crate::control::control_state::ControlBlockKind;
     use crate::control::transport::ControlOutput;
-    use crate::runtime::ModelLink;
 
     mod backpressure {
         use super::{CONTROL_BUFFER_LOW, encode_with_queued};
@@ -624,7 +623,7 @@ mod tests {
 
     fn encode_with_queued(queued: usize) -> (bool, usize) {
         let (stream, _peer) = UnixStream::pair().expect("failed to create control output");
-        let output = ControlOutput::from_descriptor(stream.into(), ModelLink::Role);
+        let output = ControlOutput::from_descriptor(stream.into());
         let endpoint = output
             .endpoint()
             .expect("a socket must use the pollable endpoint");

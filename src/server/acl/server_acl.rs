@@ -299,7 +299,7 @@ mod tests {
                 clients.clients(),
             );
             acl.init();
-            let key = clients.with_clients_mut(|clients| clients.insert_client(Box::new(Client::empty())));
+            let key = clients.with_clients_mut(|clients| clients.insert_client(Client::empty()));
             // When
             acl.update_clients();
             // Then

@@ -17,8 +17,8 @@ pub use crate::ui::prompt::{PromptKind, PromptResult};
 use crate::ui::status::prompt_spec::StatusPromptSpec;
 use std::rc::Rc;
 
-use crate::platform::bytes::build_c_string;
-pub(in crate::command) const CMD_CONFIRM_BEFORE_EXEC: CmdExec = cmd_confirm_before_exec;
+use crate::platform::bytes::built_bytes;
+pub(crate) const CMD_CONFIRM_BEFORE_EXEC: CmdExec = cmd_confirm_before_exec;
 /// Executes `confirm-before`, port of `cmd_confirm_before_exec()` in `cmd-confirm-before.c`.
 /// Parses commands before opening a single-key `-t` prompt with `-c` key, `-p` label, and `-y` default.
 /// Invalid keys or command syntax fail; `-b` returns immediately, otherwise confirmation waits on the item.
@@ -45,7 +45,7 @@ fn cmd_confirm_before_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdRe
         state.confirm_key = confirm_key[0];
     }
     let new_prompt = if let Some(prompt) = arguments.get(b'p') {
-        build_c_string(|output| {
+        built_bytes(|output| {
             output.bytes(prompt);
             output.bytes(b" ");
         })
@@ -58,9 +58,9 @@ fn cmd_confirm_before_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdRe
         let command_name = first_command
             .entry()
             .name;
-        build_c_string(|output| {
+        built_bytes(|output| {
             output.bytes(b"Confirm '");
-            output.bytes(command_name.to_bytes());
+            output.bytes(command_name.as_bytes());
             output.bytes(b"'? (");
             output.bytes(&[state.confirm_key]);
             output.bytes(b"/n) ");
@@ -165,7 +165,7 @@ pub(crate) mod tests {
     use crate::language::CommandSpec;
 
     static TAIL: CommandSpec = CommandSpec {
-        name: c"test-confirm-tail",
+        name: "test-confirm-tail",
         ..crate::command::test_support::WAIT_ENTRY
     };
     pub(crate) static HANDLERS: &[(&CommandSpec, CmdExec)] = &[(&TAIL, |_, context| {

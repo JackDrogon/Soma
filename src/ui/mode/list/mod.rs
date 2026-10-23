@@ -13,8 +13,7 @@ pub mod tree_model;
 
 pub use mode_tree::ModeTree;
 pub use mode_tree::TreePromptSpec;
-pub use nodes::TreeNodeId;
-pub(crate) use nodes::object_tag;
+pub use nodes::{ObjectTag, TreeNodeId};
 pub use pane_identity::ModePane;
 pub use preview::ModeTreePreviewMode;
 pub use tree_draw::TreeDraw;

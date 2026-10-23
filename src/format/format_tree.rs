@@ -17,10 +17,10 @@ use crate::kernel::theme::ClientTheme;
 use crate::mux::ModelRegistry;
 use crate::mux::session::Session;
 use crate::mux::window::{Pane, WinLink, Window};
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::log::{LogBytes, log_get_level};
 use crate::platform::text_diagnostics::LoggedCharacterTable;
 use crate::queue::QueueItem;
+use crate::text::c_string_bytes;
 use bstr::{BStr, BString};
 use std::rc::Rc;
 
@@ -176,7 +176,7 @@ impl<'core> FormatTree<'core> {
             );
             let option_name = colour
                 .option_name(theme)
-                .to_bytes();
+                .as_bytes();
             let value = borrow
                 .options(OptionOwner::Global)
                 .string(option_name);
@@ -1220,7 +1220,7 @@ mod tests {
                 Default::default(),
             );
             window.rename(BString::from(name));
-            mux.with_registry_mut(|registry| WindowRegistryMut::new(registry).create_window(Box::new(window)))
+            mux.with_registry_mut(|registry| WindowRegistryMut::new(registry).create_window(window))
         }
 
         /// Given registered byte names and geometry, when defaults resolve related targets,
@@ -1924,14 +1924,8 @@ mod tests {
         let mut tree = tree(&core);
         let collected = collect(&mut tree);
         assert!(
-            collected.contains(&(
-                b"socket_path".to_vec(),
-                Some(
-                    c"/nonexistent/soma-format-entry-tests"
-                        .to_bytes()
-                        .to_vec()
-                )
-            ))
+            collected
+                .contains(&(b"socket_path".to_vec(), Some(b"/nonexistent/soma-format-entry-tests".to_vec())))
         );
     }
 

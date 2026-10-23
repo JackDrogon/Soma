@@ -15,14 +15,13 @@ use crate::language::CmdList;
 use crate::language::{ArgString, ArgValue};
 use crate::language::{CmdEntryFlags, Command};
 use crate::platform::account;
-use crate::platform::bytes::build_c_string;
+use crate::platform::bytes::built_bytes;
 use crate::platform::log::LogBytes;
 use crate::server::ServerIo;
 use crate::ui::mode::list::ModeTree;
 use crate::ui::overlay::menu_commands::MenuCommandEvent;
 use bstr::BString;
 use rustix::process::{Uid, getuid};
-use std::ffi::CString;
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -397,7 +396,7 @@ impl<'a> CommandQueues<'a> {
     }
 
     /// Builds an error before choosing its source, direct-output or status-line sink.
-    pub(in crate::command) fn report_error(
+    pub(crate) fn report_error(
         &self,
         client: Option<ClientKey>,
         command: Option<&Command>,
@@ -449,22 +448,22 @@ impl<'a> CommandQueues<'a> {
         };
         // A foreign user's client is marked with its account name; unknown peer UIDs are unmarked.
         let user = if uid == u32::MAX || uid == getuid().as_raw() {
-            CString::default()
+            BString::default()
         } else if let Some(name) = account::user_name(Uid::from_raw(uid)) {
-            build_c_string(|user| {
+            built_bytes(|user| {
                 user.bytes(b"[");
                 user.bytes(&name);
                 user.bytes(b"]");
             })
         } else {
-            c"[unknown]".to_owned()
+            BString::from("[unknown]")
         };
         if attached && key != Key::NONE {
             let key = key.name(formats.characters(), false);
             ui.message_log()
                 .add(clients.options(), |message| {
                     message.bytes(&name);
-                    message.bytes(user.as_bytes());
+                    message.bytes(&user);
                     message.bytes(b" key ");
                     message.bytes(&key);
                     message.bytes(b": ");
@@ -474,7 +473,7 @@ impl<'a> CommandQueues<'a> {
             ui.message_log()
                 .add(clients.options(), |message| {
                     message.bytes(&name);
-                    message.bytes(user.as_bytes());
+                    message.bytes(&user);
                     message.bytes(b" command: ");
                     message.bytes(&printed);
                 });
@@ -569,7 +568,7 @@ impl<'a> CommandQueues<'a> {
     }
 
     /// Releases token owners after unlinking and ending storage borrows, before list/state disposal.
-    pub(in crate::command) fn release_removed(&self, items: impl IntoIterator<Item = QueueItem>) {
+    pub(crate) fn release_removed(&self, items: impl IntoIterator<Item = QueueItem>) {
         let clients = self
             .command
             .clients();
@@ -988,31 +987,31 @@ pub(crate) mod tests {
 
         static DEFERRED_ENTRY: CommandSpec = CommandSpec {
             id: CommandId::AttachSession,
-            name: c"test-deferred-pins",
-            description: c"",
+            name: "test-deferred-pins",
+            description: "",
             alias: None,
             args: ArgumentParseSpec {
-                template: c"",
+                template: "",
                 lower: 0,
                 upper: 0,
                 cb: None,
             },
-            usage: c"",
+            usage: "",
             source: CommandTargetSpec::NONE,
             target: CommandTargetSpec::NONE,
             flags: CmdEntryFlags::AFTER_HOOK,
         };
 
         static SAME_GROUP_ENTRY: CommandSpec = CommandSpec {
-            name: c"test-same-group",
+            name: "test-same-group",
             flags: CmdEntryFlags::empty(),
             ..DEFERRED_ENTRY
         };
 
         static TAIL_ENTRY: CommandSpec = CommandSpec {
-            name: c"test-owner-tail",
+            name: "test-owner-tail",
             args: ArgumentParseSpec {
-                template: c"",
+                template: "",
                 lower: 1,
                 upper: u32::MAX,
                 cb: None,
@@ -1157,12 +1156,12 @@ pub(crate) mod tests {
         }
 
         static DEFER_THEN_NORMAL_ENTRY: CommandSpec = CommandSpec {
-            name: c"test-defer-then-normal",
+            name: "test-defer-then-normal",
             ..SAME_GROUP_ENTRY
         };
 
         static DEFER_THEN_ERROR_ENTRY: CommandSpec = CommandSpec {
-            name: c"test-defer-then-error",
+            name: "test-defer-then-error",
             ..SAME_GROUP_ENTRY
         };
 

@@ -14,7 +14,7 @@ use crate::server::{pane_selection, window_zoom};
 
 use crate::events::pane_moved_notification;
 
-pub(in crate::command) const CMD_SWAP_PANE_EXEC: CmdExec = cmd_swap_pane_exec;
+pub(crate) const CMD_SWAP_PANE_EXEC: CmdExec = cmd_swap_pane_exec;
 /// Finds the next/previous tiled pane in cyclic pane order, skipping floating panes.
 /// The registered starting pane must be tiled, guaranteeing at least itself as a match.
 /// # Panics

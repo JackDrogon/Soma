@@ -1,0 +1,3 @@
+malloc=1652 calloc=278 realloc=359 aligned=100 free=913 bytes=1657792
+malloc=652321 calloc=8 realloc=96297 aligned=1 free=652328 bytes=176672088
+malloc=31 calloc=0 realloc=0 aligned=0 free=1 bytes=4063

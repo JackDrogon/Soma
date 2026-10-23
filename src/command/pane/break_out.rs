@@ -22,11 +22,10 @@ use crate::{
     mux::window::{LayoutGeometry, WindowFlags},
 };
 use bstr::BString;
-use std::ffi::CStr;
 use std::mem;
 
-pub const BREAK_PANE_TEMPLATE: &CStr = c"#{session_name}:#{window_index}.#{pane_index}";
-pub(in crate::command) const CMD_BREAK_PANE_EXEC: CmdExec = cmd_break_pane_exec;
+pub const BREAK_PANE_TEMPLATE: &str = "#{session_name}:#{window_index}.#{pane_index}";
+pub(crate) const CMD_BREAK_PANE_EXEC: CmdExec = cmd_break_pane_exec;
 /// Ports `cmd_break_pane_float()` from `cmd-break-pane.c`.
 /// Converts the resolved source tile to a floating pane using `-x`/`-y`/`-X`/`-Y` geometry, then fixes
 /// layout, notifies, and redraws. Reports already-floating, zoomed-layout, and invalid-geometry failures.
@@ -644,7 +643,7 @@ fn print_broken_target(
     let command = ctx.command_borrow();
     let template = arguments
         .get(b'F')
-        .map_or(BREAK_PANE_TEMPLATE.to_bytes(), AsRef::as_ref);
+        .map_or(BREAK_PANE_TEMPLATE.as_bytes(), AsRef::as_ref);
     let expanded = FormatTree::expand_single(
         command.formats(),
         ctx.item_id(),

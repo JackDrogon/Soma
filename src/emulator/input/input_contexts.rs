@@ -1,5 +1,5 @@
+use crate::deadline::InputDeadlineOwner;
 use crate::emulator::input::InputParser;
-use crate::runtime::InputDeadlineOwner;
 
 /// Parsers owned by the role, temporarily moved out during dispatch.
 #[derive(Default)]

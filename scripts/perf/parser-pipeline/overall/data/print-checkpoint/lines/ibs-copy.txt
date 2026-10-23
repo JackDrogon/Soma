@@ -1,0 +1,16 @@
+kcycles/iter          p8
+TOTAL rounds  p8=39167
+FUNCTIONS
+TOTAL            39166.9
+                     1.7  <Lexer>::read_word
+                    15.8  try_grow<[parser::command::arguments::ArgEntry; 2]>
+                     0.6  last<bool>
+                     0.0  consume
+                    -1.7  add<ParseValue>
+LINES
+TOTAL            39166.9
+                     2.3  registry/src/mirrors.tuna.tsinghua.edu.cn-4dc01642fd091eda/smallvec-1.16.2/src/lib.rs:1301  [<SmallVec<[parser::command::cmd::Command; 1]>>::try_grow]
+                     0.6  benches/parser/descent.rs:7  [eq]
+                    -1.7  src/rust/library/core/src/num/uint_macros.rs:178  [trailing_zeros]
+                     0.6  benches/../src/app/paste.rs:280  [paste_get_top]
+                     1.1  src/rust/library/alloc/src/vec/mod.rs:1900  [as_mut_slice<ArgValue, alloc::alloc::Global>]

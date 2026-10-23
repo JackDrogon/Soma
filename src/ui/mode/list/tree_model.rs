@@ -1,11 +1,11 @@
-use super::{ModePane, ModeTreePreviewMode, TreeItem, TreeNodeId};
+use super::{ModePane, ModeTreePreviewMode, ObjectTag, TreeItem, TreeNodeId};
 use crate::emulator::screen::Screen;
 use crate::kernel::key::{Key, KeyModifiers};
 use crate::kernel::sort::SortCriteria;
 use crate::kernel::style::Align;
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::log::LogBytes;
 use crate::platform::text_diagnostics::LoggedCharacterTable;
+use crate::text::c_string_bytes;
 use crate::ui::mode::id::ModeId;
 use bstr::{BStr, BString, ByteSlice};
 use std::cell::{Cell, Ref, RefCell, RefMut};
@@ -125,7 +125,7 @@ impl TreeModel {
         &self,
         parent: Option<TreeNodeId>,
         itemdata: TreeItem,
-        object_id: u64,
+        object_id: ObjectTag,
         name: &[u8],
         text: Option<&[u8]>,
         expanded: bool,
@@ -244,14 +244,14 @@ impl TreeModel {
     }
 
     /// Finds a visible object tag, excluding hidden descendants.
-    pub(super) fn line_for_tag(&self, object_id: u64) -> Option<u32> {
+    pub(super) fn line_for_tag(&self, object_id: ObjectTag) -> Option<u32> {
         self.borrow()
             .items
             .line_for_tag(object_id)
     }
 
     /// Selects a visible tag, or clamps a missing selection if rows remain.
-    pub(super) fn set_current(&self, object_id: u64) -> bool {
+    pub(super) fn set_current(&self, object_id: ObjectTag) -> bool {
         let found = self.line_for_tag(object_id);
         let mut state = self.borrow_mut();
         let count = state
@@ -279,7 +279,7 @@ impl TreeModel {
     }
 
     /// Expands ancestors of a matched node and returns its stable object tag.
-    pub fn reveal_search_result(&self, item: TreeNodeId) -> u64 {
+    pub fn reveal_search_result(&self, item: TreeNodeId) -> ObjectTag {
         let mut state = self.borrow_mut();
         let tag = state
             .item(item)
@@ -507,7 +507,7 @@ impl TreeModel {
     }
 
     /// Expands a visible tagged row, leaving absent/hidden tags unchanged.
-    pub(super) fn expand(&self, object_id: u64) -> bool {
+    pub(super) fn expand(&self, object_id: ObjectTag) -> bool {
         let Some(row) = self.line_for_tag(object_id) else {
             return false;
         };
@@ -539,14 +539,14 @@ impl TreeModel {
     }
 
     /// Saves selection and nodes before the caller resolves sorting and rebuilds rows.
-    pub(super) fn begin_rebuild(&self) -> (u64, SortCriteria, Option<BString>) {
+    pub(super) fn begin_rebuild(&self) -> (ObjectTag, SortCriteria, Option<BString>) {
         let mut state = self.borrow_mut();
         let tag = if state
             .items
             .lines()
             .is_empty()
         {
-            u64::MAX
+            ObjectTag::None
         } else {
             state
                 .item(
@@ -575,13 +575,13 @@ impl TreeModel {
 
     /// Restores an unspecified selection and reads geometry after line/key preparation.
     /// Returns whether the caller must resolve preview height before selecting the saved tag.
-    pub(super) fn prepare_rebuilt_geometry(&self, selected_object: &mut u64) -> bool {
+    pub(super) fn prepare_rebuilt_geometry(&self, selected_object: &mut ObjectTag) -> bool {
         let mut state = self.borrow_mut();
         if !state
             .items
             .lines()
             .is_empty()
-            && *selected_object == u64::MAX
+            && *selected_object == ObjectTag::None
         {
             *selected_object = state
                 .item(
@@ -885,7 +885,7 @@ pub struct ModeTreeItem {
     keystr: BString,
     keylen: usize,
     /// Stable model-object identity, distinct from the arena node ID and the tagging flag.
-    object_id: u64,
+    object_id: ObjectTag,
     name: BString,
     text: Option<BString>,
     expanded: bool,
@@ -1176,7 +1176,7 @@ pub struct TreeItems {
 
 impl TreeItems {
     /// Finds the first saved node with this tag in preorder, including collapsed children.
-    pub(super) fn find_saved_item(&self, roots: &[TreeNodeId], object_id: u64) -> Option<&ModeTreeItem> {
+    pub(super) fn find_saved_item(&self, roots: &[TreeNodeId], object_id: ObjectTag) -> Option<&ModeTreeItem> {
         for id in roots {
             let item = &self.saved_nodes[id];
             if item.object_id == object_id {
@@ -1261,7 +1261,7 @@ impl TreeItems {
         &mut self,
         parent: Option<TreeNodeId>,
         itemdata: TreeItem,
-        object_id: u64,
+        object_id: ObjectTag,
         name: &[u8],
         text: Option<&[u8]>,
         expanded: bool,
@@ -1271,7 +1271,7 @@ impl TreeItems {
             None => b"",
         };
         crate::log_debug!(
-            "mode_tree_add: {object_id}, {} {}",
+            "mode_tree_add: {object_id:?}, {} {}",
             LogBytes::new(c_string_bytes(name)),
             LogBytes::new(text_log)
         );
@@ -1434,7 +1434,7 @@ impl TreeItems {
         }
     }
     /// Finds the first visible row with this object tag, excluding hidden nodes.
-    pub(super) fn line_for_tag(&self, object_id: u64) -> Option<u32> {
+    pub(super) fn line_for_tag(&self, object_id: ObjectTag) -> Option<u32> {
         self.lines
             .iter()
             .position(|line| {
@@ -1598,22 +1598,22 @@ mod tests {
             fn rebuilding_restores_expansion_but_not_hidden_tags() {
                 // Given
                 let mut items = TreeItems::default();
-                let parent = items.add(None, TreeItem::None, 1, b"parent", None, true);
-                let child = items.add(Some(parent), TreeItem::None, 2, b"child", None, true);
+                let parent = items.add(None, TreeItem::None, ObjectTag::Value(1), b"parent", None, true);
+                let child = items.add(Some(parent), TreeItem::None, ObjectTag::Value(2), b"child", None, true);
                 items
                     .item_mut(child)
                     .tagged = true;
-                let sibling = items.add(None, TreeItem::None, 3, b"sibling", None, false);
+                let sibling = items.add(None, TreeItem::None, ObjectTag::Value(3), b"sibling", None, false);
                 assert_eq!(items.snapshot_nodes(), [parent, child, sibling]);
 
                 // When
                 items.begin_rebuild();
-                let parent = items.add(None, TreeItem::None, 1, b"parent", None, false);
+                let parent = items.add(None, TreeItem::None, ObjectTag::Value(1), b"parent", None, false);
                 items
                     .item_mut(parent)
                     .expanded = false;
-                let child = items.add(Some(parent), TreeItem::None, 2, b"child", None, false);
-                let sibling = items.add(None, TreeItem::None, 3, b"sibling", None, true);
+                let child = items.add(Some(parent), TreeItem::None, ObjectTag::Value(2), b"child", None, false);
+                let sibling = items.add(None, TreeItem::None, ObjectTag::Value(3), b"sibling", None, true);
                 items.finish_rebuild();
 
                 // Then
@@ -1649,17 +1649,41 @@ mod tests {
             ] {
                 let mut items = TreeItems::default();
                 if has_saved {
-                    let saved = items.add(None, TreeItem::None, 9, b"saved", None, true);
+                    let saved = items.add(None, TreeItem::None, ObjectTag::Value(9), b"saved", None, true);
                     items
                         .item_mut(saved)
                         .tagged = true;
                     items.begin_rebuild();
                 }
-                let parent =
-                    (!preserve_tagged).then(|| items.add(None, TreeItem::None, 1, b"parent", None, false));
-                let restored = items.add(parent, TreeItem::None, 9, b"saved", None, expanded);
+                let parent = (!preserve_tagged)
+                    .then(|| items.add(None, TreeItem::None, ObjectTag::Value(1), b"parent", None, false));
+                let restored = items.add(parent, TreeItem::None, ObjectTag::Value(9), b"saved", None, expanded);
                 let restored = items.item(restored);
                 assert_eq!((restored.expanded, restored.tagged), expected);
+            }
+        }
+
+        /// A reused slot issues a key with a newer generation, so its row starts fresh, and a different kind of
+        /// object with the same slot and generation is a different row; only the same key gets its state back.
+        #[test]
+        fn saved_state_follows_the_whole_typed_key() {
+            use crate::kernel::model_key::{PaneKey, SessionKey};
+
+            let retired = PaneKey::from_parts(3, 1).unwrap();
+            for (rebuilt, expected) in [
+                (ObjectTag::Pane(retired), (true, true)),
+                (ObjectTag::Pane(PaneKey::from_parts(3, 2).unwrap()), (false, false)),
+                (ObjectTag::Session(SessionKey::from_parts(3, 1).unwrap()), (false, false)),
+            ] {
+                let mut items = TreeItems::default();
+                let saved = items.add(None, TreeItem::None, ObjectTag::Pane(retired), b"row", None, true);
+                items
+                    .item_mut(saved)
+                    .tagged = true;
+                items.begin_rebuild();
+                let restored = items.add(None, TreeItem::None, rebuilt, b"row", None, false);
+                let restored = items.item(restored);
+                assert_eq!((restored.expanded, restored.tagged), expected, "{rebuilt:?}");
             }
         }
 
@@ -1671,7 +1695,7 @@ mod tests {
                 key: Key::NONE,
                 keystr: BString::default(),
                 keylen: 0,
-                object_id: tag,
+                object_id: ObjectTag::Value(tag),
                 name: BString::default(),
                 text: None,
                 expanded: false,
@@ -1722,18 +1746,18 @@ mod tests {
                 ..TreeItems::default()
             };
             let found = items
-                .find_saved_item(&items.saved_roots, 9)
+                .find_saved_item(&items.saved_roots, ObjectTag::Value(9))
                 .unwrap();
             assert!(std::ptr::eq(found, &items.saved_nodes[&child]));
             assert_eq!((found.expanded, found.tagged), (true, true));
             assert!(
                 items
-                    .find_saved_item(&items.saved_roots, 99)
+                    .find_saved_item(&items.saved_roots, ObjectTag::Value(99))
                     .is_none()
             );
             assert!(
                 items
-                    .find_saved_item(&[], 9)
+                    .find_saved_item(&[], ObjectTag::Value(9))
                     .is_none()
             );
         }
@@ -1770,7 +1794,7 @@ mod tests {
             for tag in 2..100_u64 {
                 items.insert(TreeNodeId::new(tag), item(tag));
             }
-            assert_eq!(items[&first].object_id, 1);
+            assert_eq!(items[&first].object_id, ObjectTag::Value(1));
         }
 
         #[test]
@@ -1798,13 +1822,13 @@ mod tests {
                 items
                     .item(first)
                     .object_id,
-                1
+                ObjectTag::Value(1)
             );
             assert_eq!(
                 items
                     .item(last)
                     .object_id,
-                3
+                ObjectTag::Value(3)
             );
             assert!(
                 !items
@@ -1865,19 +1889,19 @@ mod tests {
             None,
         );
         for tag in 0..3 {
-            let node = model.add(None, TreeItem::None, tag, b"node", None, false);
+            let node = model.add(None, TreeItem::None, ObjectTag::Value(tag), b"node", None, false);
             model
                 .borrow_mut()
                 .items
                 .push_line(node, 0, false, 1);
         }
-        assert!(model.set_current(2));
+        assert!(model.set_current(ObjectTag::Value(2)));
         model
             .borrow_mut()
             .items
             .lines
             .pop();
-        let found = model.set_current(2);
+        let found = model.set_current(ObjectTag::Value(2));
         let state = model.borrow();
         assert!(!found, "removed tag must not be found");
         assert_eq!(
@@ -1900,9 +1924,9 @@ mod tests {
         let model = test_support::tree()
             .model()
             .clone();
-        let parent = model.add(None, TreeItem::None, 1, b"parent", None, false);
-        let child = model.add(Some(parent), TreeItem::None, 2, b"child", None, false);
-        let sibling = model.add(None, TreeItem::None, 3, b"sibling", None, false);
+        let parent = model.add(None, TreeItem::None, ObjectTag::Value(1), b"parent", None, false);
+        let child = model.add(Some(parent), TreeItem::None, ObjectTag::Value(2), b"child", None, false);
+        let sibling = model.add(None, TreeItem::None, ObjectTag::Value(3), b"sibling", None, false);
         {
             let mut state = model.borrow_mut();
             state

@@ -1,8 +1,8 @@
 use super::value::composed_value;
 use crate::platform::time as platform_time;
 use crate::platform::{Calendar, TimeLocale};
+use crate::text::c_string_bytes;
 use bstr::BString;
-use std::ffi::CStr;
 
 /// A local calendar kept behind the byte-oriented formatting boundary.
 /// Owns a converted calendar and locale snapshot; does not retain a borrowed formatting buffer.
@@ -23,9 +23,9 @@ impl LocalTime {
     /// Writes locale-aware strftime bytes into the caller's NUL-terminated destination.
     /// Returns the byte count excluding NUL, or zero for an unavailable calendar, empty format or
     /// insufficient buffer. Failure may leave an already-written prefix in the destination.
-    pub(super) fn write(&self, output: &mut [u8], format: &CStr) -> usize {
+    pub(super) fn write(&self, output: &mut [u8], format: &[u8]) -> usize {
         self.0
-            .format_into(format.to_bytes(), self.1, output)
+            .format_into(c_string_bytes(format), self.1, output)
     }
 }
 
@@ -86,7 +86,6 @@ pub(super) fn time_difference(t: i64, now: i64) -> BString {
 mod tests {
     use super::{BString, clock_string, relative_time};
     use super::{LocalTime, TimeLocale};
-    use std::ffi::CString;
 
     /// Given signed timestamps, when converted and formatted, then libc preserves seconds and raw bytes.
     #[test]
@@ -95,9 +94,9 @@ mod tests {
         for timestamp in [-2208988800, -1, 0, 951782400, 2147483648] {
             let calendar = LocalTime::new(timestamp, TimeLocale::POSIX);
             let mut output = [0u8; 64];
-            let format = CString::new(b"%s-%%-\xff".as_slice()).unwrap();
+            let format = b"%s-%%-\xff";
             // When
-            let length = calendar.write(&mut output, &format);
+            let length = calendar.write(&mut output, format);
             // Then
             let mut expected = timestamp
                 .to_string()
@@ -114,10 +113,10 @@ mod tests {
         let calendar = LocalTime::new(0, TimeLocale::POSIX);
         let mut output = [0u8; 5];
         // When / Then
-        assert_eq!(calendar.write(&mut [], c"x"), 0);
-        assert_eq!(calendar.write(&mut output, c""), 0);
-        assert_eq!(calendar.write(&mut output, c"12345"), 0);
-        assert_eq!(calendar.write(&mut output, c"1234"), 4);
+        assert_eq!(calendar.write(&mut [], b"x"), 0);
+        assert_eq!(calendar.write(&mut output, b""), 0);
+        assert_eq!(calendar.write(&mut output, b"12345"), 0);
+        assert_eq!(calendar.write(&mut output, b"1234"), 4);
         assert_eq!(&output, b"1234\0");
     }
 

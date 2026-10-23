@@ -7,18 +7,18 @@ use crate::emulator::input_notifications::InputNotice;
 use crate::emulator::screen_write::ScreenWriter;
 use crate::kernel::option_choices::{GetClipboard, SetClipboard};
 use crate::platform::base64::{b64_ntop, b64_pton};
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::log::LogBytes;
+use crate::text::c_string_bytes;
 
 /// Clipboard operations, borrowing the parser's pane and reply queue.
-pub(in crate::emulator::input) struct ClipboardRequests<'a> {
+pub(crate) struct ClipboardRequests<'a> {
     input: InputBorrow<'a>,
     parser: &'a mut InputParser,
 }
 
 impl<'a> ClipboardRequests<'a> {
     /// Borrows the role and parser for synchronous clipboard effects without retaining either.
-    pub(in crate::emulator::input) fn new(input: InputBorrow<'a>, parser: &'a mut InputParser) -> Self {
+    pub(crate) fn new(input: InputBorrow<'a>, parser: &'a mut InputParser) -> Self {
         Self {
             input,
             parser,
@@ -27,7 +27,7 @@ impl<'a> ClipboardRequests<'a> {
 
     /// OSC 52 with `?`: answers with the top paste buffer, or asks the outer
     /// terminal, as `get-clipboard` says. `selection` is the first one named.
-    pub(in crate::emulator::input) fn osc_52_reply(&mut self, selection: u8) {
+    pub(crate) fn osc_52_reply(&mut self, selection: u8) {
         let input = self.input;
         let state = input
             .emulator()
@@ -58,7 +58,7 @@ impl<'a> ClipboardRequests<'a> {
     }
 
     /// OSC 52: sets the clipboard, when `set-clipboard` is `on`, or queries it.
-    pub(in crate::emulator::input) fn osc_52(&mut self, payload: &[u8], effects: &mut InputEffects) {
+    pub(crate) fn osc_52(&mut self, payload: &[u8], effects: &mut InputEffects) {
         let input = self.input;
         if input
             .emulator()
@@ -124,12 +124,7 @@ impl<'a> ClipboardRequests<'a> {
 
     /// Answers an OSC 52 query with `data` in base64, naming `selection` unless
     /// it is 0.
-    pub(in crate::emulator::input) fn reply_clipboard(
-        &mut self,
-        data: &[u8],
-        end: InputTerminator,
-        selection: u8,
-    ) {
+    pub(crate) fn reply_clipboard(&mut self, data: &[u8], end: InputTerminator, selection: u8) {
         let mut encoded = Vec::new();
         if !data.is_empty() {
             // tmux refuses data whose encoding would not fit an int.
@@ -160,7 +155,7 @@ impl<'a> ClipboardRequests<'a> {
 
     /// The outer terminal answered a clipboard request: passes the data on, and
     /// with `get-clipboard` at `both` returns owned bytes for the caller's synchronous buffer insertion.
-    pub(in crate::emulator::input) fn request_clipboard_reply(
+    pub(crate) fn request_clipboard_reply(
         &mut self,
         request: &InputRequest,
         data: &[u8],
@@ -195,11 +190,11 @@ impl<'a> ClipboardRequests<'a> {
 
 /// The selections an OSC 52 may name: clipboard, primary, secondary, select
 /// and the cut buffers.
-pub(in crate::emulator::input) const CLIPBOARD_SELECTIONS: &[u8] = b"cpqs01234567";
+pub(crate) const CLIPBOARD_SELECTIONS: &[u8] = b"cpqs01234567";
 
 /// An OSC 52 payload (`selections;data`).
 #[derive(Debug, PartialEq, Eq)]
-pub(in crate::emulator::input) struct ClipboardRequest<'a> {
+pub(crate) struct ClipboardRequest<'a> {
     /// Each valid selection named, once, in order, NUL-terminated like
     /// tmux's `clip`.
     pub selections: [u8; CLIPBOARD_SELECTIONS.len() + 1],
@@ -208,7 +203,7 @@ pub(in crate::emulator::input) struct ClipboardRequest<'a> {
 }
 
 /// Reads an OSC 52 payload; none without the `;` or with no data after it.
-pub(in crate::emulator::input) fn parse_osc_52(payload: &[u8]) -> Option<ClipboardRequest<'_>> {
+pub(crate) fn parse_osc_52(payload: &[u8]) -> Option<ClipboardRequest<'_>> {
     let separator = payload
         .iter()
         .position(|&byte| byte == b';')?;

@@ -14,7 +14,7 @@
 use super::probe;
 use crate::kernel::model_key::{EventSinkKey, HookMonitorKey};
 use crate::kernel::queue_item::QueueItemId;
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 use bstr::BString;
 
 /// Every sink the role has, and what one fire of an event is allowed to see.
@@ -197,8 +197,7 @@ mod tests {
     use std::rc::Rc;
 
     use crate::app::core::test_support::test_core;
-    use std::ffi::CStr;
-    const EVENT: &CStr = c"events-dispatch-test";
+    const EVENT: &str = "events-dispatch-test";
 
     #[test]
     fn concrete_hook_registration_preserves_byte_names_and_existing_sinks() {
@@ -310,7 +309,7 @@ mod tests {
 
     fn events_sink_count(
         dispatch: &crate::events::event_dispatch_state::EventDispatchState,
-        name: &CStr,
+        name: &str,
     ) -> usize {
         let registry = dispatch
             .registry()
@@ -321,7 +320,7 @@ mod tests {
             .filter(|sink| {
                 sink.name
                     .as_slice()
-                    == name.to_bytes()
+                    == name.as_bytes()
             })
             .count()
     }
@@ -332,23 +331,20 @@ mod tests {
             .with_registry_mut(|registry| registry.generation)
     }
 
-    fn fire(server: crate::server::ServerBorrow<'_>, name: &CStr) {
-        crate::server::event_dispatch::fire(
-            server,
-            Notification::custom(name.to_bytes(), NotificationData::new()),
-        );
+    fn fire(server: crate::server::ServerBorrow<'_>, name: &[u8]) {
+        crate::server::event_dispatch::fire(server, Notification::custom(name, NotificationData::new()));
     }
 
     /// A sink sharing the test's dispatch log, without lending stack storage to a callback.
     fn add_tagged(
         events: crate::events::Events<'_>,
-        name: &CStr,
+        name: &[u8],
         tag: &'static str,
         log: &Rc<RefCell<Vec<&'static str>>>,
     ) -> EventSinkKey {
         let log = Rc::clone(log);
         events.add_sink(
-            name.to_bytes(),
+            name,
             probe::sink(move |_| {
                 log.borrow_mut()
                     .push(tag)
@@ -396,8 +392,8 @@ mod tests {
 
     #[test]
     fn a_fire_calls_the_sinks_of_its_own_name_in_registration_order() {
-        const OTHER: &CStr = c"events-order-test-other";
-        let event: &CStr = c"events-order-test";
+        const OTHER: &str = "events-order-test-other";
+        let event: &str = "events-order-test";
 
         let turn = registry_turn();
         let expected_core = turn
@@ -412,11 +408,11 @@ mod tests {
 
         // Registered out of alphabetical order so the result cannot be
         // read as a sorted one.
-        let second_sink = add_tagged(events, event, "second", &log);
-        let first_sink = add_tagged(events, event, "first", &log);
-        let other_sink = add_tagged(events, OTHER, "elsewhere", &log);
+        let second_sink = add_tagged(events, event.as_bytes(), "second", &log);
+        let first_sink = add_tagged(events, event.as_bytes(), "first", &log);
+        let other_sink = add_tagged(events, OTHER.as_bytes(), "elsewhere", &log);
         let root_sink = events.add_sink(
-            event.to_bytes(),
+            event.as_bytes(),
             probe::sink(move |context| {
                 let clients = context
                     .server()
@@ -428,7 +424,7 @@ mod tests {
         fire(
             turn._core()
                 .server_borrow(),
-            event,
+            event.as_bytes(),
         );
         assert_eq!(*log.borrow(), ["second", "first"]);
 
@@ -439,12 +435,12 @@ mod tests {
         fire(
             turn._core()
                 .server_borrow(),
-            c"events-order-test-unregistered",
+            b"events-order-test-unregistered",
         );
         fire(
             turn._core()
                 .server_borrow(),
-            c"events-order-tes",
+            b"events-order-tes",
         );
         assert_eq!(*log.borrow(), [] as [&str; 0]);
 
@@ -458,9 +454,9 @@ mod tests {
     /// the caller registered: no name, or one that is not UTF-8.
     #[test]
     fn a_sink_is_matched_by_the_exact_bytes_of_its_name() {
-        const EMPTY: &CStr = c"";
-        const HIGH_BYTE: &[u8] = b"events-name-test-\xff\0";
-        const OTHER_BYTE: &[u8] = b"events-name-test-\xfe\0";
+        const EMPTY: &str = "";
+        const HIGH_BYTE: &[u8] = b"events-name-test-\xff";
+        const OTHER_BYTE: &[u8] = b"events-name-test-\xfe";
 
         let _turn = registry_turn();
         let events = Events::new(
@@ -470,22 +466,20 @@ mod tests {
                 .dispatch(),
         );
         let log = Rc::new(RefCell::new(Vec::new()));
-        let high_byte = CStr::from_bytes_with_nul(HIGH_BYTE).expect("one trailing NUL");
-        let other_byte = CStr::from_bytes_with_nul(OTHER_BYTE).expect("one trailing NUL");
-        let high_sink = add_tagged(events, high_byte, "high", &log);
-        let empty_sink = add_tagged(events, EMPTY, "empty", &log);
+        let high_sink = add_tagged(events, HIGH_BYTE, "high", &log);
+        let empty_sink = add_tagged(events, EMPTY.as_bytes(), "empty", &log);
 
         fire(
             _turn
                 ._core()
                 .server_borrow(),
-            high_byte,
+            HIGH_BYTE,
         );
         fire(
             _turn
                 ._core()
                 .server_borrow(),
-            EMPTY,
+            EMPTY.as_bytes(),
         );
         assert_eq!(*log.borrow(), ["high", "empty"]);
 
@@ -496,7 +490,7 @@ mod tests {
             _turn
                 ._core()
                 .server_borrow(),
-            other_byte,
+            OTHER_BYTE,
         );
         assert_eq!(*log.borrow(), [] as [&str; 0]);
 
@@ -509,8 +503,8 @@ mod tests {
     /// started.
     #[test]
     fn a_nested_fire_calls_the_sinks_registered_since_the_outer_one_started() {
-        const OUTER: &CStr = c"events-nested-test-outer";
-        const INNER: &CStr = c"events-nested-test-inner";
+        const OUTER: &str = "events-nested-test-outer";
+        const INNER: &str = "events-nested-test-inner";
 
         let _turn = registry_turn();
         let events = Events::new(
@@ -521,9 +515,9 @@ mod tests {
         );
         let log = Rc::new(RefCell::new(Vec::new()));
         let late = Rc::new(Cell::new(None));
-        let early_sink = add_tagged(events, INNER, "early", &log);
+        let early_sink = add_tagged(events, INNER.as_bytes(), "early", &log);
         let outer_sink = events.add_sink(
-            OUTER.to_bytes(),
+            OUTER.as_bytes(),
             probe::sink({
                 let log = Rc::clone(&log);
                 let late = Rc::clone(&late);
@@ -537,11 +531,11 @@ mod tests {
                                 .events()
                                 .dispatch(),
                         ),
-                        INNER,
+                        INNER.as_bytes(),
                         "late",
                         &log,
                     )));
-                    fire(server, INNER);
+                    fire(server, INNER.as_bytes());
                 }
             }),
         );
@@ -550,7 +544,7 @@ mod tests {
             _turn
                 ._core()
                 .server_borrow(),
-            OUTER,
+            OUTER.as_bytes(),
         );
         assert_eq!(*log.borrow(), ["outer", "early", "late"]);
 
@@ -576,7 +570,7 @@ mod tests {
         let owner = Rc::new(());
         let retained = Rc::downgrade(&owner);
         events.add_sink(
-            EVENT.to_bytes(),
+            EVENT.as_bytes(),
             probe::sink({
                 let calls = Rc::clone(&calls);
                 let nested = Rc::clone(&nested);
@@ -613,8 +607,8 @@ mod tests {
                     calls
                         .borrow_mut()
                         .push("outer");
-                    add_tagged(events, EVENT, "late", &calls);
-                    fire(server, EVENT);
+                    add_tagged(events, EVENT.as_bytes(), "late", &calls);
+                    fire(server, EVENT.as_bytes());
                     assert_eq!(
                         registry
                             .borrow_mut()
@@ -646,14 +640,14 @@ mod tests {
             }),
         );
         victim_key.set(Some(events.add_sink(
-            EVENT.to_bytes(),
+            EVENT.as_bytes(),
             probe::sink(move |_| {
                 let _keep_owner = &owner;
                 panic!("dead sink was called");
             }),
         )));
         events.add_sink(
-            EVENT.to_bytes(),
+            EVENT.as_bytes(),
             probe::sink({
                 let calls = Rc::clone(&calls);
                 move |context| {
@@ -672,7 +666,7 @@ mod tests {
             }),
         );
 
-        fire(core.server_borrow(), EVENT);
+        fire(core.server_borrow(), EVENT.as_bytes());
 
         assert_eq!(*calls.borrow(), ["outer", "inner", "inner tail", "late", "outer resumed", "outer tail"]);
         assert!(
@@ -740,7 +734,7 @@ mod tests {
         // runs before the sink it removes and before the checker that
         // observes the removal.
         let driver = events.add_sink(
-            EVENT.to_bytes(),
+            EVENT.as_bytes(),
             probe::sink({
                 let state = Rc::clone(&state);
                 move |context| {
@@ -768,7 +762,7 @@ mod tests {
                     // Removing an already-dead sink is a no-op, not a second drop.
                     events.remove_sink(victim);
                     let late = events.add_sink(
-                        EVENT.to_bytes(),
+                        EVENT.as_bytes(),
                         probe::sink({
                             let state = Rc::clone(&state);
                             move |_| {
@@ -785,7 +779,7 @@ mod tests {
             }),
         );
         let checker = events.add_sink(
-            EVENT.to_bytes(),
+            EVENT.as_bytes(),
             probe::sink({
                 let state = Rc::clone(&state);
                 let victim_released = victim_released.clone();
@@ -827,7 +821,7 @@ mod tests {
             }),
         );
         let victim = events.add_sink(
-            EVENT.to_bytes(),
+            EVENT.as_bytes(),
             probe::sink({
                 let state = Rc::clone(&state);
                 move |_| {
@@ -846,7 +840,7 @@ mod tests {
             _turn
                 ._core()
                 .server_borrow(),
-            EVENT,
+            EVENT.as_bytes(),
         );
 
         assert_eq!(
@@ -910,7 +904,7 @@ mod tests {
             _turn
                 ._core()
                 .server_borrow(),
-            EVENT,
+            EVENT.as_bytes(),
         );
 
         assert_eq!(
@@ -973,20 +967,19 @@ mod tests {
         use super::{CoreState, Events, events_generation, events_sink_count, fire, probe, registry_turn};
 
         use std::cell::Cell;
-        use std::ffi::CStr;
         use std::rc::Rc;
         /// A hook name from the options table, so `hooks_build_events` is checked
         /// against a name it really registers.
-        const TABLE_HOOK: &CStr = c"alert-bell";
+        const TABLE_HOOK: &str = "alert-bell";
 
         /// Membership, count and generation in the isolated registry.
-        fn hook_state(core: &CoreState, name: &CStr) -> (bool, usize, u32) {
+        fn hook_state(core: &CoreState, name: &str) -> (bool, usize, u32) {
             (
                 Events::new(
                     core.events_borrow()
                         .dispatch(),
                 )
-                .is_hook_event(name.to_bytes()),
+                .is_hook_event(name.as_bytes()),
                 events_sink_count(
                     core.events_borrow()
                         .dispatch(),
@@ -1001,7 +994,7 @@ mod tests {
         /// generation or a different order.
         #[test]
         fn registering_a_hook_event_again_changes_nothing() {
-            const NAME: &CStr = c"hooks-event-test-twice";
+            const NAME: &str = "hooks-event-test-twice";
 
             let _registry = registry_turn();
             let events = Events::new(
@@ -1010,27 +1003,27 @@ mod tests {
                     .events_borrow()
                     .dispatch(),
             );
-            events.add_hook(NAME.to_bytes());
+            events.add_hook(NAME.as_bytes());
             let after_first = hook_state(_registry._core(), NAME);
             assert!(after_first.0, "a registered hook is not an event");
             assert_eq!(after_first.1, 1, "one registration left more than one sink");
 
-            events.add_hook(NAME.to_bytes());
+            events.add_hook(NAME.as_bytes());
             assert_eq!(
                 hook_state(_registry._core(), NAME),
                 after_first,
                 "registering a known hook event allocated or renumbered something",
             );
-            assert!(events.is_hook_event(NAME.to_bytes()));
+            assert!(events.is_hook_event(NAME.as_bytes()));
         }
 
         /// A name nobody registered is not a hook event, and neither is one that only
         /// shares a prefix with one: the bytes up to the NUL have to match.
         #[test]
         fn a_name_is_a_hook_event_only_by_its_exact_bytes() {
-            const NAME: &CStr = c"hooks-event-test-bytes";
-            const PREFIX: &CStr = c"hooks-event-test-byte";
-            const LONGER: &CStr = c"hooks-event-test-bytes-more";
+            const NAME: &str = "hooks-event-test-bytes";
+            const PREFIX: &str = "hooks-event-test-byte";
+            const LONGER: &str = "hooks-event-test-bytes-more";
 
             let _registry = registry_turn();
             let events = Events::new(
@@ -1039,11 +1032,11 @@ mod tests {
                     .events_borrow()
                     .dispatch(),
             );
-            assert!(!events.is_hook_event(NAME.to_bytes()));
-            events.add_hook(NAME.to_bytes());
-            assert!(events.is_hook_event(NAME.to_bytes()));
-            assert!(!events.is_hook_event(PREFIX.to_bytes()));
-            assert!(!events.is_hook_event(LONGER.to_bytes()));
+            assert!(!events.is_hook_event(NAME.as_bytes()));
+            events.add_hook(NAME.as_bytes());
+            assert!(events.is_hook_event(NAME.as_bytes()));
+            assert!(!events.is_hook_event(PREFIX.as_bytes()));
+            assert!(!events.is_hook_event(LONGER.as_bytes()));
         }
 
         /// Somebody subscribing to a name says nothing about the name. The subscriber
@@ -1051,7 +1044,7 @@ mod tests {
         /// the data it lent the registry when it goes away.
         #[test]
         fn an_ordinary_sink_neither_makes_nor_blocks_a_hook_event() {
-            const NAME: &CStr = c"hooks-event-test-ordinary";
+            const NAME: &str = "hooks-event-test-ordinary";
 
             let _registry = registry_turn();
             let calls = Rc::new(Cell::new(0));
@@ -1062,14 +1055,14 @@ mod tests {
                     .dispatch(),
             );
             let ordinary = events.add_sink(
-                NAME.to_bytes(),
+                NAME.as_bytes(),
                 probe::sink({
                     let calls = Rc::clone(&calls);
                     move |_| calls.set(calls.get() + 1)
                 }),
             );
             assert!(
-                !events.is_hook_event(NAME.to_bytes()),
+                !events.is_hook_event(NAME.as_bytes()),
                 "a subscriber to a name was read as the name being a hook",
             );
 
@@ -1079,11 +1072,11 @@ mod tests {
                 _registry
                     ._core()
                     .server_borrow(),
-                NAME,
+                NAME.as_bytes(),
             );
 
-            events.add_hook(NAME.to_bytes());
-            assert!(events.is_hook_event(NAME.to_bytes()));
+            events.add_hook(NAME.as_bytes());
+            assert!(events.is_hook_event(NAME.as_bytes()));
             assert_eq!(
                 events_sink_count(
                     _registry
@@ -1097,7 +1090,7 @@ mod tests {
             );
 
             events.remove_sink(ordinary);
-            assert!(events.is_hook_event(NAME.to_bytes()), "removing a subscriber unmade the hook event");
+            assert!(events.is_hook_event(NAME.as_bytes()), "removing a subscriber unmade the hook event");
             // The registry only borrowed this, so it is still the test's to read.
             assert_eq!(calls.get(), 1, "the subscriber's own data did not survive");
         }
@@ -1107,17 +1100,17 @@ mod tests {
         /// registered it. The next fire calls it.
         #[test]
         fn a_hook_registered_during_its_own_fire_waits_for_the_next_one() {
-            const NAME: &CStr = c"hooks-event-test-during-fire";
+            const NAME: &str = "hooks-event-test-during-fire";
             let mut registry = super::super::EventRegistry::default();
             let mut dispatch = registry.begin_dispatch();
-            registry.add_hook_event(NAME.to_bytes());
+            registry.add_hook_event(NAME.as_bytes());
             assert!(
-                registry.is_hook_event(NAME.to_bytes()),
+                registry.is_hook_event(NAME.as_bytes()),
                 "a hook event was not answerable for until the fire ended"
             );
             let hook_calls = usize::from(
                 registry
-                    .next_sink(&mut dispatch, NAME.to_bytes())
+                    .next_sink(&mut dispatch, NAME.as_bytes())
                     .is_some(),
             );
             assert_eq!(hook_calls, 0, "a hook registered mid-fire was called by that fire");
@@ -1125,13 +1118,13 @@ mod tests {
 
             let mut dispatch = registry.begin_dispatch();
             let hook_calls = usize::from(matches!(
-                registry.next_sink(&mut dispatch, NAME.to_bytes()),
+                registry.next_sink(&mut dispatch, NAME.as_bytes()),
                 Some(super::super::SinkKind::HookEvent)
             ));
             assert_eq!(hook_calls, 1, "a hook registered mid-fire missed the next fire");
             assert!(
                 registry
-                    .next_sink(&mut dispatch, NAME.to_bytes())
+                    .next_sink(&mut dispatch, NAME.as_bytes())
                     .is_none()
             );
             drop(registry.finish_dispatch());

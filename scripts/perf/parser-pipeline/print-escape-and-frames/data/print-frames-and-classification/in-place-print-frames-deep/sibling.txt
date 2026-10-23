@@ -1,0 +1,1 @@
+cpu55 busy=3% busy_ticks=71 total_ticks=2000 status=0

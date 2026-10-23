@@ -1,0 +1,11 @@
+per iteration                         a1            b1            b2            a2
+iterations                           809           811           816           809
+cycles:u                      1.7028e+07    1.6917e+07    1.6966e+07    1.6946e+07
+instructions:u                5.5788e+07    5.5788e+07    5.5788e+07    5.5788e+07
+ls_bad_status2.stli_other:u    1.0754e+06    1.0749e+06    1.0762e+06    1.0716e+06
+branch-misses:u                    73787         72484         73297         71916
+de_dis_uop_queue_empty_di0:u    9.9749e+05    9.4976e+05    9.7113e+05    9.6422e+05
+task-clock                        4.9819        4.9473        4.9574        4.9547
+context-switches                 0.37206       0.24291       0.20098      -0.16193
+cpu-migrations                         0             0             0             0
+page-faults                    0.0061805     0.0024661     0.0098039     0.0049444

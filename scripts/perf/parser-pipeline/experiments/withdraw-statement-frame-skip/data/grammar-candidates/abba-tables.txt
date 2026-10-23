@@ -1,0 +1,577 @@
+g3-abba-default: INCOMPLETE (see log)
+g3-abba-synthetic: VALID drift=0.651% CPU55max=27.78‰ multiplexed=False both_B_better=False
+  cycles:u                       17106977 19877697 20054002 16996290  +17.091%
+  instructions:u                 55787360 57680665 57680680 55787417  +3.394%
+  ls_bad_status2.stli_other:u    1081279 1868196 1867436 1086285  +72.342%
+  branch-misses:u                71568 68903 70310 71293  -2.554%
+  de_dis_uop_queue_empty_di0:u   1047667 1097099 1110025 1006260  +7.459%
+  CPU55: basea.base=0.0‰ basea.run=18.3‰ ga.base=27.8‰ ga.run=0.0‰ gb.base=0.0‰ gb.run=9.2‰ baseb.base=0.0‰ baseb.run=4.6‰ whole=8.6‰
+g3-abba2-default: INVALID drift=11.281% CPU55max=785.71‰ multiplexed=False both_B_better=False
+  cycles:u                       587107 682818 742667 653336  +14.917%
+  instructions:u                 1908745 1979253 1979255 1908742  +3.694%
+  ls_bad_status2.stli_other:u    36218 65931 62823 36416  +77.262%
+  branch-misses:u                2261 2148 2200 2412  -6.950%
+  de_dis_uop_queue_empty_di0:u   39387 37173 54064 54480  -2.802%
+  CPU55: basea.base=27.8‰ basea.run=61.4‰ ga.base=83.3‰ ga.run=64.2‰ gb.base=54.1‰ gb.run=271.6‰ baseb.base=785.7‰ baseb.run=332.5‰ whole=193.2‰
+g3-abba2-long: INCOMPLETE (see log)
+g3-abba3-blocks: INCOMPLETE (see log)
+g3-abba3-long: INVALID drift=3.783% CPU55max=143.92‰ multiplexed=False both_B_better=True
+  cycles:u                       702844 648508 656835 677225  -5.415%
+  instructions:u                 2507225 2427304 2427300 2507233  -3.188%
+  ls_bad_status2.stli_other:u    118391 99159 98247 124453  -18.711%
+  branch-misses:u                356 364 364 351  +2.952%
+  de_dis_uop_queue_empty_di0:u   10726 9622 11113 6365  +21.323%
+  CPU55: basea.base=0.0‰ basea.run=107.7‰ ga.base=28.6‰ ga.run=117.9‰ gb.base=0.0‰ gb.run=143.9‰ baseb.base=30.3‰ baseb.run=23.6‰ whole=91.4‰
+g3-abba4-blocks: INVALID drift=2.515% CPU55max=142.86‰ multiplexed=False both_B_better=False
+  cycles:u                       922823 1454203 1468320 946031  +56.380%
+  instructions:u                 3497216 3892091 3892104 3497219  +11.291%
+  ls_bad_status2.stli_other:u    82210 219901 217133 79301  +170.591%
+  branch-misses:u                632 637 637 634  +0.622%
+  de_dis_uop_queue_empty_di0:u   17557 24337 23737 23934  +15.864%
+  CPU55: basea.base=83.3‰ basea.run=11.3‰ ga.base=0.0‰ ga.run=38.5‰ gb.base=85.7‰ gb.run=86.8‰ baseb.base=142.9‰ baseb.run=59.4‰ whole=50.0‰
+g3-abba4-multi: INCOMPLETE (see log)
+g3-abba5-load: INVALID drift=12.422% CPU55max=934.78‰ multiplexed=False both_B_better=False
+  cycles:u                       38389995 45921578 37175623 34148057  +14.557%
+  instructions:u                 109273946 111179208 111166393 109274215  +1.738%
+  ls_bad_status2.stli_other:u    2215637 2951355 3073821 2312289  +33.067%
+  branch-misses:u                117547 119159 110627 113895  -0.716%
+  de_dis_uop_queue_empty_di0:u   2248838 2742842 1866194 1640944  +18.491%
+  CPU55: basea.base=25.0‰ basea.run=175.5‰ ga.base=934.8‰ ga.run=326.2‰ gb.base=0.0‰ gb.run=13.8‰ baseb.base=0.0‰ baseb.run=11.6‰ whole=142.9‰
+g3-abba5-multi: VALID drift=0.551% CPU55max=30.30‰ multiplexed=False both_B_better=False
+  cycles:u                       5969982 6073464 6034061 6002862  +1.125%
+  instructions:u                 17042549 17222542 17222537 17042580  +1.056%
+  ls_bad_status2.stli_other:u    371665 423738 420752 372449  +13.489%
+  branch-misses:u                1102 1111 1100 1106  +0.137%
+  de_dis_uop_queue_empty_di0:u   120722 101745 99731 122237  -17.074%
+  CPU55: basea.base=0.0‰ basea.run=9.3‰ ga.base=30.3‰ ga.run=25.3‰ gb.base=0.0‰ gb.run=9.2‰ baseb.base=28.6‰ baseb.run=23.0‰ whole=18.4‰
+g3-abba6-blocks: VALID drift=0.451% CPU55max=36.12‰ multiplexed=False both_B_better=False
+  cycles:u                       928751 1442932 1443360 924578  +55.736%
+  instructions:u                 3497218 3892092 3892097 3497221  +11.291%
+  ls_bad_status2.stli_other:u    80774 221594 221904 80974  +174.191%
+  branch-misses:u                634 637 639 633  +0.745%
+  de_dis_uop_queue_empty_di0:u   20346 20159 21000 20239  +1.416%
+  CPU55: basea.base=0.0‰ basea.run=36.1‰ ga.base=27.8‰ ga.run=11.5‰ gb.base=0.0‰ gb.run=11.5‰ baseb.base=30.3‰ baseb.run=11.3‰ whole=19.2‰
+g3-abba6-default: INVALID drift=3.458% CPU55max=953.49‰ multiplexed=False both_B_better=False
+  cycles:u                       569470 674513 1001171 589162  +44.626%
+  instructions:u                 1908740 1979250 1979260 1908742  +3.694%
+  ls_bad_status2.stli_other:u    37932 66925 50502 38174  +54.293%
+  branch-misses:u                2322 2080 2605 2309  +1.156%
+  de_dis_uop_queue_empty_di0:u   31390 34042 123556 36174  +133.258%
+  CPU55: basea.base=27.8‰ basea.run=6.8‰ ga.base=29.4‰ ga.run=16.1‰ gb.base=717.4‰ gb.run=853.5‰ baseb.base=953.5‰ baseb.run=132.7‰ whole=266.2‰
+g3-abba6-load: VALID drift=1.508% CPU55max=39.91‰ multiplexed=False both_B_better=False
+  cycles:u                       34340528 37732063 36860664 33830347  +9.420%
+  instructions:u                 109274151 111166616 111166470 109274335  +1.732%
+  ls_bad_status2.stli_other:u    2268318 3083127 3086964 2274965  +35.807%
+  branch-misses:u                114544 111682 110099 113995  -2.957%
+  de_dis_uop_queue_empty_di0:u   1655633 1991183 1761502 1608177  +14.979%
+  CPU55: basea.base=28.6‰ basea.run=39.9‰ ga.base=0.0‰ ga.run=18.8‰ gb.base=0.0‰ gb.run=9.2‰ baseb.base=0.0‰ baseb.run=6.9‰ whole=17.6‰
+g3-abba6-long: INVALID drift=0.256% CPU55max=58.82‰ multiplexed=False both_B_better=True
+  cycles:u                       676634 613727 613992 674903  -9.161%
+  instructions:u                 2507227 2427302 2427293 2507224  -3.188%
+  ls_bad_status2.stli_other:u    122560 96912 102384 125697  -19.722%
+  branch-misses:u                352 350 353 351  +0.088%
+  de_dis_uop_queue_empty_di0:u   6862 5206 4188 6268  -28.452%
+  CPU55: basea.base=58.8‰ basea.run=0.0‰ ga.base=0.0‰ ga.run=7.4‰ gb.base=0.0‰ gb.run=2.5‰ baseb.base=0.0‰ baseb.run=12.7‰ whole=8.1‰
+g3-abba7-default: INVALID drift=0.450% CPU55max=501.13‰ multiplexed=False both_B_better=False
+  cycles:u                       566833 846152 705964 569384  +36.604%
+  instructions:u                 1908741 1979256 1979258 1908747  +3.694%
+  ls_bad_status2.stli_other:u    38123 54219 65073 37852  +57.016%
+  branch-misses:u                2254 2339 2160 2268  -0.507%
+  de_dis_uop_queue_empty_di0:u   29850 79795 42775 31426  +100.029%
+  CPU55: basea.base=55.6‰ basea.run=6.9‰ ga.base=0.0‰ ga.run=501.1‰ gb.base=297.3‰ gb.run=135.7‰ baseb.base=157.9‰ baseb.run=29.5‰ whole=166.8‰
+g3-abba7-long: INCOMPLETE (see log)
+g3-abba8-default: VALID drift=1.555% CPU55max=13.79‰ multiplexed=False both_B_better=False
+  cycles:u                       564592 690932 682866 573371  +20.724%
+  instructions:u                 1908742 1979251 1979255 1908745  +3.694%
+  ls_bad_status2.stli_other:u    39147 67638 66447 38604  +72.455%
+  branch-misses:u                2274 2050 2066 2306  -10.127%
+  de_dis_uop_queue_empty_di0:u   29485 40587 39047 31000  +31.660%
+  CPU55: basea.base=0.0‰ basea.run=0.0‰ ga.base=0.0‰ ga.run=2.4‰ gb.base=0.0‰ gb.run=0.0‰ baseb.base=0.0‰ baseb.run=13.8‰ whole=6.2‰
+g3-abba8-long: VALID drift=0.196% CPU55max=8.39‰ multiplexed=False both_B_better=True
+  cycles:u                       672526 614155 614286 671212  -8.580%
+  instructions:u                 2507228 2427300 2427303 2507230  -3.188%
+  ls_bad_status2.stli_other:u    123801 99272 100473 124585  -19.582%
+  branch-misses:u                351 350 352 351  -0.019%
+  de_dis_uop_queue_empty_di0:u   6182 4967 4859 5816  -18.112%
+  CPU55: basea.base=0.0‰ basea.run=8.4‰ ga.base=0.0‰ ga.run=5.0‰ gb.base=0.0‰ gb.run=2.5‰ baseb.base=0.0‰ baseb.run=0.0‰ whole=4.1‰
+g3-adjust-abba-default: INCOMPLETE (see log)
+g3-adjust-abba-synthetic: INVALID drift=0.644% CPU55max=90.91‰ multiplexed=False both_B_better=False
+  cycles:u                       17021745 19165965 19226510 16912881  +13.137%
+  instructions:u                 55787601 57463427 57463381 55787584  +3.004%
+  ls_bad_status2.stli_other:u    1138596 1686021 1675896 1155294  +46.560%
+  branch-misses:u                73854 70932 70627 72081  -2.998%
+  de_dis_uop_queue_empty_di0:u   1003027 990020 1008736 965452  +1.538%
+  CPU55: basea.base=0.0‰ basea.run=4.6‰ ga.base=90.9‰ ga.run=4.7‰ gb.base=0.0‰ gb.run=23.5‰ baseb.base=60.6‰ baseb.run=13.6‰ whole=15.4‰
+g3-adjust-abba2-default: VALID drift=0.142% CPU55max=30.30‰ multiplexed=False both_B_better=False
+  cycles:u                       564179 644821 646737 563379  +14.545%
+  instructions:u                 1907515 1971300 1971299 1907513  +3.344%
+  ls_bad_status2.stli_other:u    40253 59044 58832 40602  +45.787%
+  branch-misses:u                2273 2175 2165 2273  -4.521%
+  de_dis_uop_queue_empty_di0:u   29060 30365 31997 29206  +7.029%
+  CPU55: basea.base=30.3‰ basea.run=4.6‰ ga.base=0.0‰ ga.run=7.0‰ gb.base=27.0‰ gb.run=11.9‰ baseb.base=28.6‰ baseb.run=6.8‰ whole=8.2‰
+g3-adjust-abba2-long: INCOMPLETE (see log)
+g3-adjust-abba3-blocks: INVALID drift=0.663% CPU55max=55.56‰ multiplexed=False both_B_better=False
+  cycles:u                       927333 1259104 1259119 921226  +36.226%
+  instructions:u                 3496977 3872081 3872088 3496977  +10.727%
+  ls_bad_status2.stli_other:u    83627 176195 176063 74716  +122.466%
+  branch-misses:u                634 634 634 635  -0.024%
+  de_dis_uop_queue_empty_di0:u   18438 20367 22611 17442  +19.782%
+  CPU55: basea.base=0.0‰ basea.run=6.8‰ ga.base=27.8‰ ga.run=9.5‰ gb.base=55.6‰ gb.run=4.7‰ baseb.base=0.0‰ baseb.run=11.4‰ whole=10.2‰
+g3-adjust-abba3-load: INVALID drift=2.289% CPU55max=28.64‰ multiplexed=False both_B_better=False
+  cycles:u                       33531494 36012766 36473383 34299056  +6.864%
+  instructions:u                 109299838 110975238 110975967 109299940  +1.533%
+  ls_bad_status2.stli_other:u    2287908 2836645 2827607 2265039  +24.408%
+  branch-misses:u                113024 110308 111927 116005  -2.966%
+  de_dis_uop_queue_empty_di0:u   1580137 1687245 1797425 1784683  +3.562%
+  CPU55: basea.base=0.0‰ basea.run=4.6‰ ga.base=28.6‰ ga.run=2.3‰ gb.base=0.0‰ gb.run=21.2‰ baseb.base=27.8‰ baseb.run=28.6‰ whole=13.9‰
+g3-adjust-abba3-long: VALID drift=0.056% CPU55max=27.78‰ multiplexed=False both_B_better=True
+  cycles:u                       672091 661702 664934 671713  -1.277%
+  instructions:u                 2507227 2427292 2427292 2507228  -3.188%
+  ls_bad_status2.stli_other:u    125430 108151 103514 123321  -14.909%
+  branch-misses:u                351 352 356 352  +0.695%
+  de_dis_uop_queue_empty_di0:u   4860 6659 5385 5878  +12.166%
+  CPU55: basea.base=27.0‰ basea.run=10.4‰ ga.base=27.8‰ ga.run=19.0‰ gb.base=27.8‰ gb.run=17.0‰ baseb.base=0.0‰ baseb.run=6.3‰ whole=14.1‰
+g3-adjust-abba3-multi: VALID drift=0.135% CPU55max=11.55‰ multiplexed=False both_B_better=False
+  cycles:u                       5992249 5995204 5977129 5984159  -0.034%
+  instructions:u                 17042315 17212544 17212533 17042338  +0.999%
+  ls_bad_status2.stli_other:u    365102 431585 434787 368335  +18.125%
+  branch-misses:u                1094 1094 1098 1080  +0.813%
+  de_dis_uop_queue_empty_di0:u   121737 54349 64213 109282  -48.678%
+  CPU55: basea.base=0.0‰ basea.run=11.5‰ ga.base=0.0‰ ga.run=9.3‰ gb.base=0.0‰ gb.run=9.2‰ baseb.base=0.0‰ baseb.run=9.2‰ whole=8.7‰
+g3-adjust-abba4-blocks: INVALID drift=0.524% CPU55max=117.65‰ multiplexed=False both_B_better=False
+  cycles:u                       922628 1276201 1267489 927458  +37.490%
+  instructions:u                 3496985 3872089 3872087 3496981  +10.727%
+  ls_bad_status2.stli_other:u    74599 176694 176952 74536  +137.131%
+  branch-misses:u                634 632 633 635  -0.386%
+  de_dis_uop_queue_empty_di0:u   17257 25192 23934 19667  +33.047%
+  CPU55: basea.base=117.6‰ basea.run=6.8‰ ga.base=114.3‰ ga.run=16.6‰ gb.base=0.0‰ gb.run=18.9‰ baseb.base=0.0‰ baseb.run=20.3‰ whole=18.5‰
+g3-adjust-abba4-load: VALID drift=0.295% CPU55max=27.03‰ multiplexed=False both_B_better=False
+  cycles:u                       34145044 36464506 37060692 34245772  +7.507%
+  instructions:u                 109299779 110975768 110975823 109299739  +1.533%
+  ls_bad_status2.stli_other:u    2270670 2850625 2841516 2276372  +25.183%
+  branch-misses:u                113816 111318 112012 113214  -1.629%
+  de_dis_uop_queue_empty_di0:u   1715349 1716834 1906304 1681876  +6.650%
+  CPU55: basea.base=0.0‰ basea.run=6.8‰ ga.base=27.0‰ ga.run=16.2‰ gb.base=0.0‰ gb.run=4.6‰ baseb.base=0.0‰ baseb.run=4.6‰ whole=11.1‰
+g3-adjust-abba4-synthetic: VALID drift=0.620% CPU55max=40.82‰ multiplexed=False both_B_better=False
+  cycles:u                       17109959 19231774 19212623 17216036  +11.998%
+  instructions:u                 55786978 57463390 57463416 55786953  +3.005%
+  ls_bad_status2.stli_other:u    1162908 1677042 1674095 1155969  +44.516%
+  branch-misses:u                73170 68578 68435 73477  -6.570%
+  de_dis_uop_queue_empty_di0:u   988104 1012309 1030204 1032186  +1.100%
+  CPU55: basea.base=27.8‰ basea.run=27.9‰ ga.base=0.0‰ ga.run=23.6‰ gb.base=31.2‰ gb.run=23.5‰ baseb.base=0.0‰ baseb.run=40.8‰ whole=29.3‰
+g3-adjust-abba5-blocks: INVALID drift=1.969% CPU55max=428.57‰ multiplexed=False both_B_better=False
+  cycles:u                       945749 1295854 1260959 927489  +36.492%
+  instructions:u                 3496987 3872075 3872089 3496979  +10.726%
+  ls_bad_status2.stli_other:u    79657 173818 177000 80009  +119.720%
+  branch-misses:u                638 634 634 636  -0.510%
+  de_dis_uop_queue_empty_di0:u   25561 26713 23029 20028  +9.110%
+  CPU55: basea.base=0.0‰ basea.run=61.8‰ ga.base=428.6‰ ga.run=99.3‰ gb.base=0.0‰ gb.run=11.8‰ baseb.base=0.0‰ baseb.run=15.8‰ whole=51.3‰
+g3-adjust-abba6-blocks: VALID drift=0.643% CPU55max=28.57‰ multiplexed=False both_B_better=False
+  cycles:u                       923042 1275121 1257606 917148  +37.634%
+  instructions:u                 3496987 3872089 3872073 3496984  +10.726%
+  ls_bad_status2.stli_other:u    81364 177856 176871 80839  +118.693%
+  branch-misses:u                633 633 632 631  +0.084%
+  de_dis_uop_queue_empty_di0:u   17357 23854 21327 16625  +32.958%
+  CPU55: basea.base=0.0‰ basea.run=0.0‰ ga.base=0.0‰ ga.run=0.0‰ gb.base=0.0‰ gb.run=0.0‰ baseb.base=28.6‰ baseb.run=0.0‰ whole=2.6‰
+l1-abba-blocks: VALID drift=0.152% CPU55max=2.33‰ multiplexed=False both_B_better=False
+  cycles:u                       921762 977005 974228 923167  +5.762%
+  instructions:u                 3497216 3655489 3655488 3497220  +4.526%
+  ls_bad_status2.stli_other:u    80616 89724 82578 82600  +5.567%
+  branch-misses:u                633 638 637 631  +0.855%
+  de_dis_uop_queue_empty_di0:u   20374 18910 22380 21573  -1.566%
+  CPU55: basea.base=0.0‰ basea.run=0.0‰ ga.base=0.0‰ ga.run=2.3‰ gb.base=0.0‰ gb.run=0.0‰ baseb.base=0.0‰ baseb.run=2.3‰ whole=1.5‰
+l1-abba-default: VALID drift=0.449% CPU55max=29.41‰ multiplexed=False both_B_better=False
+  cycles:u                       564896 570115 571428 567433  +0.814%
+  instructions:u                 1908742 1941859 1941861 1908744  +1.735%
+  ls_bad_status2.stli_other:u    38089 38496 38495 37802  +1.451%
+  branch-misses:u                2267 1890 1887 2264  -16.645%
+  de_dis_uop_queue_empty_di0:u   30270 29203 29839 31484  -4.392%
+  CPU55: basea.base=0.0‰ basea.run=2.3‰ ga.base=0.0‰ ga.run=0.0‰ gb.base=29.4‰ gb.run=0.0‰ baseb.base=0.0‰ baseb.run=2.3‰ whole=3.1‰
+l1-abba-load: INVALID drift=2.074% CPU55max=28.57‰ multiplexed=False both_B_better=False
+  cycles:u                       34188262 34059581 34243335 33493459  +0.918%
+  instructions:u                 109274029 110253490 110253181 109274254  +0.896%
+  ls_bad_status2.stli_other:u    2271239 2308169 2294983 2274850  +1.255%
+  branch-misses:u                114303 108831 108773 113238  -4.367%
+  de_dis_uop_queue_empty_di0:u   1674090 1625663 1718124 1582427  +2.680%
+  CPU55: basea.base=0.0‰ basea.run=4.7‰ ga.base=0.0‰ ga.run=0.0‰ gb.base=28.6‰ gb.run=4.5‰ baseb.base=0.0‰ baseb.run=2.3‰ whole=3.1‰
+l1-abba-long: VALID drift=0.448% CPU55max=29.41‰ multiplexed=False both_B_better=False
+  cycles:u                       673853 744309 954548 670848  +26.337%
+  instructions:u                 2507228 2836808 2836817 2507228  +13.145%
+  ls_bad_status2.stli_other:u    121686 143057 193865 127769  +35.063%
+  branch-misses:u                351 352 350 351  +0.117%
+  de_dis_uop_queue_empty_di0:u   6363 5914 6635 4971  +10.720%
+  CPU55: basea.base=29.4‰ basea.run=6.3‰ ga.base=0.0‰ ga.run=4.8‰ gb.base=0.0‰ gb.run=0.0‰ baseb.base=28.6‰ baseb.run=0.0‰ whole=6.6‰
+l1-abba-multi: VALID drift=1.278% CPU55max=11.49‰ multiplexed=False both_B_better=False
+  cycles:u                       5928787 5924434 5947008 6004575  -0.519%
+  instructions:u                 17042561 17247101 17247096 17042550  +1.200%
+  ls_bad_status2.stli_other:u    371362 412041 400738 368596  +9.841%
+  branch-misses:u                1092 1089 1092 1096  -0.329%
+  de_dis_uop_queue_empty_di0:u   106580 65802 72742 148110  -45.603%
+  CPU55: basea.base=0.0‰ basea.run=4.6‰ ga.base=0.0‰ ga.run=2.3‰ gb.base=0.0‰ gb.run=0.0‰ baseb.base=0.0‰ baseb.run=11.5‰ whole=4.6‰
+l1-abba-synthetic: INVALID drift=0.056% CPU55max=54.05‰ multiplexed=False both_B_better=False
+  cycles:u                       16895202 17047253 16994721 16885777  +0.773%
+  instructions:u                 55787328 56767272 56767302 55787394  +1.757%
+  ls_bad_status2.stli_other:u    1096179 1065685 1068688 1091239  -2.425%
+  branch-misses:u                70105 65776 65918 70861  -6.578%
+  de_dis_uop_queue_empty_di0:u   980108 973655 926240 975559  -2.852%
+  CPU55: basea.base=54.1‰ basea.run=4.6‰ ga.base=0.0‰ ga.run=2.3‰ gb.base=0.0‰ gb.run=2.3‰ baseb.base=0.0‰ baseb.run=0.0‰ whole=3.6‰
+l1-abba2-load: VALID drift=0.292% CPU55max=2.31‰ multiplexed=False both_B_better=False
+  cycles:u                       33352454 34062514 34113084 33449962  +2.056%
+  instructions:u                 109274308 110253353 110253355 109274017  +0.896%
+  ls_bad_status2.stli_other:u    2265443 2310535 2359295 2282848  +2.672%
+  branch-misses:u                112471 107868 107791 114485  -4.977%
+  de_dis_uop_queue_empty_di0:u   1579500 1641382 1636910 1557984  +4.488%
+  CPU55: basea.base=0.0‰ basea.run=2.3‰ ga.base=0.0‰ ga.run=2.3‰ gb.base=0.0‰ gb.run=0.0‰ baseb.base=0.0‰ baseb.run=0.0‰ whole=1.0‰
+l1-abba2-synthetic: VALID drift=0.415% CPU55max=29.41‰ multiplexed=False both_B_better=False
+  cycles:u                       16950100 17029295 17096535 16880102  +0.874%
+  instructions:u                 55787400 56767227 56767354 55787251  +1.757%
+  ls_bad_status2.stli_other:u    1091569 1069047 1064288 1088405  -2.139%
+  branch-misses:u                73641 65881 65952 72143  -9.570%
+  de_dis_uop_queue_empty_di0:u   961757 934708 979858 962494  -0.503%
+  CPU55: basea.base=27.0‰ basea.run=6.9‰ ga.base=29.4‰ ga.run=0.0‰ gb.base=28.6‰ gb.run=2.3‰ baseb.base=25.6‰ baseb.run=2.3‰ whole=6.1‰
+l1-adjust-abba-blocks: VALID drift=0.494% CPU55max=0.00‰ multiplexed=False both_B_better=False
+  cycles:u                       913442 951609 948678 917953  +3.762%
+  instructions:u                 3496983 3627179 3627184 3496983  +3.723%
+  ls_bad_status2.stli_other:u    80905 82384 82882 74541  +6.318%
+  branch-misses:u                633 633 631 635  -0.265%
+  de_dis_uop_queue_empty_di0:u   16567 14797 15229 15832  -7.324%
+  CPU55: basea.base=0.0‰ basea.run=0.0‰ ga.base=0.0‰ ga.run=0.0‰ gb.base=0.0‰ gb.run=0.0‰ baseb.base=0.0‰ baseb.run=0.0‰ whole=0.0‰
+l1-adjust-abba-default: VALID drift=0.285% CPU55max=6.91‰ multiplexed=False both_B_better=True
+  cycles:u                       567875 562157 557304 566260  -1.294%
+  instructions:u                 1907517 1917941 1917945 1907516  +0.547%
+  ls_bad_status2.stli_other:u    40415 37203 36814 40424  -8.439%
+  branch-misses:u                2280 1921 1896 2332  -17.235%
+  de_dis_uop_queue_empty_di0:u   30416 27717 27678 30057  -8.397%
+  CPU55: basea.base=0.0‰ basea.run=6.9‰ ga.base=0.0‰ ga.run=6.9‰ gb.base=0.0‰ gb.run=0.0‰ baseb.base=0.0‰ baseb.run=0.0‰ whole=3.1‰
+l1-adjust-abba-load: VALID drift=0.101% CPU55max=11.42‰ multiplexed=False both_B_better=False
+  cycles:u                       33518604 34078621 34108269 33484795  +1.766%
+  instructions:u                 109299769 109579702 109579766 109299869  +0.256%
+  ls_bad_status2.stli_other:u    2289538 2349113 2341073 2281979  +2.596%
+  branch-misses:u                114200 108110 108000 114444  -5.482%
+  de_dis_uop_queue_empty_di0:u   1545250 1744271 1758236 1550552  +13.137%
+  CPU55: basea.base=0.0‰ basea.run=0.0‰ ga.base=0.0‰ ga.run=9.3‰ gb.base=0.0‰ gb.run=11.4‰ baseb.base=0.0‰ baseb.run=0.0‰ whole=4.6‰
+l1-adjust-abba-long: VALID drift=0.198% CPU55max=28.57‰ multiplexed=False both_B_better=False
+  cycles:u                       669877 744559 743368 668551  +11.170%
+  instructions:u                 2507226 2796818 2796820 2507228  +11.550%
+  ls_bad_status2.stli_other:u    125205 159826 162009 122860  +29.738%
+  branch-misses:u                349 352 349 346  +0.740%
+  de_dis_uop_queue_empty_di0:u   5741 5908 4493 4710  -0.480%
+  CPU55: basea.base=28.6‰ basea.run=2.1‰ ga.base=0.0‰ ga.run=2.4‰ gb.base=0.0‰ gb.run=0.0‰ baseb.base=0.0‰ baseb.run=0.0‰ whole=2.0‰
+l1-adjust-abba-multi: VALID drift=0.271% CPU55max=28.57‰ multiplexed=False both_B_better=False
+  cycles:u                       5924522 5932947 5930798 5908499  +0.260%
+  instructions:u                 17042562 17247102 17247097 17042555  +1.200%
+  ls_bad_status2.stli_other:u    368543 396457 403154 376025  +7.393%
+  branch-misses:u                1080 1085 1083 1080  +0.394%
+  de_dis_uop_queue_empty_di0:u   104938 57373 59061 98472  -42.759%
+  CPU55: basea.base=28.6‰ basea.run=0.0‰ ga.base=0.0‰ ga.run=0.0‰ gb.base=0.0‰ gb.run=2.3‰ baseb.base=0.0‰ baseb.run=0.0‰ whole=1.0‰
+l1-adjust-abba-synthetic: VALID drift=1.782% CPU55max=29.41‰ multiplexed=False both_B_better=False
+  cycles:u                       17001415 17275050 16877903 17304371  -0.445%
+  instructions:u                 55787628 56093310 56093372 55787646  +0.548%
+  ls_bad_status2.stli_other:u    1165189 1188410 1071469 1211184  -4.902%
+  branch-misses:u                73240 75583 67848 72077  -1.298%
+  de_dis_uop_queue_empty_di0:u   978578 1057539 964273 1151513  -5.083%
+  CPU55: basea.base=27.0‰ basea.run=6.8‰ ga.base=0.0‰ ga.run=9.4‰ gb.base=29.4‰ gb.run=7.0‰ baseb.base=0.0‰ baseb.run=4.6‰ whole=8.2‰
+w1-abba-blocks: INVALID drift=1.357% CPU55max=57.14‰ multiplexed=False both_B_better=False
+  cycles:u                       927430 985616 984371 915015  +6.922%
+  instructions:u                 3497218 3764723 3764727 3497219  +7.649%
+  ls_bad_status2.stli_other:u    80984 85660 86482 74853  +10.463%
+  branch-misses:u                633 640 639 632  +1.093%
+  de_dis_uop_queue_empty_di0:u   21341 24527 22828 16508  +25.114%
+  CPU55: basea.base=0.0‰ basea.run=2.3‰ ga.base=0.0‰ ga.run=16.2‰ gb.base=0.0‰ gb.run=18.5‰ baseb.base=57.1‰ baseb.run=2.3‰ whole=10.2‰
+w1-abba-default: INVALID drift=5.122% CPU55max=97.39‰ multiplexed=False both_B_better=False
+  cycles:u                       567652 574069 574353 596725  -1.370%
+  instructions:u                 1908746 1924342 1924343 1908745  +0.817%
+  ls_bad_status2.stli_other:u    38515 36811 36451 36767  -2.682%
+  branch-misses:u                2281 2252 2250 2318  -2.111%
+  de_dis_uop_queue_empty_di0:u   29712 36211 34268 37148  +5.413%
+  CPU55: basea.base=0.0‰ basea.run=9.1‰ ga.base=32.3‰ ga.run=16.2‰ gb.base=0.0‰ gb.run=38.2‰ baseb.base=0.0‰ baseb.run=97.4‰ whole=38.4‰
+w1-abba-load: INVALID drift=1.219% CPU55max=51.57‰ multiplexed=False both_B_better=False
+  cycles:u                       34043260 34170393 35047151 34458407  +1.045%
+  instructions:u                 109273934 109605947 109605767 109274178  +0.304%
+  ls_bad_status2.stli_other:u    2286360 2269922 2253770 2273958  -0.803%
+  branch-misses:u                115448 114567 113387 115264  -1.195%
+  de_dis_uop_queue_empty_di0:u   1596353 1697647 1846483 1680922  +8.143%
+  CPU55: basea.base=0.0‰ basea.run=16.1‰ ga.base=28.6‰ ga.run=2.3‰ gb.base=0.0‰ gb.run=51.6‰ baseb.base=28.6‰ baseb.run=18.2‰ whole=21.3‰
+w1-abba-long: INVALID drift=5.001% CPU55max=216.22‰ multiplexed=False both_B_better=True
+  cycles:u                       673178 603852 594521 706844  -13.163%
+  instructions:u                 2507229 2460442 2460441 2507230  -1.866%
+  ls_bad_status2.stli_other:u    122343 111348 113051 115214  -5.539%
+  branch-misses:u                353 326 324 352  -7.900%
+  de_dis_uop_queue_empty_di0:u   5885 4584 3009 8170  -45.981%
+  CPU55: basea.base=27.8‰ basea.run=25.2‰ ga.base=0.0‰ ga.run=59.5‰ gb.base=0.0‰ gb.run=41.4‰ baseb.base=216.2‰ baseb.run=89.3‰ whole=56.3‰
+w1-abba-multi: VALID drift=1.813% CPU55max=30.30‰ multiplexed=False both_B_better=False
+  cycles:u                       5959709 5997937 5976176 6067776  -0.444%
+  instructions:u                 17042562 17052207 17052217 17042564  +0.057%
+  ls_bad_status2.stli_other:u    367179 345800 343811 370025  -6.456%
+  branch-misses:u                1100 1254 1091 1097  +6.746%
+  de_dis_uop_queue_empty_di0:u   115512 253545 253423 95241  +140.550%
+  CPU55: basea.base=0.0‰ basea.run=4.6‰ ga.base=30.3‰ ga.run=9.3‰ gb.base=0.0‰ gb.run=4.6‰ baseb.base=0.0‰ baseb.run=4.7‰ whole=7.7‰
+w1-abba-synthetic: INVALID drift=0.214% CPU55max=194.44‰ multiplexed=False both_B_better=False
+  cycles:u                       17065717 17121362 17214172 17029237  +0.706%
+  instructions:u                 55787410 56177150 56177174 55787437  +0.699%
+  ls_bad_status2.stli_other:u    1079157 1029842 1041689 1089335  -4.471%
+  branch-misses:u                71142 74942 74827 70999  +5.367%
+  de_dis_uop_queue_empty_di0:u   1092814 1082507 1106066 1001207  +4.515%
+  CPU55: basea.base=25.6‰ basea.run=9.2‰ ga.base=194.4‰ ga.run=20.5‰ gb.base=0.0‰ gb.run=27.3‰ baseb.base=0.0‰ baseb.run=20.4‰ whole=22.2‰
+w1-abba2-blocks: VALID drift=1.088% CPU55max=46.67‰ multiplexed=False both_B_better=False
+  cycles:u                       927501 976934 973677 937594  +4.585%
+  instructions:u                 3497219 3764723 3764722 3497217  +7.649%
+  ls_bad_status2.stli_other:u    82580 86712 86335 81017  +5.776%
+  branch-misses:u                635 636 636 634  +0.284%
+  de_dis_uop_queue_empty_di0:u   17166 20605 21186 21989  +6.731%
+  CPU55: basea.base=29.4‰ basea.run=9.1‰ ga.base=0.0‰ ga.run=4.5‰ gb.base=0.0‰ gb.run=2.3‰ baseb.base=0.0‰ baseb.run=46.7‰ whole=15.5‰
+w1-abba2-default: VALID drift=0.949% CPU55max=43.88‰ multiplexed=False both_B_better=False
+  cycles:u                       571005 568268 573673 565639  +0.466%
+  instructions:u                 1908743 1924340 1924340 1908741  +0.817%
+  ls_bad_status2.stli_other:u    39008 36438 36429 37999  -5.377%
+  branch-misses:u                2305 2238 2248 2273  -2.006%
+  de_dis_uop_queue_empty_di0:u   30602 33947 34231 29600  +13.247%
+  CPU55: basea.base=0.0‰ basea.run=23.4‰ ga.base=29.4‰ ga.run=4.6‰ gb.base=0.0‰ gb.run=43.9‰ baseb.base=23.3‰ baseb.run=11.4‰ whole=22.8‰
+w1-abba2-load: INVALID drift=3.105% CPU55max=85.71‰ multiplexed=False both_B_better=False
+  cycles:u                       34460735 34675128 33672768 33422927  +0.684%
+  instructions:u                 109274225 109605737 109605550 109274308  +0.303%
+  ls_bad_status2.stli_other:u    2247047 2266097 2283627 2287073  +0.344%
+  branch-misses:u                114764 113803 112937 113525  -0.679%
+  de_dis_uop_queue_empty_di0:u   1851785 1855764 1649406 1539344  +3.363%
+  CPU55: basea.base=0.0‰ basea.run=54.4‰ ga.base=0.0‰ ga.run=45.7‰ gb.base=85.7‰ gb.run=2.3‰ baseb.base=0.0‰ baseb.run=2.3‰ whole=25.2‰
+w1-abba2-long: VALID drift=0.270% CPU55max=41.93‰ multiplexed=False both_B_better=True
+  cycles:u                       677146 590433 588606 678972  -13.058%
+  instructions:u                 2507231 2460441 2460440 2507228  -1.866%
+  ls_bad_status2.stli_other:u    120519 113499 113883 128997  -8.871%
+  branch-misses:u                352 324 323 351  -7.916%
+  de_dis_uop_queue_empty_di0:u   6203 2801 3297 7267  -54.729%
+  CPU55: basea.base=0.0‰ basea.run=41.9‰ ga.base=0.0‰ ga.run=24.0‰ gb.base=0.0‰ gb.run=0.0‰ baseb.base=0.0‰ baseb.run=34.1‰ whole=23.9‰
+w1-abba2-synthetic: VALID drift=0.347% CPU55max=13.92‰ multiplexed=False both_B_better=False
+  cycles:u                       16909328 17015106 16958254 16850792  +0.632%
+  instructions:u                 55787370 56177085 56176954 55787310  +0.699%
+  ls_bad_status2.stli_other:u    1077116 1021873 1025201 1015998  -2.200%
+  branch-misses:u                70303 73959 73381 71010  +4.265%
+  de_dis_uop_queue_empty_di0:u   916690 1036755 1044484 947272  +11.657%
+  CPU55: basea.base=0.0‰ basea.run=2.3‰ ga.base=0.0‰ ga.run=13.9‰ gb.base=0.0‰ gb.run=2.3‰ baseb.base=0.0‰ baseb.run=2.3‰ whole=5.6‰
+w1-abba3-load: VALID drift=0.014% CPU55max=27.78‰ multiplexed=False both_B_better=False
+  cycles:u                       33574690 33650387 33580327 33579276  +0.114%
+  instructions:u                 109274365 109605716 109605723 109274117  +0.303%
+  ls_bad_status2.stli_other:u    2276177 2263998 2288263 2279078  -0.066%
+  branch-misses:u                113911 114343 113049 114040  -0.245%
+  de_dis_uop_queue_empty_di0:u   1629567 1744087 1677531 1585636  +6.420%
+  CPU55: basea.base=0.0‰ basea.run=0.0‰ ga.base=27.8‰ ga.run=0.0‰ gb.base=0.0‰ gb.run=9.2‰ baseb.base=0.0‰ baseb.run=13.8‰ whole=5.6‰
+w1-adjust-abba-blocks: INVALID drift=9.161% CPU55max=17.54‰ multiplexed=False both_B_better=False
+  cycles:u                       1002021 1041139 1044510 917928  +8.630%
+  instructions:u                 3496977 3802214 3802214 3496978  +8.729%
+  ls_bad_status2.stli_other:u    97956 93863 93650 81255  +4.632%
+  branch-misses:u                633 637 639 632  +0.804%
+  de_dis_uop_queue_empty_di0:u   17331 16964 20651 18808  +4.087%
+  CPU55: basea.base=0.0‰ basea.run=4.8‰ ga.base=0.0‰ ga.run=12.5‰ gb.base=0.0‰ gb.run=17.5‰ baseb.base=0.0‰ baseb.run=2.3‰ whole=7.9‰
+w1-adjust-abba-default: VALID drift=0.195% CPU55max=29.41‰ multiplexed=False both_B_better=False
+  cycles:u                       566343 589637 591169 565240  +4.350%
+  instructions:u                 1907514 1929235 1929237 1907514  +1.139%
+  ls_bad_status2.stli_other:u    44017 43230 43286 40275  +2.638%
+  branch-misses:u                2280 2276 2280 2300  -0.516%
+  de_dis_uop_queue_empty_di0:u   29862 30458 30994 29933  +2.769%
+  CPU55: basea.base=0.0‰ basea.run=4.6‰ ga.base=29.4‰ ga.run=0.0‰ gb.base=0.0‰ gb.run=17.5‰ baseb.base=0.0‰ baseb.run=0.0‰ whole=9.8‰
+w1-adjust-abba-load: INVALID drift=0.833% CPU55max=62.50‰ multiplexed=False both_B_better=False
+  cycles:u                       33679575 34283833 33588119 33401362  +1.179%
+  instructions:u                 109299799 109761810 109761743 109299845  +0.423%
+  ls_bad_status2.stli_other:u    2282313 2265766 2286032 2285314  -0.347%
+  branch-misses:u                114712 115136 113202 113878  -0.110%
+  de_dis_uop_queue_empty_di0:u   1637376 1981749 1741189 1553389  +16.679%
+  CPU55: basea.base=0.0‰ basea.run=4.6‰ ga.base=0.0‰ ga.run=2.4‰ gb.base=0.0‰ gb.run=0.0‰ baseb.base=62.5‰ baseb.run=0.0‰ whole=3.6‰
+w1-adjust-abba-long: INVALID drift=1.234% CPU55max=117.65‰ multiplexed=False both_B_better=False
+  cycles:u                       677015 707755 702824 668761  +4.815%
+  instructions:u                 2507228 2460438 2460438 2507227  -1.866%
+  ls_bad_status2.stli_other:u    125175 103666 96339 124901  -20.022%
+  branch-misses:u                350 323 323 351  -7.781%
+  de_dis_uop_queue_empty_di0:u   6731 4404 3285 4658  -32.483%
+  CPU55: basea.base=117.6‰ basea.run=19.0‰ ga.base=0.0‰ ga.run=3.2‰ gb.base=5.1‰ gb.run=3.3‰ baseb.base=27.8‰ baseb.run=0.0‰ whole=10.7‰
+w1-adjust-abba-multi: INVALID drift=4.944% CPU55max=116.59‰ multiplexed=False both_B_better=False
+  cycles:u                       6228250 5990201 6000228 5934830  -1.419%
+  instructions:u                 17042551 17051931 17051921 17042551  +0.055%
+  ls_bad_status2.stli_other:u    367319 367782 369393 370342  -0.066%
+  branch-misses:u                1113 1098 1107 1083  +0.403%
+  de_dis_uop_queue_empty_di0:u   201212 142514 151146 123212  -9.482%
+  CPU55: basea.base=0.0‰ basea.run=116.6‰ ga.base=0.0‰ ga.run=0.0‰ gb.base=0.0‰ gb.run=2.3‰ baseb.base=0.0‰ baseb.run=2.3‰ whole=28.9‰
+w1-adjust-abba-synthetic: VALID drift=1.122% CPU55max=4.62‰ multiplexed=False both_B_better=False
+  cycles:u                       16907569 17626400 17726755 17097320  +3.965%
+  instructions:u                 55787602 56330358 56330479 55787651  +0.973%
+  ls_bad_status2.stli_other:u    1148252 1132400 1188918 1265951  -3.847%
+  branch-misses:u                70837 74461 75151 73569  +3.606%
+  de_dis_uop_queue_empty_di0:u   964939 1045936 1094256 1002300  +8.792%
+  CPU55: basea.base=0.0‰ basea.run=4.6‰ ga.base=0.0‰ ga.run=2.5‰ gb.base=0.0‰ gb.run=0.0‰ baseb.base=0.0‰ baseb.run=0.0‰ whole=2.6‰
+w1-adjust-abba2-blocks: VALID drift=0.333% CPU55max=29.41‰ multiplexed=False both_B_better=False
+  cycles:u                       915692 1033471 1024210 918743  +12.170%
+  instructions:u                 3496986 3802213 3802222 3496978  +8.729%
+  ls_bad_status2.stli_other:u    81480 93586 94764 81544  +15.535%
+  branch-misses:u                633 636 637 633  +0.523%
+  de_dis_uop_queue_empty_di0:u   16929 20319 19405 19097  +10.265%
+  CPU55: basea.base=29.4‰ basea.run=2.3‰ ga.base=0.0‰ ga.run=5.0‰ gb.base=0.0‰ gb.run=0.0‰ baseb.base=0.0‰ baseb.run=0.0‰ whole=2.1‰
+w1-adjust-abba2-load: INVALID drift=1.624% CPU55max=117.65‰ multiplexed=False both_B_better=False
+  cycles:u                       34424007 34126681 33975807 33873779  -0.286%
+  instructions:u                 109299668 109823029 109823307 109299671  +0.479%
+  ls_bad_status2.stli_other:u    2327775 2285930 2282256 2285896  -0.986%
+  branch-misses:u                115638 114064 113776 114021  -0.792%
+  de_dis_uop_queue_empty_di0:u   1652791 1724823 1713974 1609077  +5.424%
+  CPU55: basea.base=28.6‰ basea.run=23.3‰ ga.base=117.6‰ ga.run=11.4‰ gb.base=0.0‰ gb.run=6.9‰ baseb.base=0.0‰ baseb.run=20.7‰ whole=16.8‰
+w1-adjust-abba2-long: INVALID drift=0.705% CPU55max=540.54‰ multiplexed=False both_B_better=False
+  cycles:u                       671894 748727 780138 667193  +14.172%
+  instructions:u                 2507227 2460445 2460448 2507228  -1.866%
+  ls_bad_status2.stli_other:u    125372 103412 97660 124659  -19.581%
+  branch-misses:u                351 326 330 348  -6.194%
+  de_dis_uop_queue_empty_di0:u   5274 11395 13679 4310  +161.602%
+  CPU55: basea.base=0.0‰ basea.run=8.4‰ ga.base=0.0‰ ga.run=108.0‰ gb.base=0.0‰ gb.run=209.7‰ baseb.base=540.5‰ baseb.run=16.8‰ whole=77.6‰
+w1-adjust-abba2-multi: INVALID drift=3.894% CPU55max=567.57‰ multiplexed=False both_B_better=False
+  cycles:u                       5959510 5971431 5993464 6191581  -1.532%
+  instructions:u                 17042312 17051912 17051928 17042331  +0.056%
+  ls_bad_status2.stli_other:u    369022 370157 369864 360749  +1.405%
+  branch-misses:u                1078 1092 1083 1118  -0.908%
+  de_dis_uop_queue_empty_di0:u   105484 141082 136501 158397  +5.192%
+  CPU55: basea.base=0.0‰ basea.run=0.0‰ ga.base=0.0‰ ga.run=0.0‰ gb.base=0.0‰ gb.run=4.6‰ baseb.base=567.6‰ baseb.run=112.2‰ whole=40.5‰
+w1-adjust-abba3-load: INVALID drift=0.145% CPU55max=88.24‰ multiplexed=False both_B_better=False
+  cycles:u                       33394833 33472588 33565740 33443103  +0.300%
+  instructions:u                 109299704 109822887 109822749 109299804  +0.479%
+  ls_bad_status2.stli_other:u    2289403 2342485 2275980 2288006  +0.897%
+  branch-misses:u                113155 113812 112835 113239  +0.112%
+  de_dis_uop_queue_empty_di0:u   1530356 1666395 1705360 1531255  +10.130%
+  CPU55: basea.base=0.0‰ basea.run=0.0‰ ga.base=57.1‰ ga.run=0.0‰ gb.base=29.4‰ gb.run=0.0‰ baseb.base=88.2‰ baseb.run=0.0‰ whole=3.1‰
+w1-adjust-abba3-long: VALID drift=1.625% CPU55max=31.06‰ multiplexed=False both_B_better=False
+  cycles:u                       667163 707101 707152 678003  +5.136%
+  instructions:u                 2507227 2460446 2460445 2507228  -1.866%
+  ls_bad_status2.stli_other:u    123184 102619 102992 117899  -14.714%
+  branch-misses:u                352 324 323 352  -8.073%
+  de_dis_uop_queue_empty_di0:u   4870 4178 4360 5792  -19.920%
+  CPU55: basea.base=0.0‰ basea.run=2.1‰ ga.base=0.0‰ ga.run=6.5‰ gb.base=0.0‰ gb.run=6.5‰ baseb.base=0.0‰ baseb.run=31.1‰ whole=15.5‰
+w1-adjust-abba3-multi: INVALID drift=0.105% CPU55max=57.14‰ multiplexed=False both_B_better=False
+  cycles:u                       5958000 5947748 6131787 5964261  +1.319%
+  instructions:u                 17042326 17051910 17051924 17042317  +0.056%
+  ls_bad_status2.stli_other:u    369423 372221 382339 368403  +2.268%
+  branch-misses:u                1077 1090 1054 1092  -1.157%
+  de_dis_uop_queue_empty_di0:u   104830 125505 121043 109501  +15.031%
+  CPU55: basea.base=0.0‰ basea.run=0.0‰ ga.base=0.0‰ ga.run=0.0‰ gb.base=57.1‰ gb.run=0.0‰ baseb.base=0.0‰ baseb.run=0.0‰ whole=3.0‰
+w1-adjust-abba4-load: VALID drift=0.736% CPU55max=27.78‰ multiplexed=False both_B_better=False
+  cycles:u                       33737252 33741513 33610817 33985696  -0.547%
+  instructions:u                 109299684 109823121 109822771 109299755  +0.479%
+  ls_bad_status2.stli_other:u    2295590 2280575 2293072 2292732  -0.320%
+  branch-misses:u                115190 114172 113491 113498  -0.448%
+  de_dis_uop_queue_empty_di0:u   1562835 1740779 1675212 1626678  +7.101%
+  CPU55: basea.base=0.0‰ basea.run=0.0‰ ga.base=0.0‰ ga.run=0.0‰ gb.base=0.0‰ gb.run=6.9‰ baseb.base=27.8‰ baseb.run=2.3‰ whole=6.1‰
+w1-adjust-abba4-multi: INVALID drift=0.352% CPU55max=117.65‰ multiplexed=False both_B_better=False
+  cycles:u                       5981683 5982902 5991216 5960695  +0.266%
+  instructions:u                 17042350 17051929 17051919 17042326  +0.056%
+  ls_bad_status2.stli_other:u    379050 372682 377458 354207  +2.302%
+  branch-misses:u                1093 1100 1079 1057  +1.392%
+  de_dis_uop_queue_empty_di0:u   119750 133253 140216 107059  +20.573%
+  CPU55: basea.base=0.0‰ basea.run=2.3‰ ga.base=0.0‰ ga.run=6.9‰ gb.base=0.0‰ gb.run=18.3‰ baseb.base=117.6‰ baseb.run=2.3‰ whole=16.4‰
+w1-adjust-abba5-multi: INVALID drift=0.232% CPU55max=76.92‰ multiplexed=False both_B_better=False
+  cycles:u                       5996327 5963900 6011385 5982459  -0.029%
+  instructions:u                 17042334 17051920 17051926 17042321  +0.056%
+  ls_bad_status2.stli_other:u    368852 372669 367518 369173  +0.293%
+  branch-misses:u                1095 1091 1097 1093  +0.033%
+  de_dis_uop_queue_empty_di0:u   120439 121083 147866 112968  +15.227%
+  CPU55: basea.base=76.9‰ basea.run=20.9‰ ga.base=0.0‰ ga.run=9.2‰ gb.base=0.0‰ gb.run=2.3‰ baseb.base=28.6‰ baseb.run=0.0‰ whole=11.1‰
+w1-adjust-abba6-multi: INVALID drift=6.294% CPU55max=264.71‰ multiplexed=False both_B_better=False
+  cycles:u                       5962615 5959354 6525713 6337874  +1.501%
+  instructions:u                 17042312 17051917 17051954 17042327  +0.056%
+  ls_bad_status2.stli_other:u    364997 372068 340302 351900  -0.631%
+  branch-misses:u                1079 1091 1166 1087  +4.170%
+  de_dis_uop_queue_empty_di0:u   118566 122736 276349 183816  +31.980%
+  CPU55: basea.base=0.0‰ basea.run=6.9‰ ga.base=0.0‰ ga.run=4.6‰ gb.base=0.0‰ gb.run=215.4‰ baseb.base=264.7‰ baseb.run=145.3‰ whole=93.2‰
+w1-adjust-abba7-multi: INVALID drift=0.225% CPU55max=526.32‰ multiplexed=False both_B_better=False
+  cycles:u                       6006112 6198455 6768321 6019606  +7.825%
+  instructions:u                 17042330 17051917 17051958 17042340  +0.056%
+  ls_bad_status2.stli_other:u    360729 355349 339091 361889  -3.899%
+  branch-misses:u                1120 1116 1185 1089  +4.174%
+  de_dis_uop_queue_empty_di0:u   114809 196441 304093 130677  +103.896%
+  CPU55: basea.base=0.0‰ basea.run=14.0‰ ga.base=0.0‰ ga.run=86.3‰ gb.base=526.3‰ gb.run=285.4‰ baseb.base=26.3‰ baseb.run=18.5‰ whole=99.4‰
+CRITERION g3-adjust-criterion-loads
+  load-real/default-bindings308: 322.4900us 348.6200us +8.103%
+  load-real/synthetic10k: 8590.6000us 9319.7000us +8.487%
+  CPU55: base.criterion=4.1‰ g.criterion=5.3‰ whole=4.7‰
+CRITERION g3-adjust-criterion-parse
+  lex-grammar-ast/default-bindings308/descent: 158.2400us 181.2700us +14.554%
+  lex-grammar-ast/example_tmux.conf/descent: 7.0809us 7.2298us +2.103%
+  lex-grammar-ast/synthetic10k/descent: 4746.0000us 5302.7000us +11.730%
+  lex-grammar-ast/blocks2499/descent: 262.6600us 353.7600us +34.684%
+  lex-grammar-ast/inline-if9996/descent: 3166.2000us 3379.3000us +6.730%
+  lex-grammar-ast/multiline-if4998/descent: 1741.9000us 1757.7000us +0.907%
+  lex-grammar-ast/long-args9996/descent: 193.2400us 185.8200us -3.840%
+  CPU55: base.criterion=3.7‰ g.criterion=6.3‰ whole=5.0‰
+CRITERION g3-criterion-loads
+  load-real/default-bindings308: 351.7700us 353.7300us +0.557%
+  load-real/synthetic10k: 8644.3000us 9606.4000us +11.130%
+  CPU55: base.criterion=111.0‰ g.criterion=2.6‰ whole=55.4‰
+CRITERION g3-criterion-parse
+  lex-grammar-ast/default-bindings308/descent: 159.6700us 191.7500us +20.091%
+  lex-grammar-ast/example_tmux.conf/descent: 7.1934us 7.3148us +1.688%
+  lex-grammar-ast/synthetic10k/descent: 4796.5000us 5653.5000us +17.867%
+  lex-grammar-ast/blocks2499/descent: 266.0000us 420.3100us +58.011%
+  lex-grammar-ast/inline-if9996/descent: 3178.5000us 3444.5000us +8.369%
+  lex-grammar-ast/multiline-if4998/descent: 1746.6000us 1796.2000us +2.840%
+  lex-grammar-ast/long-args9996/descent: 193.6300us 165.9600us -14.290%
+  CPU55: base.criterion=17.9‰ g.criterion=5.5‰ whole=11.5‰
+CRITERION g3-criterion2-loads
+  load-real/default-bindings308: 324.3200us 357.3300us +10.178%
+  load-real/synthetic10k: 8737.3000us 9566.7000us +9.493%
+  CPU55: base.criterion=10.9‰ g.criterion=10.7‰ whole=10.8‰
+CRITERION l1-adjust-criterion-loads
+  load-real/default-bindings308: 322.8700us 325.4200us +0.790%
+  load-real/synthetic10k: 8593.9000us 8797.5000us +2.369%
+  CPU55: base.criterion=0.0‰ g.criterion=10.9‰ whole=5.5‰
+CRITERION l1-adjust-criterion-parse
+  lex-grammar-ast/default-bindings308/descent: 159.0200us 157.3900us -1.025%
+  lex-grammar-ast/example_tmux.conf/descent: 7.0538us 7.3852us +4.698%
+  lex-grammar-ast/synthetic10k/descent: 4806.6000us 4721.6000us -1.768%
+  lex-grammar-ast/blocks2499/descent: 263.4900us 273.4700us +3.788%
+  lex-grammar-ast/inline-if9996/descent: 3233.9000us 3177.5000us -1.744%
+  lex-grammar-ast/multiline-if4998/descent: 1780.8000us 1764.6000us -0.910%
+  lex-grammar-ast/long-args9996/descent: 194.0600us 204.6400us +5.452%
+  CPU55: base.criterion=9.8‰ g.criterion=5.7‰ whole=7.8‰
+CRITERION l1-criterion-loads
+  load-real/default-bindings308: 328.7800us 331.6900us +0.885%
+  load-real/synthetic10k: 8780.9000us 8783.5000us +0.030%
+  CPU55: base.criterion=23.0‰ g.criterion=10.9‰ whole=16.9‰
+CRITERION l1-criterion-parse
+  lex-grammar-ast/default-bindings308/descent: 158.4200us 162.1600us +2.361%
+  lex-grammar-ast/example_tmux.conf/descent: 7.1007us 7.4656us +5.139%
+  lex-grammar-ast/synthetic10k/descent: 4759.3000us 4802.9000us +0.916%
+  lex-grammar-ast/blocks2499/descent: 263.4900us 284.1400us +7.837%
+  lex-grammar-ast/inline-if9996/descent: 3197.7000us 3200.8000us +0.097%
+  lex-grammar-ast/multiline-if4998/descent: 1751.2000us 1751.4000us +0.011%
+  lex-grammar-ast/long-args9996/descent: 193.0900us 201.5900us +4.402%
+  CPU55: base.criterion=1.5‰ g.criterion=4.5‰ whole=3.0‰
+CRITERION w1-adjust-criterion-loads
+  load-real/default-bindings308: 344.4500us 327.2200us -5.002%
+  load-real/synthetic10k: 8744.6000us 8649.2000us -1.091%
+  CPU55: base.criterion=317.6‰ g.criterion=8.3‰ whole=153.5‰
+CRITERION w1-adjust-criterion-parse
+  lex-grammar-ast/default-bindings308/descent: 159.5700us 159.0600us -0.320%
+  lex-grammar-ast/example_tmux.conf/descent: 7.0529us 6.6629us -5.530%
+  lex-grammar-ast/synthetic10k/descent: 4822.0000us 4769.2000us -1.095%
+  lex-grammar-ast/blocks2499/descent: 263.3900us 283.3800us +7.590%
+  lex-grammar-ast/inline-if9996/descent: 3180.6000us 3432.9000us +7.932%
+  lex-grammar-ast/multiline-if4998/descent: 1926.1000us 1854.2000us -3.733%
+  lex-grammar-ast/long-args9996/descent: 193.1500us 158.5600us -17.908%
+  CPU55: base.criterion=29.5‰ g.criterion=2.6‰ whole=16.1‰
+CRITERION w1-adjust-criterion2-loads
+  load-real/default-bindings308: 322.0900us 325.6200us +1.096%
+  load-real/synthetic10k: 8596.9000us 8678.2000us +0.946%
+  CPU55: base.criterion=1.4‰ g.criterion=2.8‰ whole=2.1‰
+CRITERION w1-criterion-loads
+  load-real/default-bindings308: 328.9100us 322.2600us -2.022%
+  load-real/synthetic10k: 8788.3000us 8591.8000us -2.236%
+  CPU55: base.criterion=71.6‰ g.criterion=24.7‰ whole=48.3‰
+CRITERION w1-criterion-parse
+  lex-grammar-ast/default-bindings308/descent: 161.0700us 159.2000us -1.161%
+  lex-grammar-ast/example_tmux.conf/descent: 7.1593us 6.7609us -5.565%
+  lex-grammar-ast/synthetic10k/descent: 4772.3000us 4751.9000us -0.427%
+  lex-grammar-ast/blocks2499/descent: 267.9700us 280.1500us +4.545%
+  lex-grammar-ast/inline-if9996/descent: 3226.9000us 3363.5000us +4.233%
+  lex-grammar-ast/multiline-if4998/descent: 1749.7000us 1838.3000us +5.064%
+  lex-grammar-ast/long-args9996/descent: 193.9100us 163.8900us -15.481%
+  CPU55: base.criterion=11.3‰ g.criterion=2.6‰ whole=6.9‰
+CRITERION w1-criterion2-loads
+  load-real/default-bindings308: 330.9800us 323.9400us -2.127%
+  load-real/synthetic10k: 8800.4000us 8629.6000us -1.941%
+  CPU55: base.criterion=51.4‰ g.criterion=1.4‰ whole=26.6‰
+CRITERION w1-criterion3-loads
+  load-real/default-bindings308: 325.7400us 336.9900us +3.454%
+  load-real/synthetic10k: 8664.4000us 8681.7000us +0.200%
+  CPU55: base.criterion=2.7‰ g.criterion=32.7‰ whole=17.7‰

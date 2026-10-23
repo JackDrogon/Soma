@@ -1,7 +1,7 @@
 use crate::mux::mux_state::MuxState;
-use crate::platform::bytes::c_string_bytes;
 use crate::server::ServerSessions;
 use crate::server::server_state::ServerState;
+use crate::text::c_string_bytes;
 use bstr::BString;
 use std::cell::RefCell;
 use std::ffi::OsStr;

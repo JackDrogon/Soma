@@ -18,8 +18,8 @@ use crate::parser::context::{BuildReply, BuildStep, Builder, Context as ParseCon
 use crate::parser::grammar::{GrammarState, GrammarStep, Parser};
 use crate::parser::lexer::{CharacterSource, FileInput, Source};
 use crate::parser::parse_tree::ParseTree;
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::log::LogBytes;
+use crate::text::c_string_bytes;
 use bstr::BString;
 
 /// Parses command text up to its first NUL as one group, using default input when none is given.
@@ -28,7 +28,7 @@ pub(crate) fn parse(
     text: &[u8],
     input: Option<&mut CommandParseInput>,
 ) -> Result<Rc<CmdList>> {
-    let text = crate::platform::bytes::c_string_bytes(text);
+    let text = c_string_bytes(text);
     let mut default_input = CommandParseInput::default();
     let input = input.unwrap_or(&mut default_input);
     let mut context = Context::new(command, input);

@@ -35,8 +35,8 @@ def findings(path, text):
 
 
 def main():
-    root = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "src")
-    for path in sorted(root.rglob("*.rs")):
+    roots = [pathlib.Path(argument) for argument in sys.argv[1:]] or [pathlib.Path("src")]
+    for path in sorted(path for root in roots for path in root.rglob("*.rs")):
         for line, name in findings(path, path.read_text(encoding="utf-8")):
             print(f"{path}:{line}: {name}")
     return 0

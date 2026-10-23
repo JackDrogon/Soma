@@ -1,0 +1,7 @@
+per iteration                      basea           g1a           g1b         baseb
+iterations                           662           731           723           688
+cycles:u                       2.023e+07    1.8729e+07    1.8955e+07    2.0008e+07
+instructions:u                6.5327e+07    5.9583e+07    5.9583e+07    6.5327e+07
+ls_bad_status2.stli_other:u    1.2815e+06    1.0135e+06    1.0449e+06    1.2819e+06
+branch-misses:u                    75852         76259         76532         75888
+de_dis_uop_queue_empty_di0:u    1.1462e+06    1.1568e+06    1.1792e+06    1.1285e+06

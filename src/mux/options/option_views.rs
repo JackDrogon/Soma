@@ -221,14 +221,14 @@ mod tests {
             window
                 .options_mut()
                 .set_string(b"@value", b"before-\xff", false);
-            registry.insert_window(Box::new(window))
+            registry.insert_window(window)
         });
         let pane = mux.with_registry_mut(|registry| {
             let mut pane = Pane::empty();
             pane.move_to_window(window);
             pane.options_mut()
                 .set_string(b"@value", b"before-\xff", false);
-            registry.insert_pane(Box::new(pane))
+            registry.insert_pane(pane)
         });
         let views = core.option_views();
         let owners = [

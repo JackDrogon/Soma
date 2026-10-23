@@ -1,0 +1,48 @@
+== p6-cycles  (p6-cyc.data)
+samples=87742 distinct_windows=962
+windows covering 50/90/95/99% of samples: 20 / 104 / 161 / 434
+hot set (coverage 99.00%): 434 windows = 27776 code bytes
+hot windows per op-cache set: max=11 mean=6.78 sets>8ways=12 histogram={3: 3, 4: 6, 5: 9, 6: 11, 7: 15, 8: 8, 9: 5, 10: 1, 11: 6}
+top symbols by hot windows (windows, share of samples):
+     51   21.03%  <parser::command::parser::Context>::parse  [parser-p6]
+     44   39.18%  <parser::command::parser::grammar::Parser>::peek  [parser-p6]
+     30    6.95%  <parser::command::parser::lexer::Lexer>::read_word  [parser-p6]
+     21    0.43%  <parser::cmd_parse_table::benchmark::Input>::parse  [parser-p6]
+     19    0.80%  _int_malloc  [libc.so.6]
+     18    0.32%  <parser::format::expand::Expander>::expand_bytes  [parser-p6]
+     16    5.13%  <parser::command::parser::lexer::BlockCache>::run_length_across  [parser-p6]
+     15    0.26%  <parser::format::replace::ReplacementExpander>::replace  [parser-p6]
+     13    0.11%  <parser::cmd_parse_table::ParseContext>::reduce  [parser-p6]
+      9    0.10%  parser::support::bench_all  [parser-p6]
+== c2d-cycles  (c2d-cyc.data)
+samples=87797 distinct_windows=926
+windows covering 50/90/95/99% of samples: 19 / 103 / 156 / 418
+hot set (coverage 99.00%): 418 windows = 26752 code bytes
+hot windows per op-cache set: max=12 mean=6.53 sets>8ways=8 histogram={3: 3, 4: 7, 5: 8, 6: 14, 7: 14, 8: 10, 9: 4, 10: 2, 11: 1, 12: 1}
+top symbols by hot windows (windows, share of samples):
+     54   19.23%  <parser::command::parser::Context>::parse  [parser-c2d]
+     45   40.91%  <parser::command::parser::grammar::Parser>::peek  [parser-c2d]
+     30    7.01%  <parser::command::parser::lexer::Lexer>::read_word  [parser-c2d]
+     24    0.41%  <parser::cmd_parse_table::benchmark::Input>::parse  [parser-c2d]
+     18    0.78%  _int_malloc  [libc.so.6]
+     18    0.22%  <parser::format::replace::ReplacementExpander>::replace  [parser-c2d]
+     16    0.30%  <parser::format::expand::Expander>::expand_bytes  [parser-c2d]
+     15    4.76%  <parser::command::parser::lexer::BlockCache>::run_length_across  [parser-c2d]
+     11    0.11%  <parser::cmd_parse_table::ParseContext>::reduce  [parser-c2d]
+      8    0.12%  <parser::command::parser::Context>::build  [parser-c2d]
+== c1d-cycles  (c1d-cyc.data)
+samples=87675 distinct_windows=979
+windows covering 50/90/95/99% of samples: 28 / 127 / 189 / 472
+hot set (coverage 99.00%): 472 windows = 30208 code bytes
+hot windows per op-cache set: max=11 mean=7.38 sets>8ways=16 histogram={3: 1, 4: 2, 5: 6, 6: 11, 7: 13, 8: 15, 9: 7, 10: 8, 11: 1}
+top symbols by hot windows (windows, share of samples):
+     94   41.86%  <parser::command::parser::Context>::parse  [parser-c1d]
+     29    7.93%  <parser::command::parser::lexer::Lexer>::read_word  [parser-c1d]
+     26   11.82%  <parser::command::parser::grammar::Parser>::peek  [parser-c1d]
+     25    0.42%  <parser::cmd_parse_table::benchmark::Input>::parse  [parser-c1d]
+     18    0.83%  _int_malloc  [libc.so.6]
+     18    0.31%  <parser::format::replace::ReplacementExpander>::replace  [parser-c1d]
+     17    0.31%  <parser::format::expand::Expander>::expand_bytes  [parser-c1d]
+     16    5.08%  <parser::command::parser::lexer::BlockCache>::run_length_across  [parser-c1d]
+     16    0.11%  <parser::cmd_parse_table::ParseContext>::reduce  [parser-c1d]
+     10    0.29%  <parser::command::parser::lexer::Lexer>::read_keyword  [parser-c1d]

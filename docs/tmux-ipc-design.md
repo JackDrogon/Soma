@@ -224,11 +224,11 @@ impl FrameHeader {
 - **只写生产上确实存在的方向。** 有发送方才有 `encode`，有接收方校验才有 `decode`；不为对称补齐。
 - **字段是线上的值**（POD，字段全 `pub`），借用调用方或帧的字节。**C
   字符串字段在两个方向都是不含结尾 NUL 的 `&[u8]`**：
-  - 编码时补一个 NUL，字节与现在相同；“截到第一个 NUL”之类的语义留在调用点，保持现状（例如
-    `build_c_string`）。
+  - 编码时补一个 NUL，字节与现在相同；“截到第一个 NUL”之类的语义留在调用点，保持现状（2026-10-22
+    起统一用 `text::c_string_bytes`，原 `build_c_string` 已随 C 字符串清理删除）。
   - 解码时按 §4.5 那一行的前置条件校验（例如“非空且末字节为 NUL”），返回到第一个 NUL 为止的字节。
-  - 需要以 NUL 结尾的指针时由调用方现建 `CString`：唯一的这种调用方是 client 进程的
-    `dispatch_lock`（交给 `system`），解码出的字节不含 NUL，所以 `CString::new` 不会失败。
+  - 需要以 NUL 结尾的指针时由 OS 边界现建：client 进程的 `dispatch_lock` 把解码出的字节交给
+    `platform::system`（`src/platform/system.rs`），C 字符串只在那里当场构造。
 - **发**：`fn encode(&self) -> Outgoing`，类型号写在这个函数里。`Outgoing` 的字段私有，crate
   外无法单独构造。
   发送前要检查长度、且检查发生在副作用之前的消息（`Lock`、`IdentifyEnviron`），载荷类型给
@@ -380,8 +380,8 @@ pub struct CommandTooLong;
   现在的先后：编码侧在长度检查之前打
   （`command_message.rs:53-63`），解码侧在解包成功之后打。`PeerSender::send`
   的日志仍在受理检查之后。这两处与 C 的先后不同，属于现状，不顺手对齐。
-- **调用点的截断语义**（`build_c_string` 等）和**传输**（codec、witness、peer
-  表、发送能力、监听、凭证）。
+- **调用点的截断语义**（当时的 `build_c_string`，现为
+  `text::c_string_bytes`）和**传输**（codec、witness、peer 表、发送能力、监听、凭证）。
 
 ## 5. Soma 侧的改动
 

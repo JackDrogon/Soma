@@ -7,14 +7,14 @@ use super::format_job::FormatJobState;
 use crate::format::{FormatJob, FormatJobScope, FormatTag, StartRequestId};
 use crate::kernel::identity::JobId;
 use crate::kernel::model_key::{ClientKey, FormatJobKey};
-use crate::kernel::owners::Owners;
-use crate::platform::bytes::c_string_bytes;
+use crate::kernel::slots::SlotMap;
 use crate::platform::log::LogBytes;
+use crate::text::c_string_bytes;
 
 /// Owns retained format jobs and their scoped tag/command-byte cache indexes.
 #[derive(Default)]
 pub struct FormatJobRegistry {
-    format_jobs: Owners<FormatJobKey, FormatJob>,
+    format_jobs: SlotMap<FormatJobKey, FormatJob>,
     format_job_index: BTreeMap<(FormatJobScope, FormatTag, Vec<u8>), FormatJobKey>,
 }
 
@@ -67,8 +67,7 @@ impl FormatJobRegistry {
         let output = OwnedFormatBytes::from_payload(&line);
         let format_job = self.format_job_mut(key)?;
         crate::log_debug!(
-            "format_job_update: {:p} {}: {}",
-            format_job,
+            "format_job_update: {key:#x} {}: {}",
             LogBytes::new(c_string_bytes(
                 format_job
                     .command()
@@ -92,8 +91,7 @@ impl FormatJobRegistry {
         let output = OwnedFormatBytes::from_payload(&output);
         let format_job = self.format_job_mut(key)?;
         crate::log_debug!(
-            "format_job_complete: {:p} {}: {}",
-            format_job,
+            "format_job_complete: {key:#x} {}: {}",
             LogBytes::new(c_string_bytes(
                 format_job
                     .command()
@@ -182,15 +180,15 @@ impl FormatJobRegistry {
     }
 
     /// Owns a format job and publishes its scoped tag/command-byte cache key atomically.
-    /// Duplicate cache identities return the untouched allocation in `Err` without
+    /// Duplicate cache identities return the untouched value in `Err` without
     /// mutation. Ownership transfer alone does not start a job or invoke its callbacks.
     pub(crate) fn try_insert_format_job(
         &mut self,
         scope: FormatJobScope,
         tag: FormatTag,
         command: Vec<u8>,
-        value: Box<FormatJob>,
-    ) -> std::result::Result<FormatJobKey, Box<FormatJob>> {
+        value: FormatJob,
+    ) -> std::result::Result<FormatJobKey, FormatJob> {
         if self
             .format_job_index
             .keys()
@@ -257,10 +255,10 @@ impl FormatJobRegistry {
             .retain(|_, indexed_key| *indexed_key != key);
     }
 
-    /// Detaches the owner and its byte-keyed index before returning the allocation.
+    /// Detaches the owner and its byte-keyed index before returning the value.
     /// Callbacks and `Drop` must run only after this method returns.
     /// Returns `None` for stale/removed keys and preserves any replacement job's index.
-    pub(crate) fn remove_format_job(&mut self, key: FormatJobKey) -> Option<Box<FormatJob>> {
+    pub(crate) fn remove_format_job(&mut self, key: FormatJobKey) -> Option<FormatJob> {
         let value = self
             .format_jobs
             .remove(key)?;
@@ -276,7 +274,7 @@ mod tests {
     use crate::format::{FormatJob, FormatTag, StartRequestId};
     use crate::kernel::identity::JobId;
     use crate::kernel::model_key::ClientKey;
-    use crate::kernel::slots::GenerationalKey;
+    use crate::kernel::slots::Key;
 
     fn client(slot: u32) -> ClientKey {
         ClientKey::from_parts(slot, 1).expect("test client key is nonzero")
@@ -563,8 +561,21 @@ mod tests {
                 format_job_fixture(),
             )
             .unwrap_or_else(|_| panic!("replacement format job insertion failed"));
-        assert_eq!(replacement.slot(), role.slot());
-        assert_eq!(replacement.generation(), role.generation() + 1);
+        assert_eq!(
+            replacement
+                .data()
+                .slot(),
+            role.data()
+                .slot()
+        );
+        assert_eq!(
+            replacement
+                .data()
+                .generation(),
+            role.data()
+                .generation()
+                + 1
+        );
         assert!(
             registry
                 .format_job(role)

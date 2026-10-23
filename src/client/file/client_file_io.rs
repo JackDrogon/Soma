@@ -1,7 +1,7 @@
 use super::file_transport::FileOutputSender;
-use crate::kernel::identity::ResourceId;
 use crate::runtime::IoResources;
 use crate::runtime::flow::ResourceEpoch;
+use crate::runtime::identity::ResourceId;
 use rustix::io::write as fd_write;
 use std::collections::VecDeque;
 use std::io;

@@ -1,12 +1,12 @@
 use super::ModeTree;
 use crate::kernel::model_key::{TreeContinuationId, TreeContinuationKey};
-use crate::kernel::owners::Owners;
+use crate::kernel::slots::SlotMap;
 use std::cell::RefCell;
 
 /// Retains the original exact-mode share until its queue work executes or is cancelled.
 #[derive(Default)]
 pub struct TreeContinuations {
-    trees: RefCell<Owners<TreeContinuationId, ModeTree>>,
+    trees: RefCell<SlotMap<TreeContinuationId, ModeTree>>,
 }
 
 impl TreeContinuations {
@@ -15,18 +15,16 @@ impl TreeContinuations {
         let id = self
             .trees
             .borrow_mut()
-            .insert(Box::new(tree));
+            .insert(tree);
         TreeContinuationKey::new(id)
     }
 
     /// Transfers the share outside the repository borrow for dispatch or explicit cancellation.
     pub fn take(&self, token: TreeContinuationKey) -> ModeTree {
-        let tree = self
-            .trees
+        self.trees
             .borrow_mut()
             .remove(token.into_inner())
-            .expect("tree continuation is registered");
-        *tree
+            .expect("tree continuation is registered")
     }
 }
 

@@ -71,7 +71,7 @@ pub unsafe fn pipe_pane_child_exec(spawn: &PipePaneSpawnData<'_>) -> ! {
             _exit(1);
         }
 
-        let Ok(null_fd) = open(c"/dev/null", OFlags::WRONLY, Mode::empty()) else {
+        let Ok(null_fd) = open("/dev/null", OFlags::WRONLY, Mode::empty()) else {
             _exit(1);
         };
         let child = spawn.child_pipe;
@@ -101,7 +101,6 @@ pub unsafe fn pipe_pane_child_exec(spawn: &PipePaneSpawnData<'_>) -> ! {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::ffi::{CStr, CString};
     use std::fs::Permissions;
     use std::io::{self, Read, Write};
     use std::os::fd::{AsFd, AsRawFd};
@@ -113,7 +112,7 @@ pub(crate) mod tests {
     use std::sync::{Arc, Barrier};
 
     mod exec_conformance {
-        use std::ffi::{CStr, CString, OsString};
+        use std::ffi::OsString;
         use std::os::unix::ffi::{OsStrExt, OsStringExt};
         use std::path::{Path, PathBuf};
 
@@ -137,9 +136,9 @@ pub(crate) mod tests {
 
             async fn run(
                 driver: &mut RoleDriver,
-                arguments: &[CString],
+                arguments: &[&[u8]],
                 environment: &Environment,
-                cwd: &CStr,
+                cwd: &[u8],
             ) -> (Vec<u8>, i32);
         }
 
@@ -159,9 +158,9 @@ pub(crate) mod tests {
 
             async fn run(
                 _driver: &mut RoleDriver,
-                arguments: &[CString],
+                arguments: &[&[u8]],
                 environment: &Environment,
-                cwd: &CStr,
+                cwd: &[u8],
             ) -> (Vec<u8>, i32) {
                 run_prepared_exec(arguments, Some(environment), Some(cwd))
             }
@@ -197,14 +196,6 @@ pub(crate) mod tests {
                     selected_bin,
                     denied_bin,
                 }
-            }
-
-            fn cstring(path: &Path) -> CString {
-                CString::new(
-                    path.as_os_str()
-                        .as_bytes(),
-                )
-                .expect("fixture path contains NUL")
             }
 
             fn install(&self, directory: &Path, name: &[u8], body: &[u8], mode: u32) -> PathBuf {
@@ -258,7 +249,10 @@ pub(crate) mod tests {
             driver: &mut RoleDriver,
         ) -> ConformanceEvidence {
             let fixture = ExecFixture::new();
-            let cwd = ExecFixture::cstring(&fixture.cwd);
+            let cwd = fixture
+                .cwd
+                .as_os_str()
+                .as_bytes();
             let selected_path = fixture
                 .selected_bin
                 .as_os_str()
@@ -272,7 +266,7 @@ pub(crate) mod tests {
                 driver,
                 &fixture,
                 Some(selected_path),
-                &cwd,
+                cwd,
                 &[b"path-choice"],
                 (b"selected-path", 0),
                 "selected PATH must override caller PATH",
@@ -285,7 +279,7 @@ pub(crate) mod tests {
                 driver,
                 &fixture,
                 Some(b""),
-                &cwd,
+                cwd,
                 &[b"empty-path-probe"],
                 (b"empty-path", 0),
                 "empty PATH must search the selected cwd",
@@ -297,7 +291,7 @@ pub(crate) mod tests {
                 driver,
                 &fixture,
                 None,
-                &cwd,
+                cwd,
                 &[b"sh", b"-c", b"printf unset-path"],
                 (b"unset-path", 0),
                 "unset PATH must use the fixed GNU default, not caller PATH",
@@ -317,7 +311,7 @@ pub(crate) mod tests {
                 driver,
                 &fixture,
                 Some(b"relative-bin"),
-                &cwd,
+                cwd,
                 &[b"relative-probe"],
                 (b"relative-path", 0),
                 "relative PATH entries must be evaluated after chdir",
@@ -348,7 +342,7 @@ pub(crate) mod tests {
                 driver,
                 &fixture,
                 Some(&search_path),
-                &cwd,
+                cwd,
                 &[b"permission-probe"],
                 (b"eacces-continued", 0),
                 "EACCES must continue to later PATH entries",
@@ -365,7 +359,7 @@ pub(crate) mod tests {
                         .as_os_str()
                         .as_bytes(),
                 ),
-                &cwd,
+                cwd,
                 &[b"permission-probe"],
                 (b"", 1),
                 "final EACCES must remain an asynchronous child exit",
@@ -379,7 +373,7 @@ pub(crate) mod tests {
                 driver,
                 &fixture,
                 Some(selected_path),
-                &cwd,
+                cwd,
                 &[b"enoexec-probe", b"raw-argv-\xff"],
                 (b"enoexec:raw-argv-\xff", 0),
                 "ENOEXEC must fall back to /bin/sh without changing raw argv",
@@ -404,13 +398,9 @@ pub(crate) mod tests {
                 Some(selected_path),
                 &[(b"SOMA_WP2D_EXEC_REPORT", report_bytes), (b"RAW_ENV", b"raw-env-\xfe")],
             );
-            let arguments = [
-                CString::new(raw_name.as_slice()).unwrap(),
-                CString::new("-c").unwrap(),
-                CString::new("printf '%s\\000%s\\000' \"$0\" \"$RAW_ENV\" > \"$SOMA_WP2D_EXEC_REPORT\"")
-                    .unwrap(),
-            ];
-            let (_output, status) = S::run(driver, &arguments, &environment, &cwd).await;
+            let arguments: &[&[u8]] =
+                &[raw_name, b"-c", b"printf '%s\\000%s\\000' \"$0\" \"$RAW_ENV\" > \"$SOMA_WP2D_EXEC_REPORT\""];
+            let (_output, status) = S::run(driver, arguments, &environment, cwd).await;
             assert_eq!(exit_code(status), Some(0), "raw argv0 self-exec failed");
             assert_ne!(exit_code(status), Some(ALLOCATOR_FAILURE));
             assert_eq!(
@@ -420,7 +410,7 @@ pub(crate) mod tests {
             scenarios += 1;
 
             if S::KIND == ExecSubjectKind::Candidate {
-                assert_frozen_execvp_edges::<S>(driver, &fixture, &cwd).await;
+                assert_frozen_execvp_edges::<S>(driver, &fixture, cwd).await;
             }
 
             ConformanceEvidence {
@@ -432,7 +422,7 @@ pub(crate) mod tests {
         async fn assert_frozen_execvp_edges<S: ExecConformanceSubject>(
             driver: &mut RoleDriver,
             fixture: &ExecFixture,
-            cwd: &CString,
+            cwd: &[u8],
         ) {
             assert_eq!(
                 classify_execvp_search_error(&std::io::Error::from(rustix::io::Errno::ACCESS)),
@@ -528,17 +518,13 @@ pub(crate) mod tests {
             driver: &mut RoleDriver,
             fixture: &ExecFixture,
             path: Option<&[u8]>,
-            cwd: &CString,
+            cwd: &[u8],
             arguments: &[&[u8]],
             expected: (&[u8], i32),
             contract: &str,
         ) {
             let environment = fixture.environment(path, &[(b"RAW_ENV", b"raw-env-\xfe")]);
-            let arguments = arguments
-                .iter()
-                .map(|argument| CString::new(*argument).expect("fixture argv contains NUL"))
-                .collect::<Vec<_>>();
-            let (output, status) = S::run(driver, &arguments, &environment, cwd).await;
+            let (output, status) = S::run(driver, arguments, &environment, cwd).await;
             let (expected_output, expected_exit) = expected;
             assert_eq!(exit_code(status), Some(expected_exit), "{contract}");
             assert_ne!(
@@ -555,6 +541,7 @@ pub(crate) mod tests {
     use crate::kernel::environment::Environment;
     use crate::kernel::geometry::Size;
     use crate::kernel::identity::JobId;
+    use crate::process::exec_string::ExecString;
     use crate::process::{ChildExec, PreparedExec};
     use crate::process::{
         ExecSignalState, PipePaneSpawnData, PreparedArgv, PreparedEnvironment, ProcessEnvironment,
@@ -589,7 +576,7 @@ pub(crate) mod tests {
             // Given
             for flags in [OFlags::RDWR, OFlags::WRONLY] {
                 // When
-                let descriptor = open(c"/dev/null", flags, Mode::empty()).unwrap();
+                let descriptor = open("/dev/null", flags, Mode::empty()).unwrap();
                 let duplicate = dup(&descriptor).unwrap();
 
                 // Then
@@ -805,7 +792,6 @@ pub(crate) mod tests {
         pipe_from_stdout: bool,
         fail_open: bool,
     ) -> SpawnedChild {
-        let command = CString::new(command).expect("test command contains NUL");
         let (parent_pipe, child_pipe) = UnixStream::pair().expect("failed to create test socketpair");
         parent_pipe
             .set_read_timeout(Some(CHILD_DEADLINE))
@@ -813,12 +799,12 @@ pub(crate) mod tests {
         parent_pipe
             .set_write_timeout(Some(CHILD_DEADLINE))
             .expect("failed to set write deadline");
-        let prepared_argv = PreparedArgv::from_words(&[c"sh", c"-c", command.as_c_str()]);
+        let prepared_argv = PreparedArgv::from_words(&[b"sh", b"-c", command]);
         let environment = ProcessEnvironment::capture();
         let environment_view = environment.child_view();
-        let prepared_path = PreparedExec::prepare_path_for(c"/bin/sh", environment_view);
+        let prepared_path = PreparedExec::prepare_path_for(b"/bin/sh", environment_view);
         let prepared_exec =
-            PreparedExec::prepare(prepared_argv.child_view(), environment_view, &prepared_path, c"/bin/sh");
+            PreparedExec::prepare(prepared_argv.child_view(), environment_view, &prepared_path, b"/bin/sh");
 
         let mut signal_mask = SignalMaskGuard::block_all();
         let spawn = PipePaneSpawnData::prepare(
@@ -1099,8 +1085,8 @@ pub(crate) mod tests {
             ]
         );
 
-        let pwd = CString::new(b"/raw/\xfe".as_slice()).unwrap();
-        let pwd_variant = prepared.with_pwd(&pwd);
+        let pwd = b"/raw/\xfe";
+        let pwd_variant = prepared.with_pwd(pwd);
         assert_eq!(
             environment_entries(pwd_variant.child_view()),
             [
@@ -1146,25 +1132,24 @@ pub(crate) mod tests {
             [b"ALPHA=first".to_vec(), b"SHELL=/bin/new".to_vec(), b"ZED=last".to_vec(),]
         );
 
-        let raw0 = CString::new(b"raw-\xff".as_slice()).unwrap();
-        let raw1 = CString::new(b"second".as_slice()).unwrap();
-        let words = [raw0.as_c_str(), raw1.as_c_str()];
+        let raw0 = b"raw-\xff".as_slice();
+        let raw1 = b"second".as_slice();
+        let words = [raw0, raw1];
         let prepared_argv = PreparedArgv::from_words(&words);
         let child_argv = prepared_argv.child_view();
         let pointers = child_argv.entries();
-        assert_eq!(pointers[0], raw0.as_ptr());
-        assert_eq!(raw0.to_bytes(), b"raw-\xff");
-        assert_eq!(pointers[1], raw1.as_ptr());
-        assert_eq!(raw1.to_bytes(), b"second");
+        // Entries pointing at owned NUL-terminated copies of these words is proven in `prepared_argv.rs`.
+        assert_eq!(pointers.len(), words.len() + 1);
+        assert!(!pointers[0].is_null() && !pointers[1].is_null());
         assert!(pointers[2].is_null());
 
-        let selected = prepared.with_pwd(c"/selected");
+        let selected = prepared.with_pwd(b"/selected");
         assert!(
             environment_entries(selected.child_view())
                 .iter()
                 .any(|entry| entry == b"PWD=/selected")
         );
-        let unselected = prepared.with_pwd(c"/unused");
+        let unselected = prepared.with_pwd(b"/unused");
         assert!(
             environment_entries(unselected.child_view())
                 .iter()
@@ -1195,16 +1180,12 @@ pub(crate) mod tests {
     }
 
     fn run_prepared_exec(
-        arguments: &[CString],
+        arguments: &[&[u8]],
         environment: Option<&Environment>,
-        cwd: Option<&CStr>,
+        cwd: Option<&[u8]>,
     ) -> (Vec<u8>, i32) {
-        let words: Vec<_> = arguments
-            .iter()
-            .map(|argument| argument.as_c_str())
-            .collect();
         let parent_environment = parent_environment_snapshot();
-        let prepared_argv = PreparedArgv::from_words(&words);
+        let prepared_argv = PreparedArgv::from_words(arguments);
         let environment = PreparedEnvironment::prepare(
             &environment
                 .cloned()
@@ -1215,8 +1196,9 @@ pub(crate) mod tests {
             None => crate::process::PreparedEnvironmentVariant::Borrowed(&environment),
         };
         let envp = selected_environment.child_view();
-        let path = PreparedExec::prepare_path_for(words[0], envp);
-        let exec = PreparedExec::prepare(prepared_argv.child_view(), envp, &path, c"/bin/sh");
+        let path = PreparedExec::prepare_path_for(arguments[0], envp);
+        let exec = PreparedExec::prepare(prepared_argv.child_view(), envp, &path, b"/bin/sh");
+        let cwd_image = cwd.map(ExecString::new);
         let (mut parent, child) = UnixStream::pair().expect("exec socketpair");
         parent
             .set_read_timeout(Some(CHILD_DEADLINE))
@@ -1232,7 +1214,7 @@ pub(crate) mod tests {
         let mut process = fork_test_child(ForkChildAction::PipePane {
             spawn: &spawn,
             fail_open: false,
-            cwd,
+            cwd: cwd_image.as_ref(),
         });
         drop(child);
         mask.restore();
@@ -1248,7 +1230,7 @@ pub(crate) mod tests {
     async fn run_command_job(
         core: &crate::app::core::CoreState,
         driver: &mut RoleDriver,
-        command: &CStr,
+        command: &[u8],
         flags: JobFlags,
         input: Option<&[u8]>,
     ) -> (Vec<u8>, i32) {
@@ -1259,7 +1241,7 @@ pub(crate) mod tests {
                 JobSpec {
                     flags,
                     size: TEST_JOB_SIZE,
-                    ..JobSpec::new(JobCommand::Shell(command.to_bytes()))
+                    ..JobSpec::new(JobCommand::Shell(command))
                 },
                 JobNotifications::COMPLETE,
             )
@@ -1356,14 +1338,8 @@ pub(crate) mod tests {
         let _allocator_trap = ForkAllocatorTrapGuard::enable();
         run_role(|| async move {
             let mut driver = RoleDriver::start(core).expect("failed to start job test driver");
-            let arguments = [
-                CString::new("sh").unwrap(),
-                CString::new("-c").unwrap(),
-                CString::new("printf '%s' \"$1\"").unwrap(),
-                CString::new("sh").unwrap(),
-                CString::new(b"raw-\xff".as_slice()).unwrap(),
-            ];
-            let (output, status) = run_prepared_exec(&arguments, None, None);
+            let arguments: &[&[u8]] = &[b"sh", b"-c", b"printf '%s' \"$1\"", b"sh", b"raw-\xff"];
+            let (output, status) = run_prepared_exec(arguments, None, None);
             assert_eq!(exit_code(status), Some(0));
             assert_eq!(output, b"raw-\xff");
 
@@ -1377,16 +1353,14 @@ pub(crate) mod tests {
             make_executable(&bin.join("relative-probe"), b"#!/bin/sh\nprintf relative-path", 0o755);
             make_executable(&bin.join("enoexec-probe"), b"printf enoexec-fallback", 0o755);
             make_executable(&bin.join("denied-probe"), b"#!/bin/sh\nexit 0", 0o644);
-            let cwd = CString::new(
-                root.as_os_str()
-                    .as_encoded_bytes(),
-            )
-            .unwrap();
+            let cwd = root
+                .as_os_str()
+                .as_encoded_bytes();
 
             let mut empty_path = Environment::default();
             set_environment_entry(&mut empty_path, b"PATH", Some(b""), false);
-            let args = [CString::new("empty-path-probe").unwrap()];
-            let (output, status) = run_prepared_exec(&args, Some(&empty_path), Some(&cwd));
+            let args: &[&[u8]] = &[b"empty-path-probe"];
+            let (output, status) = run_prepared_exec(args, Some(&empty_path), Some(cwd));
             assert_eq!(exit_code(status), Some(0));
             assert_eq!(output, b"empty-path");
 
@@ -1397,8 +1371,8 @@ pub(crate) mod tests {
                 ("enoexec-probe", b"enoexec-fallback".as_slice(), 0),
                 ("denied-probe", b"".as_slice(), 1),
             ] {
-                let args = [CString::new(program).unwrap()];
-                let (output, status) = run_prepared_exec(&args, Some(&relative_path), Some(&cwd));
+                let args = [program.as_bytes()];
+                let (output, status) = run_prepared_exec(&args, Some(&relative_path), Some(cwd));
                 assert_eq!(exit_code(status), Some(expected_status), "program {program}");
                 assert_eq!(output, expected, "program {program}");
             }
@@ -1422,7 +1396,7 @@ pub(crate) mod tests {
                 let (output, status) = run_command_job(
                     &root,
                     &mut driver,
-                    c"printf stdout; printf stderr >&2",
+                    b"printf stdout; printf stderr >&2",
                     JobFlags::SHOWSTDERR,
                     None,
                 )
@@ -1432,7 +1406,7 @@ pub(crate) mod tests {
                 let (output, status) = run_command_job(
                     &root,
                     &mut driver,
-                    c"printf stdout; printf hidden >&2",
+                    b"printf stdout; printf hidden >&2",
                     JobFlags::empty(),
                     None,
                 )
@@ -1442,7 +1416,7 @@ pub(crate) mod tests {
                 let (output, status) = run_command_job(
                     &root,
                     &mut driver,
-                    c"IFS= read -r line; printf 'reply:%s' \"$line\"",
+                    b"IFS= read -r line; printf 'reply:%s' \"$line\"",
                     JobFlags::empty(),
                     Some(b"queued-input\n"),
                 )

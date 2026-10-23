@@ -13,6 +13,7 @@ use super::{
 use crate::client::ClientRegistry;
 use crate::config::config_globals::ConfigGlobals;
 use crate::config::options::{OptionFlags, OptionOwner, OptionStore};
+use crate::deadline::{DeadlineKind, DeadlineOwner};
 use crate::emulator::style_links::StyleHyperlinkStore;
 use crate::kernel::client_flags::ClientFlags;
 use crate::kernel::colour::{Colour, ColourEscapeFacts};
@@ -27,14 +28,14 @@ use crate::mux::ModelRegistry;
 use crate::mux::options::{OptionView, OptionViews};
 use crate::mux::session::Session;
 use crate::mux::window::{WinLink, Window};
-use crate::platform::bytes::{build_c_string, c_string_bytes};
+use crate::platform::bytes::built_bytes;
 use crate::platform::command_words::args_escape;
 use crate::platform::fnmatch;
 use crate::platform::get_timer;
 use crate::platform::log::LogBytes;
 use crate::platform::text_diagnostics::LoggedCharacterTable;
 use crate::platform::text_diagnostics::WidthTableExt;
-use crate::runtime::{DeadlineKind, DeadlineOwner};
+use crate::text::c_string_bytes;
 use crate::text::width::WidthTable;
 use crate::text::{parse_c_float, strtonum};
 use bstr::{BString, ByteSlice};
@@ -220,8 +221,8 @@ impl<'tree, 'core> Expander<'tree, 'core> {
         if !tree.is_logging() {
             return;
         }
-        let message_bytes = build_c_string(build);
-        log_debug!("{}: {}", LogBytes::new(from), LogBytes::new(message_bytes.as_bytes()));
+        let message_bytes = built_bytes(build);
+        log_debug!("{}: {}", LogBytes::new(from), LogBytes::new(&message_bytes));
         if matches!(tree.context(), FormatContext::Jobs)
             && let Some(item) = tree.queue_item()
             && tree
@@ -233,7 +234,7 @@ impl<'tree, 'core> Expander<'tree, 'core> {
                 item,
                 self.state
                     .depth,
-                message_bytes.as_bytes(),
+                &message_bytes,
             );
         }
     }
@@ -442,7 +443,6 @@ impl<'tree, 'core> Expander<'tree, 'core> {
         if !flags.contains(ExpandFlags::TIME) || !input.contains(&b'%') {
             return Some(input);
         }
-        let format = build_c_string(|message| message.bytes(input));
         if self
             .state
             .time
@@ -465,7 +465,7 @@ impl<'tree, 'core> Expander<'tree, 'core> {
             .calendar
             .as_ref()
             .expect("expansion initialized its calendar")
-            .write(time_expanded, &format);
+            .write(time_expanded, input);
         if written == 0 {
             self.log(b"format_expand1", |message| message.bytes(b"format is too long"));
             return None;
@@ -1300,7 +1300,6 @@ impl<'tree, 'core> FormatLookup<'tree, 'core> {
             );
         }
         if let Some(format) = time_format {
-            let format = build_c_string(|message| message.bytes(format));
             let mut buffer = [0u8; 512];
             LocalTime::new(
                 seconds,
@@ -1308,7 +1307,7 @@ impl<'tree, 'core> FormatLookup<'tree, 'core> {
                     .borrow()
                     .time_locale(),
             )
-            .write(&mut buffer, &format);
+            .write(&mut buffer, format);
             return Some(BString::from(c_string_bytes(&buffer)));
         }
         Some(clock_string(seconds))
@@ -2238,10 +2237,9 @@ fn snapshot_option_rows(characters: &LoggedCharacterTable, options: &OptionStore
                 .enumerate()
             {
                 let key = item.key();
-                let key_string = build_c_string(|message| message.bytes(&key));
                 snapshot.push(FormatLoopOption {
                     name: BString::from(entry.name()),
-                    value: entry.to_bytes(characters, Some(key_string.to_bytes()), false),
+                    value: entry.to_bytes(characters, Some(c_string_bytes(&key)), false),
                     array_key: Some(key),
                     array_count,
                     is_array,
@@ -3335,8 +3333,8 @@ mod tests {
         mod cycle_deadlines {
             use crate::app::driver::RoleDriver;
             use crate::app::test_support::connect_client;
+            use crate::deadline::{DeadlineKind, DeadlineOwner};
             use crate::format::{FormatFlags, FormatTag, FormatTree};
-            use crate::runtime::{DeadlineKind, DeadlineOwner};
 
             /// Given raw cycle frames, when status is expanded repeatedly, then one timer is armed without resetting it.
             #[test]

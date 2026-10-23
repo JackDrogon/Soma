@@ -1,6 +1,6 @@
 use super::ServerBorrow;
+use crate::deadline::DueDeadline;
 use crate::mux::session::Sessions;
-use crate::runtime::DueDeadline;
 use crate::server::ServerActions;
 use crate::server::window_resizes::WindowResizes;
 

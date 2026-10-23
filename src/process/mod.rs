@@ -1,6 +1,7 @@
 mod child_envp;
 pub mod exec;
 mod exec_signal_state;
+mod exec_string;
 pub mod job;
 pub mod job_launch;
 mod job_registry;
@@ -38,7 +39,19 @@ pub use prepared_environment::PreparedEnvironmentVariant;
 pub use prepared_environment::{PreparedEnvironment, PwdMode};
 pub use prepared_exec::{ChildExec, PreparedExec};
 pub use prepared_shell_argv0::PreparedShellArgv0;
-pub use process::{DaemonFork, Process, proc_clear_signals, proc_fork_and_daemon, reset_signal_dispositions};
+pub use process::{
+    DaemonFork, Process, ROLE_SIGNALS, proc_clear_signals, proc_fork_and_daemon, reset_signal_dispositions,
+};
 pub(crate) use process::{PROC_SIGNAL_DEFAULTS_AFTER_BACKEND, PROC_SIGNAL_DEFAULTS_BEFORE_BACKEND};
 pub use process_environment::ProcessEnvironment;
 pub use process_io::ProcessIo;
+
+/// USDT spawn kind for a pane process.
+#[cfg(feature = "usdt-probes")]
+pub(crate) const SPAWN_PANE: u8 = 1;
+/// USDT spawn kind for a background job.
+#[cfg(feature = "usdt-probes")]
+pub(crate) const SPAWN_JOB: u8 = 2;
+/// USDT spawn kind for a pipe-pane process.
+#[cfg(feature = "usdt-probes")]
+pub const SPAWN_PIPE_PANE: u8 = 3;

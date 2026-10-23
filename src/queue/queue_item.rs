@@ -275,7 +275,7 @@ impl QueueItem {
             let name = command
                 .entry()
                 .name
-                .to_bytes();
+                .as_bytes();
             entries.push((BString::from(b"command"), BString::from(name)));
         }
         let formats = self

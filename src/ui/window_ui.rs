@@ -116,7 +116,7 @@ mod tests {
             width: 80,
             height: 24,
         };
-        let owner = Box::new(window(&core, size));
+        let owner = window(&core, size);
         let key = core
             .mux_borrow()
             .with_registry_mut(|registry| WindowRegistryMut::new(registry).create_window(owner));

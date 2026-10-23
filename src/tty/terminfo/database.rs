@@ -8,7 +8,7 @@
 //! Copyright 2020-2024,2025 Thomas E. Dickey (name_match.c)
 //! Copyright 1998-2013,2016 Free Software Foundation, Inc. (name_match.c)
 
-use std::ffi::{CStr, OsStr, OsString};
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -38,11 +38,7 @@ impl Database {
     /// Looks up an ASCII short capability name of the requested kind, preferring the standard table.
     /// Extended values are adapted by kind; missing or cancelled nonboolean values return `None`.
     /// Standard absent states and false boolean states remain represented for typed callers.
-    fn query(&self, name: &CStr, kind: CapabilityKind) -> Option<CapabilityValueRef<'_>> {
-        // Query names come from the existing ASCII capability table, not the database.
-        let name = name
-            .to_str()
-            .expect("ASCII capability name");
+    fn query(&self, name: &str, kind: CapabilityKind) -> Option<CapabilityValueRef<'_>> {
         if let Some(id) = caps::lookup_all(NameNamespace::Short, name)
             .into_iter()
             .find(|id| id.kind() == kind)
@@ -84,7 +80,7 @@ impl Database {
     }
 
     /// Queries an ASCII boolean capability; absent/cancelled known flags are false, unknown names are `None`.
-    pub(crate) fn flag(&self, name: &CStr) -> Option<bool> {
+    pub(crate) fn flag(&self, name: &str) -> Option<bool> {
         match self.query(name, CapabilityKind::Boolean)? {
             CapabilityValueRef::Boolean(value) => Some(value == BooleanState::Set),
             _ => None,
@@ -92,7 +88,7 @@ impl Database {
     }
 
     /// Queries an ASCII numeric capability, returning `None` for unknown, absent or cancelled values.
-    pub(crate) fn number(&self, name: &CStr) -> Option<i32> {
+    pub(crate) fn number(&self, name: &str) -> Option<i32> {
         match self.query(name, CapabilityKind::Number)? {
             CapabilityValueRef::Number(CapabilityState::Value(value)) => Some(value.get()),
             _ => None,
@@ -100,7 +96,7 @@ impl Database {
     }
 
     /// Borrows raw string capability bytes; unknown, absent or cancelled values return `None`.
-    pub(crate) fn string(&self, name: &CStr) -> Option<&[u8]> {
+    pub(crate) fn string(&self, name: &str) -> Option<&[u8]> {
         match self.query(name, CapabilityKind::String)? {
             CapabilityValueRef::String(CapabilityState::Value(value)) => Some(value),
             _ => None,
@@ -110,22 +106,22 @@ impl Database {
     /// Applies fixed ncurses `setupterm()` generic/hardcopy rejection rules to the decoded entry.
     /// Returns the owned entry unchanged when usable, otherwise the name-bearing hardcopy or missing error.
     fn usable(self, name: &[u8]) -> Result<Self> {
-        let hardcopy = if self.flag(c"gn") == Some(true) {
+        let hardcopy = if self.flag("gn") == Some(true) {
             // setupterm uses its hardcopy error code for this historical "not really generic" case.
             let has_cursor = self
-                .string(c"cup")
+                .string("cup")
                 .is_some()
                 || (self
-                    .string(c"cud1")
+                    .string("cud1")
                     .is_some()
                     && self
-                        .string(c"home")
+                        .string("home")
                         .is_some());
             has_cursor
                 && self
-                    .string(c"clear")
+                    .string("clear")
                     .is_some()
-        } else if self.flag(c"hc") == Some(true) {
+        } else if self.flag("hc") == Some(true) {
             true
         } else {
             return Ok(self);
@@ -147,7 +143,7 @@ impl Database {
 /// Loads a client terminal using TERMINFO, HOME/.terminfo, TERMINFO_DIRS and frozen default paths.
 /// Adapts ncurses 6.6 search/setup policy; performs environment and filesystem I/O, also accepting
 /// inline entries. Returns no-database, missing-entry or hardcopy errors without native ncurses calls.
-pub(crate) fn load(name: &CStr) -> Result<Database> {
+pub(crate) fn load(name: &[u8]) -> Result<Database> {
     // The fixed ncurses build enables ROOT_ENVIRON and SETUID_ENVIRON:
     // use_terminfo_vars() is unconditional, not an AT_SECURE policy decision.
     load_paths(
@@ -369,9 +365,8 @@ fn normalize_extended_names(bytes: &mut [u8]) -> Option<()> {
 ///
 /// # Errors
 /// Returns no-database, missing-entry or hardcopy errors under the fixed ncurses lookup policy.
-fn load_paths(name: &CStr, paths: &[OsString]) -> Result<Database> {
+fn load_paths(name: &[u8], paths: &[OsString]) -> Result<Database> {
     // Step 1: reject invalid terminal names before probing any inline or filesystem database.
-    let name = name.to_bytes();
     if name.len() > 512 {
         return Err(TtyError::TerminfoNoDatabase.into());
     }
@@ -477,7 +472,6 @@ fn read_file_candidate(root: &OsStr, name: &[u8]) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::kernel::error::Code;
-    use std::ffi::CString;
     use std::os::unix::fs::symlink;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -615,20 +609,20 @@ mod tests {
         entry
             .cancel_extended("RGB", ExtendedKind::Boolean)
             .unwrap();
-        let database = load_paths(c"soma-test", &[inline(&entry)])
+        let database = load_paths(b"soma-test", &[inline(&entry)])
             .ok()
             .unwrap();
-        assert_eq!(database.flag(c"am"), Some(false));
-        assert_eq!(database.flag(c"bce"), Some(false));
-        assert_eq!(database.flag(c"AX"), Some(true));
-        assert_eq!(database.flag(c"RGB"), Some(false));
-        assert_eq!(database.flag(c"unlisted"), None);
-        assert_eq!(database.flag(c"colors"), None);
-        assert_eq!(database.number(c"colors"), Some(256));
-        assert_eq!(database.number(c"U8"), Some(1));
-        assert_eq!(database.number(c"AX"), None);
-        assert_eq!(database.string(c"bel"), None);
-        assert_eq!(database.string(c"Ms"), Some(b"\x80\xffA".as_slice()));
+        assert_eq!(database.flag("am"), Some(false));
+        assert_eq!(database.flag("bce"), Some(false));
+        assert_eq!(database.flag("AX"), Some(true));
+        assert_eq!(database.flag("RGB"), Some(false));
+        assert_eq!(database.flag("unlisted"), None);
+        assert_eq!(database.flag("colors"), None);
+        assert_eq!(database.number("colors"), Some(256));
+        assert_eq!(database.number("U8"), Some(1));
+        assert_eq!(database.number("AX"), None);
+        assert_eq!(database.string("bel"), None);
+        assert_eq!(database.string("Ms"), Some(b"\x80\xffA".as_slice()));
     }
 
     #[test]
@@ -641,18 +635,18 @@ mod tests {
         let second = directory.write("second", "soma-test", &bytes);
         symlink("soma-test", Path::new(&second).join("s/soma-link")).unwrap();
         fs::write(Path::new(&second).join("s/soma-copy"), &bytes).unwrap();
-        for name in [c"soma-test", c"soma-link", c"soma-copy"] {
+        for name in [b"soma-test", b"soma-link", b"soma-copy"] {
             assert_eq!(
                 load_paths(name, &[first.clone(), second.clone()])
                     .ok()
                     .unwrap()
-                    .number(c"colors"),
+                    .number("colors"),
                 Some(256)
             );
         }
-        assert!(load_paths(c"soma-alias", &[inline(&entry())]).is_ok());
+        assert!(load_paths(b"soma-alias", &[inline(&entry())]).is_ok());
         assert!(
-            load_paths(c"soma-copy", &[inline(&entry())])
+            load_paths(b"soma-copy", &[inline(&entry())])
                 .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
         );
     }
@@ -684,7 +678,7 @@ mod tests {
         let directory = Directory::new();
         assert!(
             load_paths(
-                c"missing",
+                b"missing",
                 &[directory
                     .0
                     .join("absent")
@@ -694,7 +688,7 @@ mod tests {
         );
         assert!(
             load_paths(
-                c"missing",
+                b"missing",
                 &[directory
                     .0
                     .clone()
@@ -705,28 +699,28 @@ mod tests {
         let mut hardcopy = entry();
         hardcopy.set_boolean(cap!(Boolean, "hc"));
         assert!(
-            load_paths(c"soma-test", &[inline(&hardcopy)])
+            load_paths(b"soma-test", &[inline(&hardcopy)])
                 .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoHardcopy { .. })))
         );
         let mut generic = entry();
         generic.set_boolean(cap!(Boolean, "gn"));
         assert!(
-            load_paths(c"soma-test", &[inline(&generic)])
+            load_paths(b"soma-test", &[inline(&generic)])
                 .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoHardcopy { .. })))
         );
         generic.remove_string(cap!(String, "cup"));
         assert!(
-            load_paths(c"soma-test", &[inline(&generic)])
+            load_paths(b"soma-test", &[inline(&generic)])
                 .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
         );
-        for name in [c"", c".", c"..", c"path/name", c"bad:name"] {
+        for name in [b"".as_slice(), b".", b"..", b"path/name", b"bad:name"] {
             assert!(
                 load_paths(name, &[])
                     .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
             );
         }
         assert!(
-            load_paths(&CString::new(vec![b'x'; 513]).unwrap(), &[])
+            load_paths(&[b'x'; 513], &[])
                 .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoNoDatabase)))
         );
     }
@@ -737,7 +731,7 @@ mod tests {
         let invalid_offset = [26, 1, 2, 0, 0, 0, 0, 0, 1, 0, 1, 0, b'x', 0, 100, 0, 0];
         let path = directory.write("db", "soma-test", &invalid_offset);
         assert!(
-            load_paths(c"soma-test", std::slice::from_ref(&path))
+            load_paths(b"soma-test", std::slice::from_ref(&path))
                 .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
         );
         fs::remove_dir_all(Path::new(&path).join("s")).unwrap();
@@ -750,12 +744,12 @@ mod tests {
         )
         .unwrap();
         assert!(
-            load_paths(c"soma-test", &[path])
+            load_paths(b"soma-test", &[path])
                 .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
         );
         for value in ["hex:", "hex:01", "hex:xyz", "b64:", "b64:!!!", "b64:AAAA"] {
             assert!(
-                load_paths(c"soma-test", &[value.into()])
+                load_paths(b"soma-test", &[value.into()])
                     .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
             );
         }
@@ -792,10 +786,10 @@ mod tests {
         encoded.truncate(length);
         let mut transport = b"b64:".to_vec();
         transport.extend(encoded);
-        let database = load_paths(c"soma-test", &[OsString::from_vec(transport)])
+        let database = load_paths(b"soma-test", &[OsString::from_vec(transport)])
             .ok()
             .unwrap();
-        assert_eq!(database.number(c"colors"), Some(16_777_216));
+        assert_eq!(database.number("colors"), Some(16_777_216));
     }
 
     #[test]
@@ -811,9 +805,9 @@ mod tests {
                 .replace('_', "/"),
         ] {
             let database =
-                load_paths(c"soma-ti-a", &[encoded.into()]).expect("fixed infocmp -Q2 quickdump must load");
-            assert_eq!(database.number(c"colors"), Some(8));
-            assert_eq!(database.string(c"flash"), Some(b"\x80\xffA".as_slice()));
+                load_paths(b"soma-ti-a", &[encoded.into()]).expect("fixed infocmp -Q2 quickdump must load");
+            assert_eq!(database.number("colors"), Some(8));
+            assert_eq!(database.string("flash"), Some(b"\x80\xffA".as_slice()));
         }
     }
 
@@ -828,20 +822,20 @@ mod tests {
         let path = directory.write("raw-names", "soma-test", &bytes);
         for paths in [vec![path], vec![hex_transport(&bytes)]] {
             let database =
-                load_paths(c"soma-test", &paths).expect("names metadata is bytes, not necessarily UTF-8");
-            assert_eq!(database.number(c"colors"), Some(256));
-            assert_eq!(database.string(c"Ms"), Some(b"\x80\xffA".as_slice()));
+                load_paths(b"soma-test", &paths).expect("names metadata is bytes, not necessarily UTF-8");
+            assert_eq!(database.number("colors"), Some(256));
+            assert_eq!(database.string("Ms"), Some(b"\x80\xffA".as_slice()));
         }
-        assert!(load_paths(c"soma-alias", &[hex_transport(&bytes)]).is_ok());
+        assert!(load_paths(b"soma-alias", &[hex_transport(&bytes)]).is_ok());
         // Inline matching must happen against original bytes, not decoder placeholders.
-        let raw_description = CString::new(b"legacy descriptio\xff".as_slice()).unwrap();
-        assert!(load_paths(&raw_description, &[hex_transport(&bytes)]).is_ok());
+        let raw_description = b"legacy descriptio\xff";
+        assert!(load_paths(raw_description, &[hex_transport(&bytes)]).is_ok());
         assert!(
-            load_paths(c"legacy descriptio?", &[hex_transport(&bytes)])
+            load_paths(b"legacy descriptio?", &[hex_transport(&bytes)])
                 .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
         );
         assert!(
-            load_paths(c"x", &[hex_transport(&bytes)])
+            load_paths(b"x", &[hex_transport(&bytes)])
                 .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
         );
     }
@@ -878,16 +872,16 @@ mod tests {
             }
             let path = directory.write(&format!("raw-extended-{colors}"), "soma-test", &bytes);
             for paths in [vec![path], vec![hex_transport(&bytes)]] {
-                let database = load_paths(c"soma-test", &paths)
+                let database = load_paths(b"soma-test", &paths)
                     .expect("unused raw extended names must not reject an otherwise usable entry");
-                assert_eq!(database.number(c"colors"), Some(colors));
-                assert_eq!(database.flag(c"AX"), Some(true));
-                assert_eq!(database.number(c"U8"), Some(1));
-                assert_eq!(database.string(c"Ms"), Some(b"\x80\xffA".as_slice()));
-                assert_eq!(database.string(c"cup"), Some(b"\x1b[%i%p1%d;%p2%dH".as_slice()));
-                assert_eq!(database.flag(c"RawBoolean"), None);
-                assert_eq!(database.number(c"RawNumber"), None);
-                assert_eq!(database.string(c"RawString"), None);
+                assert_eq!(database.number("colors"), Some(colors));
+                assert_eq!(database.flag("AX"), Some(true));
+                assert_eq!(database.number("U8"), Some(1));
+                assert_eq!(database.string("Ms"), Some(b"\x80\xffA".as_slice()));
+                assert_eq!(database.string("cup"), Some(b"\x1b[%i%p1%d;%p2%dH".as_slice()));
+                assert_eq!(database.flag("RawBoolean"), None);
+                assert_eq!(database.number("RawNumber"), None);
+                assert_eq!(database.string("RawString"), None);
             }
         }
     }
@@ -904,12 +898,12 @@ mod tests {
         normalize_extended_names(&mut normalized).unwrap();
         assert_eq!(normalized, bytes);
         assert!(
-            load_paths(c"x", &[hex_transport(&bytes)])
+            load_paths(b"x", &[hex_transport(&bytes)])
                 .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
         );
         for end in 0..bytes.len() {
             assert!(
-                load_paths(c"x", &[hex_transport(&bytes[..end])])
+                load_paths(b"x", &[hex_transport(&bytes[..end])])
                     .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
                     || end == 14
             );

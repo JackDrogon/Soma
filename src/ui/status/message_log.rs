@@ -1,8 +1,8 @@
 use crate::config::options::OptionOwner;
 use crate::kernel::error::bytes::{ByteWriter, build_bytes};
 use crate::mux::options::OptionViews;
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::log::LogBytes;
+use crate::text::c_string_bytes;
 use bstr::BString;
 use jiff::Timestamp;
 use std::cell::{Cell, RefCell};

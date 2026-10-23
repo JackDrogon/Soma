@@ -7,20 +7,20 @@ use crate::kernel::key::Key;
 use crate::kernel::model_key::ClientKey;
 use crate::kernel::target::ResolvedTarget;
 use crate::mux::session::Session;
-use crate::platform::bytes::build_c_string;
+use crate::platform::bytes::built_bytes;
 use crate::server::pane_mode::reset_pane;
 use crate::server::window_resizes::WindowResizes;
 use crate::server::{ServerActions, session_groups, session_links};
 use crate::ui::mode::ModeCtx;
 use crate::ui::mode::descriptor::{ModeInitArgs, ModeKeyArgs};
-use crate::ui::mode::list::{LinkSwap, ModeTree, TreePromptSpec};
+use crate::ui::mode::list::{LinkSwap, ModeTree, ObjectTag, TreePromptSpec};
 use crate::ui::mode::tree::window_tree_item::{WindowTreeItem, WindowTreeItemKind};
 use crate::ui::mode::tree::window_tree_mode_state::{
     WINDOW_TREE_DEFAULT_COMMAND, WINDOW_TREE_DEFAULT_KEY_FORMAT, WINDOW_TREE_MENU_ITEMS, WindowTreeModeState,
 };
 use crate::ui::prompt::{PromptFlags, PromptKeyResult, PromptKind, PromptResult};
 use bstr::BString;
-use std::{cell::RefCell, ptr};
+use std::cell::RefCell;
 
 /// Installs choose-tree options and target, applies zoom, then builds/draws the initial hierarchy.
 /// Port of `window_tree_init()`; requires a command target. Clears the initial selection
@@ -49,15 +49,15 @@ pub(crate) fn window_tree_init(
     }
     data.set_format(match arguments.and_then(|arguments| arguments.get(b'F')) {
         Some(format) => BString::from(format),
-        None => BString::from(WINDOW_TREE_DEFAULT_FORMAT.to_bytes()),
+        None => BString::from(WINDOW_TREE_DEFAULT_FORMAT),
     });
     data.set_key_format(match arguments.and_then(|arguments| arguments.get(b'K')) {
         Some(format) => BString::from(format),
-        None => BString::from(WINDOW_TREE_DEFAULT_KEY_FORMAT.to_bytes()),
+        None => BString::from(WINDOW_TREE_DEFAULT_KEY_FORMAT),
     });
     data.set_command(match arguments.and_then(|arguments| arguments.string(0)) {
         Some(command) => BString::from(command),
-        None => BString::from(WINDOW_TREE_DEFAULT_COMMAND.to_bytes()),
+        None => BString::from(WINDOW_TREE_DEFAULT_COMMAND),
     });
     data.set_squash_groups(!arguments.is_some_and(|arguments| arguments.flag_count(b'G') != 0));
     data.set_hide_preview_this_pane(arguments.is_some_and(|arguments| arguments.flag_count(b'h') != 0));
@@ -99,7 +99,7 @@ fn window_tree_command_callback(
             let item = item.tree();
             let mut target = ResolvedTarget::ZEROED;
             if let Some(name) = item.target(dependencies, &mut target) {
-                run_command(command, client, Some(&target), input, name.as_bytes());
+                run_command(command, client, Some(&target), input, &name);
             }
         },
         true,
@@ -206,6 +206,14 @@ pub(crate) fn window_tree_mode_key(
         Some(&mut x),
         Some(&mut y),
     );
+    // A confirmed kill of the tree's own pane, window or session closes this mode inside the key: nothing below may
+    // read its rows, draw it or reset its pane (C reads the freed mode data here and the server dies; DIFF.md).
+    if !command
+        .ui()
+        .with_mode(|input| tree.is_live(input))
+    {
+        return;
+    }
     loop {
         let new_item = tree
             .current_item()
@@ -228,7 +236,7 @@ pub(crate) fn window_tree_mode_key(
         && key == Key::from_char('\r')
     {
         if let Some(name) = item.target(context.input(), &mut target_state) {
-            run_command(command, arguments.client, None, data.command(), name.as_bytes());
+            run_command(command, arguments.client, None, data.command(), &name);
         }
         finished = true;
     }
@@ -305,24 +313,13 @@ fn window_tree_select_origin(
     tree: &ModeTree,
     mode_target: &ResolvedTarget,
 ) {
-    let (session_tag, winlink_tag, pane_tag) = command
-        .mux()
-        .with_registry(|registry| {
-            let session = mode_target
-                .session
-                .and_then(|key| registry.session(key));
-            let winlink = mode_target
-                .winlink
-                .and_then(|key| registry.winlink(key));
-            let pane = registry
-                .pane(context.pane_key())
-                .expect("tree mode pane");
-            (
-                session.map_or(0, |session| ptr::from_ref(session).addr() as u64),
-                winlink.map_or(0, |winlink| ptr::from_ref(winlink).addr() as u64),
-                ptr::from_ref(pane).addr() as u64,
-            )
-        });
+    let session_tag = mode_target
+        .session
+        .map_or(ObjectTag::None, ObjectTag::Session);
+    let winlink_tag = mode_target
+        .winlink
+        .map_or(ObjectTag::None, ObjectTag::WinLink);
+    let pane_tag = ObjectTag::Pane(context.pane_key());
     tree.expand(command.ui(), session_tag);
     tree.expand(command.ui(), winlink_tag);
     if !tree.set_current(pane_tag) {
@@ -347,7 +344,7 @@ fn window_tree_prompt_key(
                     command,
                     client,
                     tree,
-                    prompt.as_bytes(),
+                    &prompt,
                     PromptFlags::SINGLE | PromptFlags::NO_FORMAT | data.prompt_flags(),
                     WindowTreePromptAction::KillCurrent,
                 );
@@ -395,7 +392,7 @@ fn window_tree_kill_prompt(
     command: CommandBorrow<'_>,
     context: &ModeCtx<'_>,
     item: &WindowTreeItem,
-) -> Option<std::ffi::CString> {
+) -> Option<BString> {
     let target = item
         .resolve(context.input())
         .unwrap_or(ResolvedTarget::ZEROED);
@@ -404,7 +401,7 @@ fn window_tree_kill_prompt(
             .mux()
             .with_registry(|registry| {
                 let session = registry.session(target.session?)?;
-                Some(build_c_string(|value| {
+                Some(built_bytes(|value| {
                     value.bytes(b"Kill session ");
                     value.bytes(session.name());
                     value.bytes(b"? ");
@@ -416,7 +413,7 @@ fn window_tree_kill_prompt(
                 let idx = registry
                     .winlink(target.winlink?)?
                     .index();
-                Some(build_c_string(|value| write!(value, "Kill window {idx}? ")))
+                Some(built_bytes(|value| write!(value, "Kill window {idx}? ")))
             }),
         WindowTreeItemKind::Pane
             if target
@@ -444,7 +441,7 @@ fn window_tree_kill_prompt(
                             )
                         })
                 });
-            index.map(|index| build_c_string(|value| write!(value, "Kill pane {index}? ")))
+            index.map(|index| built_bytes(|value| write!(value, "Kill pane {index}? ")))
         }
         _ => None,
     }
@@ -583,8 +580,7 @@ pub(crate) fn window_tree_mouse(
                 let key = session
                     .winlink_keys()
                     .nth((data.start() + x) as usize)?;
-                let link = registry.winlink(key)?;
-                Some(ptr::from_ref(link).addr() as u64)
+                Some(ObjectTag::WinLink(key))
             });
         if let Some(tag) = tag {
             tree.set_current(tag);
@@ -601,8 +597,7 @@ pub(crate) fn window_tree_mouse(
                 let key = window
                     .pane_keys()
                     .nth((data.start() + x) as usize)?;
-                let pane = registry.pane(key)?;
-                Some(ptr::from_ref(pane).addr() as u64)
+                Some(ObjectTag::Pane(key))
             });
         if let Some(tag) = tag {
             tree.set_current(tag);

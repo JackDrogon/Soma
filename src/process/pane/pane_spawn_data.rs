@@ -84,13 +84,13 @@ unsafe fn pane_child_exec(spawn: &PaneSpawnData<'_>) -> ! {
 /// Returns PTY/fork OS errors without performing model cleanup or restoring the signal mask.
 pub fn fork_pane_pty(size: Winsize, spawn: &PaneSpawnData<'_>) -> io::Result<(i32, OwnedFd)> {
     #[cfg(feature = "usdt-probes")]
-    crate::runtime::trace::spawn_start(|| crate::runtime::trace::SPAWN_PANE);
+    crate::runtime::trace::spawn_start(|| crate::process::SPAWN_PANE);
     let forked = open_and_fork(size, spawn);
     #[cfg(feature = "usdt-probes")]
     crate::runtime::trace::spawn_parent(|| match &forked {
-        Ok((pid, _)) => (crate::runtime::trace::SPAWN_PANE, *pid, 0),
+        Ok((pid, _)) => (crate::process::SPAWN_PANE, *pid, 0),
         Err(error) => (
-            crate::runtime::trace::SPAWN_PANE,
+            crate::process::SPAWN_PANE,
             -1,
             error
                 .raw_os_error()
@@ -129,7 +129,6 @@ fn open_and_fork(size: Winsize, spawn: &PaneSpawnData<'_>) -> io::Result<(i32, O
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::CString;
     use std::fs::File;
     use std::io::Read;
     use std::os::fd::AsRawFd;
@@ -394,22 +393,20 @@ mod tests {
             .join("_ref/tmp")
             .join(format!("wp3-pane-login-shell-{}", std::process::id()));
         std::fs::write(&path, b"#!/bin/sh\nprintf argc-zero").expect("failed to write login-shell probe");
-        let path_c = CString::new(
-            path.as_os_str()
-                .as_bytes(),
-        )
-        .expect("probe path contains NUL");
+        let path_bytes = path
+            .as_os_str()
+            .as_bytes();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
             .expect("failed to chmod login-shell probe");
-        let argv0 = PreparedShellArgv0::prepare(&path_c, true);
-        let argv0 = argv0.as_c_str();
-        assert_eq!(argv0.to_bytes(), format!("-wp3-pane-login-shell-{}", std::process::id()).as_bytes());
+        let argv0 = PreparedShellArgv0::prepare(path_bytes, true);
+        let argv0 = argv0.as_bytes();
+        assert_eq!(argv0, format!("-wp3-pane-login-shell-{}", std::process::id()).as_bytes());
         let argv = PreparedArgv::from_words(&[argv0]);
         let environment = inherited_environment();
         let environment_view = environment.child_view();
-        let prepared_path = PreparedExec::prepare_path_for(path_c.as_c_str(), environment_view);
+        let prepared_path = PreparedExec::prepare_path_for(path_bytes, environment_view);
         let prepared_exec =
-            PreparedExec::prepare(argv.child_view(), environment_view, &prepared_path, c"/bin/sh");
+            PreparedExec::prepare(argv.child_view(), environment_view, &prepared_path, b"/bin/sh");
         let spawn = base_spawn(ChildExec::borrowed(&prepared_exec));
         let result = run_in_pty(spawn);
         std::fs::remove_file(path).expect("failed to remove login-shell probe");
@@ -419,15 +416,15 @@ mod tests {
 
     fn argc_one_raw_exec() {
         let parent_environment = parent_environment_snapshot();
-        let command = CString::new(b"printf 'argc-one-raw-\xff'".as_slice()).expect("raw command contains NUL");
-        let argv0 = PreparedShellArgv0::prepare(c"/bin/sh", false);
-        let argv0 = argv0.as_c_str();
-        let argv = PreparedArgv::from_words(&[argv0, c"-c", &command]);
+        let command = b"printf 'argc-one-raw-\xff'";
+        let argv0 = PreparedShellArgv0::prepare(b"/bin/sh", false);
+        let argv0 = argv0.as_bytes();
+        let argv = PreparedArgv::from_words(&[argv0, b"-c", command]);
         let environment = inherited_environment();
         let environment_view = environment.child_view();
-        let prepared_path = PreparedExec::prepare_path_for(c"/bin/sh", environment_view);
+        let prepared_path = PreparedExec::prepare_path_for(b"/bin/sh", environment_view);
         let prepared_exec =
-            PreparedExec::prepare(argv.child_view(), environment_view, &prepared_path, c"/bin/sh");
+            PreparedExec::prepare(argv.child_view(), environment_view, &prepared_path, b"/bin/sh");
         let spawn = base_spawn(ChildExec::borrowed(&prepared_exec));
         let result = run_in_pty(spawn);
         assert_eq!(exit_code(result.status), Some(0));
@@ -440,13 +437,13 @@ mod tests {
         let mut environment = Environment::default();
         set_environment_entry(&mut environment, b"PANE_PREPARED_RAW", Some(b"prepared-\xff"), false);
         let prepared_environment = PreparedEnvironment::prepare(&environment);
-        let argv0 = PreparedShellArgv0::prepare(c"/bin/sh", false);
-        let argv0 = argv0.as_c_str();
-        let argv = PreparedArgv::from_words(&[argv0, c"-c", c"printf '%s' \"$PANE_PREPARED_RAW\""]);
+        let argv0 = PreparedShellArgv0::prepare(b"/bin/sh", false);
+        let argv0 = argv0.as_bytes();
+        let argv = PreparedArgv::from_words(&[argv0, b"-c", b"printf '%s' \"$PANE_PREPARED_RAW\""]);
         let environment_view = prepared_environment.child_view();
-        let prepared_path = PreparedExec::prepare_path_for(c"/bin/sh", environment_view);
+        let prepared_path = PreparedExec::prepare_path_for(b"/bin/sh", environment_view);
         let prepared_exec =
-            PreparedExec::prepare(argv.child_view(), environment_view, &prepared_path, c"/bin/sh");
+            PreparedExec::prepare(argv.child_view(), environment_view, &prepared_path, b"/bin/sh");
         let spawn = base_spawn(ChildExec::borrowed(&prepared_exec));
 
         let result = run_in_pty(spawn);
@@ -457,13 +454,13 @@ mod tests {
     }
 
     fn argc_many_raw_exec() {
-        let raw_argument = CString::new(b"argc-many-raw-\xfe".as_slice()).unwrap();
-        let argv = PreparedArgv::from_words(&[c"/bin/sh", c"-c", c"printf '%s' \"$1\"", c"sh", &raw_argument]);
+        let raw_argument = b"argc-many-raw-\xfe";
+        let argv = PreparedArgv::from_words(&[b"/bin/sh", b"-c", b"printf '%s' \"$1\"", b"sh", raw_argument]);
         let environment = inherited_environment();
         let environment_view = environment.child_view();
-        let prepared_path = PreparedExec::prepare_path_for(c"/bin/sh", environment_view);
+        let prepared_path = PreparedExec::prepare_path_for(b"/bin/sh", environment_view);
         let prepared_exec =
-            PreparedExec::prepare(argv.child_view(), environment_view, &prepared_path, c"/bin/sh");
+            PreparedExec::prepare(argv.child_view(), environment_view, &prepared_path, b"/bin/sh");
         let spawn = base_spawn(ChildExec::borrowed(&prepared_exec));
         let result = run_in_pty(spawn);
         assert_eq!(exit_code(result.status), Some(0));
@@ -473,28 +470,20 @@ mod tests {
     fn termios_and_signal_exec() {
         install_ignored_signal_fixture();
         let executable = std::env::current_exe().expect("missing probe executable");
-        let executable = CString::new(
-            executable
-                .as_os_str()
-                .as_bytes(),
-        )
-        .expect("probe executable path contains NUL");
-        let test_name = CString::new(CHILD_TEST).unwrap();
-        let argv = PreparedArgv::from_words(&[
-            &executable,
-            c"--exact",
-            &test_name,
-            c"--nocapture",
-            c"--test-threads=1",
-        ]);
+        let executable = executable
+            .as_os_str()
+            .as_bytes();
+        let test_name = CHILD_TEST.as_bytes();
+        let argv =
+            PreparedArgv::from_words(&[executable, b"--exact", test_name, b"--nocapture", b"--test-threads=1"]);
         let environment = inherited_environment();
         let environment = environment
             .child_view()
             .with_variable(b"SOMA_PANE_EXEC_PROBE", b"1");
         let environment_view = environment.child_view();
-        let prepared_path = PreparedExec::prepare_path_for(&executable, environment_view);
+        let prepared_path = PreparedExec::prepare_path_for(executable, environment_view);
         let prepared_exec =
-            PreparedExec::prepare(argv.child_view(), environment_view, &prepared_path, c"/bin/sh");
+            PreparedExec::prepare(argv.child_view(), environment_view, &prepared_path, b"/bin/sh");
         let mut spawn = base_spawn(ChildExec::borrowed(&prepared_exec));
         let (_master, slave) = open_pty(None, None)
             .unwrap()
@@ -535,11 +524,11 @@ mod tests {
 
     fn sigpipe_is_reset_before_exec() {
         install_ignored_signal_fixture();
-        let argv = PreparedArgv::from_words(&[c"/bin/true"]);
+        let argv = PreparedArgv::from_words(&[b"/bin/true"]);
         let environment = inherited_environment();
         let environment_view = environment.child_view();
-        let path = PreparedExec::prepare_path_for(c"/bin/true", environment_view);
-        let exec = PreparedExec::prepare(argv.child_view(), environment_view, &path, c"/bin/sh");
+        let path = PreparedExec::prepare_path_for(b"/bin/true", environment_view);
+        let exec = PreparedExec::prepare(argv.child_view(), environment_view, &path, b"/bin/sh");
         let spawn = base_spawn(ChildExec::borrowed(&exec));
         let (mut child, _pty) = fork_in_pty(spawn, PaneChildAction::ProbeSigpipe, |_, _| {});
         let status = child.wait_exited();
@@ -635,14 +624,14 @@ mod tests {
     }
 
     fn postfork_unwind_and_timeout_cleanup() {
-        let argv0 = PreparedShellArgv0::prepare(c"/bin/sh", false);
-        let argv0 = argv0.as_c_str();
-        let argv = PreparedArgv::from_words(&[argv0, c"-c", c"read release"]);
+        let argv0 = PreparedShellArgv0::prepare(b"/bin/sh", false);
+        let argv0 = argv0.as_bytes();
+        let argv = PreparedArgv::from_words(&[argv0, b"-c", b"read release"]);
         let environment = inherited_environment();
         let environment_view = environment.child_view();
-        let prepared_path = PreparedExec::prepare_path_for(c"/bin/sh", environment_view);
+        let prepared_path = PreparedExec::prepare_path_for(b"/bin/sh", environment_view);
         let prepared_exec =
-            PreparedExec::prepare(argv.child_view(), environment_view, &prepared_path, c"/bin/sh");
+            PreparedExec::prepare(argv.child_view(), environment_view, &prepared_path, b"/bin/sh");
         let spawn = base_spawn(ChildExec::borrowed(&prepared_exec));
         let original_mask = current_signal_mask();
         let original_allocator_state = fork_allocator_trap_state();

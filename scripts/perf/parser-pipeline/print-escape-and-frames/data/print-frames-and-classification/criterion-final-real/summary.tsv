@@ -1,0 +1,4 @@
+print-real/default-bindings308	p6	105.94 µs
+print-real/synthetic10k	p6	2.8640 ms
+print-real/default-bindings308	pr	60.103 µs
+print-real/synthetic10k	pr	1.6105 ms

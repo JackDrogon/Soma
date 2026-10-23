@@ -9,9 +9,10 @@ use crate::kernel::mouse::mouse_button;
 use crate::kernel::sort::SortOrder;
 use crate::kernel::target::ResolvedTarget;
 use crate::mux::window::WindowFlags;
-use crate::platform::bytes::{build_c_string, c_string_bytes};
+use crate::platform::bytes::built_bytes;
 use crate::platform::command_words::template_replace;
 use crate::server::pane_mode::reset_pane;
+use crate::text::c_string_bytes;
 use crate::ui::mode::ModeCtx;
 use crate::ui::mode::descriptor::{ModeInitArgs, ModeKeyArgs};
 use crate::ui::mode::switch::{
@@ -61,7 +62,7 @@ pub(crate) fn window_switch_init(
                 .get(b'F')
                 .expect("switch format flag has a value"),
         ),
-        _ => BString::from(WINDOW_SWITCH_DEFAULT_FORMAT.to_bytes()),
+        _ => BString::from(WINDOW_SWITCH_DEFAULT_FORMAT),
     });
     data.set_command(match arguments {
         Some(arguments) if arguments.count() != 0 => BString::from(
@@ -69,14 +70,14 @@ pub(crate) fn window_switch_init(
                 .string(0)
                 .expect("switch command argument is present"),
         ),
-        _ => BString::from(WINDOW_SWITCH_DEFAULT_COMMAND.to_bytes()),
+        _ => BString::from(WINDOW_SWITCH_DEFAULT_COMMAND),
     });
     let target = init
         .target
         .expect("switch mode requires a command target");
     // Step 2: create and update the prompt before installation exposes it to incremental callbacks.
     data.set_prompt(Some(window_switch_initial_prompt(context, target)));
-    let filter = build_c_string(|value| value.bytes(data.filter()));
+    let filter = built_bytes(|value| value.bytes(data.filter()));
     let screen = data.screen_mut();
     screen.init(
         context
@@ -101,7 +102,7 @@ pub(crate) fn window_switch_init(
                 .input()
                 .prompt_borrow(),
             b"(search) ",
-            filter.to_bytes(),
+            &filter,
         );
     drop(context.install_state(data, false));
     // Step 3: install before optional zoom, building and initial incremental input can reenter.
@@ -263,7 +264,7 @@ fn window_switch_run_command(
     let Some((state_target, name, index)) = selected else {
         return 0;
     };
-    let target = build_c_string(|value| {
+    let target = built_bytes(|value| {
         value.bytes(b"=");
         value.bytes(&name);
         match item_kind {
@@ -273,7 +274,7 @@ fn window_switch_run_command(
             }
         }
     });
-    let expanded_command = template_replace(c_string_bytes(&command_template), target.to_bytes(), 1);
+    let expanded_command = template_replace(c_string_bytes(&command_template), &target, 1);
     if !expanded_command.is_empty() {
         let queued =
             CommandQueues::new(command).queue_tree_command(client, Some(&state_target), &expanded_command);

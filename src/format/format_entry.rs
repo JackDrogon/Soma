@@ -1,5 +1,5 @@
 use super::FormatTree;
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 use bstr::BString;
 
 /// One entry a caller added to a tree.

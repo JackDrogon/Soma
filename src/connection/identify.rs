@@ -145,7 +145,7 @@ mod tests {
     use crate::kernel::client_flags::ClientFlags;
     use crate::kernel::geometry::Size;
     use crate::runtime::witness::Descriptor;
-    use crate::tmux_transport::PeerMessage;
+    use crate::tmux_transport::test_support::received_message;
     use soma_tmux_ipc::{FrameHeader, MessageType, WIRE_HEADER_LEN};
     use std::io::Read;
     use std::os::unix::net::UnixStream;
@@ -165,14 +165,14 @@ mod tests {
         let peer_id = client
             .read(Client::peer_id)
             .unwrap();
-        let mut invalid = PeerMessage::from_parts(
+        let mut invalid = received_message(
             FrameHeader {
                 message_type: u32::from(MessageType::MSG_IDENTIFY_FLAGS),
                 encoded_len: (WIRE_HEADER_LEN + 1) as u32,
                 peer_id: 0,
                 process_id: 0,
             },
-            vec![0xff],
+            &[0xff],
             None,
         );
 

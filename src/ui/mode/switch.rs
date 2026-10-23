@@ -21,7 +21,6 @@ use crate::ui::prompt::Prompt;
 use crate::ui::prompt::PromptDrawContext;
 use crate::ui::sort::sort_get_winlinks;
 use bstr::BString;
-use std::ffi::CStr;
 
 /// Fuzzy switcher state owning its screen, incremental prompt and ranked row snapshots.
 /// Mirrors `struct window_switch_modedata`; selection/offset index the `matches` list,
@@ -210,11 +209,10 @@ impl ModeStateScreen for SwitchModeState {
     }
 }
 
-pub const WINDOW_SWITCH_DEFAULT_COMMAND: &CStr = c"switch-client -Zt '%%'";
-pub const WINDOW_SWITCH_DEFAULT_FORMAT: &CStr =
-    c"#{?window_format,#{window_name} #[dim]#{session_name}:#{window_index}#{window_flags}#[default] #[dim]#{pane_current_command}#[default] #[dim]#{?#{!=:#{pane_title},#{host_short}},#{pane_title},}#[default],#{session_name} #[dim]#{session_windows} windows#[default] #{?session_attached,attached,#[dim]detached#[default]} #[dim]#{window_name}#[default]}";
+pub const WINDOW_SWITCH_DEFAULT_COMMAND: &str = "switch-client -Zt '%%'";
+pub const WINDOW_SWITCH_DEFAULT_FORMAT: &str = "#{?window_format,#{window_name} #[dim]#{session_name}:#{window_index}#{window_flags}#[default] #[dim]#{pane_current_command}#[default] #[dim]#{?#{!=:#{pane_title},#{host_short}},#{pane_title},}#[default],#{session_name} #[dim]#{session_windows} windows#[default] #{?session_attached,attached,#[dim]detached#[default]} #[dim]#{window_name}#[default]}";
 pub static WINDOW_SWITCH_MODE: WindowModeDescriptor =
-    WindowModeDescriptor::new(crate::ui::mode::ModeKind::Switch, c"switch-mode", WindowPanesFlags::empty());
+    WindowModeDescriptor::new(crate::ui::mode::ModeKind::Switch, "switch-mode", WindowPanesFlags::empty());
 /// Replaces row snapshots and fuzzy-match indices using the selected order and current screen width/filter.
 /// Port of `window_switch_build()`; formats/matching run outside the mode-state borrow,
 /// then matching rows are ranked by score and original order. Does not clamp selection or draw.

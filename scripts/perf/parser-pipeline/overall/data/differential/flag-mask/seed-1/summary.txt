@@ -1,0 +1,16 @@
+seed 1 cases 25000 deep 40 compared 59415 mismatches 0 seconds 6.3
+     487 error ambiguous command
+      61 error command attach-session
+     152 error command display-message
+     171 error command if-shell
+     184 error command list-keys
+    1198 error command send-keys
+     185 error command set-environment
+    1928 error invalid \\u argument
+    1883 error invalid environment variable
+    2036 error invalid octal escape
+      20 error memory exhausted
+     497 error no command
+   29860 error syntax error
+   12128 error unknown command
+    8625 ok

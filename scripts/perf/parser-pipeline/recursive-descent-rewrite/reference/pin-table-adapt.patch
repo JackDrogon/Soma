@@ -1,0 +1,112 @@
+--- fixture/cmd_parse_table.rs
++++ src/command/cmd_parse_table.rs
+@@ -30,28 +30,7 @@
+     message
+ }
+ 
+-bitflags::bitflags! {
+-    /// Shared command and configuration parsing rules, with tmux's bit values.
+-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+-    pub(crate) struct CmdParseFlags: u32 {
+-        const QUIET = 0x1;
+-        const PARSE_ONLY = 0x2;
+-        const NO_ALIAS = 0x4;
+-        const VERBOSE = 0x8;
+-        const ONE_GROUP = 0x10;
+-    }
+-}
+-
+-#[derive(Clone, Default)]
+-pub(crate) struct CommandParseInput {
+-    pub flags: CmdParseFlags,
+-    pub file: Option<BString>,
+-    pub line: u32,
+-    pub queue_item: Option<(crate::app::core::CoreHandle, QueueItemId)>,
+-    pub client: Option<ClientKey>,
+-    pub core: Option<crate::app::core::CoreHandle>,
+-    pub fs: FindState,
+-}
++pub(crate) use crate::command::parser::{CmdParseFlags, CommandParseInput};
+ 
+ /// Borrowed parser context over owned source bytes and registry keys.
+ /// Only flags and the source line are written back to that public input.
+@@ -75,11 +54,9 @@
+             flags: input.flags,
+             file,
+             line: input.line,
+-            queue_item: input
+-                .queue_item
+-                .map(|(_, item)| item),
++            queue_item: input.item,
+             client: input.client,
+-            target: input.fs,
++            target: input.target,
+             core,
+         }
+     }
+@@ -551,19 +528,17 @@
+     result
+ }
+ 
+-impl CmdList {
+-    /// Parses command text as one group, using a default input when none is supplied.
+-    pub(crate) fn parse(
+-        core: &CoreState,
+-        text: &[u8],
+-        input: Option<&mut CommandParseInput>,
+-    ) -> crate::error::Result<Rc<Self>> {
+-        let text = c_string_bytes(text);
+-        with_input(core, input, |input| {
+-            input.flags |= CmdParseFlags::ONE_GROUP;
+-            input.parse_buffer(text)
+-        })
+-    }
++/// The table-driven parser's `CmdList::parse`, kept for the differential run.
++pub(crate) fn table_parse(
++    core: &CoreState,
++    text: &[u8],
++    input: Option<&mut CommandParseInput>,
++) -> crate::error::Result<Rc<CmdList>> {
++    let text = c_string_bytes(text);
++    with_input(core, input, |input| {
++        input.flags |= CmdParseFlags::ONE_GROUP;
++        input.parse_buffer(text)
++    })
+ }
+ 
+ pub const YYINITDEPTH: i32 = 200;
+@@ -595,6 +570,24 @@
+     with_input(core, Some(input), |input| input.parse_buffer(bytes))
+ }
+ 
++/// The grammar alone, without building, for the benchmark: how many commands it read.
++pub(crate) fn table_grammar_only(
++    core: &CoreState,
++    bytes: &[u8],
++    input: &mut CommandParseInput,
++) -> crate::error::Result<usize> {
++    with_input(core, Some(input), |input| {
++        let commands = ParseContext::parse(
++            ParseSource::Buffer {
++                bytes,
++                offset: 0,
++            },
++            input,
++        )?;
++        Ok(commands.len())
++    })
++}
++
+ impl ParserInput<'_> {
+     fn parse_buffer(&mut self, bytes: &[u8]) -> crate::error::Result<Rc<CmdList>> {
+         if bytes.is_empty() {
+@@ -1837,7 +1830,8 @@
+     }
+ }
+ 
+-#[cfg(test)]
++// The table parser's own tests run against the new parser in `parser`.
++#[cfg(any())]
+ mod tests {
+     use super::*;
+ 

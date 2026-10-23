@@ -68,7 +68,6 @@ use crate::ui::mode::copy::mode::window_copy_mode_is_current;
 use crate::ui::mode::{ModeCtx, Modes, descriptor::ModeCommandArgs, id::ModeId};
 use crate::ui::status::status_message_plain;
 use std::cell::RefCell;
-use std::ffi::CStr;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -88,7 +87,7 @@ impl CopyCommandClear {
 /// Immutable command metadata coupling argument grammar, read-only permission and completion policy.
 /// Mirrors tmux's copy command table entry; handlers return the action consumed by the dispatcher.
 pub(super) struct CopyCommand {
-    name: &'static CStr,
+    name: &'static str,
     args: CopyArgumentSpec,
     readonly: bool,
     clear: CopyCommandClear,
@@ -134,10 +133,7 @@ macro_rules! copy_commands {
         },
     )*) => {
         [$(CopyCommand {
-            name: match CStr::from_bytes_with_nul($name) {
-                Ok(name) => name,
-                Err(_) => panic!("copy command name must be NUL terminated"),
-            },
+            name: $name,
             args: $args,
             readonly: $flags != 0,
             clear: $clear,
@@ -150,11 +146,11 @@ macro_rules! copy_commands {
 /// Port of `window_copy_cmd_table`; this data table deliberately keeps each command's metadata together.
 static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
     CopyCommandSpec {
-        command: b"append-selection\0",
+        command: "append-selection",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -163,11 +159,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_append_selection),
     },
     CopyCommandSpec {
-        command: b"append-selection-and-cancel\0",
+        command: "append-selection-and-cancel",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -176,11 +172,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_append_selection_and_cancel),
     },
     CopyCommandSpec {
-        command: b"back-to-indentation\0",
+        command: "back-to-indentation",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -189,11 +185,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_back_to_indentation),
     },
     CopyCommandSpec {
-        command: b"begin-selection\0",
+        command: "begin-selection",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -202,11 +198,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_begin_selection),
     },
     CopyCommandSpec {
-        command: b"bottom-line\0",
+        command: "bottom-line",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -215,11 +211,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_bottom_line),
     },
     CopyCommandSpec {
-        command: b"cancel\0",
+        command: "cancel",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -228,11 +224,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_cancel,),
     },
     CopyCommandSpec {
-        command: b"clear-selection\0",
+        command: "clear-selection",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -241,11 +237,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_clear_selection),
     },
     CopyCommandSpec {
-        command: b"copy-end-of-line\0",
+        command: "copy-end-of-line",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"CP",
+            template: "CP",
             lower: 0,
             upper: 1,
         },
@@ -254,11 +250,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_copy_end_of_line),
     },
     CopyCommandSpec {
-        command: b"copy-end-of-line-and-cancel\0",
+        command: "copy-end-of-line-and-cancel",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"CP",
+            template: "CP",
             lower: 0,
             upper: 1,
         },
@@ -267,11 +263,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_copy_end_of_line_and_cancel),
     },
     CopyCommandSpec {
-        command: b"copy-pipe-end-of-line\0",
+        command: "copy-pipe-end-of-line",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"CP",
+            template: "CP",
             lower: 0,
             upper: 2,
         },
@@ -280,11 +276,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_copy_pipe_end_of_line),
     },
     CopyCommandSpec {
-        command: b"copy-pipe-end-of-line-and-cancel\0",
+        command: "copy-pipe-end-of-line-and-cancel",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"CP",
+            template: "CP",
             lower: 0,
             upper: 2,
         },
@@ -293,11 +289,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_copy_pipe_end_of_line_and_cancel),
     },
     CopyCommandSpec {
-        command: b"copy-line\0",
+        command: "copy-line",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"CP",
+            template: "CP",
             lower: 0,
             upper: 1,
         },
@@ -306,11 +302,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_copy_line),
     },
     CopyCommandSpec {
-        command: b"copy-line-and-cancel\0",
+        command: "copy-line-and-cancel",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"CP",
+            template: "CP",
             lower: 0,
             upper: 1,
         },
@@ -319,11 +315,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_copy_line_and_cancel),
     },
     CopyCommandSpec {
-        command: b"copy-pipe-line\0",
+        command: "copy-pipe-line",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"CP",
+            template: "CP",
             lower: 0,
             upper: 2,
         },
@@ -332,11 +328,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_copy_pipe_line),
     },
     CopyCommandSpec {
-        command: b"copy-pipe-line-and-cancel\0",
+        command: "copy-pipe-line-and-cancel",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"CP",
+            template: "CP",
             lower: 0,
             upper: 2,
         },
@@ -345,11 +341,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_copy_pipe_line_and_cancel),
     },
     CopyCommandSpec {
-        command: b"copy-pipe-no-clear\0",
+        command: "copy-pipe-no-clear",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"CP",
+            template: "CP",
             lower: 0,
             upper: 2,
         },
@@ -358,11 +354,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_copy_pipe_no_clear),
     },
     CopyCommandSpec {
-        command: b"copy-pipe\0",
+        command: "copy-pipe",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"CP",
+            template: "CP",
             lower: 0,
             upper: 2,
         },
@@ -371,11 +367,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_copy_pipe),
     },
     CopyCommandSpec {
-        command: b"copy-pipe-and-cancel\0",
+        command: "copy-pipe-and-cancel",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"CP",
+            template: "CP",
             lower: 0,
             upper: 2,
         },
@@ -384,11 +380,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_copy_pipe_and_cancel),
     },
     CopyCommandSpec {
-        command: b"copy-selection-no-clear\0",
+        command: "copy-selection-no-clear",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"CP",
+            template: "CP",
             lower: 0,
             upper: 1,
         },
@@ -397,11 +393,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_copy_selection_no_clear),
     },
     CopyCommandSpec {
-        command: b"copy-pipe-output\0",
+        command: "copy-pipe-output",
         minargs: 0,
         maxargs: 2,
         args: CopyArgumentSpec {
-            template: c"aCP",
+            template: "aCP",
             lower: 0,
             upper: 2,
         },
@@ -410,11 +406,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_copy_pipe_output),
     },
     CopyCommandSpec {
-        command: b"copy-output\0",
+        command: "copy-output",
         minargs: 0,
         maxargs: 1,
         args: CopyArgumentSpec {
-            template: c"aCP",
+            template: "aCP",
             lower: 0,
             upper: 1,
         },
@@ -423,11 +419,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_copy_output),
     },
     CopyCommandSpec {
-        command: b"copy-selection\0",
+        command: "copy-selection",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"CP",
+            template: "CP",
             lower: 0,
             upper: 1,
         },
@@ -436,11 +432,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_copy_selection),
     },
     CopyCommandSpec {
-        command: b"copy-selection-and-cancel\0",
+        command: "copy-selection-and-cancel",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"CP",
+            template: "CP",
             lower: 0,
             upper: 1,
         },
@@ -449,11 +445,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_copy_selection_and_cancel),
     },
     CopyCommandSpec {
-        command: b"cursor-down\0",
+        command: "cursor-down",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -462,11 +458,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_cursor_down),
     },
     CopyCommandSpec {
-        command: b"cursor-down-and-cancel\0",
+        command: "cursor-down-and-cancel",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -475,11 +471,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_cursor_down_and_cancel),
     },
     CopyCommandSpec {
-        command: b"cursor-left\0",
+        command: "cursor-left",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -488,11 +484,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_cursor_left),
     },
     CopyCommandSpec {
-        command: b"cursor-right\0",
+        command: "cursor-right",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -501,11 +497,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_cursor_right),
     },
     CopyCommandSpec {
-        command: b"cursor-up\0",
+        command: "cursor-up",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -514,11 +510,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_cursor_up),
     },
     CopyCommandSpec {
-        command: b"cursor-centre-vertical\0",
+        command: "cursor-centre-vertical",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -527,11 +523,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_centre_vertical),
     },
     CopyCommandSpec {
-        command: b"cursor-centre-horizontal\0",
+        command: "cursor-centre-horizontal",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -540,11 +536,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_centre_horizontal),
     },
     CopyCommandSpec {
-        command: b"end-of-line\0",
+        command: "end-of-line",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -553,11 +549,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_end_of_line),
     },
     CopyCommandSpec {
-        command: b"goto-line\0",
+        command: "goto-line",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 1,
             upper: 1,
         },
@@ -566,11 +562,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_goto_line),
     },
     CopyCommandSpec {
-        command: b"halfpage-down\0",
+        command: "halfpage-down",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -579,11 +575,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_halfpage_down),
     },
     CopyCommandSpec {
-        command: b"halfpage-down-and-cancel\0",
+        command: "halfpage-down-and-cancel",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -592,11 +588,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_halfpage_down_and_cancel),
     },
     CopyCommandSpec {
-        command: b"halfpage-up\0",
+        command: "halfpage-up",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -605,11 +601,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_halfpage_up),
     },
     CopyCommandSpec {
-        command: b"history-bottom\0",
+        command: "history-bottom",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -618,11 +614,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_history_bottom),
     },
     CopyCommandSpec {
-        command: b"history-top\0",
+        command: "history-top",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -631,11 +627,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_history_top),
     },
     CopyCommandSpec {
-        command: b"jump-again\0",
+        command: "jump-again",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -644,11 +640,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_jump_again),
     },
     CopyCommandSpec {
-        command: b"jump-backward\0",
+        command: "jump-backward",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 1,
             upper: 1,
         },
@@ -657,11 +653,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_jump_backward),
     },
     CopyCommandSpec {
-        command: b"jump-forward\0",
+        command: "jump-forward",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 1,
             upper: 1,
         },
@@ -670,11 +666,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_jump_forward),
     },
     CopyCommandSpec {
-        command: b"jump-reverse\0",
+        command: "jump-reverse",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -683,11 +679,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_jump_reverse),
     },
     CopyCommandSpec {
-        command: b"jump-to-backward\0",
+        command: "jump-to-backward",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 1,
             upper: 1,
         },
@@ -696,11 +692,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_jump_to_backward),
     },
     CopyCommandSpec {
-        command: b"jump-to-forward\0",
+        command: "jump-to-forward",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 1,
             upper: 1,
         },
@@ -709,11 +705,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_jump_to_forward),
     },
     CopyCommandSpec {
-        command: b"jump-to-mark\0",
+        command: "jump-to-mark",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -722,11 +718,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_jump_to_mark),
     },
     CopyCommandSpec {
-        command: b"line-numbers-on\0",
+        command: "line-numbers-on",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -735,11 +731,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_line_numbers_on),
     },
     CopyCommandSpec {
-        command: b"line-numbers-off\0",
+        command: "line-numbers-off",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -748,11 +744,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_line_numbers_off),
     },
     CopyCommandSpec {
-        command: b"line-numbers-toggle\0",
+        command: "line-numbers-toggle",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -761,11 +757,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_line_numbers_toggle),
     },
     CopyCommandSpec {
-        command: b"next-prompt\0",
+        command: "next-prompt",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"o",
+            template: "o",
             lower: 0,
             upper: 0,
         },
@@ -774,11 +770,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_next_prompt),
     },
     CopyCommandSpec {
-        command: b"previous-prompt\0",
+        command: "previous-prompt",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"o",
+            template: "o",
             lower: 0,
             upper: 0,
         },
@@ -787,11 +783,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_previous_prompt),
     },
     CopyCommandSpec {
-        command: b"middle-line\0",
+        command: "middle-line",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -800,11 +796,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_middle_line),
     },
     CopyCommandSpec {
-        command: b"next-matching-bracket\0",
+        command: "next-matching-bracket",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -813,11 +809,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_next_matching_bracket),
     },
     CopyCommandSpec {
-        command: b"next-paragraph\0",
+        command: "next-paragraph",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -826,11 +822,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_next_paragraph),
     },
     CopyCommandSpec {
-        command: b"next-space\0",
+        command: "next-space",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -839,11 +835,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_next_space),
     },
     CopyCommandSpec {
-        command: b"next-space-end\0",
+        command: "next-space-end",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -852,11 +848,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_next_space_end),
     },
     CopyCommandSpec {
-        command: b"next-word\0",
+        command: "next-word",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -865,11 +861,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_next_word),
     },
     CopyCommandSpec {
-        command: b"next-word-end\0",
+        command: "next-word-end",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -878,11 +874,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_next_word_end),
     },
     CopyCommandSpec {
-        command: b"other-end\0",
+        command: "other-end",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -891,11 +887,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_other_end),
     },
     CopyCommandSpec {
-        command: b"page-down\0",
+        command: "page-down",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -904,11 +900,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_page_down),
     },
     CopyCommandSpec {
-        command: b"open-output\0",
+        command: "open-output",
         minargs: 0,
         maxargs: 1,
         args: CopyArgumentSpec {
-            template: c"a",
+            template: "a",
             lower: 0,
             upper: 1,
         },
@@ -917,11 +913,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_open_output),
     },
     CopyCommandSpec {
-        command: b"open-selection\0",
+        command: "open-selection",
         minargs: 0,
         maxargs: 1,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 1,
         },
@@ -930,11 +926,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_open_selection),
     },
     CopyCommandSpec {
-        command: b"page-down-and-cancel\0",
+        command: "page-down-and-cancel",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -943,11 +939,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_page_down_and_cancel),
     },
     CopyCommandSpec {
-        command: b"page-up\0",
+        command: "page-up",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -956,11 +952,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_page_up),
     },
     CopyCommandSpec {
-        command: b"pipe-no-clear\0",
+        command: "pipe-no-clear",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 1,
         },
@@ -969,11 +965,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_pipe_no_clear),
     },
     CopyCommandSpec {
-        command: b"pipe\0",
+        command: "pipe",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 1,
         },
@@ -982,11 +978,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_pipe,),
     },
     CopyCommandSpec {
-        command: b"pipe-and-cancel\0",
+        command: "pipe-and-cancel",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 1,
         },
@@ -995,11 +991,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_pipe_and_cancel),
     },
     CopyCommandSpec {
-        command: b"previous-matching-bracket\0",
+        command: "previous-matching-bracket",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -1008,11 +1004,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_previous_matching_bracket),
     },
     CopyCommandSpec {
-        command: b"pipe-output\0",
+        command: "pipe-output",
         minargs: 0,
         maxargs: 1,
         args: CopyArgumentSpec {
-            template: c"a",
+            template: "a",
             lower: 0,
             upper: 1,
         },
@@ -1021,11 +1017,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_pipe_output),
     },
     CopyCommandSpec {
-        command: b"pipe-selection\0",
+        command: "pipe-selection",
         minargs: 0,
         maxargs: 1,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 1,
         },
@@ -1034,11 +1030,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_pipe),
     },
     CopyCommandSpec {
-        command: b"previous-paragraph\0",
+        command: "previous-paragraph",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -1047,11 +1043,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_previous_paragraph),
     },
     CopyCommandSpec {
-        command: b"previous-space\0",
+        command: "previous-space",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -1060,11 +1056,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_previous_space),
     },
     CopyCommandSpec {
-        command: b"previous-word\0",
+        command: "previous-word",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -1073,11 +1069,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_previous_word),
     },
     CopyCommandSpec {
-        command: b"recentre-top-bottom\0",
+        command: "recentre-top-bottom",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -1086,11 +1082,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_recentre_top_bottom),
     },
     CopyCommandSpec {
-        command: b"rectangle-on\0",
+        command: "rectangle-on",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -1099,11 +1095,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_rectangle_on),
     },
     CopyCommandSpec {
-        command: b"rectangle-off\0",
+        command: "rectangle-off",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -1112,11 +1108,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_rectangle_off),
     },
     CopyCommandSpec {
-        command: b"rectangle-toggle\0",
+        command: "rectangle-toggle",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -1125,11 +1121,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_rectangle_toggle),
     },
     CopyCommandSpec {
-        command: b"refresh-on\0",
+        command: "refresh-on",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -1138,11 +1134,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_refresh_on),
     },
     CopyCommandSpec {
-        command: b"refresh-off\0",
+        command: "refresh-off",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -1151,11 +1147,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_refresh_off),
     },
     CopyCommandSpec {
-        command: b"refresh-now\0",
+        command: "refresh-now",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -1164,11 +1160,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_refresh_now),
     },
     CopyCommandSpec {
-        command: b"refresh-toggle\0",
+        command: "refresh-toggle",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -1177,11 +1173,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_refresh_toggle),
     },
     CopyCommandSpec {
-        command: b"scroll-bottom\0",
+        command: "scroll-bottom",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -1190,11 +1186,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_scroll_bottom),
     },
     CopyCommandSpec {
-        command: b"scroll-down\0",
+        command: "scroll-down",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -1203,11 +1199,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_scroll_down),
     },
     CopyCommandSpec {
-        command: b"scroll-down-and-cancel\0",
+        command: "scroll-down-and-cancel",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -1216,11 +1212,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_scroll_down_and_cancel),
     },
     CopyCommandSpec {
-        command: b"scroll-exit-on\0",
+        command: "scroll-exit-on",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -1229,11 +1225,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_scroll_exit_on),
     },
     CopyCommandSpec {
-        command: b"scroll-exit-off\0",
+        command: "scroll-exit-off",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -1242,11 +1238,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_scroll_exit_off),
     },
     CopyCommandSpec {
-        command: b"scroll-exit-toggle\0",
+        command: "scroll-exit-toggle",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -1255,11 +1251,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_scroll_exit_toggle),
     },
     CopyCommandSpec {
-        command: b"scroll-middle\0",
+        command: "scroll-middle",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -1268,11 +1264,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_scroll_middle),
     },
     CopyCommandSpec {
-        command: b"scroll-to-mouse\0",
+        command: "scroll-to-mouse",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"e",
+            template: "e",
             lower: 0,
             upper: 0,
         },
@@ -1281,11 +1277,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_scroll_to_mouse),
     },
     CopyCommandSpec {
-        command: b"scroll-top\0",
+        command: "scroll-top",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -1294,11 +1290,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_scroll_top),
     },
     CopyCommandSpec {
-        command: b"scroll-up\0",
+        command: "scroll-up",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -1307,11 +1303,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_scroll_up),
     },
     CopyCommandSpec {
-        command: b"search-again\0",
+        command: "search-again",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -1320,11 +1316,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_search_again),
     },
     CopyCommandSpec {
-        command: b"search-backward\0",
+        command: "search-backward",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 1,
         },
@@ -1333,11 +1329,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_search_backward),
     },
     CopyCommandSpec {
-        command: b"search-backward-text\0",
+        command: "search-backward-text",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 1,
         },
@@ -1346,11 +1342,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_search_backward_text),
     },
     CopyCommandSpec {
-        command: b"search-backward-incremental\0",
+        command: "search-backward-incremental",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 1,
             upper: 1,
         },
@@ -1359,11 +1355,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_search_backward_incremental),
     },
     CopyCommandSpec {
-        command: b"search-forward\0",
+        command: "search-forward",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 1,
         },
@@ -1372,11 +1368,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_search_forward),
     },
     CopyCommandSpec {
-        command: b"search-forward-text\0",
+        command: "search-forward-text",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 1,
         },
@@ -1385,11 +1381,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_search_forward_text),
     },
     CopyCommandSpec {
-        command: b"search-forward-incremental\0",
+        command: "search-forward-incremental",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 1,
             upper: 1,
         },
@@ -1398,11 +1394,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_search_forward_incremental),
     },
     CopyCommandSpec {
-        command: b"search-reverse\0",
+        command: "search-reverse",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -1411,11 +1407,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_search_reverse),
     },
     CopyCommandSpec {
-        command: b"select-line\0",
+        command: "select-line",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -1424,11 +1420,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_select_line),
     },
     CopyCommandSpec {
-        command: b"select-output\0",
+        command: "select-output",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"a",
+            template: "a",
             lower: 0,
             upper: 0,
         },
@@ -1437,11 +1433,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_select_output),
     },
     CopyCommandSpec {
-        command: b"select-word\0",
+        command: "select-word",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -1450,11 +1446,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_select_word),
     },
     CopyCommandSpec {
-        command: b"selection-mode\0",
+        command: "selection-mode",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 1,
         },
@@ -1463,11 +1459,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_selection_mode),
     },
     CopyCommandSpec {
-        command: b"set-mark\0",
+        command: "set-mark",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -1476,11 +1472,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_set_mark),
     },
     CopyCommandSpec {
-        command: b"start-of-line\0",
+        command: "start-of-line",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -1489,11 +1485,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_start_of_line),
     },
     CopyCommandSpec {
-        command: b"stop-selection\0",
+        command: "stop-selection",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -1502,11 +1498,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_stop_selection),
     },
     CopyCommandSpec {
-        command: b"toggle-position\0",
+        command: "toggle-position",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -1515,11 +1511,11 @@ static WINDOW_COPY_CMD_TABLE: [CopyCommand; 106] = copy_commands![
         f: Some(window_copy_cmd_toggle_position),
     },
     CopyCommandSpec {
-        command: b"top-line\0",
+        command: "top-line",
         minargs: 0,
         maxargs: 0,
         args: CopyArgumentSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
         },
@@ -1566,7 +1562,7 @@ pub(crate) fn window_copy_mode_command(
     for entry in &WINDOW_COPY_CMD_TABLE {
         if entry
             .name
-            .to_bytes()
+            .as_bytes()
             != command_name
         {
             continue;
@@ -1709,18 +1705,18 @@ mod tests {
             );
             assert_eq!(WINDOW_COPY_CMD_TABLE.len(), 106);
             for (name, template, upper, readonly, clear) in [
-                (c"append-selection", c"", 0, false, CopyCommandClear::Always),
-                (c"begin-selection", c"", 0, false, CopyCommandClear::Always),
-                (c"bottom-line", c"", 0, true, CopyCommandClear::EmacsOnly),
-                (c"copy-end-of-line", c"CP", 1, false, CopyCommandClear::Always),
-                (c"copy-pipe-end-of-line", c"CP", 2, false, CopyCommandClear::Always),
-                (c"copy-output", c"aCP", 1, false, CopyCommandClear::Always),
-                (c"copy-pipe-output", c"aCP", 2, false, CopyCommandClear::Always),
-                (c"pipe-output", c"a", 1, false, CopyCommandClear::Always),
-                (c"pipe-selection", c"", 1, false, CopyCommandClear::Always),
-                (c"select-output", c"a", 0, false, CopyCommandClear::Always),
-                (c"open-output", c"a", 1, false, CopyCommandClear::Never),
-                (c"open-selection", c"", 1, false, CopyCommandClear::Never),
+                ("append-selection", "", 0, false, CopyCommandClear::Always),
+                ("begin-selection", "", 0, false, CopyCommandClear::Always),
+                ("bottom-line", "", 0, true, CopyCommandClear::EmacsOnly),
+                ("copy-end-of-line", "CP", 1, false, CopyCommandClear::Always),
+                ("copy-pipe-end-of-line", "CP", 2, false, CopyCommandClear::Always),
+                ("copy-output", "aCP", 1, false, CopyCommandClear::Always),
+                ("copy-pipe-output", "aCP", 2, false, CopyCommandClear::Always),
+                ("pipe-output", "a", 1, false, CopyCommandClear::Always),
+                ("pipe-selection", "", 1, false, CopyCommandClear::Always),
+                ("select-output", "a", 0, false, CopyCommandClear::Always),
+                ("open-output", "a", 1, false, CopyCommandClear::Never),
+                ("open-selection", "", 1, false, CopyCommandClear::Never),
             ] {
                 // When
                 let entry = WINDOW_COPY_CMD_TABLE
@@ -1863,9 +1859,9 @@ mod tests {
         #[test]
         fn viewport_steps_finish_before_scrollbar_effects() {
             use super::super::super::copy_cursor::window_copy_scroll_to_ctx;
+            use crate::deadline::{DeadlineKind, DeadlineOwner};
             use crate::emulator::test_support::grid::standalone_grid;
             use crate::mux::window::{ScrollbarMode, ScrollbarPosition};
-            use crate::runtime::{DeadlineKind, DeadlineOwner};
 
             with_copy_mode(|core, context, command| {
                 let mux = core.mux_borrow();
@@ -2034,7 +2030,7 @@ mod tests {
                 context.set_prefix(2);
                 let entry = WINDOW_COPY_CMD_TABLE
                     .iter()
-                    .find(|entry| entry.name == c"cursor-left")
+                    .find(|entry| entry.name == "cursor-left")
                     .unwrap();
                 // When
                 let action = (entry.handler)(context, command);
@@ -2133,16 +2129,12 @@ mod tests {
                 });
                 assert!(is_read_only(Some(client)));
                 let arguments = ArgumentParseSpec {
-                    template: c"",
+                    template: "",
                     lower: 1,
                     upper: 1,
                     cb: None,
                 }
-                .parse(
-                    &mut [ArgValue::from(c"send-keys"), ArgValue::from(c"begin-selection")],
-                    b"send-keys",
-                    b"",
-                )
+                .parse(&mut [ArgValue::from("send-keys"), ArgValue::from("begin-selection")], b"send-keys", b"")
                 .unwrap();
                 context.set_prefix(3);
                 window_copy_mode_command(
@@ -2212,15 +2204,15 @@ mod tests {
                     .cursor_mut()
                     .position_mut()
                     .x = 3;
-                for words in [vec![c"unknown-copy-command"], vec![c"cursor-left", c"-z"]] {
-                    let mut values = vec![ArgValue::from(c"send-keys")];
+                for words in [vec!["unknown-copy-command"], vec!["cursor-left", "-z"]] {
+                    let mut values = vec![ArgValue::from("send-keys")];
                     values.extend(
                         words
                             .into_iter()
                             .map(ArgValue::from),
                     );
                     let arguments = ArgumentParseSpec {
-                        template: c"",
+                        template: "",
                         lower: 1,
                         upper: u32::MAX,
                         cb: None,
@@ -2303,7 +2295,7 @@ mod tests {
         fn missing_search_argument_leaves_search_off() {
             // Given
             with_copy_mode(|_, context, command| {
-                for name in [c"search-forward", c"search-backward-text"] {
+                for name in ["search-forward", "search-backward-text"] {
                     let entry = WINDOW_COPY_CMD_TABLE
                         .iter()
                         .find(|entry| entry.name == name)
@@ -2436,7 +2428,7 @@ mod tests {
             with_copy_mode(|_, context, command| {
                 let entry = WINDOW_COPY_CMD_TABLE
                     .iter()
-                    .find(|entry| entry.name == c"search-forward")
+                    .find(|entry| entry.name == "search-forward")
                     .unwrap();
                 for (text, expand, accepted, expected) in [
                     (b"raw\xff".as_slice(), false, true, b"raw\xff".as_slice()),
@@ -2449,7 +2441,7 @@ mod tests {
                         arguments.set(b'F', None, false);
                     }
                     let mut values = [
-                        ArgValue::from(c"send-keys"),
+                        ArgValue::from("send-keys"),
                         ArgValue::String(ArgString::from(b"search-forward")),
                         ArgValue::String(ArgString::from(text)),
                     ];
@@ -2463,7 +2455,7 @@ mod tests {
                         entry.args,
                         entry
                             .name
-                            .to_bytes(),
+                            .as_bytes(),
                     )
                     .unwrap();
                     let expanded_command = CopyCommandContext::new(
@@ -2598,11 +2590,11 @@ mod tests {
                             .set_number(b"copy-mode-line-numbers", 0);
                     });
                 for (name, expected) in [
-                    (c"line-numbers-off", b"0"),
-                    (c"line-numbers-on", b"1"),
-                    (c"line-numbers-toggle", b"0"),
-                    (c"line-numbers-toggle", b"1"),
-                    (c"line-numbers-off", b"0"),
+                    ("line-numbers-off", b"0"),
+                    ("line-numbers-on", b"1"),
+                    ("line-numbers-toggle", b"0"),
+                    ("line-numbers-toggle", b"1"),
+                    ("line-numbers-off", b"0"),
                 ] {
                     // When
                     let entry = WINDOW_COPY_CMD_TABLE

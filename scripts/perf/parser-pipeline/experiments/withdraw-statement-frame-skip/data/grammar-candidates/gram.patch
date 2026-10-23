@@ -1,0 +1,200 @@
+diff -ruN /data/Work/JackDrogon/Code/Soma/_ref/tmp/pin/lines9/src/command/parser/grammar.rs /data/Work/JackDrogon/Code/Soma/_ref/tmp/pin/gram/src/command/parser/grammar.rs
+--- /data/Work/JackDrogon/Code/Soma/_ref/tmp/pin/lines9/src/command/parser/grammar.rs	2026-10-06 14:23:41.204699832 +0800
++++ /data/Work/JackDrogon/Code/Soma/_ref/tmp/pin/gram/src/command/parser/grammar.rs	2026-10-06 15:34:24.330877962 +0800
+@@ -842,6 +842,143 @@
+     use crate::environment::Environment;
+     use crate::error::Message;
+ 
++    /// Given plain statements and blocks at every argument position, when lists suspend and resume,
++    /// then child storage precedes each contiguous parent range and empty or assignment statements add nothing.
++    #[test]
++    fn mixed() {
++        let core = crate::app::core::test_support::test_core();
++        let input = CommandParseInput {
++            flags: CmdParseFlags::PARSE_ONLY,
++            ..Default::default()
++        };
++        let context = Context::new(&core, &input);
++        let mut parser = Parser::new(BufferInput::new(
++            b"plain a; next b\ncmd { head h } before { mid { leaf l } } after { end e }\ntail z\n\n%hidden H=1\nA=1\n",
++        ), &context);
++        let tree = parser
++            .parse()
++            .unwrap();
++        assert_eq!(tree.root, 4..8);
++        let ranges: Vec<_> = tree
++            .commands
++            .iter()
++            .map(|command| {
++                command
++                    .words
++                    .clone()
++            })
++            .collect();
++        assert_eq!(ranges, [4..6, 6..8, 8..10, 10..12, 0..2, 2..4, 12..18, 18..20]);
++        for (index, expected) in [(9, 1..2), (13, 0..1), (15, 2..3), (17, 3..4)] {
++            let ParseArgument::Commands(block) = &tree.arguments[index] else {
++                panic!("block retained")
++            };
++            assert_eq!(*block, expected);
++        }
++        let words: Vec<_> = tree
++            .arguments
++            .iter()
++            .filter_map(|argument| match argument {
++                ParseArgument::Value(ArgValue::String(word)) => Some(word.as_slice()),
++                _ => None,
++            })
++            .collect();
++        assert_eq!(
++            words,
++            [
++                b"plain".as_slice(),
++                b"a",
++                b"next",
++                b"b",
++                b"head",
++                b"h",
++                b"leaf",
++                b"l",
++                b"mid",
++                b"end",
++                b"e",
++                b"cmd",
++                b"before",
++                b"after",
++                b"tail",
++                b"z"
++            ]
++        );
++        assert!(
++            parser
++                .pending_words
++                .is_empty()
++        );
++        assert!(
++            parser
++                .pending_commands
++                .is_empty()
++        );
++    }
++
++    /// Given taken and rejected inline or multiline branches with nested blocks, when statements finish,
++    /// then only the chosen words and commands survive and rejected assignments have no effects.
++    #[test]
++    fn branches() {
++        for branch in [
++            b"%if 1 cmd { child x } tail %elif 1 cmd { bad { leaf x } } %else cmd { bad x } %endif".as_slice(),
++            b"%if 0 cmd { bad { leaf x } } %elif 1 cmd { child x } tail %else cmd { bad x } %endif",
++            b"%if 0 cmd { bad { leaf x } } %elif 0 cmd bad %else cmd { child x } tail %endif",
++            b"%if 1\ncmd { child x } tail\n%elif 1\ncmd { bad { leaf x } }\n%else\ncmd { bad x }\n%endif",
++            b"%if 0\n%hidden H=bad\nA=bad\ncmd { bad { leaf x } }\n%elif 1\ncmd { child x } tail\n%else\ncmd { bad x }\n%endif",
++            b"%if 0\ncmd { bad { leaf x } }\n%elif 0\ncmd bad\n%else\ncmd { child x } tail\n%endif",
++        ] {
++            let core = crate::app::core::test_support::test_core();
++            let input = CommandParseInput::default();
++            let context = Context::new(&core, &input);
++            let source = [b"before p\n".as_slice(), branch, b"\nafter z"].concat();
++            let mut parser = Parser::new(BufferInput::new(&source), &context);
++            let tree = parser.parse().unwrap();
++            assert_eq!(tree.root, 1..4);
++            let ranges: Vec<_> = tree.commands.iter().map(|command| command.words.clone()).collect();
++            assert_eq!(ranges, [2..4, 0..2, 4..7, 7..9]);
++            assert_eq!(tree.arguments.len(), 9);
++            let ParseArgument::Commands(block) = &tree.arguments[5] else { panic!("chosen block retained") };
++            assert_eq!(*block, 0..1);
++            assert!(parser.pending_words.is_empty());
++            assert!(parser.scopes.is_empty());
++            let environment = core.global_environment().borrow();
++            assert!(environment.find(b"H").is_none());
++            assert!(environment.find(b"A").is_none());
++        }
++    }
++
++    /// Given invalid delimiters after a plain or suspended statement, when parsing stops,
++    /// then the offending lookahead and its located line remain unchanged.
++    #[test]
++    fn delimiters() {
++        let core = crate::app::core::test_support::test_core();
++        let input = CommandParseInput {
++            file: Some(BString::from("f.conf")),
++            line: 17,
++            ..Default::default()
++        };
++        let context = Context::new(&core, &input);
++        for (source, line, close) in [
++            (b"cmd a\n}".as_slice(), 18, true),
++            (b"cmd { child x }\n}", 18, true),
++            (b"cmd a \\\n b }", 18, true),
++            (b"{ child x }", 17, false),
++        ] {
++            let mut parser = Parser::new(BufferInput::new(source), &context);
++            let error = parser
++                .parse()
++                .err()
++                .expect("invalid delimiter");
++            assert_eq!(error.message(), format!("f.conf:{line}: syntax error").as_bytes());
++            assert_eq!(parser.line(), line);
++            assert!(matches!(parser.lookahead, Some(Token::CloseBrace)) == close);
++            if !close {
++                assert!(matches!(parser.lookahead, Some(Token::OpenBrace)));
++            }
++        }
++    }
++
+     /// Given plain and fallback words around block and stack boundaries, when parsed from buffers or
+     /// differently chunked files, then raw trees, diagnostics, final lines and stack heights are identical.
+     #[test]
+diff -ruN /data/Work/JackDrogon/Code/Soma/_ref/tmp/pin/lines9/src/command/parser/lexer.rs /data/Work/JackDrogon/Code/Soma/_ref/tmp/pin/gram/src/command/parser/lexer.rs
+--- /data/Work/JackDrogon/Code/Soma/_ref/tmp/pin/lines9/src/command/parser/lexer.rs	2026-10-06 14:23:41.204966734 +0800
++++ /data/Work/JackDrogon/Code/Soma/_ref/tmp/pin/gram/src/command/parser/lexer.rs	2026-10-06 15:57:08.498130471 +0800
+@@ -1128,6 +1128,49 @@
+     use super::*;
+     use crate::error::{Error, Message};
+ 
++    /// Given NUL and equals produced by quotes, escapes or expansions across block edges,
++    /// when buffer and file words are assembled, then only a valid name before the NUL cut assigns.
++    #[test]
++    fn assembled() {
++        let core = crate::app::core::test_support::test_core();
++        core.global_environment()
++            .borrow_mut()
++            .set(b"VAL", b"A=1", false);
++        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
++            .join("_ref/tmp")
++            .join(format!("lexer-assembled-{}", std::process::id()));
++        std::fs::create_dir_all(&directory).unwrap();
++        let path = directory.join("input");
++        for prefix in [0, 62, 63, 64, 65, 127] {
++            for (source, expected, assignment) in [
++                (b"'A\0=1'".as_slice(), b"A".as_slice(), false),
++                (b"\"A=1\0hidden\"", b"A=1", true),
++                (br"A\000=1", b"A", false),
++                (br"A\=1\000hidden", b"A=1", true),
++                (br"A\u0000=1", b"A", false),
++                (br"A\u003d1", b"A=1", true),
++                (b"\"$VAL\"", b"A=1", true),
++                (b"'1A'=x", b"1A=x", false),
++                (b"'A-B'=x", b"A-B=x", false),
++                (b"''=x", b"=x", false),
++            ] {
++                let bytes = [vec![b' '; prefix], source.to_vec(), b" tail".to_vec()].concat();
++                let mut buffer = Lexer::new(BufferInput::new(&bytes), &core, 17);
++                assert_word(&mut buffer, expected, assignment);
++                assert_word(&mut buffer, b"tail", false);
++                std::fs::write(&path, &bytes).unwrap();
++                for capacity in [1, 3, 7, 64, 128] {
++                    let file = File::open(&path).unwrap();
++                    let mut lexer = Lexer::new(FileInput::with_capacity(file, capacity), &core, 17);
++                    assert_word(&mut lexer, expected, assignment);
++                    assert_word(&mut lexer, b"tail", false);
++                    assert_eq!(lexer.line(), 17);
++                }
++            }
++        }
++        std::fs::remove_dir_all(directory).unwrap();
++    }
++
+     fn assert_word(lexer: &mut Lexer<'_, impl CharacterSource>, expected: &[u8], assignment: bool) {
+         match lexer.next_token() {
+             Ok(Token::Word(word)) if !assignment => assert_eq!(word.as_slice(), expected),

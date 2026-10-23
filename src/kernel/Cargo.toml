@@ -12,6 +12,7 @@ bench = false
 
 [dependencies]
 soma-text.workspace = true
+soma-slots.workspace = true
 bitflags.workspace = true
 bstr.workspace = true
 jiff.workspace = true

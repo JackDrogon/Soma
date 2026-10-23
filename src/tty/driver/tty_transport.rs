@@ -15,7 +15,7 @@
  ****************************************************************************/
 
 use crate::runtime::channel::{self, Queued};
-use crate::runtime::flow::{ResourceEpoch, TransitBytes, TtyChunkSequence};
+use crate::runtime::flow::{ChunkSequence, ResourceEpoch, TransitBytes};
 use std::io;
 
 const TTY_EVENT_CAPACITY: usize = 64;
@@ -71,13 +71,13 @@ pub fn tty_event_channel() -> (TtyEventSender, TtyEventReceiver) {
 /// Owned terminal output associated with an already submitted authoritative progress sequence.
 /// The sequence owns byte accounting; this allocation moves from backlog through channel to transport.
 pub struct TtyOutputChunk {
-    sequence: TtyChunkSequence,
+    sequence: ChunkSequence,
     bytes: Vec<u8>,
 }
 
 impl TtyOutputChunk {
     /// Takes ownership of bytes already registered with the terminal's authoritative write progress.
-    pub(crate) fn new(sequence: TtyChunkSequence, bytes: Vec<u8>) -> Self {
+    pub(crate) fn new(sequence: ChunkSequence, bytes: Vec<u8>) -> Self {
         Self {
             sequence,
             bytes,
@@ -85,7 +85,7 @@ impl TtyOutputChunk {
     }
 
     /// The progress record that owns this chunk's authoritative write cursor.
-    pub(crate) fn sequence(&self) -> TtyChunkSequence {
+    pub(crate) fn sequence(&self) -> ChunkSequence {
         self.sequence
     }
 
@@ -130,6 +130,44 @@ pub fn tty_output_channel() -> (TtyOutputSender, TtyOutputReceiver) {
 mod tests {
     use super::*;
     use crate::runtime::flow::TransportProgress;
+
+    #[cfg(soma_internal_resource_probe)]
+    mod owner_channel_accounting {
+        use super::*;
+        use crate::runtime::channel::bounded;
+
+        const CAPACITY: usize = 4;
+
+        /// A chunk whose bytes and storage are deliberately different, so a report
+        /// that confuses one for the other cannot pass.
+        fn chunk(length: usize, storage: usize) -> Vec<u8> {
+            let mut bytes = Vec::with_capacity(storage);
+            bytes.resize(length, b'c');
+            bytes
+        }
+
+        /// A TTY chunk's bytes are the owner's to report, through the write progress
+        /// it registered them with. Counting them here as well would report one buffer
+        /// twice, so the channel may only add the allocation.
+        #[test]
+        fn a_chunk_whose_bytes_an_owner_already_reports_only_adds_its_storage() {
+            let progress = TransportProgress::default();
+            let bytes = chunk(24, 96);
+            let sequence = progress
+                .submit(bytes.len())
+                .expect("failed to submit the chunk");
+
+            let (sender, _receiver) = bounded::<TtyOutputChunk>(CAPACITY);
+            sender
+                .try_send(TtyOutputChunk::new(sequence, bytes))
+                .expect("the channel refused a chunk");
+
+            let (bytes, storage) = crate::runtime::test_support::queued_payload(&sender);
+            assert_eq!(progress.outstanding(), 24);
+            assert_eq!(bytes, 0, "the owner already reports these bytes");
+            assert_eq!(storage, 96);
+        }
+    }
 
     mod output_chunks {
         use super::*;

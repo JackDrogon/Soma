@@ -11,7 +11,7 @@ use crate::kernel::error::{Error, MuxError};
 use crate::kernel::queue_item::QueueFlow;
 use crate::language::Command;
 
-pub(in crate::command) const CMD_RESPAWN_PANE_EXEC: CmdExec = cmd_respawn_pane_exec;
+pub(crate) const CMD_RESPAWN_PANE_EXEC: CmdExec = cmd_respawn_pane_exec;
 /// Executes `respawn-pane`, port of `cmd_respawn_pane_exec()` in `cmd-respawn-pane.c`.
 /// Prepares `-t` with argv, `-c` cwd, `-e` environment, `-E` empty, and `-k` kill flags. Commits now
 /// or returns `Wait` for prior endpoint closure; preparation/completion failures are reported.

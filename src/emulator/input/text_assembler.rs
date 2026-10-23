@@ -7,7 +7,7 @@ use crate::platform::text_diagnostics::Utf8CharExt;
 use crate::text::utf8::{Utf8Char, Utf8DecodeStatus};
 
 /// A character assembled across reads, and the last complete character available to REP.
-pub(super) struct TextAssembler {
+pub(crate) struct TextAssembler {
     pending: Utf8Char,
     started: bool,
     last: Utf8Char,

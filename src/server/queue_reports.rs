@@ -7,9 +7,10 @@ use crate::kernel::client_flags::ClientFlags;
 use crate::kernel::error::bytes::{ByteWriter, build_bytes};
 use crate::kernel::model_key::ClientKey;
 use crate::language::Command;
-use crate::platform::bytes::{build_c_string, c_string_bytes};
+use crate::platform::bytes::built_bytes;
 use crate::platform::log::LogBytes;
 use crate::platform::text_diagnostics::WidthTableExt;
+use crate::text::c_string_bytes;
 use crate::ui::status::status_message_plain;
 use bstr::BString;
 
@@ -21,8 +22,8 @@ pub fn report_error(
     build: impl FnOnce(&mut ByteWriter),
 ) {
     // Step 1: finish the original byte message before sampling its recipient.
-    let message = build_c_string(build);
-    let text = message.as_bytes();
+    let message = built_bytes(build);
+    let text = message.as_slice();
     crate::log_debug!("cmdq_error: {}", LogBytes::new(text));
     let direct_output = server
         .clients()
@@ -48,11 +49,11 @@ pub fn report_error(
         write_client_error(server, client, text);
         return;
     }
-    // Empty messages capitalise their own terminator and remain empty, as in C.
-    let message = message.as_bytes_with_nul();
     status_message_plain(server.ui(), Some(client), |line| {
-        line.narrow_char(i32::from(message[0].to_ascii_uppercase()));
-        line.bytes(c_string_bytes(&message[1..]));
+        if let Some((&first, rest)) = text.split_first() {
+            line.narrow_char(i32::from(first.to_ascii_uppercase()));
+            line.bytes(rest);
+        }
     });
 }
 

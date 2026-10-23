@@ -2,27 +2,26 @@
 //! These Rust-native preparation tables preserve the child environment contracts of
 //! tmux's `job.c` and `spawn.c`; they are not copies of upstream C data structures.
 
-use core::ffi::c_char;
-use std::ffi::CStr;
 use std::ptr;
 
 use super::child_envp::{ChildEnvp, MissingVariablePosition};
+use super::exec_string::ExecString;
 use crate::kernel::environment::{Environment, EnvironmentEntryView};
 
 /// Selects whether a child keeps the base PWD or uses a parent-prepared cwd value.
-/// `Set` borrows raw C-string bytes only during preparation, not through exec.
+/// `Set` borrows raw bytes only during preparation, not through exec.
 #[derive(Clone, Copy)]
 pub enum PwdMode<'a> {
     Preserve,
-    Set(&'a CStr),
+    Set(&'a [u8]),
 }
 
 /// Owns exported environment strings and their stable terminal-null exec table.
-/// Preparation reserves the complete byte buffer before taking any entry address;
+/// Each entry owns a frozen allocation before its address enters the table;
 /// the owner remains on the parent stack across fork and is never dropped in the child.
 pub struct PreparedEnvironment {
-    bytes: Vec<u8>,
-    pointers: Vec<*const c_char>,
+    strings: Vec<ExecString>,
+    pointers: Vec<*const u8>,
 }
 
 /// Keeps an unchanged base or an owned replacement snapshot alive until child exec.
@@ -34,10 +33,15 @@ pub enum PreparedEnvironmentVariant<'a> {
 }
 
 impl PreparedEnvironment {
-    /// Takes stable environment storage and its already prepared terminal-null pointer table.
-    pub(crate) fn new(bytes: Vec<u8>, pointers: Vec<*const c_char>) -> Self {
+    /// Takes frozen environment entries and prepares their terminal-null pointer table.
+    pub(super) fn new(strings: Vec<ExecString>) -> Self {
+        let mut pointers: Vec<_> = strings
+            .iter()
+            .map(ExecString::as_ptr)
+            .collect();
+        pointers.push(ptr::null());
         Self {
-            bytes,
+            strings,
             pointers,
         }
     }
@@ -46,53 +50,22 @@ impl PreparedEnvironment {
     /// Hidden, cleared, empty-name and `=`-containing names are excluded, matching tmux's
     /// child export rules. Both sizing and copying finish in the parent before fork.
     pub fn prepare(environment: &Environment) -> Self {
-        let mut byte_count = 0usize;
-        let mut entry_count = 0usize;
+        let mut strings = Vec::new();
         for entry in environment.entries() {
             if Self::environment_entry_is_exported(entry) {
                 let Some(value) = entry.value() else {
                     continue;
                 };
-                let name = entry.name();
-                byte_count += name.len() + 1 + value.len() + 1;
-                entry_count += 1;
+                strings.push(ExecString::variable(entry.name(), &value));
             }
         }
 
-        let pointer_count = entry_count + 1;
-        let mut bytes = Vec::with_capacity(byte_count);
-        let mut pointers = Vec::with_capacity(pointer_count);
-
-        for entry in environment.entries() {
-            if Self::environment_entry_is_exported(entry) {
-                let Some(value) = entry.value() else {
-                    continue;
-                };
-                let offset = bytes.len();
-                bytes.extend_from_slice(entry.name());
-                bytes.push(b'=');
-                bytes.extend_from_slice(&value);
-                bytes.push(0);
-                pointers.push(
-                    bytes[offset..]
-                        .as_ptr()
-                        .cast(),
-                );
-            }
-        }
-
-        // The complete byte count was reserved before any pointer was taken;
-        // later entries cannot relocate this exec table's backing allocation.
-        pointers.push(ptr::null());
-        Self {
-            bytes,
-            pointers,
-        }
+        Self::new(strings)
     }
 
     /// Borrows the frozen exec table and strings without allocating or changing the owner.
     pub(crate) fn child_view(&self) -> ChildEnvp<'_> {
-        ChildEnvp::borrowed(&self.bytes, &self.pointers)
+        ChildEnvp::borrowed(&self.strings, &self.pointers)
     }
 
     /// Preserves the exact base storage or prepares a PWD replacement before fork.
@@ -106,9 +79,9 @@ impl PreparedEnvironment {
 
     /// Copies a PWD replacement, retaining its position or inserting a missing PWD in name order.
     /// The base stays unchanged and the replacement no longer borrows `value`.
-    pub(crate) fn with_pwd(&self, value: &CStr) -> PreparedEnvironmentVariant<'_> {
+    pub(crate) fn with_pwd(&self, value: &[u8]) -> PreparedEnvironmentVariant<'_> {
         self.child_view()
-            .prepare_environment_variant(b"PWD", value.to_bytes(), MissingVariablePosition::Sorted)
+            .prepare_environment_variant(b"PWD", value, MissingVariablePosition::Sorted)
     }
 
     /// Applies tmux's child export filter to one environment entry.
@@ -138,8 +111,6 @@ impl PreparedEnvironmentVariant<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::CString;
-
     use super::{PreparedEnvironment, PwdMode};
     use crate::kernel::environment::Environment;
     use crate::process::test_support::environment_entries;
@@ -158,7 +129,7 @@ mod tests {
         let before = environment_entries(prepared.child_view());
 
         // When
-        let pwd = prepared.with_pwd(c"/selected");
+        let pwd = prepared.with_pwd(b"/selected");
         let shell = pwd
             .child_view()
             .with_variable(b"SHELL", b"/raw/\xfe\0ignored");
@@ -217,10 +188,10 @@ mod tests {
             environment.set(name, value, false);
         }
         let prepared = PreparedEnvironment::prepare(&environment);
-        let cwd = CString::new(b"/raw/\xff".as_slice()).unwrap();
+        let cwd = b"/raw/\xff";
 
         // When
-        let selected = prepared.variant(PwdMode::Set(&cwd));
+        let selected = prepared.variant(PwdMode::Set(cwd));
 
         // Then
         assert_eq!(
@@ -243,7 +214,7 @@ mod tests {
         let prepared = PreparedEnvironment::prepare(&environment);
 
         // When
-        let selected = prepared.variant(PwdMode::Set(c""));
+        let selected = prepared.variant(PwdMode::Set(b""));
 
         // Then
         assert_eq!(environment_entries(selected.child_view()), [b"PWD=".to_vec(), b"RAW=value-\xfe".to_vec()]);
@@ -259,7 +230,7 @@ mod tests {
         environment.set(b"PWD", b"old", false);
         environment.set(b"RAW", b"value-\xfe", false);
         let prepared = PreparedEnvironment::prepare(&environment);
-        let selected = prepared.variant(PwdMode::Set(c"/selected"));
+        let selected = prepared.variant(PwdMode::Set(b"/selected"));
         let base_view = prepared.child_view();
         let selected_view = selected.child_view();
         let base_pointers = base_view.pointers();

@@ -5,6 +5,7 @@ use super::input_modes::InputModes;
 use super::input_state::{CsiDispatch, InputAction, InputState, InputTransition};
 use super::reply_dispatch::ReplyDispatch;
 use super::{InputRequest, InputRequestId, InputTerminator};
+use crate::deadline::{DeadlineKind, DeadlineOwner, DueDeadline, InputDeadlineOwner};
 use crate::emulator::emulator_state::EmulatorState;
 use crate::emulator::input::input_string_buffer::InputStringBuffer;
 use crate::emulator::input::params::InputParams;
@@ -21,8 +22,7 @@ use crate::kernel::colour::ColourPalette;
 use crate::kernel::model_key::PaneKey;
 use crate::platform::log::LogBytes;
 use crate::runtime::buffer::Buffer;
-use crate::runtime::{DeadlineDispatchOrder, DeadlineRevision, InputDeadlineOwner};
-use crate::runtime::{DeadlineKind, DeadlineOwner, DueDeadline};
+use crate::runtime::{DeadlineDispatchOrder, DeadlineRevision};
 use crate::{fatalx, log_debug};
 use std::{
     cell::{Cell, RefCell},
@@ -162,42 +162,42 @@ impl InputParser {
     }
 
     /// Returns the current cell and character-set selection.
-    pub(in crate::emulator::input) fn cell(&self) -> InputCell {
+    pub(crate) fn cell(&self) -> InputCell {
         self.cell
     }
 
     /// Mutably borrows the current cell and character-set selection.
-    pub(in crate::emulator::input) fn cell_mut(&mut self) -> &mut InputCell {
+    pub(crate) fn cell_mut(&mut self) -> &mut InputCell {
         &mut self.cell
     }
 
     /// Borrows the collected string without copying its payload.
-    pub(in crate::emulator::input) fn string_buffer(&self) -> &InputStringBuffer {
+    pub(crate) fn string_buffer(&self) -> &InputStringBuffer {
         &self.string_buffer
     }
 
     /// Borrows the current sequence parameters and intermediates.
-    pub(in crate::emulator::input) fn params(&self) -> &InputParams {
+    pub(crate) fn params(&self) -> &InputParams {
         &self.params
     }
 
     /// Mutably borrows the sequence parameter collector.
-    pub(in crate::emulator::input) fn params_mut(&mut self) -> &mut InputParams {
+    pub(crate) fn params_mut(&mut self) -> &mut InputParams {
         &mut self.params
     }
 
     /// Borrows the pending and last complete text characters.
-    pub(in crate::emulator::input) fn text(&self) -> &TextAssembler {
+    pub(crate) fn text(&self) -> &TextAssembler {
         &self.text
     }
 
     /// Returns the persistent parser state.
-    pub(in crate::emulator::input) fn state(&self) -> InputState {
+    pub(crate) fn state(&self) -> InputState {
         self.state
     }
 
     /// Assigns parser state without running exit or entry handlers.
-    pub(in crate::emulator::input) fn set_state_without_handlers(&mut self, state: InputState) {
+    pub(crate) fn set_state_without_handlers(&mut self, state: InputState) {
         self.state = state;
     }
 
@@ -217,12 +217,12 @@ impl InputParser {
     }
 
     /// Borrows the ordered requests and captured replies.
-    pub(in crate::emulator::input) fn queue(&self) -> &ReplyQueue {
+    pub(crate) fn queue(&self) -> &ReplyQueue {
         &self.queue
     }
 
     /// Mutably borrows the ordered requests and captured replies.
-    pub(in crate::emulator::input) fn queue_mut(&mut self) -> &mut ReplyQueue {
+    pub(crate) fn queue_mut(&mut self) -> &mut ReplyQueue {
         &mut self.queue
     }
 
@@ -386,7 +386,7 @@ impl InputParser {
             LogBytes::new(
                 self.state
                     .name()
-                    .to_bytes()
+                    .as_bytes()
             ),
         );
         self.reset_sequence(input);
@@ -1264,8 +1264,7 @@ mod tests {
             parser
                 .state
                 .name()
-                .to_string_lossy()
-                .into_owned()
+                .to_owned()
         }
 
         fn render_cell(out: &mut String, cell: &Cell) {
@@ -1415,15 +1414,13 @@ mod tests {
         /// The process-wide policies the parser reads, set and maintained for the corpus.
         fn install_options(core: &CoreState) {
             let mux = core.mux_borrow();
-            for (name, value) in
-                [(c"extended-keys", None), (c"get-clipboard", None), (c"set-clipboard", Some(2))]
-            {
+            for (name, value) in [("extended-keys", None), ("get-clipboard", None), ("set-clipboard", Some(2))] {
                 {
                     let mut global_options = mux
                         .globals()
                         .global_options()
                         .borrow_mut();
-                    let definition = OptionDef::find(name.to_bytes()).expect("input option is in the schema");
+                    let definition = OptionDef::find(name.as_bytes()).expect("input option is in the schema");
                     global_options.set_default(definition, None);
                 }
                 if let Some(value) = value {
@@ -1432,16 +1429,16 @@ mod tests {
                         .global_options();
                     options
                         .borrow_mut()
-                        .set_number(name.to_bytes(), value);
+                        .set_number(name.as_bytes(), value);
                 }
             }
-            for (name, value) in [(c"cursor-style", None), (c"allow-passthrough", Some(1))] {
+            for (name, value) in [("cursor-style", None), ("allow-passthrough", Some(1))] {
                 {
                     let mut global_window_options = mux
                         .globals()
                         .global_window_options()
                         .borrow_mut();
-                    let definition = OptionDef::find(name.to_bytes()).expect("input option is in the schema");
+                    let definition = OptionDef::find(name.as_bytes()).expect("input option is in the schema");
                     global_window_options.set_default(definition, None);
                 }
                 if let Some(value) = value {
@@ -1450,7 +1447,7 @@ mod tests {
                         .global_window_options();
                     options
                         .borrow_mut()
-                        .set_number(name.to_bytes(), value);
+                        .set_number(name.as_bytes(), value);
                 }
             }
             crate::emulator::test_support::input::refresh_settings(core);

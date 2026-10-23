@@ -18,6 +18,8 @@ mod config;
 mod connection;
 #[path = "../src/control/mod.rs"]
 mod control;
+#[path = "../src/deadline/mod.rs"]
+mod deadline;
 #[path = "../src/emulator/mod.rs"]
 mod emulator;
 #[path = "../src/events/mod.rs"]
@@ -38,14 +40,14 @@ mod platform;
 mod process;
 #[path = "../src/queue/mod.rs"]
 mod queue;
-#[path = "../src/runtime/mod.rs"]
-mod runtime;
+#[path = "../src/resource_probe/mod.rs"]
+mod resource_probe;
+use soma_runtime as runtime;
 #[path = "../src/server/mod.rs"]
 mod server;
 #[path = "../src/text/mod.rs"]
 mod text;
-#[path = "../src/tmux_transport/mod.rs"]
-mod tmux_transport;
+use soma_tmux_transport as tmux_transport;
 #[path = "../src/tty/mod.rs"]
 mod tty;
 #[path = "../src/ui/mod.rs"]

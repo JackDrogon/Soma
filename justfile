@@ -95,6 +95,12 @@ typecheck *args:
 ipc-boundary *args:
     python3 -B tests/source/ipc_boundary.py {{ args }}
 
+# Rustdoc of the standalone crates with every feature, warnings denied (broken links, invalid code blocks, missing
+# docs); their doctests run in `just test` (docs/slots-design.md §2.5)
+[group('quality')]
+doc-check:
+    RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps -p soma-slots -p soma-tmux-ipc -p soma-runtime -p soma-tmux-transport --features soma-slots/test-support,soma-runtime/usdt-probes,soma-runtime/test-support,soma-tmux-transport/test-support
+
 # Type-check the libraries (every context crate plus the unit-test crate's whole-tree lib), without test code:
 # the fast loop while editing, one line per diagnostic
 [group('quality')]
@@ -112,7 +118,7 @@ typecheck-probe:
 # diagnostic end to end
 [group('quality')]
 resource-probe:
-    RUSTFLAGS="--cfg soma_internal_resource_probe" CARGO_TARGET_DIR=target/probe cargo nextest run --locked -p soma-unit --lib
+    RUSTFLAGS="--cfg soma_internal_resource_probe" CARGO_TARGET_DIR=target/probe cargo nextest run --locked -p soma-unit -p soma-runtime -p soma-tmux-transport --lib
     RUSTFLAGS="--cfg soma_internal_resource_probe" CARGO_TARGET_DIR=target/probe cargo build --locked
     bash tests/e2e/resource-probe.sh --binary "{{ justfile_directory() }}/target/probe/debug/tmux"
 
@@ -216,6 +222,8 @@ fmt-repo:
 [group('quality')]
 lint:
     cargo clippy --workspace --all-targets --all-features -- -D warnings
+    @# Crate-internal visibility is private, pub(super) or pub(crate); never pub(in path) (src/AGENTS.md).
+    @! rg -n --glob '*.rs' 'pub\s*\(\s*in\b' src crates tests benches
 
 # Clippy diagnostics for the given files or directory prefixes only (the rest of the crate is not
 # clean yet); exits 1 while any remain there
@@ -265,7 +273,7 @@ test-quick *args:
 # Unit tests only (the `soma-unit` crate), in the default feature set (the sub-agent end gate)
 [group('test')]
 test-lib *args:
-    cargo nextest run --locked -p soma-unit -p soma-tmux-ipc --lib {{ args }}
+    cargo nextest run --locked -p soma-unit -p soma-runtime -p soma-tmux-ipc -p soma-slots -p soma-tmux-transport --lib {{ args }}
 
 # Run the tests with the plain libtest harness (fallback when nextest is missing)
 [group('test')]

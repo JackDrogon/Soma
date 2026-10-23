@@ -63,8 +63,9 @@ mod tests {
     use std::io::{ErrorKind, Read};
     use std::rc::Rc;
 
-    /// Given reversed owner order and four independently blocked slots, when barriers settle in order,
-    /// then retirement follows owner order and PTY slot zero before pipe slot one, before any field release.
+    /// Given reversed owner order and independently blocked slots, when barriers settle in order, then retirement
+    /// follows owner order and PTY slot zero before pipe slot one, before any field release; the first pane's pipe
+    /// (the pane a window respawn keeps) is never part of the barrier and stays open.
     #[test]
     fn window_barrier_retires_in_owner_then_slot_order_before_releasing_detached_fields() {
         crate::app::driver::run_role(|| async {
@@ -75,7 +76,7 @@ mod tests {
                 .with_registry_mut(|registry| {
                     registry
                         .window_registry_mut()
-                        .create_window(Box::new(window_empty()))
+                        .create_window(window_empty())
                 });
             let root = owner.shared_state();
             let mux = root.mux_borrow();
@@ -102,24 +103,28 @@ mod tests {
                 }
                 close
             });
+            // The first pane in order (`second`) is the one a respawn keeps, so its pipe stays out of the barrier:
+            // retirement covers its PTY, then the other pane's PTY and pipe. Peers are [PTY, pipe] per pane.
+            let retiring = [(second, 0), (first, 0), (first, 1)];
+            let retiring_peers = [0, 2, 3];
+            let kept_pipe_peer = 1;
+            let endpoint_source = |io: &crate::process::PaneIo, slot: usize| {
+                [io.endpoint(), io.pipe_endpoint()][slot]
+                    .expect("fields stay owned until all retire")
+                    .source()
+            };
             let sources = mux.with_registry_and_pane_process(|_, processes| {
-                [second, first]
-                    .into_iter()
-                    .flat_map(|key| {
-                        let pane = processes
-                            .get(key)
-                            .unwrap()
-                            .io();
-                        [
-                            pane.endpoint()
+                retiring
+                    .iter()
+                    .map(|&(key, slot)| {
+                        endpoint_source(
+                            processes
+                                .get(key)
                                 .unwrap()
-                                .source()
-                                .unwrap(),
-                            pane.pipe_endpoint()
-                                .unwrap()
-                                .source()
-                                .unwrap(),
-                        ]
+                                .io(),
+                            slot,
+                        )
+                        .unwrap()
                     })
                     .collect::<Vec<_>>()
             });
@@ -155,7 +160,7 @@ mod tests {
                         .io()
                         .resources_mut(),
                 );
-                if index == 3 {
+                if index == retiring.len() - 1 {
                     outcome.unwrap();
                 } else {
                     assert!(matches!(
@@ -164,57 +169,59 @@ mod tests {
                     ));
                 }
                 mux.with_registry_and_pane_process(|registry, processes| {
-                    for (owner_order, key) in [second, first]
-                        .into_iter()
-                        .enumerate()
-                    {
+                    for key in [second, first] {
                         let pane = registry
                             .pane(key)
                             .unwrap();
                         assert_eq!(registry.pane_key_by_id(pane.id()), None);
                         assert_eq!(registry.pane_pins(key), Some(1));
+                    }
+                    for (order, &(key, slot)) in retiring
+                        .iter()
+                        .enumerate()
+                    {
                         let io = processes
                             .get(key)
                             .unwrap()
                             .io();
-                        for (slot, endpoint) in [io.endpoint(), io.pipe_endpoint()]
-                            .into_iter()
-                            .enumerate()
-                        {
-                            let endpoint = endpoint.expect("fields stay owned until all retire");
-                            assert_eq!(
-                                endpoint
-                                    .source()
-                                    .is_none(),
-                                owner_order * 2 + slot <= index
-                            );
-                        }
+                        assert_eq!(endpoint_source(io, slot).is_none(), order <= index);
                     }
+                    let kept = processes
+                        .get(second)
+                        .unwrap()
+                        .io();
+                    assert!(endpoint_source(kept, 1).is_some(), "the respawned pane's pipe stays open");
                 });
-                for (slot, peer) in peers
-                    .iter_mut()
+                for (order, &peer) in retiring_peers
+                    .iter()
                     .enumerate()
                 {
-                    if slot <= index {
+                    if order <= index {
                         assert_eq!(
-                            peer.read(&mut [0])
+                            peers[peer]
+                                .read(&mut [0])
                                 .unwrap(),
                             0
                         );
                     } else {
                         assert_eq!(
-                            peer.read(&mut [0])
+                            peers[peer]
+                                .read(&mut [0])
                                 .unwrap_err()
                                 .kind(),
                             ErrorKind::WouldBlock
                         );
                     }
                 }
+                assert_eq!(
+                    peers[kept_pipe_peer]
+                        .read(&mut [0])
+                        .unwrap_err()
+                        .kind(),
+                    ErrorKind::WouldBlock
+                );
                 log.borrow_mut()
-                    .push(
-                        ["second PTY retired", "second pipe retired", "first PTY retired", "first pipe retired"]
-                            [index],
-                    );
+                    .push(["second PTY retired", "first PTY retired", "first pipe retired"][index]);
             }
             Windows::new(mux).finish_window_close_set(close);
             mux.with_registry_and_pane_process(|registry, processes| {
@@ -226,23 +233,25 @@ mod tests {
                     assert!(
                         pane.endpoint()
                             .is_none()
-                            && pane
-                                .pipe_endpoint()
-                                .is_none()
+                    );
+                    assert_eq!(
+                        pane.pipe_endpoint()
+                            .is_some(),
+                        key == second,
+                        "only the respawned pane keeps its pipe"
                     );
                     assert_eq!(registry.pane_pins(key), Some(1));
                 }
             });
             log.borrow_mut()
-                .push("all endpoint fields released");
+                .push("retired endpoint fields released");
             assert_eq!(
                 *log.borrow(),
                 [
                     "second PTY retired",
-                    "second pipe retired",
                     "first PTY retired",
                     "first pipe retired",
-                    "all endpoint fields released"
+                    "retired endpoint fields released"
                 ]
             );
             driver

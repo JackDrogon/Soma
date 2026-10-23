@@ -1,0 +1,301 @@
+file	csv_row
+niche-small-byte-string/stat-load-a/p5.base.csv	# started on Tue Oct  6 07:04:34 2026
+niche-small-byte-string/stat-load-a/p5.base.csv	
+niche-small-byte-string/stat-load-a/p5.base.csv	497101268,,cycles:u,205139914,100.00,,
+niche-small-byte-string/stat-load-a/p5.base.csv	1320265663,,instructions:u,205139914,100.00,,
+niche-small-byte-string/stat-load-a/p5.base.csv	50814800,,ls_bad_status2.stli_other:u,205139914,100.00,,
+niche-small-byte-string/stat-load-a/p5.base.csv	16,,probe_parser:ctxparse_p5,205139914,100.00,,
+niche-small-byte-string/stat-load-a/p5.run.csv	# started on Tue Oct  6 07:04:35 2026
+niche-small-byte-string/stat-load-a/p5.run.csv	
+niche-small-byte-string/stat-load-a/p5.run.csv	14205078819,,cycles:u,4208492091,100.00,,
+niche-small-byte-string/stat-load-a/p5.run.csv	42124466066,,instructions:u,4208492091,100.00,,
+niche-small-byte-string/stat-load-a/p5.run.csv	1357804582,,ls_bad_status2.stli_other:u,4208492091,100.00,,
+niche-small-byte-string/stat-load-a/p5.run.csv	346,,probe_parser:ctxparse_p5,4208492091,100.00,,
+niche-small-byte-string/stat-load-a/p6a.base.csv	# started on Tue Oct  6 07:04:39 2026
+niche-small-byte-string/stat-load-a/p6a.base.csv	
+niche-small-byte-string/stat-load-a/p6a.base.csv	494818760,,cycles:u,197503972,100.00,,
+niche-small-byte-string/stat-load-a/p6a.base.csv	1312916703,,instructions:u,197503972,100.00,,
+niche-small-byte-string/stat-load-a/p6a.base.csv	54675394,,ls_bad_status2.stli_other:u,197503972,100.00,,
+niche-small-byte-string/stat-load-a/p6a.base.csv	16,,probe_parser:ctxparse_p6a,197503972,100.00,,
+niche-small-byte-string/stat-load-a/p6a.run.csv	# started on Tue Oct  6 07:04:39 2026
+niche-small-byte-string/stat-load-a/p6a.run.csv	
+niche-small-byte-string/stat-load-a/p6a.run.csv	14312472642,,cycles:u,4239884162,100.00,,
+niche-small-byte-string/stat-load-a/p6a.run.csv	41287456339,,instructions:u,4239884162,100.00,,
+niche-small-byte-string/stat-load-a/p6a.run.csv	1655833001,,ls_bad_status2.stli_other:u,4239884162,100.00,,
+niche-small-byte-string/stat-load-a/p6a.run.csv	343,,probe_parser:ctxparse_p6a,4239884162,100.00,,
+niche-small-byte-string/stat-load-b/p5.base.csv	# started on Tue Oct  6 07:11:34 2026
+niche-small-byte-string/stat-load-b/p5.base.csv	
+niche-small-byte-string/stat-load-b/p5.base.csv	530672371,,cycles:u,213603989,100.00,,
+niche-small-byte-string/stat-load-b/p5.base.csv	1320263311,,instructions:u,213603989,100.00,,
+niche-small-byte-string/stat-load-b/p5.base.csv	50908997,,ls_bad_status2.stli_other:u,213603989,100.00,,
+niche-small-byte-string/stat-load-b/p5.base.csv	16,,probe_parser:ctxparse_p5,213603989,100.00,,
+niche-small-byte-string/stat-load-b/p5.run.csv	# started on Tue Oct  6 07:11:34 2026
+niche-small-byte-string/stat-load-b/p5.run.csv	
+niche-small-byte-string/stat-load-b/p5.run.csv	14462313029,,cycles:u,4284094149,100.00,,
+niche-small-byte-string/stat-load-b/p5.run.csv	40393722289,,instructions:u,4284094149,100.00,,
+niche-small-byte-string/stat-load-b/p5.run.csv	1286019881,,ls_bad_status2.stli_other:u,4284094149,100.00,,
+niche-small-byte-string/stat-load-b/p5.run.csv	332,,probe_parser:ctxparse_p5,4284094149,100.00,,
+niche-small-byte-string/stat-load-b/p6b.base.csv	# started on Tue Oct  6 07:11:39 2026
+niche-small-byte-string/stat-load-b/p6b.base.csv	
+niche-small-byte-string/stat-load-b/p6b.base.csv	502175408,,cycles:u,201207721,100.00,,
+niche-small-byte-string/stat-load-b/p6b.base.csv	1312530988,,instructions:u,201207721,100.00,,
+niche-small-byte-string/stat-load-b/p6b.base.csv	54837596,,ls_bad_status2.stli_other:u,201207721,100.00,,
+niche-small-byte-string/stat-load-b/p6b.base.csv	16,,probe_parser:ctxparse_p6b,201207721,100.00,,
+niche-small-byte-string/stat-load-b/p6b.run.csv	# started on Tue Oct  6 07:11:39 2026
+niche-small-byte-string/stat-load-b/p6b.run.csv	
+niche-small-byte-string/stat-load-b/p6b.run.csv	14367343288,,cycles:u,4254622998,100.00,,
+niche-small-byte-string/stat-load-b/p6b.run.csv	42133484592,,instructions:u,4254622998,100.00,,
+niche-small-byte-string/stat-load-b/p6b.run.csv	1656893853,,ls_bad_status2.stli_other:u,4254622998,100.00,,
+niche-small-byte-string/stat-load-b/p6b.run.csv	350,,probe_parser:ctxparse_p6b,4254622998,100.00,,
+niche-small-byte-string/stat-load-c/p5.base.csv	# started on Tue Oct  6 07:16:41 2026
+niche-small-byte-string/stat-load-c/p5.base.csv	
+niche-small-byte-string/stat-load-c/p5.base.csv	497337796,,cycles:u,205130168,100.00,,
+niche-small-byte-string/stat-load-c/p5.base.csv	1320265791,,instructions:u,205130168,100.00,,
+niche-small-byte-string/stat-load-c/p5.base.csv	51414012,,ls_bad_status2.stli_other:u,205130168,100.00,,
+niche-small-byte-string/stat-load-c/p5.base.csv	16,,probe_parser:ctxparse_p5,205130168,100.00,,
+niche-small-byte-string/stat-load-c/p5.run.csv	# started on Tue Oct  6 07:16:41 2026
+niche-small-byte-string/stat-load-c/p5.run.csv	
+niche-small-byte-string/stat-load-c/p5.run.csv	14205426987,,cycles:u,4210715948,100.00,,
+niche-small-byte-string/stat-load-c/p5.run.csv	42001035523,,instructions:u,4210715948,100.00,,
+niche-small-byte-string/stat-load-c/p5.run.csv	1336406479,,ls_bad_status2.stli_other:u,4210715948,100.00,,
+niche-small-byte-string/stat-load-c/p5.run.csv	345,,probe_parser:ctxparse_p5,4210715948,100.00,,
+niche-small-byte-string/stat-load-c/p6c.base.csv	# started on Tue Oct  6 07:16:46 2026
+niche-small-byte-string/stat-load-c/p6c.base.csv	
+niche-small-byte-string/stat-load-c/p6c.base.csv	483043536,,cycles:u,201492560,100.00,,
+niche-small-byte-string/stat-load-c/p6c.base.csv	1316807802,,instructions:u,201492560,100.00,,
+niche-small-byte-string/stat-load-c/p6c.base.csv	50764861,,ls_bad_status2.stli_other:u,201492560,100.00,,
+niche-small-byte-string/stat-load-c/p6c.base.csv	16,,probe_parser:ctxparse_p6c,201492560,100.00,,
+niche-small-byte-string/stat-load-c/p6c.run.csv	# started on Tue Oct  6 07:16:46 2026
+niche-small-byte-string/stat-load-c/p6c.run.csv	
+niche-small-byte-string/stat-load-c/p6c.run.csv	14285527294,,cycles:u,4231662265,100.00,,
+niche-small-byte-string/stat-load-c/p6c.run.csv	43901666445,,instructions:u,4231662265,100.00,,
+niche-small-byte-string/stat-load-c/p6c.run.csv	1349869063,,ls_bad_status2.stli_other:u,4231662265,100.00,,
+niche-small-byte-string/stat-load-c/p6c.run.csv	362,,probe_parser:ctxparse_p6c,4231662265,100.00,,
+niche-small-byte-string/stat-load-d/p5.base.csv	# started on Tue Oct  6 07:29:38 2026
+niche-small-byte-string/stat-load-d/p5.base.csv	
+niche-small-byte-string/stat-load-d/p5.base.csv	505681870,,cycles:u,206497016,100.00,,
+niche-small-byte-string/stat-load-d/p5.base.csv	1320261660,,instructions:u,206497016,100.00,,
+niche-small-byte-string/stat-load-d/p5.base.csv	51016780,,ls_bad_status2.stli_other:u,206497016,100.00,,
+niche-small-byte-string/stat-load-d/p5.base.csv	16,,probe_parser:ctxparse_p5,206497016,100.00,,
+niche-small-byte-string/stat-load-d/p5.run.csv	# started on Tue Oct  6 07:29:38 2026
+niche-small-byte-string/stat-load-d/p5.run.csv	
+niche-small-byte-string/stat-load-d/p5.run.csv	14179437149,,cycles:u,4200225455,100.00,,
+niche-small-byte-string/stat-load-d/p5.run.csv	42001002142,,instructions:u,4200225455,100.00,,
+niche-small-byte-string/stat-load-d/p5.run.csv	1347826954,,ls_bad_status2.stli_other:u,4200225455,100.00,,
+niche-small-byte-string/stat-load-d/p5.run.csv	345,,probe_parser:ctxparse_p5,4200225455,100.00,,
+niche-small-byte-string/stat-load-d/p6d.base.csv	# started on Tue Oct  6 07:29:43 2026
+niche-small-byte-string/stat-load-d/p6d.base.csv	
+niche-small-byte-string/stat-load-d/p6d.base.csv	485132115,,cycles:u,198923411,100.00,,
+niche-small-byte-string/stat-load-d/p6d.base.csv	1316782619,,instructions:u,198923411,100.00,,
+niche-small-byte-string/stat-load-d/p6d.base.csv	50429643,,ls_bad_status2.stli_other:u,198923411,100.00,,
+niche-small-byte-string/stat-load-d/p6d.base.csv	16,,probe_parser:ctxparse_p6d,198923411,100.00,,
+niche-small-byte-string/stat-load-d/p6d.run.csv	# started on Tue Oct  6 07:29:43 2026
+niche-small-byte-string/stat-load-d/p6d.run.csv	
+niche-small-byte-string/stat-load-d/p6d.run.csv	14268071963,,cycles:u,4223420322,100.00,,
+niche-small-byte-string/stat-load-d/p6d.run.csv	43901676404,,instructions:u,4223420322,100.00,,
+niche-small-byte-string/stat-load-d/p6d.run.csv	1328204475,,ls_bad_status2.stli_other:u,4223420322,100.00,,
+niche-small-byte-string/stat-load-d/p6d.run.csv	362,,probe_parser:ctxparse_p6d,4223420322,100.00,,
+niche-small-byte-string/stat-parse-a/p5.base.csv	# started on Tue Oct  6 07:05:06 2026
+niche-small-byte-string/stat-parse-a/p5.base.csv	
+niche-small-byte-string/stat-parse-a/p5.base.csv	507401112,,cycles:u,208812566,100.00,,
+niche-small-byte-string/stat-parse-a/p5.base.csv	1320330924,,instructions:u,208812566,100.00,,
+niche-small-byte-string/stat-parse-a/p5.base.csv	51189979,,ls_bad_status2.stli_other:u,208812566,100.00,,
+niche-small-byte-string/stat-parse-a/p5.base.csv	16,,probe_parser:ctxparse_p5,208812566,100.00,,
+niche-small-byte-string/stat-parse-a/p5.run.csv	# started on Tue Oct  6 07:05:06 2026
+niche-small-byte-string/stat-parse-a/p5.run.csv	
+niche-small-byte-string/stat-parse-a/p5.run.csv	14033247257,,cycles:u,4163354014,100.00,,
+niche-small-byte-string/stat-parse-a/p5.run.csv	43187140306,,instructions:u,4163354014,100.00,,
+niche-small-byte-string/stat-parse-a/p5.run.csv	1097204477,,ls_bad_status2.stli_other:u,4163354014,100.00,,
+niche-small-byte-string/stat-parse-a/p5.run.csv	648,,probe_parser:ctxparse_p5,4163354014,100.00,,
+niche-small-byte-string/stat-parse-a/p6a.base.csv	# started on Tue Oct  6 07:05:11 2026
+niche-small-byte-string/stat-parse-a/p6a.base.csv	
+niche-small-byte-string/stat-parse-a/p6a.base.csv	496503531,,cycles:u,199052547,100.00,,
+niche-small-byte-string/stat-parse-a/p6a.base.csv	1312918143,,instructions:u,199052547,100.00,,
+niche-small-byte-string/stat-parse-a/p6a.base.csv	55059350,,ls_bad_status2.stli_other:u,199052547,100.00,,
+niche-small-byte-string/stat-parse-a/p6a.base.csv	16,,probe_parser:ctxparse_p6a,199052547,100.00,,
+niche-small-byte-string/stat-parse-a/p6a.run.csv	# started on Tue Oct  6 07:05:11 2026
+niche-small-byte-string/stat-parse-a/p6a.run.csv	
+niche-small-byte-string/stat-parse-a/p6a.run.csv	13811126293,,cycles:u,4098530116,100.00,,
+niche-small-byte-string/stat-parse-a/p6a.run.csv	40024576131,,instructions:u,4098530116,100.00,,
+niche-small-byte-string/stat-parse-a/p6a.run.csv	1510543638,,ls_bad_status2.stli_other:u,4098530116,100.00,,
+niche-small-byte-string/stat-parse-a/p6a.run.csv	617,,probe_parser:ctxparse_p6a,4098530116,100.00,,
+niche-small-byte-string/stat-parse-b/p5.base.csv	# started on Tue Oct  6 07:11:53 2026
+niche-small-byte-string/stat-parse-b/p5.base.csv	
+niche-small-byte-string/stat-parse-b/p5.base.csv	501034674,,cycles:u,205007869,100.00,,
+niche-small-byte-string/stat-parse-b/p5.base.csv	1320312568,,instructions:u,205007869,100.00,,
+niche-small-byte-string/stat-parse-b/p5.base.csv	51073451,,ls_bad_status2.stli_other:u,205007869,100.00,,
+niche-small-byte-string/stat-parse-b/p5.base.csv	16,,probe_parser:ctxparse_p5,205007869,100.00,,
+niche-small-byte-string/stat-parse-b/p5.run.csv	# started on Tue Oct  6 07:11:53 2026
+niche-small-byte-string/stat-parse-b/p5.run.csv	
+niche-small-byte-string/stat-parse-b/p5.run.csv	13959569497,,cycles:u,4138988559,100.00,,
+niche-small-byte-string/stat-parse-b/p5.run.csv	42657100587,,instructions:u,4138988559,100.00,,
+niche-small-byte-string/stat-parse-b/p5.run.csv	1082401743,,ls_bad_status2.stli_other:u,4138988559,100.00,,
+niche-small-byte-string/stat-parse-b/p5.run.csv	640,,probe_parser:ctxparse_p5,4138988559,100.00,,
+niche-small-byte-string/stat-parse-b/p6b.base.csv	# started on Tue Oct  6 07:11:58 2026
+niche-small-byte-string/stat-parse-b/p6b.base.csv	
+niche-small-byte-string/stat-parse-b/p6b.base.csv	505960792,,cycles:u,204274702,100.00,,
+niche-small-byte-string/stat-parse-b/p6b.base.csv	1312532851,,instructions:u,204274702,100.00,,
+niche-small-byte-string/stat-parse-b/p6b.base.csv	53742641,,ls_bad_status2.stli_other:u,204274702,100.00,,
+niche-small-byte-string/stat-parse-b/p6b.base.csv	16,,probe_parser:ctxparse_p6b,204274702,100.00,,
+niche-small-byte-string/stat-parse-b/p6b.run.csv	# started on Tue Oct  6 07:11:58 2026
+niche-small-byte-string/stat-parse-b/p6b.run.csv	
+niche-small-byte-string/stat-parse-b/p6b.run.csv	14261361161,,cycles:u,4234681167,100.00,,
+niche-small-byte-string/stat-parse-b/p6b.run.csv	43925565818,,instructions:u,4234681167,100.00,,
+niche-small-byte-string/stat-parse-b/p6b.run.csv	1591892609,,ls_bad_status2.stli_other:u,4234681167,100.00,,
+niche-small-byte-string/stat-parse-b/p6b.run.csv	677,,probe_parser:ctxparse_p6b,4234681167,100.00,,
+niche-small-byte-string/stat-parse-c/p5.base.csv	# started on Tue Oct  6 07:17:14 2026
+niche-small-byte-string/stat-parse-c/p5.base.csv	
+niche-small-byte-string/stat-parse-c/p5.base.csv	500046642,,cycles:u,204882022,100.00,,
+niche-small-byte-string/stat-parse-c/p5.base.csv	1320306230,,instructions:u,204882022,100.00,,
+niche-small-byte-string/stat-parse-c/p5.base.csv	51238742,,ls_bad_status2.stli_other:u,204882022,100.00,,
+niche-small-byte-string/stat-parse-c/p5.base.csv	16,,probe_parser:ctxparse_p5,204882022,100.00,,
+niche-small-byte-string/stat-parse-c/p5.run.csv	# started on Tue Oct  6 07:17:15 2026
+niche-small-byte-string/stat-parse-c/p5.run.csv	
+niche-small-byte-string/stat-parse-c/p5.run.csv	13948134994,,cycles:u,4139487923,100.00,,
+niche-small-byte-string/stat-parse-c/p5.run.csv	41994789171,,instructions:u,4139487923,100.00,,
+niche-small-byte-string/stat-parse-c/p5.run.csv	1059789279,,ls_bad_status2.stli_other:u,4139487923,100.00,,
+niche-small-byte-string/stat-parse-c/p5.run.csv	630,,probe_parser:ctxparse_p5,4139487923,100.00,,
+niche-small-byte-string/stat-parse-c/p6c.base.csv	# started on Tue Oct  6 07:17:19 2026
+niche-small-byte-string/stat-parse-c/p6c.base.csv	
+niche-small-byte-string/stat-parse-c/p6c.base.csv	484262776,,cycles:u,197234840,100.00,,
+niche-small-byte-string/stat-parse-c/p6c.base.csv	1316782857,,instructions:u,197234840,100.00,,
+niche-small-byte-string/stat-parse-c/p6c.base.csv	49729989,,ls_bad_status2.stli_other:u,197234840,100.00,,
+niche-small-byte-string/stat-parse-c/p6c.base.csv	16,,probe_parser:ctxparse_p6c,197234840,100.00,,
+niche-small-byte-string/stat-parse-c/p6c.run.csv	# started on Tue Oct  6 07:17:20 2026
+niche-small-byte-string/stat-parse-c/p6c.run.csv	
+niche-small-byte-string/stat-parse-c/p6c.run.csv	14217530367,,cycles:u,4211445803,100.00,,
+niche-small-byte-string/stat-parse-c/p6c.run.csv	47241568255,,instructions:u,4211445803,100.00,,
+niche-small-byte-string/stat-parse-c/p6c.run.csv	905248165,,ls_bad_status2.stli_other:u,4211445803,100.00,,
+niche-small-byte-string/stat-parse-c/p6c.run.csv	719,,probe_parser:ctxparse_p6c,4211445803,100.00,,
+niche-small-byte-string/stat-parse-d/p5.base.csv	# started on Tue Oct  6 07:29:55 2026
+niche-small-byte-string/stat-parse-d/p5.base.csv	
+niche-small-byte-string/stat-parse-d/p5.base.csv	499265845,,cycles:u,206214582,100.00,,
+niche-small-byte-string/stat-parse-d/p5.base.csv	1320312852,,instructions:u,206214582,100.00,,
+niche-small-byte-string/stat-parse-d/p5.base.csv	51175773,,ls_bad_status2.stli_other:u,206214582,100.00,,
+niche-small-byte-string/stat-parse-d/p5.base.csv	16,,probe_parser:ctxparse_p5,206214582,100.00,,
+niche-small-byte-string/stat-parse-d/p5.run.csv	# started on Tue Oct  6 07:29:55 2026
+niche-small-byte-string/stat-parse-d/p5.run.csv	
+niche-small-byte-string/stat-parse-d/p5.run.csv	14037326956,,cycles:u,4158261677,100.00,,
+niche-small-byte-string/stat-parse-d/p5.run.csv	43054686490,,instructions:u,4158261677,100.00,,
+niche-small-byte-string/stat-parse-d/p5.run.csv	1095878364,,ls_bad_status2.stli_other:u,4158261677,100.00,,
+niche-small-byte-string/stat-parse-d/p5.run.csv	646,,probe_parser:ctxparse_p5,4158261677,100.00,,
+niche-small-byte-string/stat-parse-d/p6d.base.csv	# started on Tue Oct  6 07:29:59 2026
+niche-small-byte-string/stat-parse-d/p6d.base.csv	
+niche-small-byte-string/stat-parse-d/p6d.base.csv	486762757,,cycles:u,199539075,100.00,,
+niche-small-byte-string/stat-parse-d/p6d.base.csv	1316778307,,instructions:u,199539075,100.00,,
+niche-small-byte-string/stat-parse-d/p6d.base.csv	50467116,,ls_bad_status2.stli_other:u,199539075,100.00,,
+niche-small-byte-string/stat-parse-d/p6d.base.csv	16,,probe_parser:ctxparse_p6d,199539075,100.00,,
+niche-small-byte-string/stat-parse-d/p6d.run.csv	# started on Tue Oct  6 07:30:00 2026
+niche-small-byte-string/stat-parse-d/p6d.run.csv	
+niche-small-byte-string/stat-parse-d/p6d.run.csv	14222867002,,cycles:u,4213815113,100.00,,
+niche-small-byte-string/stat-parse-d/p6d.run.csv	47306849133,,instructions:u,4213815113,100.00,,
+niche-small-byte-string/stat-parse-d/p6d.run.csv	913422500,,ls_bad_status2.stli_other:u,4213815113,100.00,,
+niche-small-byte-string/stat-parse-d/p6d.run.csv	720,,probe_parser:ctxparse_p6d,4213815113,100.00,,
+niche-small-byte-string/topdown-parse/back/p5.base.csv	# started on Tue Oct  6 07:46:10 2026
+niche-small-byte-string/topdown-parse/back/p5.base.csv	
+niche-small-byte-string/topdown-parse/back/p5.base.csv	22024151,,de_dis_dispatch_token_stalls1.store_queue_rsrc_stall:u,171333023,83.00,,
+niche-small-byte-string/topdown-parse/back/p5.base.csv	33365,,de_dis_dispatch_token_stalls1.int_phy_reg_file_rsrc_stall:u,172201501,83.00,,
+niche-small-byte-string/topdown-parse/back/p5.base.csv	132996,,de_dis_dispatch_token_stalls1.taken_brnch_buffer_rsrc:u,171657748,83.00,,
+niche-small-byte-string/topdown-parse/back/p5.base.csv	2257517,,de_dis_dispatch_token_stalls2.agsq_token_stall:u,172037214,83.00,,
+niche-small-byte-string/topdown-parse/back/p5.base.csv	1364463,,de_dis_dispatch_token_stalls1.int_sched_misc_token_stall:u,172911277,83.00,,
+niche-small-byte-string/topdown-parse/back/p5.base.csv	13302929,,L1-dcache-load-misses:u,172555662,83.00,,
+niche-small-byte-string/topdown-parse/back/p5.base.csv	16,,probe_parser:ctxparse_p5,206539285,100.00,,
+niche-small-byte-string/topdown-parse/back/p5.run.csv	# started on Tue Oct  6 07:46:10 2026
+niche-small-byte-string/topdown-parse/back/p5.run.csv	
+niche-small-byte-string/topdown-parse/back/p5.run.csv	148809635,,de_dis_dispatch_token_stalls1.store_queue_rsrc_stall:u,2653871749,83.00,,
+niche-small-byte-string/topdown-parse/back/p5.run.csv	16052,,de_dis_dispatch_token_stalls1.int_phy_reg_file_rsrc_stall:u,2653891142,83.00,,
+niche-small-byte-string/topdown-parse/back/p5.run.csv	400058,,de_dis_dispatch_token_stalls1.taken_brnch_buffer_rsrc:u,2653907903,83.00,,
+niche-small-byte-string/topdown-parse/back/p5.run.csv	55231744,,de_dis_dispatch_token_stalls2.agsq_token_stall:u,2654912119,83.00,,
+niche-small-byte-string/topdown-parse/back/p5.run.csv	3473428,,de_dis_dispatch_token_stalls1.int_sched_misc_token_stall:u,2652687384,83.00,,
+niche-small-byte-string/topdown-parse/back/p5.run.csv	126607001,,L1-dcache-load-misses:u,2653463628,83.00,,
+niche-small-byte-string/topdown-parse/back/p5.run.csv	481,,probe_parser:ctxparse_p5,3184546785,100.00,,
+niche-small-byte-string/topdown-parse/back/p6.base.csv	# started on Tue Oct  6 07:46:13 2026
+niche-small-byte-string/topdown-parse/back/p6.base.csv	
+niche-small-byte-string/topdown-parse/back/p6.base.csv	21428490,,de_dis_dispatch_token_stalls1.store_queue_rsrc_stall:u,166696708,83.00,,
+niche-small-byte-string/topdown-parse/back/p6.base.csv	15028,,de_dis_dispatch_token_stalls1.int_phy_reg_file_rsrc_stall:u,167073111,83.00,,
+niche-small-byte-string/topdown-parse/back/p6.base.csv	85746,,de_dis_dispatch_token_stalls1.taken_brnch_buffer_rsrc:u,167410252,83.00,,
+niche-small-byte-string/topdown-parse/back/p6.base.csv	2132185,,de_dis_dispatch_token_stalls2.agsq_token_stall:u,167706510,83.00,,
+niche-small-byte-string/topdown-parse/back/p6.base.csv	1216938,,de_dis_dispatch_token_stalls1.int_sched_misc_token_stall:u,167409629,83.00,,
+niche-small-byte-string/topdown-parse/back/p6.base.csv	12357485,,L1-dcache-load-misses:u,167398205,83.00,,
+niche-small-byte-string/topdown-parse/back/p6.base.csv	16,,probe_parser:ctxparse_p6,200738883,100.00,,
+niche-small-byte-string/topdown-parse/back/p6.run.csv	# started on Tue Oct  6 07:46:14 2026
+niche-small-byte-string/topdown-parse/back/p6.run.csv	
+niche-small-byte-string/topdown-parse/back/p6.run.csv	108863086,,de_dis_dispatch_token_stalls1.store_queue_rsrc_stall:u,2664388127,83.00,,
+niche-small-byte-string/topdown-parse/back/p6.run.csv	24744,,de_dis_dispatch_token_stalls1.int_phy_reg_file_rsrc_stall:u,2664996592,83.00,,
+niche-small-byte-string/topdown-parse/back/p6.run.csv	296418,,de_dis_dispatch_token_stalls1.taken_brnch_buffer_rsrc:u,2664944017,83.00,,
+niche-small-byte-string/topdown-parse/back/p6.run.csv	50737939,,de_dis_dispatch_token_stalls2.agsq_token_stall:u,2663759555,83.00,,
+niche-small-byte-string/topdown-parse/back/p6.run.csv	4034865,,de_dis_dispatch_token_stalls1.int_sched_misc_token_stall:u,2664605359,83.00,,
+niche-small-byte-string/topdown-parse/back/p6.run.csv	120268059,,L1-dcache-load-misses:u,2664268925,83.00,,
+niche-small-byte-string/topdown-parse/back/p6.run.csv	539,,probe_parser:ctxparse_p6,3197392515,100.00,,
+niche-small-byte-string/topdown-parse/core/p5.base.csv	# started on Tue Oct  6 07:45:54 2026
+niche-small-byte-string/topdown-parse/core/p5.base.csv	
+niche-small-byte-string/topdown-parse/core/p5.base.csv	506053046,,cycles:u,176668238,83.00,,
+niche-small-byte-string/topdown-parse/core/p5.base.csv	1237684523,,ex_ret_ops:u,175678840,82.00,,
+niche-small-byte-string/topdown-parse/core/p5.base.csv	1331088447,,instructions:u,176070545,83.00,,
+niche-small-byte-string/topdown-parse/core/p5.base.csv	1457933,,ex_ret_brn_misp:u,176976172,83.00,,
+niche-small-byte-string/topdown-parse/core/p5.base.csv	23007703,,de_dis_uop_queue_empty_di0:u,176678694,83.00,,
+niche-small-byte-string/topdown-parse/core/p5.base.csv	51797786,,ls_bad_status2.stli_other:u,176640241,83.00,,
+niche-small-byte-string/topdown-parse/core/p5.base.csv	16,,probe_parser:ctxparse_p5,211742546,100.00,,
+niche-small-byte-string/topdown-parse/core/p5.run.csv	# started on Tue Oct  6 07:45:54 2026
+niche-small-byte-string/topdown-parse/core/p5.run.csv	
+niche-small-byte-string/topdown-parse/core/p5.run.csv	10600001855,,cycles:u,2649493706,83.00,,
+niche-small-byte-string/topdown-parse/core/p5.run.csv	30213430644,,ex_ret_ops:u,2650792290,83.00,,
+niche-small-byte-string/topdown-parse/core/p5.run.csv	32057388290,,instructions:u,2651194319,83.00,,
+niche-small-byte-string/topdown-parse/core/p5.run.csv	39172997,,ex_ret_brn_misp:u,2651498869,83.00,,
+niche-small-byte-string/topdown-parse/core/p5.run.csv	580674044,,de_dis_uop_queue_empty_di0:u,2650510399,83.00,,
+niche-small-byte-string/topdown-parse/core/p5.run.csv	828538515,,ls_bad_status2.stli_other:u,2650700427,83.00,,
+niche-small-byte-string/topdown-parse/core/p5.run.csv	480,,probe_parser:ctxparse_p5,3180838002,100.00,,
+niche-small-byte-string/topdown-parse/core/p6.base.csv	# started on Tue Oct  6 07:45:58 2026
+niche-small-byte-string/topdown-parse/core/p6.base.csv	
+niche-small-byte-string/topdown-parse/core/p6.base.csv	497092932,,cycles:u,169299889,83.00,,
+niche-small-byte-string/topdown-parse/core/p6.base.csv	1229991861,,ex_ret_ops:u,170385299,83.00,,
+niche-small-byte-string/topdown-parse/core/p6.base.csv	1298738324,,instructions:u,171081257,83.00,,
+niche-small-byte-string/topdown-parse/core/p6.base.csv	1405971,,ex_ret_brn_misp:u,170769476,83.00,,
+niche-small-byte-string/topdown-parse/core/p6.base.csv	20950070,,de_dis_uop_queue_empty_di0:u,170388063,83.00,,
+niche-small-byte-string/topdown-parse/core/p6.base.csv	50865562,,ls_bad_status2.stli_other:u,168484421,82.00,,
+niche-small-byte-string/topdown-parse/core/p6.base.csv	16,,probe_parser:ctxparse_p6,204081681,100.00,,
+niche-small-byte-string/topdown-parse/core/p6.run.csv	# started on Tue Oct  6 07:45:58 2026
+niche-small-byte-string/topdown-parse/core/p6.run.csv	
+niche-small-byte-string/topdown-parse/core/p6.run.csv	10692020113,,cycles:u,2673937139,83.00,,
+niche-small-byte-string/topdown-parse/core/p6.run.csv	33678739393,,ex_ret_ops:u,2673481773,83.00,,
+niche-small-byte-string/topdown-parse/core/p6.run.csv	35667467951,,instructions:u,2673395122,83.00,,
+niche-small-byte-string/topdown-parse/core/p6.run.csv	40483356,,ex_ret_brn_misp:u,2672115749,83.00,,
+niche-small-byte-string/topdown-parse/core/p6.run.csv	537794105,,de_dis_uop_queue_empty_di0:u,2673893977,83.00,,
+niche-small-byte-string/topdown-parse/core/p6.run.csv	691029432,,ls_bad_status2.stli_other:u,2673752855,83.00,,
+niche-small-byte-string/topdown-parse/core/p6.run.csv	542,,probe_parser:ctxparse_p6,3208115323,100.00,,
+niche-small-byte-string/topdown-parse/front/p5.base.csv	# started on Tue Oct  6 07:46:02 2026
+niche-small-byte-string/topdown-parse/front/p5.base.csv	
+niche-small-byte-string/topdown-parse/front/p5.base.csv	211251597,,ic_fetch_stall.ic_stall_any:u,171875946,83.00,,
+niche-small-byte-string/topdown-parse/front/p5.base.csv	13453441,,op_cache_hit_miss.op_cache_miss:u,171454185,83.00,,
+niche-small-byte-string/topdown-parse/front/p5.base.csv	247682996,,op_cache_hit_miss.all_op_cache_accesses:u,172147327,83.00,,
+niche-small-byte-string/topdown-parse/front/p5.base.csv	2297094,,ic_tag_hit_miss.instruction_cache_miss:u,172162184,83.00,,
+niche-small-byte-string/topdown-parse/front/p5.base.csv	35285748,,de_dis_dispatch_token_stalls2.retire_token_stall:u,172593771,83.00,,
+niche-small-byte-string/topdown-parse/front/p5.base.csv	26080116,,de_dis_dispatch_token_stalls1.load_queue_rsrc_stall:u,172808882,83.00,,
+niche-small-byte-string/topdown-parse/front/p5.base.csv	16,,probe_parser:ctxparse_p5,206608459,100.00,,
+niche-small-byte-string/topdown-parse/front/p5.run.csv	# started on Tue Oct  6 07:46:02 2026
+niche-small-byte-string/topdown-parse/front/p5.run.csv	
+niche-small-byte-string/topdown-parse/front/p5.run.csv	3116186371,,ic_fetch_stall.ic_stall_any:u,2650841517,83.00,,
+niche-small-byte-string/topdown-parse/front/p5.run.csv	390968068,,op_cache_hit_miss.op_cache_miss:u,2649157902,83.00,,
+niche-small-byte-string/topdown-parse/front/p5.run.csv	6441816795,,op_cache_hit_miss.all_op_cache_accesses:u,2649984153,83.00,,
+niche-small-byte-string/topdown-parse/front/p5.run.csv	40600721,,ic_tag_hit_miss.instruction_cache_miss:u,2649702429,83.00,,
+niche-small-byte-string/topdown-parse/front/p5.run.csv	472400474,,de_dis_dispatch_token_stalls2.retire_token_stall:u,2648652692,83.00,,
+niche-small-byte-string/topdown-parse/front/p5.run.csv	57684042,,de_dis_dispatch_token_stalls1.load_queue_rsrc_stall:u,2649356152,83.00,,
+niche-small-byte-string/topdown-parse/front/p5.run.csv	485,,probe_parser:ctxparse_p5,3179538969,100.00,,
+niche-small-byte-string/topdown-parse/front/p6.base.csv	# started on Tue Oct  6 07:46:06 2026
+niche-small-byte-string/topdown-parse/front/p6.base.csv	
+niche-small-byte-string/topdown-parse/front/p6.base.csv	203544189,,ic_fetch_stall.ic_stall_any:u,166656039,83.00,,
+niche-small-byte-string/topdown-parse/front/p6.base.csv	13116083,,op_cache_hit_miss.op_cache_miss:u,166408045,83.00,,
+niche-small-byte-string/topdown-parse/front/p6.base.csv	244584644,,op_cache_hit_miss.all_op_cache_accesses:u,166573563,83.00,,
+niche-small-byte-string/topdown-parse/front/p6.base.csv	2163335,,ic_tag_hit_miss.instruction_cache_miss:u,166176717,83.00,,
+niche-small-byte-string/topdown-parse/front/p6.base.csv	34263018,,de_dis_dispatch_token_stalls2.retire_token_stall:u,167619177,83.00,,
+niche-small-byte-string/topdown-parse/front/p6.base.csv	22883117,,de_dis_dispatch_token_stalls1.load_queue_rsrc_stall:u,167223709,83.00,,
+niche-small-byte-string/topdown-parse/front/p6.base.csv	16,,probe_parser:ctxparse_p6,200131450,100.00,,
+niche-small-byte-string/topdown-parse/front/p6.run.csv	# started on Tue Oct  6 07:46:06 2026
+niche-small-byte-string/topdown-parse/front/p6.run.csv	
+niche-small-byte-string/topdown-parse/front/p6.run.csv	2592182635,,ic_fetch_stall.ic_stall_any:u,2665394025,83.00,,
+niche-small-byte-string/topdown-parse/front/p6.run.csv	427728474,,op_cache_hit_miss.op_cache_miss:u,2665185720,83.00,,
+niche-small-byte-string/topdown-parse/front/p6.run.csv	7083606331,,op_cache_hit_miss.all_op_cache_accesses:u,2664814494,83.00,,
+niche-small-byte-string/topdown-parse/front/p6.run.csv	34143669,,ic_tag_hit_miss.instruction_cache_miss:u,2663843304,83.00,,
+niche-small-byte-string/topdown-parse/front/p6.run.csv	64611398,,de_dis_dispatch_token_stalls2.retire_token_stall:u,2665655651,83.00,,
+niche-small-byte-string/topdown-parse/front/p6.run.csv	49698777,,de_dis_dispatch_token_stalls1.load_queue_rsrc_stall:u,2664740471,83.00,,
+niche-small-byte-string/topdown-parse/front/p6.run.csv	533,,probe_parser:ctxparse_p6,3197926733,100.00,,

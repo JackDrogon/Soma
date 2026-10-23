@@ -1,0 +1,10 @@
+benches/../src/command/parser/lexer.rs:634:55: warning: this expression creates a reference which is immediately dereferenced by the compiler: help: change this to: `word`
+benches/../src/command/parser/lexer.rs:689:58: warning: this expression creates a reference which is immediately dereferenced by the compiler: help: change this to: `word`
+benches/../src/command/parser/lexer.rs:750:56: warning: this expression creates a reference which is immediately dereferenced by the compiler: help: change this to: `format`
+benches/../src/command/parser/lexer.rs:877:55: warning: this expression creates a reference which is immediately dereferenced by the compiler: help: change this to: `word`
+src/command/parser/lexer.rs:634:55: warning: this expression creates a reference which is immediately dereferenced by the compiler: help: change this to: `word`
+src/command/parser/lexer.rs:689:58: warning: this expression creates a reference which is immediately dereferenced by the compiler: help: change this to: `word`
+src/command/parser/lexer.rs:750:56: warning: this expression creates a reference which is immediately dereferenced by the compiler: help: change this to: `format`
+src/command/parser/lexer.rs:877:55: warning: this expression creates a reference which is immediately dereferenced by the compiler: help: change this to: `word`
+lint-files: 8 diagnostics in the given paths
+error: recipe `lint-files` failed with exit code 1

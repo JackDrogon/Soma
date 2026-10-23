@@ -1,0 +1,7 @@
+per iteration                         a1            b1            b2            a2
+iterations                           406           429           434           406
+instructions:u                5.5788e+07    5.3054e+07    5.3053e+07    5.5788e+07
+cycles:u                       1.698e+07     1.593e+07    1.5723e+07    1.6924e+07
+ls_bad_status2.stli_other:u    1.1353e+06    6.9245e+05     7.112e+05    1.1294e+06
+branch-misses:u                    72017         66994         66953         71281
+de_dis_uop_queue_empty_di0:u    8.6246e+05     8.944e+05    7.8087e+05    8.7156e+05

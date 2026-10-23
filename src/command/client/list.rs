@@ -9,7 +9,7 @@ use crate::language::Command;
 use crate::ui::sort::{sort_get_clients, sort_order_from_string};
 
 pub const LIST_CLIENTS_TEMPLATE: &[u8] = b"#{client_name}: #{session_name} [#{client_width}x#{client_height} #{client_termname}] #{?#{!=:#{client_uid},#{uid}},[user #{?client_user,#{client_user},#{client_uid},}] ,}#{?client_flags,(,}#{client_flags}#{?client_flags,),}";
-pub(in crate::command) const CMD_LIST_CLIENTS_EXEC: CmdExec = cmd_list_clients_exec;
+pub(crate) const CMD_LIST_CLIENTS_EXEC: CmdExec = cmd_list_clients_exec;
 /// Executes `list-clients`, port of `cmd_list_clients_exec()` in `cmd-list-clients.c`.
 /// Prints attached clients, optionally restricted to `-t`, with `-F`/`-f` formatting and filtering
 /// and `-O`/`-r` ordering. Reports an invalid explicitly requested order.

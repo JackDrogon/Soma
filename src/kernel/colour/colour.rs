@@ -4,7 +4,6 @@ use super::x11_colours::X11_COLOURS;
 use super::{nearest_palette_index, palette_to_sixteen};
 use crate::kernel::theme::ClientTheme;
 use crate::text::{hex_float_magnitude, is_c_space, strtonum};
-use std::ffi::{CStr, CString};
 use std::fmt;
 
 /// An integer, name or byte string that does not denote any colour.
@@ -74,8 +73,8 @@ impl TryFrom<u8> for AnsiColour {
 /// option names and the basic ANSI fallback used without a resolved client theme.
 struct ThemeColourEntry {
     name: &'static str,
-    dark_option: &'static CStr,
-    light_option: &'static CStr,
+    dark_option: &'static str,
+    light_option: &'static str,
     /// Used when themes are off or the value cannot be resolved.
     terminal_colour: AnsiColour,
 }
@@ -102,62 +101,62 @@ pub enum ThemeColour {
 const THEME_COLOUR_TABLE: [ThemeColourEntry; ThemeColour::COUNT] = [
     ThemeColourEntry {
         name: "themeblack",
-        dark_option: c"dark-theme-black",
-        light_option: c"light-theme-black",
+        dark_option: "dark-theme-black",
+        light_option: "light-theme-black",
         terminal_colour: AnsiColour::Black,
     },
     ThemeColourEntry {
         name: "themewhite",
-        dark_option: c"dark-theme-white",
-        light_option: c"light-theme-white",
+        dark_option: "dark-theme-white",
+        light_option: "light-theme-white",
         terminal_colour: AnsiColour::White,
     },
     ThemeColourEntry {
         name: "themelightgrey",
-        dark_option: c"dark-theme-light-grey",
-        light_option: c"light-theme-light-grey",
+        dark_option: "dark-theme-light-grey",
+        light_option: "light-theme-light-grey",
         terminal_colour: AnsiColour::White,
     },
     ThemeColourEntry {
         name: "themedarkgrey",
-        dark_option: c"dark-theme-dark-grey",
-        light_option: c"light-theme-dark-grey",
+        dark_option: "dark-theme-dark-grey",
+        light_option: "light-theme-dark-grey",
         terminal_colour: AnsiColour::Black,
     },
     ThemeColourEntry {
         name: "themegreen",
-        dark_option: c"dark-theme-green",
-        light_option: c"light-theme-green",
+        dark_option: "dark-theme-green",
+        light_option: "light-theme-green",
         terminal_colour: AnsiColour::Green,
     },
     ThemeColourEntry {
         name: "themeyellow",
-        dark_option: c"dark-theme-yellow",
-        light_option: c"light-theme-yellow",
+        dark_option: "dark-theme-yellow",
+        light_option: "light-theme-yellow",
         terminal_colour: AnsiColour::Yellow,
     },
     ThemeColourEntry {
         name: "themered",
-        dark_option: c"dark-theme-red",
-        light_option: c"light-theme-red",
+        dark_option: "dark-theme-red",
+        light_option: "light-theme-red",
         terminal_colour: AnsiColour::Red,
     },
     ThemeColourEntry {
         name: "themeblue",
-        dark_option: c"dark-theme-blue",
-        light_option: c"light-theme-blue",
+        dark_option: "dark-theme-blue",
+        light_option: "light-theme-blue",
         terminal_colour: AnsiColour::Blue,
     },
     ThemeColourEntry {
         name: "themecyan",
-        dark_option: c"dark-theme-cyan",
-        light_option: c"light-theme-cyan",
+        dark_option: "dark-theme-cyan",
+        light_option: "light-theme-cyan",
         terminal_colour: AnsiColour::Cyan,
     },
     ThemeColourEntry {
         name: "thememagenta",
-        dark_option: c"dark-theme-magenta",
-        light_option: c"light-theme-magenta",
+        dark_option: "dark-theme-magenta",
+        light_option: "light-theme-magenta",
         terminal_colour: AnsiColour::Magenta,
     },
 ];
@@ -195,7 +194,7 @@ impl ThemeColour {
     /// Port of `colour_theme_option()` for a valid theme slot; does not read options.
     #[inline]
     #[must_use]
-    pub fn option_name(self, theme: ClientTheme) -> &'static CStr {
+    pub fn option_name(self, theme: ClientTheme) -> &'static str {
         if theme == ClientTheme::THEME_LIGHT {
             self.entry()
                 .light_option
@@ -421,13 +420,6 @@ impl TryFrom<&[u8]> for Colour {
 
         // Step 3: the X11 colour database.
         Colour::from_x11_name(name).ok_or(InvalidColour)
-    }
-}
-
-/// The colour's [`Display`](fmt::Display) name for C-string consumers.
-impl From<Colour> for CString {
-    fn from(colour: Colour) -> CString {
-        CString::new(colour.to_string()).expect("colour names have no NUL")
     }
 }
 

@@ -6,9 +6,9 @@ use crate::kernel::error::{ConfigError, KernelError, Result};
 use crate::kernel::key::Key;
 use crate::kernel::style::StyleLinks;
 use crate::language::CmdList;
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::log::LogBytes;
 use crate::platform::text_diagnostics::LoggedCharacterTable;
+use crate::text::c_string_bytes;
 use crate::text::width::WidthTable;
 use crate::text::{StrtonumError, strtonum};
 use bstr::BString;
@@ -533,7 +533,6 @@ mod tests {
     #[test]
     fn owner_monitors_are_taken_once_in_option_name_order() {
         use crate::kernel::model_key::HookMonitorKey;
-        use crate::kernel::slots::GenerationalKey;
         let mut store = OptionStore::new(None);
         let first = HookMonitorKey::from_parts(1, 1).unwrap();
         let second = HookMonitorKey::from_parts(2, 1).unwrap();
@@ -563,7 +562,6 @@ mod tests {
     #[test]
     fn global_default_reset_returns_the_replaced_entries_monitor() {
         use crate::kernel::model_key::HookMonitorKey;
-        use crate::kernel::slots::GenerationalKey;
         let mut store = OptionStore::new_global();
         let definition = OptionDef::find(b"status-left").unwrap();
         let key = HookMonitorKey::from_parts(1, 1).unwrap();
@@ -1319,7 +1317,7 @@ mod tests {
         }
 
         fn register_window(core: &CoreState, value: &[u8]) -> WindowKey {
-            let mut window = Box::new(crate::mux::window::test_support::window_empty());
+            let mut window = crate::mux::window::test_support::window_empty();
             window
                 .options_mut()
                 .set_string(b"@window", value, false);
@@ -1335,7 +1333,7 @@ mod tests {
         }
 
         fn register_pane(core: &CoreState, window: WindowKey) -> PaneKey {
-            let mut pane = Box::new(Pane::empty());
+            let mut pane = Pane::empty();
             pane.move_to_window(window);
             core.mux_borrow()
                 .with_registry_mut(|registry| {
@@ -1362,8 +1360,6 @@ mod tests {
         use crate::kernel::style::Style;
         use crate::mux::session::fixtures::register_session;
         use crate::mux::window::{Pane, test_support::window_empty};
-        use crate::platform::bytes::build_c_string;
-        use std::ffi::CStr;
         use std::io::Write as _;
 
         use super::super::*;
@@ -1440,7 +1436,7 @@ mod tests {
 
             let session = register_session(core, 0, b"", 1);
             let window = mux.with_registry_mut(|registry| {
-                let mut window = Box::new(window_empty());
+                let mut window = window_empty();
                 *window.options_mut() = OptionStore::new(Some(OptionScope::WINDOW));
                 let key = registry.insert_window(window);
                 registry
@@ -1450,7 +1446,7 @@ mod tests {
                 key
             });
             let pane = mux.with_registry_mut(|registry| {
-                let mut pane = Box::new(Pane::empty());
+                let mut pane = Pane::empty();
                 pane.move_to_window(window);
                 *pane.options_mut() = OptionStore::new(Some(OptionScope::WINDOW));
                 let key = registry.insert_pane(pane);
@@ -1692,7 +1688,7 @@ mod tests {
         }
 
         /// A `Result` recorded in the same shape as a C return code and cause.
-        fn record_result(out: &mut Vec<u8>, operation: &str, subject: &CStr, result: Result<()>) {
+        fn record_result(out: &mut Vec<u8>, operation: &str, subject: &str, result: Result<()>) {
             match result {
                 Ok(()) => writeln!(out, "{operation} {subject:?} -> 0").unwrap(),
                 Err(error) => {
@@ -1706,11 +1702,11 @@ mod tests {
             out: &mut Vec<u8>,
             core: &CoreState,
             owner: OptionOwner,
-            name: &CStr,
-            value: Option<&CStr>,
+            name: &str,
+            value: Option<&str>,
             append: bool,
         ) {
-            let definition = OptionDef::find(name.to_bytes());
+            let definition = OptionDef::find(name.as_bytes());
             let style_links = core
                 .format_borrow()
                 .style_links();
@@ -1724,9 +1720,9 @@ mod tests {
                             .characters(),
                     ),
                     definition,
-                    name.to_bytes(),
+                    name.as_bytes(),
                     OptionTextUpdate {
-                        value: value.map(CStr::to_bytes),
+                        value: value.map(str::as_bytes),
                         append,
                         inherited_number: None,
                     },
@@ -1737,16 +1733,16 @@ mod tests {
 
         /// The entry `set-option` writes an array item into: this tree's own, created
         /// empty when only a parent holds the option.
-        fn own_array<'a>(options: &'a mut OptionStore, name: &CStr) -> &'a mut OptionEntry {
+        fn own_array<'a>(options: &'a mut OptionStore, name: &str) -> &'a mut OptionEntry {
             if options
-                .get_only(name.to_bytes())
+                .get_only(name.as_bytes())
                 .is_none()
             {
-                let definition = OptionDef::find(name.to_bytes()).expect("array option is in the schema");
+                let definition = OptionDef::find(name.as_bytes()).expect("array option is in the schema");
                 empty_option(options, definition);
             }
             options
-                .get_only_mut(name.to_bytes())
+                .get_only_mut(name.as_bytes())
                 .expect("the array entry exists")
         }
 
@@ -1754,21 +1750,21 @@ mod tests {
             out: &mut Vec<u8>,
             core: &CoreState,
             owner: OptionOwner,
-            name: &CStr,
-            key: &CStr,
-            value: Option<&CStr>,
+            name: &str,
+            key: &str,
+            value: Option<&str>,
             append: bool,
         ) {
             if let Some(value) = value
-                && OptionDef::find(name.to_bytes())
+                && OptionDef::find(name.as_bytes())
                     .is_some_and(|definition| definition.kind == OptionKind::Command && definition.is_array())
             {
                 let result = (|| {
                     // The legacy store-level fixture validates keys before compiling an individual item.
-                    with_store_mut(core, owner, |options| own_array(options, name).array_key(key.to_bytes()))?;
-                    let command = crate::command::parser::parse(core.command_borrow(), value.to_bytes(), None)?;
+                    with_store_mut(core, owner, |options| own_array(options, name).array_key(key.as_bytes()))?;
+                    let command = crate::command::parser::parse(core.command_borrow(), value.as_bytes(), None)?;
                     with_store_mut(core, owner, |options| {
-                        own_array(options, name).array_set_command(key.to_bytes(), command)
+                        own_array(options, name).array_set_command(key.as_bytes(), command)
                     })
                 })();
                 record_result(out, "array-set", key, result);
@@ -1777,25 +1773,22 @@ mod tests {
             let result = with_store_mut(core, owner, |options| {
                 let option = own_array(options, name);
                 match value {
-                    Some(value) => option.array_set(key.to_bytes(), value.to_bytes(), append),
-                    None => option.array_unset(key.to_bytes()),
+                    Some(value) => option.array_set(key.as_bytes(), value.as_bytes(), append),
+                    None => option.array_unset(key.as_bytes()),
                 }
             });
             record_result(out, "array-set", key, result);
         }
 
-        fn array_assign(out: &mut Vec<u8>, core: &CoreState, owner: OptionOwner, name: &CStr, value: &CStr) {
-            if OptionDef::find(name.to_bytes())
+        fn array_assign(out: &mut Vec<u8>, core: &CoreState, owner: OptionOwner, name: &str, value: &str) {
+            if OptionDef::find(name.as_bytes())
                 .is_some_and(|definition| definition.kind == OptionKind::Command && definition.is_array())
             {
                 let index = with_store_mut(core, owner, |options| own_array(options, name).free_index());
-                let result = if value
-                    .to_bytes()
-                    .is_empty()
-                {
+                let result = if value.is_empty() {
                     Ok(())
                 } else {
-                    crate::command::parser::parse(core.command_borrow(), value.to_bytes(), None).map(|command| {
+                    crate::command::parser::parse(core.command_borrow(), value.as_bytes(), None).map(|command| {
                         with_store_mut(core, owner, |options| {
                             own_array(options, name)
                                 .store_item(ArrayKey::Index(index), OptionValue::Command(Some(command)));
@@ -1806,14 +1799,14 @@ mod tests {
                 return;
             }
             let result =
-                with_store_mut(core, owner, |options| own_array(options, name).array_assign(value.to_bytes()));
+                with_store_mut(core, owner, |options| own_array(options, name).array_assign(value.as_bytes()));
             record_result(out, "array-assign", value, result);
         }
 
-        fn unset(out: &mut Vec<u8>, core: &CoreState, owner: OptionOwner, name: &CStr, key: Option<&CStr>) {
+        fn unset(out: &mut Vec<u8>, core: &CoreState, owner: OptionOwner, name: &str, key: Option<&str>) {
             let is_set = with_store(core, owner, |options| {
                 options
-                    .get_only(name.to_bytes())
+                    .get_only(name.as_bytes())
                     .is_some()
             });
             if !is_set {
@@ -1822,7 +1815,7 @@ mod tests {
             }
             let result = with_store_mut(core, owner, |options| {
                 options
-                    .unset(name.to_bytes(), key.map(CStr::to_bytes), None)
+                    .unset(name.as_bytes(), key.map(str::as_bytes), None)
                     .map(|monitor| {
                         assert!(monitor.is_none(), "scalar/array fixture has no hook registration");
                     })
@@ -1830,10 +1823,10 @@ mod tests {
             record_result(out, "unset", name, result);
         }
 
-        fn style(out: &mut Vec<u8>, core: &CoreState, trees: &[OptionOwner; 6], from: usize, name: &CStr) {
+        fn style(out: &mut Vec<u8>, core: &CoreState, trees: &[OptionOwner; 6], from: usize, name: &str) {
             let style = core
                 .options(trees[from])
-                .with_entry(name.to_bytes(), |entry| {
+                .with_entry(name.as_bytes(), |entry| {
                     entry.and_then(|entry| {
                         if !entry.is_string() {
                             return None;
@@ -1850,7 +1843,7 @@ mod tests {
                             .format_borrow()
                             .style_links();
                         style
-                            .parse_option(style_links, entry.required_string(name.to_bytes()), colour_only)
+                            .parse_option(style_links, entry.required_string(name.as_bytes()), colour_only)
                             .ok()
                             .map(|()| style)
                     })
@@ -1876,8 +1869,7 @@ mod tests {
                     if entry.is_array() {
                         for item in entry.array_items() {
                             let key = item.key();
-                            let key_c = build_c_string(|value| value.bytes(&key));
-                            let value = entry.to_bytes(formats.characters(), Some(key_c.to_bytes()), false);
+                            let value = entry.to_bytes(formats.characters(), Some(c_string_bytes(&key)), false);
                             writeln!(out, "{option:?}[{key:?}] = {value:?}").unwrap();
                         }
                         let joined = entry.to_bytes(formats.characters(), None, false);
@@ -1893,19 +1885,19 @@ mod tests {
 
         fn lookups(out: &mut Vec<u8>, core: &CoreState, trees: &[OptionOwner; 6], from: usize) {
             for name in [
-                c"base-index",
-                c"status-left",
-                c"@user",
-                c"automatic-rename",
-                c"pane-colours",
-                c"update-environment",
-                c"history-limit",
-                c"window-status-style",
-                c"no-such-option",
+                "base-index",
+                "status-left",
+                "@user",
+                "automatic-rename",
+                "pane-colours",
+                "update-environment",
+                "history-limit",
+                "window-status-style",
+                "no-such-option",
             ] {
                 let value = core
                     .options(trees[from])
-                    .with_entry(name.to_bytes(), |option| {
+                    .with_entry(name.as_bytes(), |option| {
                         option.map(|option| {
                             option.to_bytes(
                                 core.format_borrow()
@@ -1920,23 +1912,23 @@ mod tests {
                     continue;
                 };
                 let owner =
-                    entry_owner(core, trees, from, name.to_bytes()).expect("resolved entry has an owner");
+                    entry_owner(core, trees, from, name.as_bytes()).expect("resolved entry has an owner");
                 writeln!(out, "get {} {name:?} -> {} {value:?}", LABELS[from], label(trees, owner)).unwrap();
             }
         }
 
         fn matches(out: &mut Vec<u8>, core: &CoreState, trees: &[OptionOwner; 6], from: usize) {
             for text in [
-                c"automatic-ren",
-                c"status-l",
-                c"pane-colours[3]",
-                c"pane-colours[003]",
-                c"update-environment[name]",
-                c"pane-colours[]",
-                c"@user",
-                c"nope",
+                "automatic-ren",
+                "status-l",
+                "pane-colours[3]",
+                "pane-colours[003]",
+                "update-environment[name]",
+                "pane-colours[]",
+                "@user",
+                "nope",
             ] {
-                let found = OptionName::resolve(text.to_bytes()).map(|name| {
+                let found = OptionName::resolve(text.as_bytes()).map(|name| {
                     let (name, key) = name.into_parts();
                     let option_name = core
                         .options(trees[from])
@@ -1965,31 +1957,31 @@ mod tests {
             let [server, global_session, global_window, session, window, pane] = *trees;
 
             // Scalars of every kind, their appends, toggles and rejected values.
-            set(out, core, global_session, c"status-left", Some(c"[#S] x"), false);
-            set(out, core, global_session, c"status-left", Some(c" more"), true);
-            set(out, core, session, c"status-left", Some(c"mine"), false);
-            set(out, core, session, c"base-index", Some(c"3"), false);
-            set(out, core, session, c"base-index", Some(c"-5"), false);
-            set(out, core, session, c"base-index", Some(c"x"), false);
-            set(out, core, session, c"status", Some(c"2"), false);
-            set(out, core, session, c"status", Some(c"sometimes"), false);
-            set(out, core, window, c"mode-keys", None, false);
-            set(out, core, global_session, c"prefix", Some(c"C-a"), false);
-            set(out, core, global_session, c"prefix", Some(c"Nope-Nope"), false);
-            set(out, core, global_session, c"status-bg", Some(c"colour123"), false);
-            set(out, core, global_session, c"status-bg", Some(c"mauve"), false);
-            set(out, core, global_window, c"display-panes-colour", Some(c"red"), false);
-            set(out, core, global_window, c"display-panes-colour", Some(c"mauve"), false);
-            set(out, core, window, c"automatic-rename", None, false);
-            set(out, core, pane, c"automatic-rename", Some(c"yes"), false);
-            set(out, core, pane, c"automatic-rename", Some(c"maybe"), false);
-            set(out, core, server, c"buffer-limit", Some(c"1"), false);
-            set(out, core, server, c"buffer-limit", Some(c"0"), false);
-            set(out, core, global_window, c"window-status-style", Some(c"fg=red,bold"), false);
-            set(out, core, window, c"window-status-style", Some(c"bg=blue"), false);
-            set(out, core, window, c"window-status-style", Some(c"fg=nope"), false);
-            set(out, core, global_session, c"status-left", None, false);
-            set(out, core, pane, c"not-an-option", Some(c"x"), false);
+            set(out, core, global_session, "status-left", Some("[#S] x"), false);
+            set(out, core, global_session, "status-left", Some(" more"), true);
+            set(out, core, session, "status-left", Some("mine"), false);
+            set(out, core, session, "base-index", Some("3"), false);
+            set(out, core, session, "base-index", Some("-5"), false);
+            set(out, core, session, "base-index", Some("x"), false);
+            set(out, core, session, "status", Some("2"), false);
+            set(out, core, session, "status", Some("sometimes"), false);
+            set(out, core, window, "mode-keys", None, false);
+            set(out, core, global_session, "prefix", Some("C-a"), false);
+            set(out, core, global_session, "prefix", Some("Nope-Nope"), false);
+            set(out, core, global_session, "status-bg", Some("colour123"), false);
+            set(out, core, global_session, "status-bg", Some("mauve"), false);
+            set(out, core, global_window, "display-panes-colour", Some("red"), false);
+            set(out, core, global_window, "display-panes-colour", Some("mauve"), false);
+            set(out, core, window, "automatic-rename", None, false);
+            set(out, core, pane, "automatic-rename", Some("yes"), false);
+            set(out, core, pane, "automatic-rename", Some("maybe"), false);
+            set(out, core, server, "buffer-limit", Some("1"), false);
+            set(out, core, server, "buffer-limit", Some("0"), false);
+            set(out, core, global_window, "window-status-style", Some("fg=red,bold"), false);
+            set(out, core, window, "window-status-style", Some("bg=blue"), false);
+            set(out, core, window, "window-status-style", Some("fg=nope"), false);
+            set(out, core, global_session, "status-left", None, false);
+            set(out, core, pane, "not-an-option", Some("x"), false);
 
             // User options are strings that append without a separator.
             with_store_mut(core, pane, |options| {
@@ -2002,44 +1994,44 @@ mod tests {
 
             // Styles, including the cached second read and a format that cannot be
             // expanded without a tree.
-            style(out, core, trees, WINDOW, c"window-status-style");
-            style(out, core, trees, WINDOW, c"window-status-style");
-            style(out, core, trees, PANE, c"window-status-style");
+            style(out, core, trees, WINDOW, "window-status-style");
+            style(out, core, trees, WINDOW, "window-status-style");
+            style(out, core, trees, PANE, "window-status-style");
             with_store_mut(core, window, |options| {
                 options.set_string(b"window-status-style", b"#{?pane_active,fg=red,}", false);
             });
-            style(out, core, trees, WINDOW, c"window-status-style");
-            style(out, core, trees, WINDOW, c"status-left");
-            style(out, core, trees, WINDOW, c"no-such-option");
+            style(out, core, trees, WINDOW, "window-status-style");
+            style(out, core, trees, WINDOW, "status-left");
+            style(out, core, trees, WINDOW, "no-such-option");
 
             // A string array: assignment splits on the separator into the first free
             // indexes, and named keys sort after every number.
             with_store_mut(core, session, |options| {
-                own_array(options, c"update-environment").array_clear();
+                own_array(options, "update-environment").array_clear();
             });
-            array_assign(out, core, session, c"update-environment", c"FOO BAR,,BAZ");
-            array_set(out, core, session, c"update-environment", c"7", Some(c"seven"), false);
-            array_set(out, core, session, c"update-environment", c"7", Some(c"+"), true);
-            array_set(out, core, session, c"update-environment", c"8", Some(c"eight"), true);
-            array_set(out, core, session, c"update-environment", c"name", Some(c"named"), false);
-            array_set(out, core, session, c"update-environment", c"Name", Some(c"Named"), false);
-            array_set(out, core, session, c"update-environment", c"010", Some(c"ten"), false);
-            array_set(out, core, session, c"update-environment", c"", Some(c"empty-key"), false);
-            array_set(out, core, session, c"update-environment", c"99999999999", Some(c"too-big"), false);
-            array_set(out, core, session, c"update-environment", c"4294967295", Some(c"max"), false);
-            array_set(out, core, session, c"update-environment", c"1", None, false);
-            array_assign(out, core, session, c"update-environment", c"FILL");
-            array_assign(out, core, session, c"update-environment", c"");
-            unset(out, core, session, c"update-environment", Some(c"8"));
-            unset(out, core, session, c"update-environment", Some(c"x!"));
-            unset(out, core, session, c"update-environment", Some(c""));
+            array_assign(out, core, session, "update-environment", "FOO BAR,,BAZ");
+            array_set(out, core, session, "update-environment", "7", Some("seven"), false);
+            array_set(out, core, session, "update-environment", "7", Some("+"), true);
+            array_set(out, core, session, "update-environment", "8", Some("eight"), true);
+            array_set(out, core, session, "update-environment", "name", Some("named"), false);
+            array_set(out, core, session, "update-environment", "Name", Some("Named"), false);
+            array_set(out, core, session, "update-environment", "010", Some("ten"), false);
+            array_set(out, core, session, "update-environment", "", Some("empty-key"), false);
+            array_set(out, core, session, "update-environment", "99999999999", Some("too-big"), false);
+            array_set(out, core, session, "update-environment", "4294967295", Some("max"), false);
+            array_set(out, core, session, "update-environment", "1", None, false);
+            array_assign(out, core, session, "update-environment", "FILL");
+            array_assign(out, core, session, "update-environment", "");
+            unset(out, core, session, "update-environment", Some("8"));
+            unset(out, core, session, "update-environment", Some("x!"));
+            unset(out, core, session, "update-environment", Some(""));
 
             // A colour array and its rejected values.
-            array_set(out, core, window, c"pane-colours", c"3", Some(c"red"), false);
-            array_set(out, core, window, c"pane-colours", c"0", Some(c"colour7"), false);
-            array_set(out, core, window, c"pane-colours", c"1", Some(c"mauve"), false);
-            array_set(out, core, window, c"pane-colours", c"1", Some(c"blue"), true);
-            array_assign(out, core, window, c"pane-colours", c"green,yellow");
+            array_set(out, core, window, "pane-colours", "3", Some("red"), false);
+            array_set(out, core, window, "pane-colours", "0", Some("colour7"), false);
+            array_set(out, core, window, "pane-colours", "1", Some("mauve"), false);
+            array_set(out, core, window, "pane-colours", "1", Some("blue"), true);
+            array_assign(out, core, window, "pane-colours", "green,yellow");
 
             // A hook: an array of commands whose separator is empty, so assignment
             // takes the whole text as one command.
@@ -2047,31 +2039,31 @@ mod tests {
                 out,
                 core,
                 global_session,
-                c"after-bind-key",
-                c"display-message hi; display-message there",
+                "after-bind-key",
+                "display-message hi; display-message there",
             );
-            array_set(out, core, global_session, c"after-bind-key", c"4", Some(c"list-keys"), false);
+            array_set(out, core, global_session, "after-bind-key", "4", Some("list-keys"), false);
             array_set(
                 out,
                 core,
                 global_session,
-                c"after-bind-key",
-                c"5",
-                Some(c"display-message \"unterminated"),
+                "after-bind-key",
+                "5",
+                Some("display-message \"unterminated"),
                 false,
             );
-            array_set(out, core, global_session, c"after-bind-key", c"4", Some(c"list-keys"), true);
+            array_set(out, core, global_session, "after-bind-key", "4", Some("list-keys"), true);
 
             // A scalar option is not an array.
-            array_set(out, core, session, c"base-index", c"0", Some(c"x"), false);
+            array_set(out, core, session, "base-index", "0", Some("x"), false);
 
             // Unsetting removes a local value and resets a global one to its default.
-            unset(out, core, session, c"base-index", None);
-            unset(out, core, session, c"base-index", None);
-            unset(out, core, global_session, c"status-left", None);
-            unset(out, core, window, c"window-status-style", None);
-            unset(out, core, pane, c"@user", None);
-            unset(out, core, global_window, c"pane-colours", None);
+            unset(out, core, session, "base-index", None);
+            unset(out, core, session, "base-index", None);
+            unset(out, core, global_session, "status-left", None);
+            unset(out, core, window, "window-status-style", None);
+            unset(out, core, pane, "@user", None);
+            unset(out, core, global_window, "pane-colours", None);
         }
 
         #[test]

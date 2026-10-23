@@ -2,7 +2,7 @@ use super::Client;
 use crate::app::core::CoreState;
 use crate::kernel::client_flags::ClientFlags;
 use crate::kernel::model_key::{ClientKey, SessionKey};
-use crate::tmux_transport::PeerMessage;
+use crate::tmux_transport::test_support::received_message;
 use bstr::BString;
 use soma_tmux_ipc::{FrameHeader, MessageType, WIRE_HEADER_LEN};
 
@@ -24,14 +24,14 @@ pub(crate) fn identify_environment(
     key: ClientKey,
     entry: &[u8],
 ) {
-    let mut message = PeerMessage::from_parts(
+    let mut message = received_message(
         FrameHeader {
             message_type: u32::from(MessageType::MSG_IDENTIFY_ENVIRON),
             encoded_len: (WIRE_HEADER_LEN + entry.len()) as u32,
             peer_id: 0,
             process_id: 0,
         },
-        entry.to_vec(),
+        entry,
         None,
     );
     let (mut io, peers) = driver.io_context_and_peers();
@@ -52,14 +52,14 @@ pub(crate) fn identify_terminal(
         (MessageType::MSG_IDENTIFY_STDIN, Some(Descriptor::owned(stdin))),
         (MessageType::MSG_IDENTIFY_DONE, None),
     ] {
-        let mut message = PeerMessage::from_parts(
+        let mut message = received_message(
             FrameHeader {
                 message_type: u32::from(message_type),
                 encoded_len: WIRE_HEADER_LEN as u32,
                 peer_id: 0,
                 process_id: 0,
             },
-            Vec::new(),
+            &[],
             descriptor,
         );
         let (mut io, peers) = driver.io_context_and_peers();
@@ -76,14 +76,14 @@ pub(crate) fn identify_cwd(
 ) {
     let mut payload = path.to_vec();
     payload.push(0);
-    let mut message = PeerMessage::from_parts(
+    let mut message = received_message(
         FrameHeader {
             message_type: u32::from(MessageType::MSG_IDENTIFY_CWD),
             encoded_len: (WIRE_HEADER_LEN + payload.len()) as u32,
             peer_id: 0,
             process_id: 0,
         },
-        payload,
+        &payload,
         None,
     );
     let (mut io, peers) = driver.io_context_and_peers();
@@ -127,7 +127,7 @@ pub(crate) fn register_client(
     session: Option<SessionKey>,
 ) -> ClientKey {
     let clients = ui.clients();
-    let mut owner = Box::new(Client::empty());
+    let mut owner = Client::empty();
     owner.identify_name(Some(BString::from(name)));
     owner.apply_flags(flags, ClientFlags::empty());
     let key = clients.with_registry_and_clients_mut(|models, clients| {

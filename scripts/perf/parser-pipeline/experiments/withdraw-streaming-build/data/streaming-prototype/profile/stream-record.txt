@@ -1,0 +1,22 @@
+TRACE preflight default-bindings308 bytes=33413 commands=958 blocks=553 max_depth=4 topology_and_text_equal=true
+TRACE preflight example_tmux.conf bytes=1819 commands=37 blocks=0 max_depth=0 topology_and_text_equal=true
+TRACE preflight synthetic10k bytes=945590 commands=26632 blocks=15238 max_depth=4 topology_and_text_equal=true
+TRACE preflight blocks2499 bytes=37494 commands=2500 blocks=2499 max_depth=2499 topology_and_text_equal=true
+TRACE preflight inline-if9996 bytes=129957 commands=1 blocks=0 max_depth=0 topology_and_text_equal=true
+TRACE preflight multiline-if4998 bytes=64984 commands=1 blocks=0 max_depth=0 topology_and_text_equal=true
+TRACE preflight long-args9996 bytes=20001 commands=1 blocks=0 max_depth=0 topology_and_text_equal=true
+TRACE lifecycle preflight start shallow64
+TRACE lifecycle preflight shallow64 source_bytes=1264 commands=67 blocks=64 max_depth=64 print_modes=4 template_replaced=true source_unchanged=true unique_final_release=true
+TRACE lifecycle preflight start medium512
+TRACE lifecycle preflight medium512 source_bytes=9776 commands=515 blocks=512 max_depth=512 print_modes=4 template_replaced=true source_unchanged=true unique_final_release=true
+TRACE lifecycle preflight start deep2499
+TRACE lifecycle preflight deep2499 source_bytes=47529 commands=2502 blocks=2499 max_depth=2499 print_modes=4 template_replaced=true source_unchanged=true unique_final_release=true
+TRACE real preflight start default-bindings308
+TRACE real preflight default-bindings308 source_bytes=33413 commands=958 print_bytes=37231 copy_commands=958 unique_final_release=true
+TRACE real preflight start synthetic10k
+TRACE real preflight synthetic10k source_bytes=945590 commands=26632 print_bytes=1032467 copy_commands=26632 unique_final_release=true
+Benchmarking load-real/synthetic10k: Profiling for 3.0000 s
+Benchmarking load-real/synthetic10k: Complete (Analysis Disabled)
+
+[ perf record: Woken up 5 times to write data ]
+[ perf record: Captured and wrote 0.508 MB /data/Work/JackDrogon/Code/Soma/_ref/progress/cmd-pipeline-perf/evidence/p16-stream/profile/stream.data (12685 samples) ]

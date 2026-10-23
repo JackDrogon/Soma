@@ -1,6 +1,5 @@
 use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::ffi::CString;
 use std::rc::Rc;
 
 use bstr::{BStr, BString};
@@ -66,7 +65,7 @@ impl PaneUiState {
     }
 
     /// Retains the current copy/view state after ending the companion borrow, without mode dispatch.
-    pub(in crate::ui) fn copy_mode_state(&self, pane: PaneKey) -> Option<Rc<RefCell<CopyModeState>>> {
+    pub(crate) fn copy_mode_state(&self, pane: PaneKey) -> Option<Rc<RefCell<CopyModeState>>> {
         self.assert_unborrowed();
         let records = self
             .records
@@ -129,17 +128,17 @@ impl PanePresentationAccess for PaneUiState {
         pane_mode_value(&state.borrow(), value, options)
     }
 
-    fn copy_word(&self, pane: PaneKey, separators: &[u8], x: u32, y: u32) -> Option<CString> {
+    fn copy_word(&self, pane: PaneKey, separators: &[u8], x: u32, y: u32) -> Option<BString> {
         let state = self.copy_mode_state(pane)?;
         window_copy_get_word(&state.borrow(), separators, x, y)
     }
 
-    fn copy_line(&self, pane: PaneKey, y: u32) -> Option<CString> {
+    fn copy_line(&self, pane: PaneKey, y: u32) -> Option<BString> {
         let state = self.copy_mode_state(pane)?;
         window_copy_get_line(&state.borrow(), y)
     }
 
-    fn copy_hyperlink(&self, pane: PaneKey, x: u32, y: u32) -> Option<CString> {
+    fn copy_hyperlink(&self, pane: PaneKey, x: u32, y: u32) -> Option<BString> {
         let state = self.copy_mode_state(pane)?;
         window_copy_get_hyperlink(&state.borrow(), x, y)
     }
@@ -204,7 +203,6 @@ mod tests {
     use crate::app::core::{CoreState, test_support::test_core};
     use crate::format::{FormatFlags, FormatTag};
     use crate::kernel::geometry::Size;
-    use crate::kernel::slots::GenerationalKey;
     use crate::mux::window::{Pane, test_support};
     use crate::ui::mode::copy::WINDOW_VIEW_MODE;
     use crate::ui::mode::descriptor::WindowModeDescriptor;
@@ -251,7 +249,7 @@ mod tests {
     }
 
     static MODE: ModeFixture = {
-        let mut mode = ModeFixture::new(&MODE, c"port-mode", WindowPanesFlags::HIDE_PANE_STATUS, free);
+        let mut mode = ModeFixture::new(&MODE, "port-mode", WindowPanesFlags::HIDE_PANE_STATUS, free);
         mode.set_formats(Some(formats));
         mode
     };
@@ -284,7 +282,7 @@ mod tests {
         let borrow = core.format_borrow();
         let unregistered = core
             .mux_borrow()
-            .with_registry_mut(|registry| registry.insert_pane(Box::new(Pane::empty())));
+            .with_registry_mut(|registry| registry.insert_pane(Pane::empty()));
         assert_eq!(ui.with_pane_ui(unregistered, |_| ()), None);
         assert_eq!(borrow.pane_mode_facts(unregistered), Some(PaneModeFacts::default()));
         assert_eq!(
@@ -310,7 +308,7 @@ mod tests {
             Some(PaneModeSummary {
                 count: 1,
                 kind: PaneModeKind::Other,
-                name: Some(c"port-mode"),
+                name: Some("port-mode"),
             })
         );
         insert_mode(&core, registered, &WINDOW_VIEW_MODE);
@@ -326,7 +324,7 @@ mod tests {
             Some(PaneModeSummary {
                 count: 2,
                 kind: PaneModeKind::View,
-                name: Some(c"view-mode"),
+                name: Some("view-mode"),
             })
         );
         assert!(Modes::new(ui).is_current(registered, &WINDOW_VIEW_MODE));

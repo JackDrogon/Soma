@@ -422,8 +422,8 @@ fn menu_window_status_position(client: &Client, status_lines: u32, index: i32) -
         })
 }
 
-pub(in crate::command) const CMD_DISPLAY_MENU_EXEC: CmdExec = cmd_display_menu_exec;
-pub(in crate::command) const CMD_DISPLAY_POPUP_EXEC: CmdExec = cmd_display_popup_exec;
+pub(crate) const CMD_DISPLAY_MENU_EXEC: CmdExec = cmd_display_menu_exec;
+pub(crate) const CMD_DISPLAY_POPUP_EXEC: CmdExec = cmd_display_popup_exec;
 /// Port of `cmd_display_menu_exec()`: builds menu entries in argument order, then positions/displays them.
 /// Requires a resolved pane and target client. Reports choice, arity and border errors in upstream
 /// order; empty menus and display refusals finish normally without waiting on an overlay.
@@ -1002,7 +1002,7 @@ mod tests {
                 !CMD_DISPLAY_POPUP_ENTRY
                     .args
                     .template
-                    .to_bytes()
+                    .as_bytes()
                     .contains(&b'N')
             );
         }

@@ -1,5 +1,5 @@
 use super::NotificationData;
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 use bstr::BString;
 
 macro_rules! define_notifications {

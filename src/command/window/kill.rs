@@ -15,7 +15,7 @@ use crate::server::window_resizes::WindowResizes;
 use std::ptr;
 
 use bstr::BStr;
-pub(in crate::command) const CMD_KILL_WINDOW_EXEC: CmdExec = cmd_kill_window_exec;
+pub(crate) const CMD_KILL_WINDOW_EXEC: CmdExec = cmd_kill_window_exec;
 /// Executes `kill-window` and `unlink-window`, port of `cmd_kill_window_exec()` in `cmd-kill-window.c`.
 /// Kills `-t` or filtered others (`-a`/`-f`), or unlinks it and recalculates sizes (`-k` permits a last
 /// session link). Reports `-f` without `-a` and unforced unlinking of a singly linked window.

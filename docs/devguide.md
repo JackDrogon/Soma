@@ -40,7 +40,10 @@
   OS 边界白名单内。
 - 字节串约定：终端、环境、参数、选项、缓冲区等数据按原始字节处理。拥有型用 `Vec<u8>` 或
   `bstr::BString`，借用型用 `&[u8]` 或 `&BStr`，字符串操作优先用 `bstr` 的 `ByteSlice`/`ByteVec`；
-  `CString`/`CStr` 只出现在 OS 调用与 NUL 结尾边界。`BStr` 的 `Display` 会把非法字节替换为
+  编译期文本用 `&'static str`。`CString`/`CStr`/`c_char`/`c"…"` 不出现在任何接口里，只作三处 OS 边界的私有表示：
+  process 的 exec 镜像（`src/process/exec_string.rs`，fork 前备好）、NSS 查询（`src/platform/query.rs`）与 `system(3)`
+  （`src/platform/system.rs`）；C 的“遇 NUL 截断”用 `text::c_string_bytes` 原地显式写出。源码规则 `c-strings` 守住这条
+  （[计划](../plans/cstr-removal.md)）。`BStr` 的 `Display` 会把非法字节替换为
   U+FFFD，只能用于日志和调试，写给终端、client、control、文件或子进程的输出必须原样写出字节。
   不得为方便改用 `String` 或 lossy UTF-8。
 - 单元测试写在被测文件内唯一的 `#[cfg(test)] mod tests` 中（多组用内部子模块），不新增独立的
@@ -59,7 +62,7 @@
 - OS 边界的错误类型为 `std::io::Error`（`io::Result`），上报时作为 kind 的 `source` 字段。`Errno` 只出现在边界：系统
   调用处用 `?` 转换；std 没有 stable `ErrorKind` 的 errno（EIO、ENOEXEC、ECHILD、ELOOP 等）按原始数值比较；私有文件
   协议里编解码的 errno 数值。用户可见的错误原因用 `ByteWriter::os_error`（C locale 的 `strerror` 文本）。
-- 事件基础设施已完成定向替换：`src/runtime/` 的 Tokio 后端是唯一产品实现，legacy 后端、
+- 事件基础设施已完成定向替换：`crates/soma-runtime/` 的 Tokio 后端是唯一产品实现，legacy 后端、
   `tokio-backend` feature、过渡期私有 FFI 和原生 libevent 链接都已删除。新增代码不得引入
   后端选择开关或运行时 fallback。使用原版
   Tokio，不维护 Tokio/mio fork；旧的 libevent 声明聚合方案不再推进。

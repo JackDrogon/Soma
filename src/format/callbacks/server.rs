@@ -114,7 +114,7 @@ pub(super) fn format_cb_start_time(ft: &mut FormatTree) -> Option<i64> {
 /// Port of `format_cb_tree_mode_format()`; produces `#{tree_mode_format}` as the tree mode template.
 /// Needs no target and shares the template with the mode descriptor.
 pub(super) fn format_cb_tree_mode_format(_tree: &mut FormatTree) -> Option<BString> {
-    Some(literal_value(WINDOW_TREE_DEFAULT_FORMAT.to_bytes()))
+    Some(literal_value(WINDOW_TREE_DEFAULT_FORMAT.as_bytes()))
 }
 /// Port of `format_cb_uid()`; produces `#{uid}` as the server's real decimal UID, with no target required.
 pub(super) fn format_cb_uid(_tree: &mut FormatTree) -> Option<BString> {

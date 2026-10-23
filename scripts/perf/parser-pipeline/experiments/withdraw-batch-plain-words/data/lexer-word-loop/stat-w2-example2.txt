@@ -1,0 +1,21 @@
+TRACE perf-stat probe label=p6a symbol='<parser::command::parser::Context>::parse' address=0x000000000050ec20
+TRACE perf-stat start label=p6a kind=base filter=^nomatch$
+TRACE perf-stat start label=p6a kind=run filter=^lex-grammar-ast/example_tmux.conf/descent$
+TRACE perf-stat probe label=w2a symbol='<parser::command::parser::Context>::parse' address=0x000000000050f190
+TRACE perf-stat start label=w2a kind=base filter=^nomatch$
+TRACE perf-stat start label=w2a kind=run filter=^lex-grammar-ast/example_tmux.conf/descent$
+TRACE perf-stat probe label=w2b symbol='<parser::command::parser::Context>::parse' address=0x000000000050f190
+TRACE perf-stat start label=w2b kind=base filter=^nomatch$
+TRACE perf-stat start label=w2b kind=run filter=^lex-grammar-ast/example_tmux.conf/descent$
+TRACE perf-stat probe label=p6b symbol='<parser::command::parser::Context>::parse' address=0x000000000050ec20
+TRACE perf-stat start label=p6b kind=base filter=^nomatch$
+TRACE perf-stat start label=p6b kind=run filter=^lex-grammar-ast/example_tmux.conf/descent$
+per iteration                        p6a           w2a           w2b           p6b
+iterations                    3.9862e+05    4.2335e+05    4.2486e+05    4.0907e+05
+cycles:u                           30449         29039         28797         29995
+instructions:u                1.0219e+05         97237         97164    1.0216e+05
+ls_bad_status2.stli_other:u        1958.7        1418.9        1394.7        1945.4
+branch-misses:u                    42.92        38.236        39.448        43.423
+de_dis_uop_queue_empty_di0:u        1745.1        1840.2        1702.9        1701.4
+op_cache_hit_miss.op_cache_miss:u        2094.9        2639.5        2698.7        2055.9
+cpu55 busy=1%

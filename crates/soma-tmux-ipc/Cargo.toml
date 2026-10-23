@@ -5,6 +5,8 @@ name = "soma-tmux-ipc"
 version = "0.1.0"
 edition.workspace = true
 authors.workspace = true
+description = "Stateless rules of the tmux private client/server protocol: message types, frame header, payload layouts"
+readme = "README.md"
 publish = false
 
 [lib]

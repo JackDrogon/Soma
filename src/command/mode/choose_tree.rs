@@ -30,7 +30,7 @@ const _: [&WindowModeDescriptor; 6] = [
 
 use crate::kernel::sort::SortOrder;
 use crate::ui::sort::sort_order_from_string;
-pub(in crate::command) const CMD_CHOOSE_TREE_EXEC: CmdExec = cmd_choose_tree_exec;
+pub(crate) const CMD_CHOOSE_TREE_EXEC: CmdExec = cmd_choose_tree_exec;
 /// Executes `choose-tree`, `choose-client`, `choose-buffer`, `customize-mode`, `switch-mode`, and
 /// `display-panes`, port of `cmd_choose_tree_exec()` in `cmd-choose-tree.c`. Validates `-O`, chooses
 /// the mode, and passes copied arguments (`-F`/`-f`/`-K`, display flags, `-Z`, and templates) with the

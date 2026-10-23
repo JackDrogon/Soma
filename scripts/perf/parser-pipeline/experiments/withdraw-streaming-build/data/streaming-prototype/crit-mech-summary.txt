@@ -1,0 +1,6 @@
+# /data/Work/JackDrogon/Code/Soma/_ref/progress/cmd-pipeline-perf/evidence/p16-stream/crit-mech: 12 blocks, 0 excluded (sibling limit 50.0 permille)
+metric                                         n    change                95% CI  block sd  A1/A2 sd
+build-real/default-bindings308                12    +2.96%      [+2.42%, +3.51%]     0.83%      nan%
+build-real/synthetic10k                       12    +3.52%      [+2.98%, +4.06%]     0.82%      nan%
+lex-grammar-ast/default-bindings308/descent   12   +38.97%    [+37.80%, +40.15%]     1.33%      nan%
+lex-grammar-ast/synthetic10k/descent          12   +36.13%    [+35.10%, +37.16%]     1.19%      nan%

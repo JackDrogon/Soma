@@ -4,10 +4,11 @@ use nix::unistd::Pid;
 use tokio::sync::watch;
 
 use super::job_transport::{JobControl, JobOutputSender};
-use crate::kernel::identity::{JobId, ResourceId};
+use crate::kernel::identity::JobId;
 use crate::kernel::model_key::{FormatJobKey, IfShellKey, RunShellKey};
 use crate::platform::log::LogBytes;
-use crate::runtime::JobTerminalCause;
+use crate::runtime::StreamTerminalCause;
+use crate::runtime::identity::ResourceId;
 
 /// Registry-owned background process, mirroring tmux's `struct job`.
 /// Owns notification subscriptions and unread output; the resource table owns its descriptor and task.
@@ -26,7 +27,7 @@ pub struct Job {
     output: JobOutputSender,
     control: watch::Sender<JobControl>,
     input: Vec<u8>,
-    terminal: Option<JobTerminalCause>,
+    terminal: Option<StreamTerminalCause>,
     child_reaped: bool,
     release: Option<JobRelease>,
 }
@@ -165,12 +166,12 @@ impl Job {
     }
 
     /// Returns the transport's terminal cause when one has arrived.
-    pub(crate) fn terminal(&self) -> Option<JobTerminalCause> {
+    pub(crate) fn terminal(&self) -> Option<StreamTerminalCause> {
         self.terminal
     }
 
     /// Records the transport's terminal cause.
-    pub(crate) fn set_terminal(&mut self, terminal: Option<JobTerminalCause>) {
+    pub(crate) fn set_terminal(&mut self, terminal: Option<StreamTerminalCause>) {
         self.terminal = terminal;
     }
 

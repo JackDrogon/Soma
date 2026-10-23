@@ -4,11 +4,11 @@ use crate::language::{ArgumentParseSpec, CmdEntryFlags, CommandId, CommandSpec, 
 
 pub static CMD_DELETE_BUFFER_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::DeleteBuffer,
-    name: c"delete-buffer",
-    description: c"Delete a paste buffer.",
-    alias: Some(c"deleteb"),
+    name: "delete-buffer",
+    description: "Delete a paste buffer.",
+    alias: Some("deleteb"),
     args: ArgumentParseSpec {
-        template: c"b:",
+        template: "b:",
         lower: 0,
         upper: 0,
         cb: None,
@@ -21,16 +21,16 @@ pub static CMD_DELETE_BUFFER_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_LIST_BUFFERS_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::ListBuffers,
-    name: c"list-buffers",
-    description: c"List paste buffers.",
-    alias: Some(c"lsb"),
+    name: "list-buffers",
+    description: "List paste buffers.",
+    alias: Some("lsb"),
     args: ArgumentParseSpec {
-        template: c"F:f:O:r",
+        template: "F:f:O:r",
         lower: 0,
         upper: 0,
         cb: None,
     },
-    usage: c"[-F format] [-f filter] [-O order]",
+    usage: "[-F format] [-f filter] [-O order]",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec::NONE,
     flags: CmdEntryFlags::AFTER_HOOK,
@@ -38,16 +38,16 @@ pub static CMD_LIST_BUFFERS_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_LOAD_BUFFER_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::LoadBuffer,
-    name: c"load-buffer",
-    description: c"Load a file into a paste buffer.",
-    alias: Some(c"loadb"),
+    name: "load-buffer",
+    description: "Load a file into a paste buffer.",
+    alias: Some("loadb"),
     args: ArgumentParseSpec {
-        template: c"b:t:w",
+        template: "b:t:w",
         lower: 1,
         upper: 1,
         cb: None,
     },
-    usage: c"[-b buffer-name] [-t target-client] path",
+    usage: "[-b buffer-name] [-t target-client] path",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec::NONE,
     flags: CmdEntryFlags::AFTER_HOOK
@@ -57,16 +57,16 @@ pub static CMD_LOAD_BUFFER_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_PASTE_BUFFER_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::PasteBuffer,
-    name: c"paste-buffer",
-    description: c"Paste a buffer into a pane.",
-    alias: Some(c"pasteb"),
+    name: "paste-buffer",
+    description: "Paste a buffer into a pane.",
+    alias: Some("pasteb"),
     args: ArgumentParseSpec {
-        template: c"db:prSs:t:",
+        template: "db:prSs:t:",
         lower: 0,
         upper: 0,
         cb: None,
     },
-    usage: c"[-dprS] [-s separator] [-b buffer-name] [-t target-pane]",
+    usage: "[-dprS] [-s separator] [-b buffer-name] [-t target-pane]",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec {
         flag: Some(b't'),
@@ -78,16 +78,16 @@ pub static CMD_PASTE_BUFFER_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_SAVE_BUFFER_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::SaveBuffer,
-    name: c"save-buffer",
-    description: c"Save a paste buffer to a file.",
-    alias: Some(c"saveb"),
+    name: "save-buffer",
+    description: "Save a paste buffer to a file.",
+    alias: Some("saveb"),
     args: ArgumentParseSpec {
-        template: c"ab:",
+        template: "ab:",
         lower: 1,
         upper: 1,
         cb: None,
     },
-    usage: c"[-a] [-b buffer-name] path",
+    usage: "[-a] [-b buffer-name] path",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec::NONE,
     flags: CmdEntryFlags::AFTER_HOOK,
@@ -95,16 +95,16 @@ pub static CMD_SAVE_BUFFER_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_SET_BUFFER_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::SetBuffer,
-    name: c"set-buffer",
-    description: c"Create or modify a paste buffer.",
-    alias: Some(c"setb"),
+    name: "set-buffer",
+    description: "Create or modify a paste buffer.",
+    alias: Some("setb"),
     args: ArgumentParseSpec {
-        template: c"ab:t:n:w",
+        template: "ab:t:n:w",
         lower: 0,
         upper: 1,
         cb: None,
     },
-    usage: c"[-aw] [-b buffer-name] [-n new-buffer-name] [-t target-client] [data]",
+    usage: "[-aw] [-b buffer-name] [-n new-buffer-name] [-t target-client] [data]",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec::NONE,
     flags: CmdEntryFlags::AFTER_HOOK
@@ -114,11 +114,11 @@ pub static CMD_SET_BUFFER_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_SHOW_BUFFER_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::ShowBuffer,
-    name: c"show-buffer",
-    description: c"Print a paste buffer.",
-    alias: Some(c"showb"),
+    name: "show-buffer",
+    description: "Print a paste buffer.",
+    alias: Some("showb"),
     args: ArgumentParseSpec {
-        template: c"b:",
+        template: "b:",
         lower: 0,
         upper: 0,
         cb: None,

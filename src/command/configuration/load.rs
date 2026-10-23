@@ -11,9 +11,9 @@ use crate::kernel::model_key::ClientKey;
 use crate::kernel::queue_item::QueueItemId;
 use crate::kernel::target::ResolvedTarget;
 use crate::language::{CmdList, CmdParseFlags};
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::log::LogBytes;
 use crate::queue::{QueueState, QueueStateFlags, cmdq_get_command};
+use crate::text::c_string_bytes;
 
 /// Borrowed config origin and insertion context, without owning parser or queue state.
 struct ConfigCommandSource<'a> {
@@ -183,22 +183,22 @@ pub(crate) mod tests {
     use crate::language::{
         ArgumentParseSpec, CmdEntryFlags, Command, CommandId, CommandSpec, CommandTargetSpec,
     };
-    use std::ffi::{CStr, CString, OsStr};
+    use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
 
     static CHECK_STATE_ENTRY: CommandSpec = CommandSpec {
         id: CommandId::SourceFile,
-        name: c"check-source-state",
-        description: c"",
+        name: "check-source-state",
+        description: "",
         alias: None,
         args: ArgumentParseSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
             cb: None,
         },
-        usage: c"",
+        usage: "",
         source: CommandTargetSpec::NONE,
         target: CommandTargetSpec::NONE,
         flags: CmdEntryFlags::empty(),
@@ -413,24 +413,21 @@ pub(crate) mod tests {
         }
     }
 
-    fn c_path(path: &Path) -> CString {
-        CString::new(
+    fn path_bytes(path: &Path) -> BString {
+        BString::from(
             path.as_os_str()
                 .as_bytes(),
         )
-        .expect("scratch paths have no NUL")
     }
 
     /// Loads `path` only to parse it, so nothing reaches the command queue.
-    fn parse_only(core: &CoreState, path: &CStr, flags: CmdParseFlags) -> Result<()> {
-        load_cfg(core.command_borrow(), path.to_bytes(), None, flags | CmdParseFlags::PARSE_ONLY)
+    fn parse_only(core: &CoreState, path: &[u8], flags: CmdParseFlags) -> Result<()> {
+        load_cfg(core.command_borrow(), path, None, flags | CmdParseFlags::PARSE_ONLY)
     }
 
     /// `path: <strerror text>`, the cause C recorded for a file it could not use.
-    fn open_failure_cause(path: &CStr, reason: &[u8]) -> Vec<u8> {
-        let mut expected = path
-            .to_bytes()
-            .to_vec();
+    fn open_failure_cause(path: &[u8], reason: &[u8]) -> Vec<u8> {
+        let mut expected = path.to_vec();
         expected.extend_from_slice(b": ");
         expected.extend_from_slice(reason);
         expected
@@ -440,7 +437,7 @@ pub(crate) mod tests {
     #[test]
     fn an_unreadable_config_file_reports_its_path_and_reason() {
         let core = crate::app::core::test_support::test_core();
-        let path = c"/nonexistent-soma-cfg/\xff.conf";
+        let path = b"/nonexistent-soma-cfg/\xff.conf";
         let loaded = parse_only(&core, path, CmdParseFlags::empty());
         assert!(loaded.is_err(), "a missing config file must report failure");
         assert_eq!(stored_causes(&core), vec![open_failure_cause(path, b"No such file or directory")]);
@@ -453,11 +450,11 @@ pub(crate) mod tests {
         let directory = scratch_directory("symlink-loop");
         let path = directory.join(OsStr::from_bytes(b"loop-\xff"));
         std::os::unix::fs::symlink(&path, &path).unwrap();
-        let path_bytes = c_path(&path);
+        let path_bytes = path_bytes(&path);
         let loaded = parse_only(&core, &path_bytes, CmdParseFlags::QUIET);
         assert!(loaded.is_err(), "a symlink loop must not be skipped");
         let mut expected = path_bytes
-            .as_bytes()
+            .as_slice()
             .to_vec();
         expected.extend_from_slice(b": Too many levels of symbolic links");
         assert_eq!(stored_causes(&core), vec![expected]);
@@ -471,8 +468,8 @@ pub(crate) mod tests {
         let directory = scratch_directory("quiet");
         let not_a_directory = directory.join("plain");
         std::fs::write(&not_a_directory, b"").expect("failed to write plain file");
-        let beneath_a_file = c_path(&not_a_directory.join("tmux.conf"));
-        assert!(parse_only(&core, c"/nonexistent-soma-cfg/tmux.conf", CmdParseFlags::QUIET).is_ok());
+        let beneath_a_file = path_bytes(&not_a_directory.join("tmux.conf"));
+        assert!(parse_only(&core, b"/nonexistent-soma-cfg/tmux.conf", CmdParseFlags::QUIET).is_ok());
         assert!(stored_causes(&core).is_empty(), "a quiet missing file left a cause");
         assert!(parse_only(&core, &beneath_a_file, CmdParseFlags::QUIET).is_err());
         assert_eq!(stored_causes(&core), vec![open_failure_cause(&beneath_a_file, b"Not a directory")]);
@@ -486,11 +483,9 @@ pub(crate) mod tests {
         let directory = scratch_directory("bytes");
         let config = directory.join("high\u{e9}.conf");
         std::fs::write(&config, b"set -g @soma-cfg-test 'a\xffb'\r\n}\n").expect("failed to write config");
-        let path = c_path(&config);
+        let path = path_bytes(&config);
         assert!(parse_only(&core, &path, CmdParseFlags::empty()).is_err());
-        let mut expected = path
-            .to_bytes()
-            .to_vec();
+        let mut expected = path.to_vec();
         expected.extend_from_slice(b":2: syntax error");
         assert_eq!(stored_causes(&core), vec![expected]);
         std::fs::remove_dir_all(&directory).expect("failed to clean cfg scratch directory");
@@ -507,7 +502,7 @@ pub(crate) mod tests {
                 .raw_os_error(),
             Some(rustix::io::Errno::ISDIR.raw_os_error())
         );
-        assert!(parse_only(&core, &c_path(&directory), CmdParseFlags::empty()).is_ok());
+        assert!(parse_only(&core, &path_bytes(&directory), CmdParseFlags::empty()).is_ok());
         assert!(stored_causes(&core).is_empty(), "an unreadable file left a cause");
         std::fs::remove_dir_all(&directory).expect("failed to clean cfg scratch directory");
     }

@@ -10,6 +10,7 @@ use crate::command::queue::BindingPolicy;
 use crate::command::queue::queues::CommandQueues;
 use crate::config::key_bindings::{KeyBinding, KeyTableRef};
 use crate::config::options::OptionOwner;
+use crate::deadline::{DeadlineKind, DeadlineOwner};
 use crate::kernel::border::PaneBorderLines;
 use crate::kernel::client_flags::ClientFlags;
 use crate::kernel::geometry::{Point, Rect, Size};
@@ -31,7 +32,6 @@ use crate::mux::window::{
 };
 use crate::mux::{ModelRegistry, SessionChoice};
 use crate::platform::log::{LogBytes, log_get_level};
-use crate::runtime::{DeadlineKind, DeadlineOwner};
 use crate::server::ServerActions;
 use crate::server::window_menu::close_menu as menu_close;
 use crate::tty::TtyOutputCommand;
@@ -1325,7 +1325,7 @@ fn select_dispatch_tables(
         command
             .clients()
             .bindings(),
-        name.to_bytes(),
+        name.as_bytes(),
         true,
     )
     .expect("created mode key table should exist");
@@ -2165,7 +2165,7 @@ pub(crate) mod tests {
                 let core = crate::app::core::test_support::test_core();
                 let client_key = core
                     .client_borrow()
-                    .with_clients_mut(|clients| clients.insert_client(Box::new(Client::empty())));
+                    .with_clients_mut(|clients| clients.insert_client(Client::empty()));
                 let event = KeyEvent {
                     key: Key::MOUSE,
                     m: MouseEvent {
@@ -2407,7 +2407,7 @@ pub(crate) mod tests {
         use crate::kernel::model_key::WindowKey;
         use crate::language::{ArgumentParseSpec, CommandSpec};
         use crate::queue::QueueState;
-        use crate::runtime::{ModelLink, NativeEndpoint};
+        use crate::runtime::NativeEndpoint;
         use crate::server::terminal_viewport;
         use crate::server::window_menu::display_menu as menu_display;
         use crate::tty::DragAction;
@@ -2421,9 +2421,9 @@ pub(crate) mod tests {
         use std::rc::Rc;
 
         static TAIL: CommandSpec = CommandSpec {
-            name: c"test-key-tail",
+            name: "test-key-tail",
             args: ArgumentParseSpec {
-                template: c"",
+                template: "",
                 lower: 1,
                 upper: 1,
                 cb: None,
@@ -2536,21 +2536,10 @@ pub(crate) mod tests {
         fn application_sink(core: &CoreState, pane: PaneKey) -> UnixStream {
             let (writer, reader) = UnixStream::pair().unwrap();
             core.mux_borrow()
-                .with_registry_and_pane_process_mut(|models, processes| {
-                    let id = models
-                        .pane(pane)
-                        .unwrap()
-                        .id();
-                    processes
-                        .get_mut(pane)
-                        .unwrap()
+                .with_pane_process_mut(pane, |record| {
+                    record
                         .io_mut()
-                        .install_endpoint(NativeEndpoint::create(
-                            writer.into(),
-                            ModelLink::Pane(id),
-                            true,
-                            true,
-                        ));
+                        .install_endpoint(NativeEndpoint::create(writer.into(), true, true));
                 });
             reader
         }

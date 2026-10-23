@@ -1,9 +1,10 @@
 #![allow(unsafe_code)]
 
+use crate::text::c_string_bytes;
 use bstr::BString;
 use nix::libc;
 use rustix::process::{Gid, Uid};
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 use std::mem::MaybeUninit;
 use std::ptr;
 
@@ -15,14 +16,14 @@ pub(super) enum UserField {
     Shell,
 }
 
-/// Borrowed NSS query by numeric identity or terminated byte name, with the requested user field.
+/// Borrowed NSS query by numeric identity or raw byte name, with the requested user field.
 /// It owns neither the query name nor the libc result storage.
 #[derive(Clone, Copy)]
 pub(super) enum Query<'a> {
     UserId(Uid, UserField),
-    UserName(&'a CStr, UserField),
+    UserName(&'a [u8], UserField),
     GroupId(Gid),
-    GroupName(&'a CStr),
+    GroupName(&'a [u8]),
 }
 
 /// One NSS attempt: an owned field, an absent/failed query, or ERANGE requiring larger storage.
@@ -50,12 +51,14 @@ impl Query<'_> {
                     libc::getpwuid_r(uid.as_raw(), user.as_mut_ptr(), storage, buffer.len(), &mut user_result)
                 }
                 Self::UserName(name, _) => {
+                    let name = terminated_name(name);
                     libc::getpwnam_r(name.as_ptr(), user.as_mut_ptr(), storage, buffer.len(), &mut user_result)
                 }
                 Self::GroupId(gid) => {
                     libc::getgrgid_r(gid.as_raw(), group.as_mut_ptr(), storage, buffer.len(), &mut group_result)
                 }
                 Self::GroupName(name) => {
+                    let name = terminated_name(name);
                     libc::getgrnam_r(name.as_ptr(), group.as_mut_ptr(), storage, buffer.len(), &mut group_result)
                 }
             };
@@ -90,4 +93,9 @@ impl Query<'_> {
             Lookup::Found(id, BString::from(CStr::from_ptr(value).to_bytes()))
         }
     }
+}
+
+/// Keep both named NSS calls on the same first-NUL boundary.
+fn terminated_name(name: &[u8]) -> CString {
+    CString::new(c_string_bytes(name)).expect("the name was cut at its first NUL")
 }

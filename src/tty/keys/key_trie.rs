@@ -5,7 +5,8 @@ use crate::kernel::key::{KEYC_NUSER, Key};
 use crate::log_debug;
 use crate::platform::log::LogBytes;
 use crate::platform::text_diagnostics::{LoggedCharacterTable, Utf8CharExt};
-use crate::text::utf8::{Utf8Char, Utf8DecodeStatus, until_nul};
+use crate::text::c_string_bytes;
+use crate::text::utf8::{Utf8Char, Utf8DecodeStatus};
 use crate::text::width::WidthTable;
 use crate::tty::Tty;
 use crate::tty::term::TermCaps;
@@ -99,7 +100,7 @@ impl KeyTrie {
         }
         for terminfo in &TERMINFO_KEYS {
             let sequence = term.string(terminfo.code);
-            keys.add(characters, sequence.to_bytes(), terminfo.key);
+            keys.add(characters, sequence, terminfo.key);
         }
         for (key, sequence) in user_keys {
             let ArrayKey::Index(index) = key else {
@@ -154,7 +155,7 @@ impl KeyTrie {
         log_debug!(
             "{name}: next key is {} ({}) (expired={})",
             input.len(),
-            LogBytes::new(until_nul(input)),
+            LogBytes::new(c_string_bytes(input)),
             i32::from(expired),
             name = name,
         );
@@ -209,7 +210,7 @@ impl KeyTrie {
         let key = Key::from(u64::from(packed));
         log_debug!(
             "{name}: UTF-8 key {} {:#x}",
-            LogBytes::new(until_nul(character.as_bytes())),
+            LogBytes::new(c_string_bytes(character.as_bytes())),
             u64::from(key),
             name = name
         );
@@ -304,11 +305,7 @@ pub(super) mod tests {
     }
 
     /// Registers a named client and binds the standalone terminal to its identity.
-    pub(in super::super) fn register_test_client(
-        terminal: &mut Tty,
-        core: &CoreState,
-        name: &[u8],
-    ) -> ClientKey {
+    pub(crate) fn register_test_client(terminal: &mut Tty, core: &CoreState, name: &[u8]) -> ClientKey {
         let key = test_support::register_test_client(core, name);
         terminal.set_client_identity(core.handle(), key);
         key
@@ -324,7 +321,6 @@ pub(super) mod tests {
         //! before its representation changed.
 
         use std::collections::BTreeSet;
-        use std::ffi::{CStr, CString};
         use std::fmt::Write as _;
 
         use crate::app::role::server::tests::message::global_options_guard;
@@ -393,16 +389,16 @@ pub(super) mod tests {
             b"kf7=\x1bOP",
         ];
 
-        const USER_KEYS: [&CStr; 5] = [
+        const USER_KEYS: [&str; 5] = [
             // An xterm key.
-            c"\x1b[1;5A",
+            "\x1b[1;5A",
             // Extends the terminfo leaf `kf1`.
-            c"\x1bOPx",
+            "\x1bOPx",
             // An interior node.
-            c"\x1b[",
-            c"zz",
+            "\x1b[",
+            "zz",
             // The same sequence again, at a later index.
-            c"\x1b[1;5A",
+            "\x1b[1;5A",
         ];
 
         const EXTRA_PROBES: &[&[u8]] = &[
@@ -437,7 +433,7 @@ pub(super) mod tests {
 
         impl Terminal {
             /// A client terminal with the description `name` has, and its keys built.
-            fn open(core: &crate::app::core::CoreState, name: &CStr, keys: &[&[u8]]) -> Self {
+            fn open(core: &crate::app::core::CoreState, name: &str, keys: &[&[u8]]) -> Self {
                 let mut tty = Box::new(Tty::new());
                 let capabilities: Vec<BString> = [b"clear=\x1b[H\x1b[2J".as_slice(), b"cup=\x1b[%i%p1%d;%p2%dH"]
                     .iter()
@@ -448,7 +444,7 @@ pub(super) mod tests {
                 let term = crate::server::client_terminal::create_term(
                     core.server_borrow(),
                     client,
-                    name.to_bytes(),
+                    name.as_bytes(),
                     &capabilities,
                 )
                 .expect("the corpus terminal supports clear and cup");
@@ -629,28 +625,21 @@ pub(super) mod tests {
                 let mut global_options = globals
                     .global_options()
                     .borrow_mut();
-                for name in [c"terminal-overrides", c"terminal-features"] {
-                    let definition = OptionDef::find(name.to_bytes()).expect("terminal option is in the schema");
+                for name in ["terminal-overrides", "terminal-features"] {
+                    let definition = OptionDef::find(name.as_bytes()).expect("terminal option is in the schema");
                     global_options.set_default(definition, None);
                 }
             }
 
-            let cases: [(&CStr, &[&[u8]]); 3] = [
-                (c"xterm-256color", XTERM_KEYS),
-                (c"rxvt-unicode-256color", RXVT_KEYS),
-                (c"snap-colliding", COLLIDING_KEYS),
+            let cases: [(&str, &[&[u8]]); 3] = [
+                ("xterm-256color", XTERM_KEYS),
+                ("rxvt-unicode-256color", RXVT_KEYS),
+                ("snap-colliding", COLLIDING_KEYS),
             ];
             let mut terminals = Vec::new();
             for (name, keys) in cases {
                 let mut terminal = Terminal::open(&core, name, keys);
-                render(
-                    (mux.widths(), formats.characters()),
-                    &mut transcript,
-                    name.to_str()
-                        .unwrap(),
-                    &mut terminal,
-                    &[],
-                );
+                render((mux.widths(), formats.characters()), &mut transcript, name, &mut terminal, &[]);
                 terminals.push(terminal);
             }
 
@@ -665,15 +654,15 @@ pub(super) mod tests {
                     .iter()
                     .enumerate()
                 {
-                    let index = CString::new(index.to_string()).unwrap();
+                    let index = index.to_string();
                     user_keys
-                        .array_set(index.as_bytes(), value.to_bytes(), false)
+                        .array_set(index.as_bytes(), value.as_bytes(), false)
                         .unwrap();
                 }
             }
             let user_probes: Vec<&[u8]> = USER_KEYS
                 .iter()
-                .map(|value| value.to_bytes())
+                .map(|value| value.as_bytes())
                 .collect();
             let terminal = &mut terminals[0];
             let user_keys = globals

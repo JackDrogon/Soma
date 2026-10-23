@@ -18,19 +18,19 @@ use tokio::sync::watch;
 
 use crate::client::ClientBorrow;
 use crate::kernel::client_flags::ClientFlags;
-use crate::kernel::identity::ResourceId;
 use crate::kernel::model_key::ClientFileKey;
 use crate::platform::log::LogBytes;
 use crate::runtime::IoContext;
 use crate::runtime::PollableTaskResource;
 use crate::runtime::ResourceLifecycle;
 use crate::runtime::channel;
-use crate::runtime::fd::{FdClass, classify};
+use crate::runtime::fd::FdClass;
 use crate::runtime::flow::{
     IoFailure, IoTaskExit, PendingWrite, ResourceEpoch, ResourceFlowProducer, TerminalCause, TransitBytes,
 };
+use crate::runtime::identity::ResourceId;
 use crate::runtime::{
-    IoResources, IoTaskKind, ModelLink, QuiesceIntent, TaskMetadata, TrackTaskError, UnregisteredResource,
+    IoResources, IoTaskKind, QuiesceIntent, TaskMetadata, TrackTaskError, UnregisteredResource,
 };
 
 use crate::tmux_transport::{PeerMessage, PeerSender};
@@ -618,13 +618,10 @@ fn file_install_io(
 ) -> io::Result<()> {
     // Step 1: classify and register the owned descriptor before selecting its service mode.
     let files = core.files();
-    let stream = files
-        .with_client_file(key, |file| file.stream())
-        .expect("created client file disappeared");
-    let class = classify(descriptor.as_fd())?;
+    let class = FdClass::of(descriptor.as_fd())?;
     let resource = io
         .resources_mut()
-        .try_register(UnregisteredResource::fd(descriptor), ModelLink::File(stream.into_inner()))
+        .try_register(UnregisteredResource::fd(descriptor))
         .map_err(|error| {
             drop(error.into_resource());
             io::Error::from(rustix::io::Errno::IO)
@@ -1279,7 +1276,7 @@ mod tests {
         use crate::client::file::ClientFile;
 
         fn register_file(files: &ClientFileOwners, stream: i32, native: ClientFileIo) -> ClientFileKey {
-            let mut file = Box::new(ClientFile::new(None, None, FileStream::new(stream), false));
+            let mut file = ClientFile::new(None, None, FileStream::new(stream), false);
             file.state_mut()
                 .set_io(Some(native));
             files.with_registry_mut(|registry| {
@@ -1299,7 +1296,7 @@ mod tests {
             let descriptor =
                 open(&path, OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC, Mode::RUSR | Mode::WUSR).unwrap();
             let resource = resources
-                .try_register(UnregisteredResource::fd(descriptor), ModelLink::File(7))
+                .try_register(UnregisteredResource::fd(descriptor))
                 .unwrap();
             let write_key = register_file(
                 &files,
@@ -1334,7 +1331,7 @@ mod tests {
 
             let descriptor = open(&path, OFlags::RDONLY, Mode::empty()).unwrap();
             let resource = resources
-                .try_register(UnregisteredResource::fd(descriptor), ModelLink::File(8))
+                .try_register(UnregisteredResource::fd(descriptor))
                 .unwrap();
             let read_key = register_file(
                 &files,
@@ -1375,11 +1372,10 @@ mod tests {
         };
         use crate::client::file::file_operations::file_output_channel;
         use crate::client::file::file_transport::file_event_channel;
-        use crate::kernel::identity::JobId;
         use crate::runtime::flow::data_entry;
         #[cfg(soma_internal_resource_probe)]
-        use crate::runtime::witness::live_counts;
-        use crate::runtime::{IoResources, ModelLink, UnregisteredResource};
+        use crate::runtime::test_support::live_counts;
+        use crate::runtime::{IoResources, UnregisteredResource};
 
         fn pollable_fixture() -> (IoResources, ResourceEpoch, PollableTaskResource, StdUnixStream) {
             let (endpoint, peer) = StdUnixStream::pair().expect("failed to create file task socketpair");
@@ -1388,10 +1384,7 @@ mod tests {
                 .expect("failed to make file task endpoint nonblocking");
             let mut resources = IoResources::default();
             let resource = resources
-                .try_register(
-                    UnregisteredResource::fd(OwnedFd::from(endpoint)),
-                    ModelLink::Job(JobId::new(1).unwrap()),
-                )
+                .try_register(UnregisteredResource::fd(OwnedFd::from(endpoint)))
                 .expect("failed to register file task endpoint");
             let source = resources
                 .source(resource)
@@ -1639,7 +1632,7 @@ mod tests {
         use crate::app::test_support::connect_client;
         use crate::client::file::file_protocol::{STDIN_FD, STDOUT_FD};
         use crate::client::{Client, ClientView};
-        use crate::tmux_transport::test_support::closed_sender;
+        use crate::tmux_transport::test_support::{closed_sender, received_message};
         use soma_tmux_ipc::{FrameHeader, MessageType, WIRE_HEADER_LEN};
         use std::io::Read;
         use std::os::unix::net::UnixStream;
@@ -1647,7 +1640,7 @@ mod tests {
 
         /// A file payload delivered by the peer dispatcher; open functions inspect only its payload.
         fn message(payload: &[u8]) -> PeerMessage {
-            PeerMessage::new(
+            received_message(
                 FrameHeader {
                     message_type: 0,
                     encoded_len: 0,

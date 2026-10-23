@@ -1,13 +1,13 @@
 //! Parent-prepared exec attempts and ENOEXEC fallback tables.
 //! Child callers must exec or `_exit` without allocating, locking or dropping owners.
 
-use core::ffi::c_char;
-use std::ffi::{CStr, CString};
 use std::io;
 use std::ptr;
 
-use super::exec::{SearchErrorAction, classify_execvp_search_error, execve_prepared};
+use super::exec::{SearchErrorAction, classify_execvp_search_error, execve_image};
+use super::exec_string::ExecString;
 use super::{ChildArgv, ChildEnvp};
+use crate::text::c_string_bytes;
 
 const DEFAULT_PATH: &[u8] = b"/bin:/usr/bin";
 const GNU_NAME_MAX: usize = 255;
@@ -16,16 +16,16 @@ const GNU_PATH_MAX: usize = 4096;
 /// One borrowed candidate pathname and its owned, terminal-null ENOEXEC shell argv table.
 /// Table pointers borrow the shell, candidate and original argument strings through child exec.
 struct PreparedCandidate<'a> {
-    pathname: &'a CStr,
-    shell_argv: Vec<*const c_char>,
+    pathname: &'a ExecString,
+    shell_argv: Vec<*const u8>,
 }
 
-/// Complete exec attempt set borrowing frozen argv, envp, shell and candidate path owners.
-/// Owns every fallback pointer table before fork; child execution never builds storage.
+/// Complete exec attempt set borrowing frozen argv, envp and candidate path owners.
+/// Owns the shell and every fallback pointer table before fork; child execution never builds storage.
 pub struct PreparedExec<'a> {
     argv: ChildArgv<'a>,
     envp: ChildEnvp<'a>,
-    shell: &'a CStr,
+    shell: ExecString,
     candidates: Vec<PreparedCandidate<'a>>,
     immediate_error: Option<i32>,
 }
@@ -33,7 +33,7 @@ pub struct PreparedExec<'a> {
 /// Owns immutable candidate pathnames in execvp search order, all prepared before fork.
 /// Invalid program names instead retain an immediate errno and produce no candidates.
 pub struct PreparedPath {
-    candidates: Vec<CString>,
+    candidates: Vec<ExecString>,
     immediate_error: Option<i32>,
 }
 
@@ -42,30 +42,21 @@ impl PreparedPath {
     /// Slash-containing programs bypass search; missing PATH uses the fixed GNU default,
     /// and empty/relative components remain relative to the cwd selected later in the child.
     /// Records empty/overlong program errors and skips overlong PATH components without I/O.
-    fn prepare(program: &CStr, envp: ChildEnvp) -> Self {
-        if program
-            .to_bytes()
-            .is_empty()
-        {
+    fn prepare(program: &[u8], envp: ChildEnvp) -> Self {
+        let program = c_string_bytes(program);
+        if program.is_empty() {
             return Self {
                 candidates: Vec::new(),
                 immediate_error: Some(rustix::io::Errno::NOENT.raw_os_error()),
             };
         }
-        if program
-            .to_bytes()
-            .contains(&b'/')
-        {
+        if program.contains(&b'/') {
             return Self {
-                candidates: vec![program.to_owned()],
+                candidates: vec![ExecString::new(program)],
                 immediate_error: None,
             };
         }
-        if program
-            .to_bytes()
-            .len()
-            > GNU_NAME_MAX
-        {
+        if program.len() > GNU_NAME_MAX {
             return Self {
                 candidates: Vec::new(),
                 immediate_error: Some(rustix::io::Errno::NAMETOOLONG.raw_os_error()),
@@ -86,7 +77,7 @@ impl PreparedPath {
             if directory.len() >= path_length {
                 continue;
             }
-            candidates.push(join_path(directory, program.to_bytes()));
+            candidates.push(join_path(directory, program));
         }
         Self {
             candidates,
@@ -104,8 +95,9 @@ impl<'a> PreparedExec<'a> {
         argv: ChildArgv<'a>,
         envp: ChildEnvp<'a>,
         prepared_path: &'a PreparedPath,
-        shell: &'a CStr,
+        shell: &[u8],
     ) -> Self {
+        let shell = ExecString::new(shell);
         let mut candidates = Vec::with_capacity(
             prepared_path
                 .candidates
@@ -127,7 +119,7 @@ impl<'a> PreparedExec<'a> {
             shell_argv.extend(tail);
             shell_argv.push(ptr::null());
             candidates.push(PreparedCandidate {
-                pathname: pathname.as_c_str(),
+                pathname,
                 shell_argv,
             });
         }
@@ -142,7 +134,7 @@ impl<'a> PreparedExec<'a> {
     }
 
     /// Builds PATH candidates from the child's environment before fork; relative candidates resolve after chdir.
-    pub fn prepare_path_for(program: &CStr, envp: ChildEnvp<'_>) -> PreparedPath {
+    pub fn prepare_path_for(program: &[u8], envp: ChildEnvp<'_>) -> PreparedPath {
         PreparedPath::prepare(program, envp)
     }
 
@@ -161,10 +153,10 @@ impl<'a> PreparedExec<'a> {
         let incoming_error = io::Error::last_os_error();
         let mut saw_eacces = false;
         for candidate in &self.candidates {
-            let error = io::Error::from_raw_os_error(execve_prepared(candidate.pathname, self.argv, self.envp));
+            let error = io::Error::from_raw_os_error(execve_image(candidate.pathname, self.argv, self.envp));
             if error.raw_os_error() == Some(rustix::io::Errno::NOEXEC.raw_os_error()) {
                 let shell_argv = ChildArgv::new(&candidate.shell_argv);
-                return Err(io::Error::from_raw_os_error(execve_prepared(self.shell, shell_argv, self.envp)));
+                return Err(io::Error::from_raw_os_error(execve_image(&self.shell, shell_argv, self.envp)));
             }
             match classify_execvp_search_error(&error) {
                 SearchErrorAction::ContinueAfterAccessDenied => saw_eacces = true,
@@ -217,17 +209,16 @@ fn selected_path(envp: ChildEnvp<'_>) -> Option<&[u8]> {
 
 /// Allocates one NUL-terminated candidate in the parent from NUL-free directory/program bytes.
 /// An empty directory adds no slash, leaving exec to resolve the program against the child's cwd.
-fn join_path(directory: &[u8], program: &[u8]) -> CString {
+fn join_path(directory: &[u8], program: &[u8]) -> ExecString {
     let separator = usize::from(!directory.is_empty());
-    let length = directory.len() + separator + program.len() + 1;
+    let length = directory.len() + separator + program.len();
     let mut bytes = Vec::with_capacity(length);
     bytes.extend_from_slice(directory);
     if !directory.is_empty() {
         bytes.push(b'/');
     }
     bytes.extend_from_slice(program);
-    bytes.push(0);
-    CString::from_vec_with_nul(bytes).expect("PATH and program contain no interior NUL")
+    ExecString::new(&bytes)
 }
 
 #[cfg(test)]
@@ -242,14 +233,15 @@ mod tests {
             fn invalid_program_names_keep_their_os_errors() {
                 // Given
                 let environment = PreparedEnvironment::prepare(&Environment::default());
-                let overlong = std::ffi::CString::new(vec![b'n'; 256]).unwrap();
-                for (program, expected) in
-                    [(c"", rustix::io::Errno::NOENT), (overlong.as_c_str(), rustix::io::Errno::NAMETOOLONG)]
-                {
+                let overlong = vec![b'n'; 256];
+                for (program, expected) in [
+                    (b"".as_slice(), rustix::io::Errno::NOENT),
+                    (overlong.as_slice(), rustix::io::Errno::NAMETOOLONG),
+                ] {
                     let argv = PreparedArgv::from_words(&[program]);
                     let envp = environment.child_view();
                     let path = PreparedExec::prepare_path_for(program, envp);
-                    let prepared = PreparedExec::prepare(argv.child_view(), envp, &path, c"/bin/sh");
+                    let prepared = PreparedExec::prepare(argv.child_view(), envp, &path, b"/bin/sh");
 
                     // When
                     let error = prepared
@@ -275,19 +267,52 @@ mod tests {
                 let environment = PreparedEnvironment::prepare(&environment);
 
                 // When
-                let path = PreparedExec::prepare_path_for(c"probe", environment.child_view());
+                let path = PreparedExec::prepare_path_for(b"probe", environment.child_view());
 
                 // Then
                 let candidates: Vec<_> = path
                     .candidates
                     .iter()
-                    .map(|candidate| candidate.to_bytes())
+                    .map(|candidate| candidate.as_bytes())
                     .collect();
                 assert_eq!(
                     candidates,
                     [b"probe".as_slice(), b"relative-\xff/probe", b"/absolute/probe", b"probe"]
                 );
                 assert_eq!(path.immediate_error, None);
+            }
+
+            #[test]
+            fn program_and_owned_shell_stop_at_the_first_nul() {
+                let environment = PreparedEnvironment::prepare(&Environment::default());
+                let envp = environment.child_view();
+                let path = PreparedExec::prepare_path_for(b"/raw/program-\xff\0/ignored", envp);
+                let argv = PreparedArgv::from_words(&[b"program", b"raw-\xfe\0ignored"]);
+                let mut shell = b"/raw/shell-\xff\0ignored".to_vec();
+                let prepared = PreparedExec::prepare(argv.child_view(), envp, &path, &shell);
+                shell.fill(b'x');
+                let moved = Box::new(prepared);
+
+                assert_eq!(path.candidates[0].as_bytes_with_nul(), b"/raw/program-\xff\0");
+                assert_eq!(
+                    moved
+                        .shell
+                        .as_bytes_with_nul(),
+                    b"/raw/shell-\xff\0"
+                );
+                let pointers = &moved.candidates[0].shell_argv;
+                assert_eq!(
+                    pointers,
+                    &[
+                        moved
+                            .shell
+                            .as_ptr(),
+                        path.candidates[0].as_ptr(),
+                        argv.child_view()
+                            .entries()[1],
+                        std::ptr::null(),
+                    ]
+                );
             }
         }
     }
@@ -300,15 +325,15 @@ mod tests {
 
     #[test]
     fn all_skipped_path_candidates_preserve_incoming_errno() {
-        let argv = PreparedArgv::from_words(&[c"overlong-only-path"]);
+        let argv = PreparedArgv::from_words(&[b"overlong-only-path"]);
 
         let mut environment = Environment::default();
         environment.set(b"PATH", vec![b'x'; 4096], false);
         let environment = PreparedEnvironment::prepare(&environment);
         let envp = environment.child_view();
 
-        let path = PreparedExec::prepare_path_for(c"overlong-only-path", envp);
-        let prepared = PreparedExec::prepare(argv.child_view(), envp, &path, c"/bin/sh");
+        let path = PreparedExec::prepare_path_for(b"overlong-only-path", envp);
+        let prepared = PreparedExec::prepare(argv.child_view(), envp, &path, b"/bin/sh");
         assert!(
             prepared
                 .candidates

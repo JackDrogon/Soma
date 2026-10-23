@@ -6,12 +6,12 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// An idle job built through the same constructor as the expansion cache.
-pub(super) fn format_job_registry_fixture() -> Box<FormatJob> {
-    Box::new(FormatJob::new(
+pub(super) fn format_job_registry_fixture() -> FormatJob {
+    FormatJob::new(
         None,
         OwnedFormatBytes::from_payload(b"printf old"),
         OwnedFormatBytes::from_payload(b"printf old"),
-    ))
+    )
 }
 
 /// A targetless tree whose root is kept alive by the caller.

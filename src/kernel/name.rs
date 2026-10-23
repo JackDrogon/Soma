@@ -1,13 +1,13 @@
 use bstr::BString;
 
 use crate::kernel::utf8::{TextDiagnostics, strvis};
-use crate::text::utf8::until_nul;
+use crate::text::c_string_bytes;
 use crate::text::vis::VisFlags;
 use crate::text::width::WidthTable;
 
 /// Cleans a valid name and blocks format commands in untrusted input.
 pub fn clean_name<D: TextDiagnostics>(widths: &WidthTable, name: &[u8], untrusted: bool) -> Option<BString> {
-    let name = until_nul(name);
+    let name = c_string_bytes(name);
     if !check_name(name) {
         return None;
     }
@@ -28,7 +28,7 @@ pub fn clean_name<D: TextDiagnostics>(widths: &WidthTable, name: &[u8], untruste
 
 /// Whether a name contains only complete UTF-8 and printable ASCII bytes.
 pub fn check_name(name: &[u8]) -> bool {
-    let name = until_nul(name);
+    let name = c_string_bytes(name);
     let printable = name
         .iter()
         .all(|&byte| !byte.is_ascii() || matches!(byte, 0x20..=0x7e));

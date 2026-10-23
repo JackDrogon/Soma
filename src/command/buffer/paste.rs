@@ -15,7 +15,7 @@ use crate::ui::pane::VisibleScreens;
 use bstr::BString;
 use std::borrow::Cow;
 
-pub(in crate::command) const CMD_PASTE_BUFFER_EXEC: CmdExec = cmd_paste_buffer_exec;
+pub(crate) const CMD_PASTE_BUFFER_EXEC: CmdExec = cmd_paste_buffer_exec;
 
 /// Reads bracketed-paste mode from the pane's visible screen; C re-checks it at each marker.
 fn bracket_paste_active(screens: VisibleScreens<'_>, key: PaneKey) -> bool {
@@ -131,12 +131,9 @@ fn cmd_paste_buffer_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResu
 mod tests {
     use super::write_paste_bytes;
     use crate::kernel::model_key::PaneKey;
-    use crate::kernel::slots::GenerationalKey;
     use crate::process::PaneProcessRecord;
     use crate::process::process_state::ProcessState;
-    use crate::runtime::{
-        EndpointReadyQueue, IoResources, ModelLink, NativeEndpoint, begin_close_set, build_current_thread,
-    };
+    use crate::runtime::{EndpointReadyQueue, IoResources, NativeEndpoint, build_current_thread};
     use crate::text::width::WidthTable;
     use std::future::poll_fn;
     use std::io::Read;
@@ -155,7 +152,7 @@ mod tests {
         let mut record = PaneProcessRecord::default();
         record
             .io_mut()
-            .install_endpoint(NativeEndpoint::create(stream.into(), ModelLink::Role, false, true));
+            .install_endpoint(NativeEndpoint::create(stream.into(), false, true));
         process
             .pane_process()
             .borrow_mut()
@@ -190,7 +187,7 @@ mod tests {
             })
             .await
             .expect("paste output was not flushed");
-            begin_close_set(&mut resources, &mut [endpoint]).unwrap();
+            NativeEndpoint::begin_close_set(&mut resources, &mut [endpoint]).unwrap();
         });
         let mut received = Vec::new();
         peer.read_to_end(&mut received)

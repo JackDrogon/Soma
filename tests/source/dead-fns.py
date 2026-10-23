@@ -20,13 +20,14 @@ def trace(stage, **fields):
 
 
 def main():
-    src = pathlib.Path("src")
-    targets = [pathlib.Path(arg) for arg in sys.argv[1:]] or [src]
+    targets = [pathlib.Path(arg) for arg in sys.argv[1:]] or [pathlib.Path("src")]
     files = sorted({path for target in targets for path in ([target] if target.is_file() else target.rglob("*.rs"))})
     trace("start", targets=len(targets), files=len(files))
 
+    # References are counted across every target tree, so a crate's function used only from `src/` is not dead.
     counts = {}
-    for path in src.rglob("*.rs"):
+    trees = [target for target in targets if target.is_dir()] or [pathlib.Path("src")]
+    for path in (path for tree in trees for path in tree.rglob("*.rs")):
         for word in re.findall(r"\b[a-z_][a-z0-9_]*\b", path.read_text(encoding="utf-8", errors="replace")):
             counts[word] = counts.get(word, 0) + 1
     trace("indexed", words=len(counts))

@@ -2,11 +2,12 @@
 
 use crate::client::Client;
 use crate::kernel::model_key::{ClientKey, ClientPin, PaneKey};
-use crate::kernel::owners::{PinnedOwners, WindowUseError};
+use crate::kernel::owners::{PinError, PinnedOwners};
 use crate::kernel::pane_id::PaneId;
 use crate::mux::ModelRegistry;
 use crate::mux::session::Session;
 use crate::mux::window::Window;
+use crate::tmux_transport::PeerId;
 
 /// Owns retained clients and their active accept-order membership for one role.
 #[derive(Default)]
@@ -18,7 +19,7 @@ pub struct ClientRegistry {
 impl ClientRegistry {
     /// Owns a client with one initial pin and appends it to active accept-order traversal.
     /// Binding identity and initializing endpoint state remain the caller's responsibility.
-    pub(crate) fn insert_client(&mut self, value: Box<Client>) -> ClientKey {
+    pub(crate) fn insert_client(&mut self, value: Client) -> ClientKey {
         let key = self
             .clients
             .insert(value);
@@ -111,6 +112,16 @@ impl ClientRegistry {
             .keys()
     }
 
+    /// The stored client keeping `peer`'s sender: the peer's frames go to it. Loss drops a client's sender, so a
+    /// lost client's former peer has no holder.
+    pub fn client_with_peer(&self, peer: PeerId) -> Option<ClientKey> {
+        self.client_storage_keys()
+            .find(|&key| {
+                self.client(key)
+                    .is_some_and(|client| client.peer_id() == Some(peer))
+            })
+    }
+
     /// Borrows only clients still in active accept-order traversal.
     /// Detached, stale, or removed keys yield `None`, even if detached storage is retained.
     pub fn active_client(&self, key: ClientKey) -> Option<&Client> {
@@ -154,19 +165,19 @@ impl ClientRegistry {
     }
 
     /// Acquires a client keep-alive pin; missing storage or pin overflow returns an error.
-    pub(crate) fn pin_client(&mut self, key: ClientKey) -> std::result::Result<usize, WindowUseError> {
+    pub(crate) fn pin_client(&mut self, key: ClientKey) -> std::result::Result<usize, PinError> {
         self.clients
             .pin(key)
     }
 
     /// Issues explicit ownership of one pin; missing storage or pin overflow returns an error.
-    pub fn retain(&mut self, key: ClientKey) -> std::result::Result<ClientPin, WindowUseError> {
+    pub fn retain(&mut self, key: ClientKey) -> std::result::Result<ClientPin, PinError> {
         self.pin_client(key)?;
         Ok(ClientPin::new(key))
     }
 
     /// Releases a client pin without reclaiming; missing keys or no matching pin are errors.
-    pub(crate) fn unpin_client(&mut self, key: ClientKey) -> std::result::Result<usize, WindowUseError> {
+    pub(crate) fn unpin_client(&mut self, key: ClientKey) -> std::result::Result<usize, PinError> {
         self.clients
             .unpin(key)
     }
@@ -179,7 +190,7 @@ impl ClientRegistry {
 
     /// Takes detached, unpinned client storage; active, pinned, or missing keys yield `None`.
     /// Endpoint teardown must already be complete, and owner destruction must occur outside the borrow.
-    pub fn remove_client(&mut self, key: ClientKey) -> Option<Box<Client>> {
+    pub fn remove_client(&mut self, key: ClientKey) -> Option<Client> {
         if self
             .client_order
             .contains(&key)
@@ -201,9 +212,9 @@ mod tests {
     fn client_snapshot_keeps_accept_order_and_rechecks_membership() {
         // Given
         let mut registry = ClientRegistry::default();
-        let first = registry.insert_client(Box::new(Client::empty()));
-        let removed = registry.insert_client(Box::new(Client::empty()));
-        let third = registry.insert_client(Box::new(Client::empty()));
+        let first = registry.insert_client(Client::empty());
+        let removed = registry.insert_client(Client::empty());
+        let third = registry.insert_client(Client::empty());
         let snapshot = registry.client_keys();
         let mut visited = Vec::new();
 

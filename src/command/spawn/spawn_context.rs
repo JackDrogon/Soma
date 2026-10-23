@@ -1,4 +1,3 @@
-use std::ffi::{CStr, CString};
 use std::io;
 use std::mem;
 use std::os::fd::OwnedFd;
@@ -43,11 +42,11 @@ use crate::server::layout_fix::{self, resize_pane};
 
 use crate::emulator::screen::ScreenMode;
 use crate::mux::spawn::SpawnFlags;
-use crate::platform::bytes::{build_c_string, c_string_bytes};
 use crate::platform::command_words::cmd_stringify_words;
 use crate::platform::environment::log_environment;
 use crate::platform::log::{LogBytes, log_argv_bytes};
 use crate::platform::shell::checkshell;
+use crate::text::c_string_bytes;
 
 /// Owned inputs and non-owning model keys for creating or respawning a window/pane.
 /// Mirrors `struct spawn_context`; argv, cwd, name, and environment preserve byte
@@ -268,7 +267,7 @@ impl SpawnContext {
             .find(b"PATH")
             .is_none()
         {
-            child.set(b"PATH", PATH_DEFPATH.to_bytes(), false);
+            child.set(b"PATH", PATH_DEFPATH.as_bytes(), false);
         }
         child
     }
@@ -380,26 +379,26 @@ pub(super) fn make_absolute_cwd(cwd: BString, base: &[u8]) -> BString {
     BString::from(absolute)
 }
 
-/// Owned NUL-terminated shell, cwd, and argv snapshot for the fork/exec boundary.
+/// Owned shell, cwd, and argv snapshot for the fork/exec boundary.
 /// Keeps process inputs alive across fork without holding registry references;
-/// each C string is bounded at its first input NUL.
+/// each value is bounded at its first input NUL.
 struct SpawnCommand {
-    shell: CString,
-    cwd: CString,
-    argv: Vec<CString>,
+    shell: BString,
+    cwd: BString,
+    argv: Vec<BString>,
 }
 
 impl SpawnCommand {
-    /// Copies pane command bytes into C buffers before model borrows end and fork begins.
-    /// Truncates each input at NUL through the shared C-string builder; no process is started.
+    /// Copies pane command bytes before model borrows end and fork begins.
+    /// Truncates each input at NUL; no process is started.
     fn new(shell: &[u8], cwd: &[u8], arguments: &[BString]) -> Self {
         let mut argv = Vec::with_capacity(arguments.len());
         for argument in arguments {
-            argv.push(build_c_string(|output| output.bytes(argument)));
+            argv.push(BString::from(c_string_bytes(argument)));
         }
         Self {
-            shell: build_c_string(|output| output.bytes(shell)),
-            cwd: build_c_string(|output| output.bytes(cwd)),
+            shell: BString::from(c_string_bytes(shell)),
+            cwd: BString::from(c_string_bytes(cwd)),
             argv,
         }
     }
@@ -553,18 +552,22 @@ fn validate_window_respawn(
             }
             .into());
         }
+        // The first pane is the one respawned and keeps its pipe (C `spawn_window()` respawns `wp0`); every other
+        // endpoint must have retired behind the window's close barrier.
         if window
             .pane_keys()
-            .any(|key| {
+            .enumerate()
+            .any(|(index, key)| {
                 processes
                     .get(key)
                     .is_some_and(|record| {
                         let io = record.io();
                         io.endpoint()
                             .is_some()
-                            || io
-                                .pipe_endpoint()
-                                .is_some()
+                            || (index > 0
+                                && io
+                                    .pipe_endpoint()
+                                    .is_some())
                     })
             })
         {
@@ -997,6 +1000,7 @@ fn validate_pane_respawn(
     let session_key = target.session;
     let window_key = target.window;
     let window_index = target.window_index;
+    // Only the PTY endpoint must have retired: a respawned pane keeps its pipe (C `spawn_pane()`).
     let (has_descriptor, close_pending) = input
         .with_pane_process(pane_key, |record| {
             let pane = record.io();
@@ -1004,10 +1008,7 @@ fn validate_pane_respawn(
                 pane.descriptor()
                     .is_some(),
                 pane.endpoint()
-                    .is_some()
-                    || pane
-                        .pipe_endpoint()
-                        .is_some(),
+                    .is_some(),
             )
         })
         .unwrap_or((false, false));
@@ -1230,7 +1231,7 @@ fn set_spawn_shell(input: MuxBorrow<'_>, session_key: SessionKey, pane_key: Pane
         .at(session_owner)
         .string(b"default-shell");
     if !checkshell(&shell) {
-        shell = BString::from(PATH_BSHELL.to_bytes());
+        shell = BString::from(PATH_BSHELL);
     }
     let shell_length = c_string_bytes(&shell).len();
     shell.truncate(shell_length);
@@ -1243,7 +1244,7 @@ fn set_spawn_shell(input: MuxBorrow<'_>, session_key: SessionKey, pane_key: Pane
         .expect("spawn pane process is live");
 }
 
-/// Snapshots C buffers and emits `spawn_pane()` diagnostics after SHELL is added to the child environment.
+/// Snapshots command bytes and emits `spawn_pane()` diagnostics after SHELL is added to the child environment.
 /// No store borrow survives into fork; command/cwd and environment logging retain their original order.
 /// # Panics
 /// The process companion must have a stored shell and cwd.
@@ -1282,15 +1283,15 @@ fn snapshot_spawn_command(input: MuxBorrow<'_>, pane_key: PaneKey, child: &mut E
         LogBytes::new(
             command
                 .cwd
-                .to_bytes()
+                .as_slice()
         )
     );
     log_argv_bytes(
         command
             .argv
             .iter()
-            .map(|argument| argument.to_bytes()),
-        c"spawn_pane",
+            .map(|argument| argument.as_slice()),
+        "spawn_pane",
     );
     log_environment(child, "spawn_pane: environment ");
     command
@@ -1343,7 +1344,7 @@ fn select_spawn_pane(command: CommandBorrow<'_>, window_key: WindowKey, pane_key
     }
 }
 
-// Keeps the fork/exec boundary and its owned C buffers out of the model/layout flow.
+// Keeps the fork/exec boundary and its owned buffers out of the model/layout flow.
 /// Performs the process portion of `spawn_pane()` without a model borrow across fork.
 /// Requires registered session/window/pane and command buffers alive until fork
 /// completes. Returns the owned PTY master, or `None` for an empty pane. Blocks and
@@ -1391,10 +1392,10 @@ fn start_pane_process(
                 flags,
             }
         });
-    let pane_argv: SmallVec<[&CStr; 4]> = spawn_command
+    let pane_argv: SmallVec<[&[u8]; 4]> = spawn_command
         .argv
         .iter()
-        .map(|argument| argument.as_c_str())
+        .map(|argument| argument.as_slice())
         .collect();
     // Step 2: keep signals blocked through either empty-pane setup or the complete parent fork path.
     let signal_state = ExecSignalState::block_all();
@@ -1466,14 +1467,12 @@ fn fork_pane_process(
     command: CommandBorrow<'_>,
     setup: &PaneProcessSetup,
     spawn_command: &SpawnCommand,
-    pane_argv: &[&CStr],
+    pane_argv: &[&[u8]],
     child: &Environment,
     signal_state: ExecSignalState,
 ) -> Result<OwnedFd> {
     let pane_key = setup.pane;
-    let shell = spawn_command
-        .shell
-        .as_c_str();
+    let shell: &[u8] = &spawn_command.shell;
     // Step 1: prepare argv/environment before chdir so PATH resolution can use the selected directory.
     command
         .mux()
@@ -1500,7 +1499,7 @@ fn fork_pane_process(
     let actual_cwd = directories.enter(
         spawn_command
             .cwd
-            .as_c_str(),
+            .as_slice(),
     );
     let pwd = match actual_cwd {
         None => PwdMode::Preserve,
@@ -1510,7 +1509,8 @@ fn fork_pane_process(
     let environment_view = prepared_environment_variant.child_view();
     let exec_program = if pane_argv.len() <= 1 { shell } else { pane_argv[0] };
     let prepared_path = PreparedExec::prepare_path_for(exec_program, environment_view);
-    let prepared_exec = PreparedExec::prepare(argv_view, environment_view, &prepared_path, PATH_BSHELL);
+    let prepared_exec =
+        PreparedExec::prepare(argv_view, environment_view, &prepared_path, PATH_BSHELL.as_bytes());
     let pane_spawn_data = PaneSpawnData {
         exec: ChildExec::borrowed(&prepared_exec),
         session_termios: setup
@@ -1547,23 +1547,23 @@ fn fork_pane_process(
 }
 
 /// Builds the terminal-null argv table for C `spawn_pane()`'s login, shell-command or direct-exec branch.
-/// The caller owns both the command strings and optional shell argv0 until the child execs or exits.
-fn prepare_spawn_argv<'a>(pane_argv: &[&'a CStr], argv0: Option<&'a PreparedShellArgv0>) -> PreparedArgv<'a> {
+/// The prepared argv owns the command bytes used by the child.
+fn prepare_spawn_argv(pane_argv: &[&[u8]], argv0: Option<&PreparedShellArgv0>) -> PreparedArgv {
     let Some(argv0) = argv0 else {
         return PreparedArgv::from_words(pane_argv);
     };
-    let argv0 = argv0.as_c_str();
+    let argv0 = argv0.as_bytes();
     match pane_argv.first() {
         None => PreparedArgv::from_words(&[argv0]),
-        Some(command) => PreparedArgv::from_words(&[argv0, c"-c", command]),
+        Some(command) => PreparedArgv::from_words(&[argv0, b"-c", command]),
     }
 }
 
 /// Saved parent cwd and home fallback for C `spawn_pane()`'s temporary directory change.
 /// Restoration is explicit: the failed-fork branch intentionally does not restore the cwd.
 struct SpawnWorkingDirectory {
-    saved: CString,
-    home: Option<CString>,
+    saved: BString,
+    home: Option<BString>,
 }
 
 impl SpawnWorkingDirectory {
@@ -1573,15 +1573,14 @@ impl SpawnWorkingDirectory {
         let home = clients
             .home()
             .get()
-            .map(|home| build_c_string(|value| value.bytes(&home)));
+            .map(|home| BString::from(c_string_bytes(&home)));
         let saved = getcwd(Vec::new())
             .ok()
-            .filter(|path| {
-                path.to_bytes()
-                    .len()
-                    < 4096
-            })
-            .unwrap_or_else(|| c"/".to_owned());
+            .map(|path| path.into_bytes());
+        let saved = match saved {
+            Some(path) if path.len() < 4096 => BString::from(path),
+            _ => BString::from("/"),
+        };
         Self {
             home,
             saved,
@@ -1589,35 +1588,38 @@ impl SpawnWorkingDirectory {
     }
 
     /// Tries requested cwd, home, then root; returns the successful spelling for child PWD.
-    fn enter<'a>(&'a self, cwd: &'a CStr) -> Option<&'a CStr> {
+    fn enter<'a>(&'a self, cwd: &'a [u8]) -> Option<&'a [u8]> {
         if chdir(cwd).is_ok() {
             return Some(cwd);
         }
         if self
             .home
-            .as_deref()
+            .as_ref()
+            .map(|home| home.as_slice())
             .is_some_and(|home| chdir(home).is_ok())
         {
             return self
                 .home
-                .as_deref();
+                .as_ref()
+                .map(|home| home.as_slice());
         }
-        if chdir(c"/").is_ok() { Some(c"/") } else { None }
+        if chdir("/").is_ok() { Some(b"/") } else { None }
     }
 
     /// Restores saved cwd, home, then root only after a successful fork changed directory.
     fn restore(&self) {
         if chdir(
             self.saved
-                .as_c_str(),
+                .as_slice(),
         )
         .is_err()
             && self
                 .home
-                .as_deref()
+                .as_ref()
+                .map(|home| home.as_slice())
                 .is_none_or(|home| chdir(home).is_err())
         {
-            let _ = chdir(c"/");
+            let _ = chdir("/");
         }
     }
 }
@@ -1795,7 +1797,7 @@ mod tests {
         fn replacing_arguments_keeps_raw_and_empty_words() {
             // Given
             let spec = ArgumentParseSpec {
-                template: c"",
+                template: "",
                 lower: 0,
                 upper: u32::MAX,
                 cb: None,
@@ -2219,7 +2221,7 @@ mod tests {
 
             // The existing editor slot carries a captured witness invoked synchronously by mode free.
             static MODE: ModeFixture =
-                ModeFixture::new(&MODE, c"respawn-witness", WindowPanesFlags::empty(), |mode, ()| {
+                ModeFixture::new(&MODE, "respawn-witness", WindowPanesFlags::empty(), |mode, ()| {
                     // STATUSREADY is only set by record_exit_status, followed by app finish in production.
                     let state = mode.state::<RespawnWitnessMode>();
                     let root = state
@@ -3344,12 +3346,12 @@ mod tests {
 
             // Then
             assert_eq!(pane.argv()[1], b"value\0suffix", "stored argv lost bytes");
-            assert_eq!(command.argv[0].to_bytes(), b"program-\xff", "exec program changed");
-            assert_eq!(command.argv[1].to_bytes(), b"value", "exec argument crossed its NUL boundary");
+            assert_eq!(command.argv[0].as_slice(), b"program-\xff", "exec program changed");
+            assert_eq!(command.argv[1].as_slice(), b"value", "exec argument crossed its NUL boundary");
             assert_eq!(
                 command
                     .cwd
-                    .to_bytes(),
+                    .as_slice(),
                 b"/cwd-\xfe",
                 "exec cwd changed"
             );
@@ -3450,7 +3452,7 @@ mod tests {
         use std::os::unix::ffi::OsStrExt;
 
         /// Registers model, process and presentation owners for editor fixtures.
-        fn register_editor_pane(core: &CoreState, pane: Box<Pane>) -> PaneKey {
+        fn register_editor_pane(core: &CoreState, pane: Pane) -> PaneKey {
             let key = core
                 .mux_borrow()
                 .with_registry_and_pane_process_mut(|registry, processes| {
@@ -3475,7 +3477,7 @@ mod tests {
             std::fs::create_dir_all(&root).unwrap();
             let path = root.join(format!("editor-delivery-success-{}.txt", std::process::id()));
             std::fs::write(&path, b"edited\0\xff").unwrap();
-            let key = register_editor_pane(&core, Box::new(Pane::empty()));
+            let key = register_editor_pane(&core, Pane::empty());
             let log = Rc::new(RefCell::new(Vec::<&'static str>::new()));
             let callback_log = Rc::clone(&log);
             let callback_path = path.clone();
@@ -3549,7 +3551,7 @@ mod tests {
             std::fs::create_dir_all(&root).unwrap();
             let path = root.join(format!("editor-delivery-failure-{}.txt", std::process::id()));
             std::fs::write(&path, b"must not be delivered").unwrap();
-            let key = register_editor_pane(&core, Box::new(Pane::empty()));
+            let key = register_editor_pane(&core, Pane::empty());
             let log = Rc::new(RefCell::new(Vec::<&'static str>::new()));
             let callback_log = Rc::clone(&log);
             let callback_path = path.clone();
@@ -3632,7 +3634,7 @@ mod tests {
                         .push("unexpected delivery");
                 }))));
             let handle = SpawnEditorState::new(42, Rc::clone(&callback));
-            let key = register_editor_pane(&core, Box::new(Pane::empty()));
+            let key = register_editor_pane(&core, Pane::empty());
             install_editor(
                 &core,
                 key,
@@ -3681,7 +3683,7 @@ mod tests {
             let callback: Rc<RefCell<Option<EditorContinuation>>> =
                 Rc::new(RefCell::new(Some(probe::completion(|_, _| panic!("cancelled editor delivered")))));
             spawn_cancel_editor(Some(&SpawnEditorState::new(42, Rc::clone(&callback))));
-            let key = register_editor_pane(&core, Box::new(Pane::empty()));
+            let key = register_editor_pane(&core, Pane::empty());
             install_editor(&core, key, None, 42, callback);
 
             // When
@@ -3750,7 +3752,7 @@ mod tests {
             let path = root.join(format!("mux-editor-{}.txt", std::process::id()));
             let expected = b"edited\0raw-\xff\n";
             std::fs::write(&path, expected).unwrap();
-            let key = register_editor_pane(&core, Box::new(Pane::empty()));
+            let key = register_editor_pane(&core, Pane::empty());
             let received = Rc::new(RefCell::new(Vec::new()));
             let output = Rc::clone(&received);
             let callback: Rc<RefCell<Option<EditorContinuation>>> =
@@ -3823,7 +3825,7 @@ mod tests {
             let core = crate::app::core::test_support::test_core();
             let received = Rc::new(RefCell::new(None));
             let output = Rc::clone(&received);
-            let key = register_editor_pane(&core, Box::new(Pane::empty()));
+            let key = register_editor_pane(&core, Pane::empty());
             install_editor(
                 &core,
                 key,
@@ -3848,7 +3850,7 @@ mod tests {
             let root = crate::test_support::repo_root().join("_ref/tmp");
             let path = root.join(format!("editor-handle-delivery-{}.txt", std::process::id()));
             std::fs::write(&path, b"edited\0\xff").unwrap();
-            let key = register_editor_pane(&core, Box::new(Pane::empty()));
+            let key = register_editor_pane(&core, Pane::empty());
             let received = Rc::new(RefCell::new(Vec::new()));
             let output = Rc::clone(&received);
             let callback_path = path.clone();
@@ -3909,7 +3911,7 @@ mod tests {
         #[test]
         fn unreadable_file_with_successful_status_delivers_empty_once() {
             let core = crate::app::core::test_support::test_core();
-            let key = register_editor_pane(&core, Box::new(Pane::empty()));
+            let key = register_editor_pane(&core, Pane::empty());
             let received = Rc::new(RefCell::new(Vec::new()));
             let output = Rc::clone(&received);
             install_editor(
@@ -4014,28 +4016,34 @@ mod tests {
         assert_eq!(
             command
                 .shell
-                .to_bytes(),
+                .as_slice(),
             b"/bin/sh"
         );
         assert_eq!(
             command
                 .cwd
-                .to_bytes(),
+                .as_slice(),
             b"/cwd-\xfe"
         );
-        assert_eq!(command.argv[0].to_bytes(), b"printf");
-        assert_eq!(command.argv[1].to_bytes(), b"raw-\xff");
-        let words: SmallVec<[&CStr; 4]> = command
+        assert_eq!(command.argv[0].as_slice(), b"printf");
+        assert_eq!(command.argv[1].as_slice(), b"raw-\xff");
+        let words: SmallVec<[&[u8]; 4]> = command
             .argv
             .iter()
-            .map(|argument| argument.as_c_str())
+            .map(|argument| argument.as_slice())
             .collect();
         let prepared = PreparedArgv::from_words(&words);
         let entries = prepared
             .child_view()
             .entries();
+        // That each entry points at its own NUL-terminated copy of the word is `PreparedArgv`'s contract, proven in
+        // `process/prepared_argv.rs` (`raw_arguments_own_their_strings_and_terminal_null`) with the same raw words.
         assert_eq!(entries.len(), words.len() + 1);
-        assert_eq!(&entries[..words.len()], &[words[0].as_ptr(), words[1].as_ptr()]);
+        assert!(
+            entries[..words.len()]
+                .iter()
+                .all(|entry| !entry.is_null())
+        );
         assert!(entries[words.len()].is_null());
     }
 

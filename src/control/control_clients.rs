@@ -11,9 +11,9 @@ use crate::kernel::mux_id::{SessionId, WindowId};
 use crate::kernel::pane_id::PaneId;
 use crate::mux::mux_state::MuxState;
 use crate::process::process_state::ProcessState;
+use crate::resource_probe::{self, ControlDecisionReason};
 #[cfg(soma_internal_resource_probe)]
 use crate::runtime::census::{OwnerFamily, ResourceCensus};
-use crate::runtime::probe::{self, ControlDecisionReason};
 use bstr::BString;
 
 use super::control_output_queue::{
@@ -517,7 +517,7 @@ impl<'a> ControlPaneOutput<'a> {
         };
 
         let observe = |blocked, reason| {
-            probe::observe_control_decision(pane.get(), client_pid, queue_bytes, blocked, reason)
+            resource_probe::observe_control_decision(pane.get(), client_pid, queue_bytes, blocked, reason)
         };
         if no_output {
             observe(false, ControlDecisionReason::NoOutput);
@@ -935,6 +935,12 @@ impl<'a> ControlClients<'a> {
         }
     }
 
+    /// Control clients: reply lines queued in blocks and notifications held
+    /// back behind an open guard block. Neither has reached an endpoint yet,
+    /// so neither is part of the endpoint family's backlog.
+    #[cfg(soma_internal_resource_probe)]
+    pub const CENSUS_FAMILY: OwnerFamily = OwnerFamily::new("control");
+
     /// Counts reply and deferred-notification payload not yet handed to endpoints.
     #[cfg(soma_internal_resource_probe)]
     pub fn census(&self, census: &mut ResourceCensus) {
@@ -961,7 +967,7 @@ impl<'a> ControlClients<'a> {
                 census.add_payload(bytes, storage);
             }
         }
-        census.cover(OwnerFamily::Control);
+        census.cover(Self::CENSUS_FAMILY);
     }
 }
 
@@ -1314,7 +1320,7 @@ mod tests {
                 let pane_id = PaneId::new(7);
                 let mux = core.mux_borrow();
                 let key = mux.with_registry_and_pane_process_mut(|registry, processes| {
-                    let pane = Box::new(Pane::empty());
+                    let pane = Pane::empty();
                     let mut record = PaneProcessRecord::default();
                     record
                         .io_mut()
@@ -1381,10 +1387,10 @@ mod tests {
         use crate::control::test_support::replies;
         use crate::control::transport::ControlLifecycle;
         use crate::control::{ControlClients, ControlState};
+        use crate::deadline::{DeadlineKind, DeadlineOwner};
         use crate::events::monitor::{MonitorNotifyFlags, MonitorRef, MonitorTargetKind, monitor_create_client};
         use crate::kernel::model_key::{ClientKey, SessionKey};
         use crate::mux::session::fixtures::register_session;
-        use crate::runtime::{DeadlineKind, DeadlineOwner};
         use bstr::BString;
         use std::time::Duration;
         use tokio::time::Instant;
@@ -1807,7 +1813,7 @@ mod tests {
         fn same_batch_clipboard_eviction_preserves_control_output() {
             use crate::app::driver::{RoleDriver, run_role};
             use crate::control::transport::ControlOutput;
-            use crate::runtime::{ModelLink, NativeEndpoint};
+            use crate::runtime::NativeEndpoint;
             use std::io::{Read, Seek};
 
             run_role(|| async {
@@ -1848,7 +1854,7 @@ mod tests {
                 std::fs::remove_file(path).unwrap();
                 let mut control = ControlState::new();
                 control.install_endpoints(None, ControlOutput::from_descriptor(
-                    transcript.try_clone().unwrap().into(), ModelLink::Control(client),
+                    transcript.try_clone().unwrap().into(),
                 ));
                 controls.store().install(client, control);
                 let mut driver = RoleDriver::start(owner).unwrap();
@@ -1856,8 +1862,7 @@ mod tests {
                 // The endpoint path admits the pane's entire output before parsing that same batch.
                 let bytes = b"\x1b]52;c;b2xk\x1b\\\x1b]52;c;bmV3\x1b\\";
                 let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
-                let id = mux.with_registry(|registry| registry.pane(pane).unwrap().id());
-                let mut endpoint = NativeEndpoint::create(socket.into(), ModelLink::Pane(id), false, false);
+                let mut endpoint = NativeEndpoint::create(socket.into(), false, false);
                 endpoint.restore_ingress(bytes.to_vec());
                 let source = {
                     let mut io = driver.io_context();
@@ -1868,7 +1873,7 @@ mod tests {
                 let (pipe, _pipe_peer) = std::os::unix::net::UnixStream::pair().unwrap();
                 mux.with_pane_process_mut(pane, |record| {
                     record.io_mut().install_endpoint(endpoint);
-                    record.io_mut().start_pipe(NativeEndpoint::create(pipe.into(), ModelLink::Pane(id), false, false));
+                    record.io_mut().start_pipe(NativeEndpoint::create(pipe.into(), false, false));
                 }).unwrap();
                 let sink = Events::new(events.dispatch()).add_sink(b"pane-activity", crate::events::probe::sink(move |context| {
 let mux = context.server().mux();
@@ -1901,8 +1906,8 @@ let mux = context.server().mux();
         #[test]
         fn clipboard_reply_capture_preserves_buffers_control_order_and_pane_bytes() {
             use crate::emulator::test_support::input::PaneFixture;
-            use crate::kernel::identity::{IoEpoch, ResourceId};
-            use crate::runtime::flow::{ResourceEpoch, TransportProgress};
+            use crate::runtime::flow::TransportProgress;
+            use crate::runtime::test_support;
             use crate::tty::TtyFlags;
             use std::rc::Rc;
 
@@ -1940,7 +1945,7 @@ let mux = context.server().mux();
                     .apply(b"Ms=M%p1%s;%p2%s;", false);
                 tty.native_mut()
                     .register(
-                        ResourceEpoch::new(ResourceId::new(1, 1).unwrap(), IoEpoch::INITIAL),
+                        test_support::resource_epoch(test_support::resource(1), test_support::INITIAL_EPOCH),
                         Rc::new(TransportProgress::default()),
                     );
             });

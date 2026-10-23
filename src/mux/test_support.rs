@@ -4,13 +4,13 @@ use bstr::BString;
 
 use crate::app::core::CoreState;
 use crate::config::options::{OPTIONS_TABLE, OptionDef, OptionScope, OptionStore};
+use crate::deadline::{DeadlineKind, DeadlineOwner};
 use crate::emulator::screen::Screen;
 use crate::kernel::geometry::Size;
 use crate::kernel::model_key::{PaneKey, SessionKey, WindowKey};
 use crate::mux::session::{Session, SessionInit, SessionTime};
 use crate::mux::spawn::SpawnFlags;
 use crate::mux::window::{LayoutCellKind, Pane, PaneRecordsMut, Window, WindowRegistryMut};
-use crate::runtime::{DeadlineKind, DeadlineOwner};
 use crate::server::layout_fix::fix_panes;
 use crate::ui::mode::ModeCtx;
 use crate::ui::mode::WindowModeEntry;
@@ -70,7 +70,7 @@ impl ModeStateScreen for TestMode {
 pub(super) fn test_mode_free(_context: &mut ModeCtx<'_>, _args: ()) {}
 
 pub(crate) static TEST_MODE_DESCRIPTOR: ModeFixture =
-    ModeFixture::new(&TEST_MODE_DESCRIPTOR, c"test-mode", WindowPanesFlags::empty(), test_mode_free);
+    ModeFixture::new(&TEST_MODE_DESCRIPTOR, "test-mode", WindowPanesFlags::empty(), test_mode_free);
 
 /// An unregistered zero-state window with its ordinary window option store.
 pub(crate) fn window_empty() -> Window {
@@ -119,7 +119,7 @@ pub(crate) fn quiet_window(core: &CoreState) -> WindowKey {
         mux.deadlines()
             .new_deadline_order(),
     );
-    let window = Box::new(Window::create(Size::default(), Size::default(), orders, options, Default::default()));
+    let window = Window::create(Size::default(), Size::default(), orders, options, Default::default());
     mux.with_registry_mut(|registry| {
         let id = registry.allocate_window_id();
         let key = registry.insert_window(window);
@@ -150,7 +150,7 @@ pub(crate) fn session_init() -> SessionInit<'static> {
 
 /// A pane with production identity, model and deadline ownership in a one-pane window.
 pub(crate) fn pane(core: &CoreState, size: Size) -> PaneKey {
-    let owner = Box::new(window(core, size));
+    let owner = window(core, size);
     let key = core
         .mux_borrow()
         .with_registry_and_pane_process_and_screens_mut(|registry, processes, screens| {
@@ -158,7 +158,7 @@ pub(crate) fn pane(core: &CoreState, size: Size) -> PaneKey {
             let settings = super::emulator_settings::default_emulator_settings().window_defaults;
             let (pane, screen, resize_order, _) =
                 Pane::new(core.mux_borrow(), window, size.width, size.height, settings);
-            let key = PaneRecordsMut::new(registry).create_pane(Box::new(pane));
+            let key = PaneRecordsMut::new(registry).create_pane(pane);
             use crate::process::PaneProcessRecord;
             let mut record = PaneProcessRecord::default();
             record
@@ -297,7 +297,7 @@ pub(crate) fn insert_session(core: &CoreState, attachment_count: u32) -> Session
 
 /// Registers unindexed session storage with the requested keep-alive pins.
 pub(crate) fn register_session(core: &CoreState, id: u32, name: &[u8], pins: usize) -> SessionKey {
-    let owner = Box::new(Session::create(
+    let owner = Session::create(
         SessionInit {
             prefix: None,
             name: None,
@@ -309,7 +309,7 @@ pub(crate) fn register_session(core: &CoreState, id: u32, name: &[u8], pins: usi
         crate::kernel::mux_id::SessionId::new(id),
         BString::from(name),
         SessionTime::default(),
-    ));
+    );
     core.mux_borrow()
         .with_registry_mut(|registry| {
             let key = registry.insert_session(owner);
@@ -360,7 +360,7 @@ pub(super) fn pane_window(core: &CoreState, size: Size) -> WindowKey {
     mux.with_registry_mut(|registry| {
         let key = registry
             .window_registry_mut()
-            .create_window(Box::new(window(core, size)));
+            .create_window(window(core, size));
         // The fixture has no session link; keep its window alive across resize notifications.
         registry
             .pin_window(key)

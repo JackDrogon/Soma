@@ -1,0 +1,7 @@
+PROBE inline-if: last-ok=9996 -> ok line=1 | first-bad=9997 -> p.conf:1: memory exhausted line=1
+PROBE block-if: last-ok=4998 -> ok line=4999 | first-bad=4999 -> p.conf:5000: memory exhausted line=5000
+PROBE braces: last-ok=2499 -> ok line=1 | first-bad=2500 -> p.conf:1: memory exhausted line=1
+PROBE arguments: last-ok=9996 -> ok line=1 | first-bad=9997 -> p.conf:1: memory exhausted line=1
+PROBE block-elif: last-ok=3331 -> ok line=6665 | first-bad=3332 -> p.conf:6666: memory exhausted line=6666
+PROBE inline-elif: last-ok=4997 -> ok line=1 | first-bad=4998 -> p.conf:1: memory exhausted line=1
+PROBE brace-lines: last-ok=1999 -> ok line=2000 | first-bad=2000 -> p.conf:2000: memory exhausted line=2000

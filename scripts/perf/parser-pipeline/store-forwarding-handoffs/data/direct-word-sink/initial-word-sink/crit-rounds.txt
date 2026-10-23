@@ -1,0 +1,24 @@
+TRACE blocks start mode=crit block=1 cpu=7 sibling=55
+TRACE blocks done block=1 sibling_busy_ticks=10/746
+TRACE blocks start mode=crit block=2 cpu=7 sibling=55
+TRACE blocks done block=2 sibling_busy_ticks=3/745
+TRACE blocks start mode=crit block=3 cpu=7 sibling=55
+TRACE blocks done block=3 sibling_busy_ticks=6/747
+TRACE blocks start mode=crit block=4 cpu=7 sibling=55
+TRACE blocks done block=4 sibling_busy_ticks=4/749
+TRACE blocks start mode=crit block=5 cpu=7 sibling=55
+TRACE blocks done block=5 sibling_busy_ticks=4/744
+TRACE blocks start mode=crit block=6 cpu=7 sibling=55
+TRACE blocks done block=6 sibling_busy_ticks=5/748
+TRACE blocks start mode=crit block=7 cpu=7 sibling=55
+TRACE blocks done block=7 sibling_busy_ticks=5/748
+TRACE blocks start mode=crit block=8 cpu=7 sibling=55
+TRACE blocks done block=8 sibling_busy_ticks=5/748
+TRACE blocks start mode=crit block=9 cpu=7 sibling=55
+TRACE blocks done block=9 sibling_busy_ticks=4/746
+TRACE blocks start mode=crit block=10 cpu=7 sibling=55
+TRACE blocks done block=10 sibling_busy_ticks=2/745
+TRACE blocks start mode=crit block=11 cpu=7 sibling=55
+TRACE blocks done block=11 sibling_busy_ticks=4/746
+TRACE blocks start mode=crit block=12 cpu=7 sibling=55
+TRACE blocks done block=12 sibling_busy_ticks=4/748

@@ -1,4 +1,4 @@
-use crate::runtime::deadline_state::DeadlineState;
+use crate::deadline::DeadlineState;
 
 use super::PaneScreenStore;
 use super::emulator_state::EmulatorState;
@@ -79,7 +79,7 @@ impl<'a> WriterBorrow<'a> {
     }
 
     /// Ports `window_pane_scrollbar_redraw` using facts stable until the writer returns its screen.
-    pub(in crate::emulator) fn redraw_scrollbar(self, key: PaneKey) {
+    pub(crate) fn redraw_scrollbar(self, key: PaneKey) {
         let pane = self
             .pane
             .expect("pane facts were supplied");

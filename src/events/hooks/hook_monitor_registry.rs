@@ -2,13 +2,13 @@
 
 use super::hook_monitor_state::HookMonitorState;
 use crate::kernel::model_key::HookMonitorKey;
-use crate::kernel::owners::Owners;
+use crate::kernel::slots::SlotMap;
 use std::cell::{Ref, RefCell};
 
 /// Port of the owned `hooks_monitor` records; callbacks and payloads name records without retaining them.
 #[derive(Default)]
 pub struct HookMonitorRegistry {
-    records: RefCell<Owners<HookMonitorKey, HookMonitorState>>,
+    records: RefCell<SlotMap<HookMonitorKey, HookMonitorState>>,
 }
 
 impl HookMonitorRegistry {
@@ -16,7 +16,7 @@ impl HookMonitorRegistry {
     pub(super) fn insert(&self, state: HookMonitorState) -> HookMonitorKey {
         self.records
             .borrow_mut()
-            .insert(Box::new(state))
+            .insert(state)
     }
 
     /// Borrows live metadata; callers end this borrow before dispatch or registration teardown.
@@ -30,7 +30,7 @@ impl HookMonitorRegistry {
     }
 
     /// Takes the record before its sink or set can re-enter the registry during release.
-    pub(super) fn remove(&self, key: HookMonitorKey) -> Box<HookMonitorState> {
+    pub(super) fn remove(&self, key: HookMonitorKey) -> HookMonitorState {
         self.records
             .borrow_mut()
             .remove(key)

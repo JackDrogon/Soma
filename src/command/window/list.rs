@@ -9,7 +9,7 @@ use crate::ui::sort::{sort_get_winlinks, sort_get_winlinks_session, sort_order_f
 
 pub const LIST_WINDOWS_WITH_SESSION_TEMPLATE: &[u8] = b"#{session_name}:#{window_index}: #{window_name}#{window_raw_flags} (#{window_panes} panes) [#{window_width}x#{window_height}] ";
 pub const LIST_WINDOWS_TEMPLATE: &[u8] = b"#{window_index}: #{window_name}#{window_raw_flags} (#{window_panes} panes) [#{window_width}x#{window_height}] [layout #{window_layout}] #{window_id}#{?window_active, (active),}";
-pub(in crate::command) const CMD_LIST_WINDOWS_EXEC: CmdExec = cmd_list_windows_exec;
+pub(crate) const CMD_LIST_WINDOWS_EXEC: CmdExec = cmd_list_windows_exec;
 /// Executes `list-windows`, port of `cmd_list_windows_exec()` in `cmd-list-windows.c`.
 /// Prints window links from `-t` session or all (`-a`) using `-F`/`-f` and `-O`/`-r` order, skipping
 /// links lost during expansion/output. Invalid explicit orders are reported before listing.

@@ -16,7 +16,7 @@ pub fn set_window_name(server: ServerBorrow<'_>, window: WindowKey, new_name: &[
     // Step 1: apply the existing name policy before changing model state.
     let Some(name) = crate::platform::text_diagnostics::clean_name(
         mux.widths(),
-        crate::platform::bytes::c_string_bytes(new_name),
+        crate::text::c_string_bytes(new_name),
         untrusted,
     ) else {
         return;
@@ -86,10 +86,10 @@ pub(crate) fn check_name(server: ServerBorrow<'_>, key: WindowKey) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::deadline::{DeadlineKind, DeadlineOwner};
     use crate::events::{Events, probe};
     use crate::kernel::geometry::Size;
     use crate::mux::window::PaneFlags;
-    use crate::runtime::{DeadlineKind, DeadlineOwner};
 
     /// Rename delivery sees the committed name and an owned copy of the previous name.
     #[test]

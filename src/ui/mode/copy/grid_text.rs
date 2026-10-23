@@ -4,11 +4,12 @@ use crate::kernel::attributes::CellAttributes;
 use crate::kernel::cell::CellFlags;
 use crate::kernel::error::bytes::ByteWriter;
 use crate::kernel::geometry::Point;
-use crate::platform::bytes::{build_c_string, c_string_bytes};
+use crate::platform::bytes::built_bytes;
 use crate::platform::posix_regex::PosixRegex;
+use crate::text::c_string_bytes;
 use crate::text::utf8::Utf8Char;
 use crate::tty::acs::tty_acs_get;
-use std::ffi::{CStr, CString};
+use bstr::BString;
 
 /// Cell budget for joining wrapped rows into one regex input, checked between complete rows.
 const WINDOW_COPY_SEARCH_MAX_LINE: u32 = 2000;
@@ -220,7 +221,7 @@ impl<'a> GridText<'a> {
             return self.last_regex_match(region, &buffer, regex, not_bol);
         }
         let byte_offset = usize::from(not_bol);
-        let bytes = buffer.to_bytes();
+        let bytes = buffer.as_slice();
         let matched = regex.find(bytes, byte_offset, not_bol)?;
         let start = Point {
             x: columns.start,
@@ -241,21 +242,21 @@ impl<'a> GridText<'a> {
         Some((found.x, width))
     }
 
-    /// Form owned NUL-terminated search bytes for one row's cells, truncating at the first embedded NUL.
+    /// Form owned search bytes for one row's cells, truncating at the first embedded NUL.
     /// A missing row yields empty text; padding contributes no bytes. Port of `window_copy_stringify()`.
-    pub(super) fn stringify(&self, row: u32, columns: std::ops::Range<u32>) -> CString {
-        build_c_string(|writer| self.append_text(writer, row, columns))
+    pub(super) fn stringify(&self, row: u32, columns: std::ops::Range<u32>) -> BString {
+        built_bytes(|writer| self.append_text(writer, row, columns))
     }
 
     /// Build regex input from a row suffix and wrapped continuations, returning the represented cell count.
     /// Requires `first <= grid.width()`; nonzero starts add a prefix byte for NOTBOL handling.
-    /// The cell budget is checked between complete rows, and C-string construction truncates embedded NUL.
-    fn regex_text(&self, row: u32, first: u32) -> (CString, u32) {
+    /// The cell budget is checked between complete rows, and input truncates at embedded NUL.
+    fn regex_text(&self, row: u32, first: u32) -> (BString, u32) {
         let grid = self.grid;
         let mut cells = grid.width() - first;
         // Copy-mode -s can trim every visible blank line, leaving no final row.
         let last_row = (grid.history_size() + grid.height()).wrapping_sub(1);
-        let buffer = build_c_string(|writer| {
+        let buffer = built_bytes(|writer| {
             // A leading byte lets find_at suppress ^ without hiding the first searchable byte.
             if first != 0 {
                 writer.bytes(b" ");
@@ -323,7 +324,7 @@ impl<'a> GridText<'a> {
     fn last_regex_match(
         &self,
         region: CopyRegexRegion,
-        buffer: &CStr,
+        bytes: &[u8],
         regex: &PosixRegex,
         not_bol: bool,
     ) -> Option<(u32, u32)> {
@@ -341,7 +342,6 @@ impl<'a> GridText<'a> {
         let mut old_column = first;
         let mut byte_offset = usize::from(not_bol);
         let mut saved = None;
-        let bytes = buffer.to_bytes();
         while let Some(matched) = regex.find(bytes, byte_offset, not_bol) {
             found = self.text_cell_position(cells, found, &bytes[byte_offset + matched.start..]);
             if found.y > row || found.x >= last {
@@ -580,7 +580,7 @@ mod tests {
             let (bytes, cells) = GridText::new(&grid).regex_text(0, 0);
             // Then
             assert_eq!(cells, 2000);
-            assert_eq!(bytes.to_bytes(), &[b'a'; 2000]);
+            assert_eq!(bytes, &[b'a'; 2000]);
         }
 
         /// Given wide text, padding and a tab, when converting to regex bytes, then padding contributes
@@ -623,11 +623,7 @@ mod tests {
             let regex = PosixRegex::new(b"b+", false).unwrap();
 
             // When / Then
-            assert_eq!(
-                text.stringify(0, 0..6)
-                    .to_bytes(),
-                "a界\tb".as_bytes()
-            );
+            assert_eq!(text.stringify(0, 0..6), "a界\tb".as_bytes());
             // tmux's suffix scan accepts the zero-byte padding before b as the match's starting cell.
             assert_eq!(text.find_regex(&regex, 0, 0..6, false), Some((4, 2)));
             assert_eq!(text.find_regex(&regex, 0, 0..6, true), Some((4, 2)));
@@ -643,17 +639,9 @@ mod tests {
             let regex = PosixRegex::new(b"b+", false).unwrap();
 
             // When / Then
-            assert_eq!(
-                text.stringify(0, 0..4)
-                    .to_bytes(),
-                b"\xff"
-            );
+            assert_eq!(text.stringify(0, 0..4), b"\xff");
             assert_eq!(text.find_regex(&regex, 0, 0..4, false), None);
-            assert_eq!(
-                text.stringify(4, 0..4)
-                    .to_bytes(),
-                b""
-            );
+            assert_eq!(text.stringify(4, 0..4), b"");
         }
     }
 }

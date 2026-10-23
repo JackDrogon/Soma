@@ -18,11 +18,11 @@ use crate::command::target::{FindFlags, FindState, find_target_bytes};
 use crate::config::environment::{UPDATE_ENVIRONMENT, update_environment};
 use crate::config::options::OptionOwner;
 use crate::mux::window::Windows;
-use crate::platform::bytes::c_string_bytes;
 use crate::queue::QueueStateFlags;
+use crate::text::c_string_bytes;
 use bstr::BString;
 
-pub(in crate::command) const CMD_ATTACH_SESSION_EXEC: CmdExec = cmd_attach_session_exec;
+pub(crate) const CMD_ATTACH_SESSION_EXEC: CmdExec = cmd_attach_session_exec;
 /// Attaches the command's client, preserving flag notification before the ready frame.
 /// Ports `cmd_attach_session()` from `cmd-attach-session.c`: resolves/updates selection, cwd, flags,
 /// environment, and optional detachment of peers before readiness and client-attached notification.

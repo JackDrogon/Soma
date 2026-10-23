@@ -8,13 +8,13 @@ use super::copy_cursor::{
 use super::mode::window_copy_arm_deadline_ctx;
 use crate::command::CommandBorrow;
 use crate::config::options::OptionOwner;
+use crate::deadline::DeadlineKind;
 use crate::emulator::GridReader;
 use crate::emulator::grid::LineFlags;
 use crate::kernel::geometry::Point;
 use crate::kernel::model_key::{ClientKey, PaneKey};
 use crate::kernel::mouse::MouseEvent;
 use crate::kernel::option_choices::ModeKeys;
-use crate::runtime::DeadlineKind;
 use crate::tty::DragAction;
 use crate::ui::mode::copy::CopyModeState;
 use crate::ui::mode::copy::copy_cursor::window_copy_update_cursor_ctx;

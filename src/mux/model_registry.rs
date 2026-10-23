@@ -4,9 +4,10 @@ use std::collections::BTreeMap;
 use crate::kernel::model_key::{PaneKey, SessionGroupKey, SessionKey, WinLinkKey, WindowKey};
 use crate::kernel::mux_id::{SessionId, WindowId};
 use crate::kernel::owners::{
-    Owners, PinnedOwners, WindowOwners, WindowRemoveError, WindowUsage, WindowUseError,
+    PinError, PinnedOwners, WindowOwners, WindowRemoveError, WindowUsage, WindowUseError,
 };
 use crate::kernel::pane_id::PaneId;
+use crate::kernel::slots::SlotMap;
 use crate::kernel::target::ResolvedTarget;
 use crate::text::strtonum;
 
@@ -15,7 +16,7 @@ use crate::mux::session::{Session, SessionGroup};
 use crate::mux::window::{Pane, WinLink, WinLinkMap, Window};
 
 /// Role-owned model storage with generational identities and separate public indexes.
-/// Boxes keep owner allocations stable while pins and window links control reclamation;
+/// Owner values are stored inline while pins and window links control reclamation;
 /// detaching public indexes does not itself free retained storage. Internal keys are
 /// meaningful only in this registry. Domain services commit relationships and end
 /// the registry borrow before notifications, I/O, or returned-owner destruction.
@@ -24,13 +25,13 @@ pub struct ModelRegistry {
     sessions: PinnedOwners<SessionKey, Session>,
     session_names: BTreeMap<BString, SessionKey>,
     session_ids: BTreeMap<SessionId, SessionKey>,
-    groups: Owners<SessionGroupKey, SessionGroup>,
+    groups: SlotMap<SessionGroupKey, SessionGroup>,
     group_names: BTreeMap<BString, SessionGroupKey>,
     windows: WindowOwners<WindowKey, Window>,
     window_ids: BTreeMap<WindowId, WindowKey>,
     panes: PinnedOwners<PaneKey, Pane>,
     pane_ids: BTreeMap<PaneId, PaneKey>,
-    winlinks: Owners<WinLinkKey, WinLink>,
+    winlinks: SlotMap<WinLinkKey, WinLink>,
     next_session_id: u32,
     next_window_id: u32,
     next_pane_id: u32,
@@ -184,7 +185,7 @@ impl ModelRegistry {
     }
 
     /// Owns session storage with one initial pin, without binding its key or publishing indexes.
-    pub(crate) fn insert_session(&mut self, value: Box<Session>) -> SessionKey {
+    pub(crate) fn insert_session(&mut self, value: Session) -> SessionKey {
         self.sessions
             .insert(value)
     }
@@ -329,13 +330,13 @@ impl ModelRegistry {
     }
 
     /// Acquires a session keep-alive pin and returns its count; missing keys or overflow are errors.
-    pub(crate) fn pin_session(&mut self, key: SessionKey) -> std::result::Result<usize, WindowUseError> {
+    pub(crate) fn pin_session(&mut self, key: SessionKey) -> std::result::Result<usize, PinError> {
         self.sessions
             .pin(key)
     }
 
     /// Releases one session pin without reclaiming; missing keys or no matching pin are errors.
-    pub(crate) fn unpin_session(&mut self, key: SessionKey) -> std::result::Result<usize, WindowUseError> {
+    pub(crate) fn unpin_session(&mut self, key: SessionKey) -> std::result::Result<usize, PinError> {
         self.sessions
             .unpin(key)
     }
@@ -348,14 +349,14 @@ impl ModelRegistry {
 
     /// Takes unpinned session storage, or `None` when missing or still pinned.
     /// The caller must detach relationships/indexes first and drop the owner outside the borrow.
-    pub(crate) fn remove_session(&mut self, key: SessionKey) -> Option<Box<Session>> {
+    pub(crate) fn remove_session(&mut self, key: SessionKey) -> Option<Session> {
         self.sessions
             .remove_unpinned(key)
     }
 
     /// Owns and indexes a session group by a copied byte name; the caller must ensure name uniqueness.
     /// Does not populate membership or publish group notifications.
-    pub(crate) fn insert_group(&mut self, value: Box<SessionGroup>) -> SessionGroupKey {
+    pub(crate) fn insert_group(&mut self, value: SessionGroup) -> SessionGroupKey {
         let name = BString::from(value.name());
         let key = self
             .groups
@@ -403,7 +404,7 @@ impl ModelRegistry {
 
     /// Detaches a group owner and its name index, returning `None` for a stale/removed key.
     /// Membership cleanup is the caller's responsibility; drop the returned owner after the borrow.
-    pub(crate) fn remove_group(&mut self, key: SessionGroupKey) -> Option<Box<SessionGroup>> {
+    pub(crate) fn remove_group(&mut self, key: SessionGroupKey) -> Option<SessionGroup> {
         let value = self
             .groups
             .remove(key)?;
@@ -413,7 +414,7 @@ impl ModelRegistry {
     }
 
     /// Owns unindexed window storage with zero links and pins; binding/publishing is a separate commit.
-    pub(crate) fn insert_window(&mut self, value: Box<Window>) -> WindowKey {
+    pub(crate) fn insert_window(&mut self, value: Window) -> WindowKey {
         self.windows
             .insert(value)
     }
@@ -605,7 +606,7 @@ impl ModelRegistry {
     pub(crate) fn take_destroyed_window_if_orphaned(
         &mut self,
         key: WindowKey,
-    ) -> std::result::Result<Option<Box<Window>>, WindowRemoveError> {
+    ) -> std::result::Result<Option<Window>, WindowRemoveError> {
         let window = self
             .windows
             .get(key)
@@ -624,7 +625,7 @@ impl ModelRegistry {
     }
 
     /// Owns pane storage with an initial pin; key binding, window membership, and ID indexing are separate.
-    pub(crate) fn insert_pane(&mut self, value: Box<Pane>) -> PaneKey {
+    pub(crate) fn insert_pane(&mut self, value: Pane) -> PaneKey {
         self.panes
             .insert(value)
     }
@@ -725,7 +726,7 @@ impl ModelRegistry {
     }
 
     /// Releases a pane pin without reclaiming; missing keys or no matching pin are errors.
-    pub(crate) fn unpin_pane(&mut self, key: PaneKey) -> std::result::Result<usize, WindowUseError> {
+    pub(crate) fn unpin_pane(&mut self, key: PaneKey) -> std::result::Result<usize, PinError> {
         self.panes
             .unpin(key)
     }
@@ -738,13 +739,13 @@ impl ModelRegistry {
 
     /// Takes unpinned pane storage, or `None` when missing or still pinned.
     /// Detach indexes/relationships and finish endpoint closure first; drop outside the borrow.
-    pub(crate) fn remove_pane(&mut self, key: PaneKey) -> Option<Box<Pane>> {
+    pub(crate) fn remove_pane(&mut self, key: PaneKey) -> Option<Pane> {
         self.panes
             .remove_unpinned(key)
     }
 
     /// Owns a winlink allocation without committing session/window relationships or reference counts.
-    pub(crate) fn insert_winlink(&mut self, value: Box<WinLink>) -> WinLinkKey {
+    pub(crate) fn insert_winlink(&mut self, value: WinLink) -> WinLinkKey {
         self.winlinks
             .insert(value)
     }
@@ -788,7 +789,7 @@ impl ModelRegistry {
 
     /// Takes link storage, or `None` for a stale/removed key, without updating relationships.
     /// The caller must detach maps/history/window counts first and drop outside the borrow.
-    pub fn remove_winlink(&mut self, key: WinLinkKey) -> Option<Box<WinLink>> {
+    pub fn remove_winlink(&mut self, key: WinLinkKey) -> Option<WinLink> {
         self.winlinks
             .remove(key)
     }

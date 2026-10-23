@@ -3,11 +3,11 @@ use crate::client::file::FileOutput;
 use crate::kernel::client_flags::ClientFlags;
 use crate::kernel::error::bytes::build_bytes;
 use crate::kernel::model_key::ClientKey;
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::log::LogBytes;
 use crate::platform::text_diagnostics::WidthTableExt;
 use crate::runtime::buffer::Buffer;
 use crate::server::pane_mode;
+use crate::text::c_string_bytes;
 use crate::text::vis::VisFlags;
 use crate::ui::mode::copy::WINDOW_VIEW_MODE;
 use crate::ui::mode::copy::mode::{window_copy_add, window_copy_view_init};
@@ -150,11 +150,11 @@ mod tests {
     use super::*;
     use crate::app::core::CoreState;
     use crate::command::interaction::mode::dispatch::ModeInitCallback;
+    use crate::deadline::DeadlineKind;
     use crate::emulator::screen::Screen;
     use crate::emulator::test_support::input::{PaneFixture, registered_parser_count};
     use crate::events::{Events, probe};
     use crate::mux::window::test_support::{TestMode, install_mode_screen};
-    use crate::runtime::DeadlineKind;
     use crate::server::pane_mode::reset_pane;
     use crate::ui::mode::copy::copy_mode_state::CopyModeState;
     use crate::ui::mode::descriptor::probe::ModeFixture;
@@ -173,9 +173,7 @@ mod tests {
             .presentation()
             .copy_line(pane, row);
         match line {
-            Some(line) => line
-                .to_bytes()
-                .to_vec(),
+            Some(line) => line.to_vec(),
             None => Vec::new(),
         }
     }
@@ -196,8 +194,8 @@ mod tests {
         );
     }
 
-    static NONSTACK: ModeFixture = ModeFixture::new(&NONSTACK, c"nonstack", WindowPanesFlags::NO_STACK, free);
-    static REJECTED: ModeFixture = ModeFixture::new(&REJECTED, c"rejected", WindowPanesFlags::empty(), free);
+    static NONSTACK: ModeFixture = ModeFixture::new(&NONSTACK, "nonstack", WindowPanesFlags::NO_STACK, free);
+    static REJECTED: ModeFixture = ModeFixture::new(&REJECTED, "rejected", WindowPanesFlags::empty(), free);
 
     fn attached_client(core: &CoreState, pane: crate::kernel::model_key::PaneKey) -> ClientKey {
         core.mux_borrow()

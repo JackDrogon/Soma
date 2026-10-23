@@ -16,7 +16,7 @@
 
 //! Shared payload layout rules, independent of message dispatch and transport.
 
-use std::{array, ffi::CStr, fmt};
+use std::{array, fmt};
 
 /// The payload does not match the message layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,8 +43,11 @@ pub(crate) fn c_string(payload: &[u8]) -> Result<&[u8], PayloadError> {
     if payload.last() != Some(&0) {
         return Err(PayloadError::String);
     }
-    let string = CStr::from_bytes_until_nul(payload).expect("payload ends in NUL");
-    Ok(string.to_bytes())
+    let end = payload
+        .iter()
+        .position(|&byte| byte == 0)
+        .expect("payload ends in NUL");
+    Ok(&payload[..end])
 }
 
 /// Requires exactly `N` bytes.

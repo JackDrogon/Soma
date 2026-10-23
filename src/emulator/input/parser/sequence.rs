@@ -2,7 +2,7 @@
 
 /// An ESC sequence tmux acts on (tmux `enum input_esc_type`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::emulator::input::parser) enum EscCommand {
+pub(super) enum EscCommand {
     /// Fill the screen with `E`.
     Decaln,
     /// Application keypad.
@@ -37,7 +37,7 @@ pub(in crate::emulator::input::parser) enum EscCommand {
 
 /// A CSI sequence tmux acts on (tmux `enum input_csi_type`), by its VT name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::emulator::input::parser) enum CsiCommand {
+pub(super) enum CsiCommand {
     Cbt,
     Cnl,
     Cpl,
@@ -83,7 +83,7 @@ pub(in crate::emulator::input::parser) enum CsiCommand {
 
 /// One immutable dispatch row, borrowing static intermediates and holding a command value.
 /// Mirrors tmux `struct input_table_entry`; rows sort by final byte then intermediate bytes.
-pub(in crate::emulator::input::parser) struct DispatchEntry<Command> {
+pub(super) struct DispatchEntry<Command> {
     final_byte: u8,
     intermediates: &'static [u8],
     command: Command,
@@ -105,7 +105,7 @@ const fn dispatch<Command>(
 /// Finds an exact command, or `None` for an unknown final-byte/intermediate pair.
 /// Port of tmux's `bsearch` with `input_table_compare()`: the table must be sorted
 /// by final byte, then by intermediates in `strcmp` order, which is byte-slice order.
-pub(in crate::emulator::input::parser) fn dispatch_lookup<Command: Copy>(
+pub(super) fn dispatch_lookup<Command: Copy>(
     table: &[DispatchEntry<Command>],
     final_byte: u8,
     intermediates: &[u8],
@@ -126,7 +126,7 @@ pub(in crate::emulator::input::parser) fn dispatch_lookup<Command: Copy>(
 }
 
 /// tmux `input_esc_table`, row for row.
-pub(in crate::emulator::input::parser) static ESC_TABLE: [DispatchEntry<EscCommand>; 15] = {
+pub(super) static ESC_TABLE: [DispatchEntry<EscCommand>; 15] = {
     use EscCommand::{
         Decaln, Deckpam, Deckpnm, Decrc, Decsc, Hts, Ind, Nel, Ri, Ris, Scsg0Off, Scsg0On, Scsg1Off, Scsg1On, St,
     };
@@ -149,7 +149,7 @@ pub(in crate::emulator::input::parser) static ESC_TABLE: [DispatchEntry<EscComma
     ]
 };
 /// tmux `input_csi_table`, row for row.
-pub(in crate::emulator::input::parser) static CSI_TABLE: [DispatchEntry<CsiCommand>; 43] = {
+pub(super) static CSI_TABLE: [DispatchEntry<CsiCommand>; 43] = {
     use CsiCommand::{
         Cbt, Cnl, Cpl, Cub, Cud, Cuf, Cup, Cuu, Da, DaTwo, Dch, Decscusr, Decstbm, Dl, Dsr, DsrPrivate, Ech, Ed,
         El, Hpa, Ich, Il, ModOff, ModSet, Query, QueryPrivate, Rcp, Rep, Rm, RmPrivate, Scp, Sd, Sgr, Sm,

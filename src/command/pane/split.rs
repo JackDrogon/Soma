@@ -7,7 +7,6 @@ use crate::kernel::mouse::MouseEvent;
 use crate::language::{ArgValue, Args};
 use crate::server::ServerActions;
 use crate::tty::DragAction;
-use std::ffi::CStr;
 use std::ptr;
 
 use crate::command::spawn::{SpawnContext, spawn_pane};
@@ -31,9 +30,9 @@ use crate::server::{pane_selection, window_zoom};
 
 use crate::events::{Notification, NotificationData};
 
-pub const SPLIT_WINDOW_TEMPLATE: &CStr = c"#{session_name}:#{window_index}.#{pane_index}";
+pub const SPLIT_WINDOW_TEMPLATE: &str = "#{session_name}:#{window_index}.#{pane_index}";
 
-pub(in crate::command) const CMD_SPLIT_WINDOW_EXEC: CmdExec = cmd_split_window_exec;
+pub(crate) const CMD_SPLIT_WINDOW_EXEC: CmdExec = cmd_split_window_exec;
 /// Executes `split-window` and `new-pane`, port of `cmd_split_window_exec()` in `cmd-split-window.c`.
 /// Creates a tiled/floating pane at `-t`, applying split/geometry, modal/zoom, cwd/environment, border,
 /// style/title, and remain-on-exit flags. `-d` avoids selection, `-P`/`-F` print the new target, `-M`
@@ -526,7 +525,7 @@ fn print_split_target(ctx: &CmdCtx<'_, '_>, arguments: &Args, pane_key: PaneKey)
         let command = ctx.command_borrow();
         let template = arguments
             .get(b'F')
-            .map_or(SPLIT_WINDOW_TEMPLATE.to_bytes(), AsRef::as_ref);
+            .map_or(SPLIT_WINDOW_TEMPLATE.as_bytes(), AsRef::as_ref);
         let expanded = FormatTree::expand_single(
             command.formats(),
             ctx.item_id(),

@@ -6,8 +6,8 @@ use bstr::BString;
 
 use crate::kernel::error::{PasteBufferLookup, Result, ServerError};
 
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::text_diagnostics::clean_name;
+use crate::text::c_string_bytes;
 use crate::text::width::WidthTable;
 use jiff::Timestamp;
 

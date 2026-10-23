@@ -221,7 +221,7 @@ impl ResizeCommand<'_, '_, '_> {
     }
 }
 
-pub(in crate::command) const CMD_RESIZE_PANE_EXEC: CmdExec = cmd_resize_pane_exec;
+pub(crate) const CMD_RESIZE_PANE_EXEC: CmdExec = cmd_resize_pane_exec;
 /// Executes the resolved pane's resize command; port of `cmd_resize_pane_exec()`.
 /// Trim, mouse and zoom flags take precedence over geometry arguments. Ordinary
 /// resizing unzooms non-floating targets, applies width before height and then U/D/L/R, and fixes

@@ -13,9 +13,9 @@ use crate::mux::layout::layout_floating_pane;
 use crate::mux::spawn::SpawnFlags;
 use crate::mux::window::LayoutGeometry;
 use crate::platform::PATH_TMP;
-use crate::platform::bytes::c_string_bytes;
 use crate::process::EditorFile;
 use crate::server::pane_editor::EditorDelivery;
+use crate::text::c_string_bytes;
 use crate::ui::pane::editor_completion::{EditorContinuation, SpawnEditorState, probe};
 
 use super::{SpawnContext, spawn_pane};
@@ -78,7 +78,7 @@ pub(crate) fn open_editor(
     context.set_pane_key(active_pane);
     context.set_layout_cell(Some(layout_cell));
     context.set_argv(vec![argv]);
-    context.set_cwd(Some(BString::from(PATH_TMP.to_bytes())));
+    context.set_cwd(Some(BString::from(PATH_TMP)));
     context.set_flags(SpawnFlags::FLOATING | SpawnFlags::MODAL | SpawnFlags::FLOATOVERZOOM);
     let pane = spawn_pane(command, &mut context, None, Some(client_key));
     crate::server::window_zoom::pop_zoom(command.server(), target.window);

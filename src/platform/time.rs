@@ -1,6 +1,6 @@
 //! Calendar conversion functions preserving the fixed libc time boundary.
-use super::bytes::c_string_bytes;
 use super::{Calendar, TimeLocale};
+use crate::text::c_string_bytes;
 use jiff::tz::TimeZone;
 
 /// Mirrors `localtime_r()`: resolves TZ or system zoneinfo and captures local fields.

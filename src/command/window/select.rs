@@ -13,7 +13,7 @@ use crate::server::{ServerActions, session_links};
 
 use std::ptr;
 
-pub(in crate::command) const CMD_SELECT_WINDOW_EXEC: CmdExec = cmd_select_window_exec;
+pub(crate) const CMD_SELECT_WINDOW_EXEC: CmdExec = cmd_select_window_exec;
 /// Executes `select-window`, `next-window`, `previous-window`, and `last-window`, port of
 /// `cmd_select_window_exec()` in `cmd-select-window.c`. Selects `-t`, cycles via `-n`/`-p`/`-l` or
 /// command identity, filters cycling by activity (`-a`), or toggles current/last (`-T`). Missing

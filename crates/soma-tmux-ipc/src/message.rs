@@ -106,7 +106,7 @@ mod tests {
                     .encode(),
                 ),
             ),
-            (MessageType::MSG_COMMAND, Sent(Command::encode(&[c"x"]).unwrap())),
+            (MessageType::MSG_COMMAND, Sent(Command::encode(&[b"x"]).unwrap())),
             (
                 MessageType::MSG_DETACH,
                 Sent(

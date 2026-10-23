@@ -350,7 +350,7 @@ impl<'a> Modes<'a> {
                     entry
                         .descriptor()
                         .name()
-                        .to_bytes(),
+                        .as_bytes(),
                     entry.kill_on_exit(),
                 ))
             })
@@ -384,7 +384,7 @@ impl<'a> Modes<'a> {
                 ui.current_mode_descriptor()
                     .map(|mode| {
                         mode.name()
-                            .to_bytes()
+                            .as_bytes()
                     })
             })
             .flatten();
@@ -449,7 +449,7 @@ impl<'a> Modes<'a> {
                 LogBytes::new(
                     next_descriptor
                         .name()
-                        .to_bytes()
+                        .as_bytes()
                 )
             );
             self.with_mode(next_id, |mode| mode.resize(size.width, size.height));

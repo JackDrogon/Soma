@@ -13,7 +13,7 @@ use crate::kernel::model_key::{ClientFileKey, ClientKey};
 use crate::kernel::queue_item::QueueItemId;
 
 /// Business state owned by the command that started a client file transfer.
-pub(in crate::command) enum FileOperation {
+pub(crate) enum FileOperation {
     LoadBuffer {
         completion: LoadBufferCompletion,
     },

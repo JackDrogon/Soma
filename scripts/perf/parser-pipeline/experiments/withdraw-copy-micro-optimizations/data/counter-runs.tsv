@@ -1,0 +1,1729 @@
+file	csv_row
+copy-candidates/exact-copy-capacity-deep/basea.base.csv	# started on Tue Oct  6 14:57:00 2026
+copy-candidates/exact-copy-capacity-deep/basea.base.csv	
+copy-candidates/exact-copy-capacity-deep/basea.base.csv	479837310,,cycles:u,197623672,100.00,,
+copy-candidates/exact-copy-capacity-deep/basea.base.csv	1238209299,,instructions:u,197623672,100.00,,
+copy-candidates/exact-copy-capacity-deep/basea.base.csv	44571750,,ls_bad_status2.stli_other:u,197623672,100.00,,
+copy-candidates/exact-copy-capacity-deep/basea.base.csv	1383181,,branch-misses:u,197623672,100.00,,
+copy-candidates/exact-copy-capacity-deep/basea.base.csv	22627826,,de_dis_uop_queue_empty_di0:u,197623672,100.00,,
+copy-candidates/exact-copy-capacity-deep/basea.base.csv	5,,probe_parser:ctxparse_basea,197623672,100.00,,
+copy-candidates/exact-copy-capacity-deep/basea.run.csv	# started on Tue Oct  6 14:57:00 2026
+copy-candidates/exact-copy-capacity-deep/basea.run.csv	
+copy-candidates/exact-copy-capacity-deep/basea.run.csv	13890761684,,cycles:u,4146757329,100.00,,
+copy-candidates/exact-copy-capacity-deep/basea.run.csv	34329642743,,instructions:u,4146757329,100.00,,
+copy-candidates/exact-copy-capacity-deep/basea.run.csv	1283141300,,ls_bad_status2.stli_other:u,4146757329,100.00,,
+copy-candidates/exact-copy-capacity-deep/basea.run.csv	3749724,,branch-misses:u,4146757329,100.00,,
+copy-candidates/exact-copy-capacity-deep/basea.run.csv	500606513,,de_dis_uop_queue_empty_di0:u,4146757329,100.00,,
+copy-candidates/exact-copy-capacity-deep/basea.run.csv	10324,,probe_parser:ctxparse_basea,4146757329,100.00,,
+copy-candidates/exact-copy-capacity-deep/baseb.base.csv	# started on Tue Oct  6 14:57:14 2026
+copy-candidates/exact-copy-capacity-deep/baseb.base.csv	
+copy-candidates/exact-copy-capacity-deep/baseb.base.csv	574174314,,cycles:u,232728219,100.00,,
+copy-candidates/exact-copy-capacity-deep/baseb.base.csv	1238210949,,instructions:u,232728219,100.00,,
+copy-candidates/exact-copy-capacity-deep/baseb.base.csv	39308761,,ls_bad_status2.stli_other:u,232728219,100.00,,
+copy-candidates/exact-copy-capacity-deep/baseb.base.csv	1429197,,branch-misses:u,232728219,100.00,,
+copy-candidates/exact-copy-capacity-deep/baseb.base.csv	43551853,,de_dis_uop_queue_empty_di0:u,232728219,100.00,,
+copy-candidates/exact-copy-capacity-deep/baseb.base.csv	5,,probe_parser:ctxparse_baseb,232728219,100.00,,
+copy-candidates/exact-copy-capacity-deep/baseb.run.csv	# started on Tue Oct  6 14:57:15 2026
+copy-candidates/exact-copy-capacity-deep/baseb.run.csv	
+copy-candidates/exact-copy-capacity-deep/baseb.run.csv	13573495308,,cycles:u,4043044883,100.00,,
+copy-candidates/exact-copy-capacity-deep/baseb.run.csv	35926776256,,instructions:u,4043044883,100.00,,
+copy-candidates/exact-copy-capacity-deep/baseb.run.csv	1479258257,,ls_bad_status2.stli_other:u,4043044883,100.00,,
+copy-candidates/exact-copy-capacity-deep/baseb.run.csv	3584306,,branch-misses:u,4043044883,100.00,,
+copy-candidates/exact-copy-capacity-deep/baseb.run.csv	438854656,,de_dis_uop_queue_empty_di0:u,4043044883,100.00,,
+copy-candidates/exact-copy-capacity-deep/baseb.run.csv	10822,,probe_parser:ctxparse_baseb,4043044883,100.00,,
+copy-candidates/exact-copy-capacity-deep/ka.base.csv	# started on Tue Oct  6 14:57:05 2026
+copy-candidates/exact-copy-capacity-deep/ka.base.csv	
+copy-candidates/exact-copy-capacity-deep/ka.base.csv	693391444,,cycles:u,275256453,100.00,,
+copy-candidates/exact-copy-capacity-deep/ka.base.csv	1239899650,,instructions:u,275256453,100.00,,
+copy-candidates/exact-copy-capacity-deep/ka.base.csv	31202349,,ls_bad_status2.stli_other:u,275256453,100.00,,
+copy-candidates/exact-copy-capacity-deep/ka.base.csv	1516934,,branch-misses:u,275256453,100.00,,
+copy-candidates/exact-copy-capacity-deep/ka.base.csv	72362904,,de_dis_uop_queue_empty_di0:u,275256453,100.00,,
+copy-candidates/exact-copy-capacity-deep/ka.base.csv	5,,probe_parser:ctxparse_ka,275256453,100.00,,
+copy-candidates/exact-copy-capacity-deep/ka.run.csv	# started on Tue Oct  6 14:57:05 2026
+copy-candidates/exact-copy-capacity-deep/ka.run.csv	
+copy-candidates/exact-copy-capacity-deep/ka.run.csv	14631654950,,cycles:u,4367287748,100.00,,
+copy-candidates/exact-copy-capacity-deep/ka.run.csv	36252996589,,instructions:u,4367287748,100.00,,
+copy-candidates/exact-copy-capacity-deep/ka.run.csv	1284725108,,ls_bad_status2.stli_other:u,4367287748,100.00,,
+copy-candidates/exact-copy-capacity-deep/ka.run.csv	3792616,,branch-misses:u,4367287748,100.00,,
+copy-candidates/exact-copy-capacity-deep/ka.run.csv	523190778,,de_dis_uop_queue_empty_di0:u,4367287748,100.00,,
+copy-candidates/exact-copy-capacity-deep/ka.run.csv	10733,,probe_parser:ctxparse_ka,4367287748,100.00,,
+copy-candidates/exact-copy-capacity-deep/kb.base.csv	# started on Tue Oct  6 14:57:10 2026
+copy-candidates/exact-copy-capacity-deep/kb.base.csv	
+copy-candidates/exact-copy-capacity-deep/kb.base.csv	646851131,,cycles:u,259245196,100.00,,
+copy-candidates/exact-copy-capacity-deep/kb.base.csv	1239896468,,instructions:u,259245196,100.00,,
+copy-candidates/exact-copy-capacity-deep/kb.base.csv	31998367,,ls_bad_status2.stli_other:u,259245196,100.00,,
+copy-candidates/exact-copy-capacity-deep/kb.base.csv	1491715,,branch-misses:u,259245196,100.00,,
+copy-candidates/exact-copy-capacity-deep/kb.base.csv	65316435,,de_dis_uop_queue_empty_di0:u,259245196,100.00,,
+copy-candidates/exact-copy-capacity-deep/kb.base.csv	5,,probe_parser:ctxparse_kb,259245196,100.00,,
+copy-candidates/exact-copy-capacity-deep/kb.run.csv	# started on Tue Oct  6 14:57:10 2026
+copy-candidates/exact-copy-capacity-deep/kb.run.csv	
+copy-candidates/exact-copy-capacity-deep/kb.run.csv	12932867415,,cycles:u,3869795739,100.00,,
+copy-candidates/exact-copy-capacity-deep/kb.run.csv	34350274485,,instructions:u,3869795739,100.00,,
+copy-candidates/exact-copy-capacity-deep/kb.run.csv	1311980172,,ls_bad_status2.stli_other:u,3869795739,100.00,,
+copy-candidates/exact-copy-capacity-deep/kb.run.csv	3475749,,branch-misses:u,3869795739,100.00,,
+copy-candidates/exact-copy-capacity-deep/kb.run.csv	408982845,,de_dis_uop_queue_empty_di0:u,3869795739,100.00,,
+copy-candidates/exact-copy-capacity-deep/kb.run.csv	10150,,probe_parser:ctxparse_kb,3869795739,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/basea.base.csv	# started on Tue Oct  6 14:57:34 2026
+copy-candidates/exact-copy-capacity-deep-r2/basea.base.csv	
+copy-candidates/exact-copy-capacity-deep-r2/basea.base.csv	469442185,,cycles:u,194696234,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/basea.base.csv	1238211876,,instructions:u,194696234,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/basea.base.csv	44691170,,ls_bad_status2.stli_other:u,194696234,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/basea.base.csv	1391453,,branch-misses:u,194696234,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/basea.base.csv	22204540,,de_dis_uop_queue_empty_di0:u,194696234,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/basea.base.csv	5,,probe_parser:ctxparse_basea,194696234,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/basea.run.csv	# started on Tue Oct  6 14:57:35 2026
+copy-candidates/exact-copy-capacity-deep-r2/basea.run.csv	
+copy-candidates/exact-copy-capacity-deep-r2/basea.run.csv	14185651404,,cycles:u,4221858167,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/basea.run.csv	43843282606,,instructions:u,4221858167,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/basea.run.csv	2118437529,,ls_bad_status2.stli_other:u,4221858167,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/basea.run.csv	3829225,,branch-misses:u,4221858167,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/basea.run.csv	258737427,,de_dis_uop_queue_empty_di0:u,4221858167,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/basea.run.csv	13297,,probe_parser:ctxparse_basea,4221858167,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/baseb.base.csv	# started on Tue Oct  6 14:57:49 2026
+copy-candidates/exact-copy-capacity-deep-r2/baseb.base.csv	
+copy-candidates/exact-copy-capacity-deep-r2/baseb.base.csv	458088243,,cycles:u,187889459,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/baseb.base.csv	1238210337,,instructions:u,187889459,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/baseb.base.csv	44048941,,ls_bad_status2.stli_other:u,187889459,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/baseb.base.csv	1367347,,branch-misses:u,187889459,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/baseb.base.csv	21170307,,de_dis_uop_queue_empty_di0:u,187889459,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/baseb.base.csv	5,,probe_parser:ctxparse_baseb,187889459,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/baseb.run.csv	# started on Tue Oct  6 14:57:49 2026
+copy-candidates/exact-copy-capacity-deep-r2/baseb.run.csv	
+copy-candidates/exact-copy-capacity-deep-r2/baseb.run.csv	14091919054,,cycles:u,4197492525,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/baseb.run.csv	44077399916,,instructions:u,4197492525,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/baseb.run.csv	2129803109,,ls_bad_status2.stli_other:u,4197492525,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/baseb.run.csv	3797407,,branch-misses:u,4197492525,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/baseb.run.csv	322303935,,de_dis_uop_queue_empty_di0:u,4197492525,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/baseb.run.csv	13370,,probe_parser:ctxparse_baseb,4197492525,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/ka.base.csv	# started on Tue Oct  6 14:57:39 2026
+copy-candidates/exact-copy-capacity-deep-r2/ka.base.csv	
+copy-candidates/exact-copy-capacity-deep-r2/ka.base.csv	472194469,,cycles:u,195688983,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/ka.base.csv	1239798791,,instructions:u,195688983,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/ka.base.csv	43986887,,ls_bad_status2.stli_other:u,195688983,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/ka.base.csv	1395649,,branch-misses:u,195688983,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/ka.base.csv	22735782,,de_dis_uop_queue_empty_di0:u,195688983,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/ka.base.csv	5,,probe_parser:ctxparse_ka,195688983,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/ka.run.csv	# started on Tue Oct  6 14:57:40 2026
+copy-candidates/exact-copy-capacity-deep-r2/ka.run.csv	
+copy-candidates/exact-copy-capacity-deep-r2/ka.run.csv	13522754340,,cycles:u,4029704428,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/ka.run.csv	41908854825,,instructions:u,4029704428,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/ka.run.csv	1833951210,,ls_bad_status2.stli_other:u,4029704428,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/ka.run.csv	3478335,,branch-misses:u,4029704428,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/ka.run.csv	259855210,,de_dis_uop_queue_empty_di0:u,4029704428,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/ka.run.csv	12466,,probe_parser:ctxparse_ka,4029704428,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/kb.base.csv	# started on Tue Oct  6 14:57:44 2026
+copy-candidates/exact-copy-capacity-deep-r2/kb.base.csv	
+copy-candidates/exact-copy-capacity-deep-r2/kb.base.csv	471629722,,cycles:u,196438416,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/kb.base.csv	1239795292,,instructions:u,196438416,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/kb.base.csv	43830396,,ls_bad_status2.stli_other:u,196438416,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/kb.base.csv	1376936,,branch-misses:u,196438416,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/kb.base.csv	22529087,,de_dis_uop_queue_empty_di0:u,196438416,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/kb.base.csv	5,,probe_parser:ctxparse_kb,196438416,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/kb.run.csv	# started on Tue Oct  6 14:57:44 2026
+copy-candidates/exact-copy-capacity-deep-r2/kb.run.csv	
+copy-candidates/exact-copy-capacity-deep-r2/kb.run.csv	14031266578,,cycles:u,4175391983,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/kb.run.csv	44617845102,,instructions:u,4175391983,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/kb.run.csv	1999297085,,ls_bad_status2.stli_other:u,4175391983,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/kb.run.csv	3553110,,branch-misses:u,4175391983,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/kb.run.csv	226504656,,de_dis_uop_queue_empty_di0:u,4175391983,100.00,,
+copy-candidates/exact-copy-capacity-deep-r2/kb.run.csv	13296,,probe_parser:ctxparse_kb,4175391983,100.00,,
+copy-candidates/exact-copy-capacity-def/basea.base.csv	# started on Tue Oct  6 14:55:45 2026
+copy-candidates/exact-copy-capacity-def/basea.base.csv	
+copy-candidates/exact-copy-capacity-def/basea.base.csv	473044106,,cycles:u,192763845,100.00,,
+copy-candidates/exact-copy-capacity-def/basea.base.csv	1238329491,,instructions:u,192763845,100.00,,
+copy-candidates/exact-copy-capacity-def/basea.base.csv	44499416,,ls_bad_status2.stli_other:u,192763845,100.00,,
+copy-candidates/exact-copy-capacity-def/basea.base.csv	1368018,,branch-misses:u,192763845,100.00,,
+copy-candidates/exact-copy-capacity-def/basea.base.csv	22670832,,de_dis_uop_queue_empty_di0:u,192763845,100.00,,
+copy-candidates/exact-copy-capacity-def/basea.base.csv	5,,probe_parser:ctxparse_basea,192763845,100.00,,
+copy-candidates/exact-copy-capacity-def/basea.run.csv	# started on Tue Oct  6 14:55:46 2026
+copy-candidates/exact-copy-capacity-def/basea.run.csv	
+copy-candidates/exact-copy-capacity-def/basea.run.csv	13792282307,,cycles:u,4134244434,100.00,,
+copy-candidates/exact-copy-capacity-def/basea.run.csv	33116979996,,instructions:u,4134244434,100.00,,
+copy-candidates/exact-copy-capacity-def/basea.run.csv	1472215609,,ls_bad_status2.stli_other:u,4134244434,100.00,,
+copy-candidates/exact-copy-capacity-def/basea.run.csv	53756474,,branch-misses:u,4134244434,100.00,,
+copy-candidates/exact-copy-capacity-def/basea.run.csv	860728772,,de_dis_uop_queue_empty_di0:u,4134244434,100.00,,
+copy-candidates/exact-copy-capacity-def/basea.run.csv	21382,,probe_parser:ctxparse_basea,4134244434,100.00,,
+copy-candidates/exact-copy-capacity-def/baseb.base.csv	# started on Tue Oct  6 14:56:00 2026
+copy-candidates/exact-copy-capacity-def/baseb.base.csv	
+copy-candidates/exact-copy-capacity-def/baseb.base.csv	458817273,,cycles:u,188993682,100.00,,
+copy-candidates/exact-copy-capacity-def/baseb.base.csv	1238331606,,instructions:u,188993682,100.00,,
+copy-candidates/exact-copy-capacity-def/baseb.base.csv	44566586,,ls_bad_status2.stli_other:u,188993682,100.00,,
+copy-candidates/exact-copy-capacity-def/baseb.base.csv	1370864,,branch-misses:u,188993682,100.00,,
+copy-candidates/exact-copy-capacity-def/baseb.base.csv	21439102,,de_dis_uop_queue_empty_di0:u,188993682,100.00,,
+copy-candidates/exact-copy-capacity-def/baseb.base.csv	5,,probe_parser:ctxparse_baseb,188993682,100.00,,
+copy-candidates/exact-copy-capacity-def/baseb.run.csv	# started on Tue Oct  6 14:56:00 2026
+copy-candidates/exact-copy-capacity-def/baseb.run.csv	
+copy-candidates/exact-copy-capacity-def/baseb.run.csv	13676625396,,cycles:u,4084057768,100.00,,
+copy-candidates/exact-copy-capacity-def/baseb.run.csv	34313272506,,instructions:u,4084057768,100.00,,
+copy-candidates/exact-copy-capacity-def/baseb.run.csv	1628390119,,ls_bad_status2.stli_other:u,4084057768,100.00,,
+copy-candidates/exact-copy-capacity-def/baseb.run.csv	52579651,,branch-misses:u,4084057768,100.00,,
+copy-candidates/exact-copy-capacity-def/baseb.run.csv	587964846,,de_dis_uop_queue_empty_di0:u,4084057768,100.00,,
+copy-candidates/exact-copy-capacity-def/baseb.run.csv	22184,,probe_parser:ctxparse_baseb,4084057768,100.00,,
+copy-candidates/exact-copy-capacity-def/ka.base.csv	# started on Tue Oct  6 14:55:50 2026
+copy-candidates/exact-copy-capacity-def/ka.base.csv	
+copy-candidates/exact-copy-capacity-def/ka.base.csv	550532961,,cycles:u,220140846,100.00,,
+copy-candidates/exact-copy-capacity-def/ka.base.csv	1239897839,,instructions:u,220140846,100.00,,
+copy-candidates/exact-copy-capacity-def/ka.base.csv	43058663,,ls_bad_status2.stli_other:u,220140846,100.00,,
+copy-candidates/exact-copy-capacity-def/ka.base.csv	1423326,,branch-misses:u,220140846,100.00,,
+copy-candidates/exact-copy-capacity-def/ka.base.csv	29528356,,de_dis_uop_queue_empty_di0:u,220140846,100.00,,
+copy-candidates/exact-copy-capacity-def/ka.base.csv	5,,probe_parser:ctxparse_ka,220140846,100.00,,
+copy-candidates/exact-copy-capacity-def/ka.run.csv	# started on Tue Oct  6 14:55:51 2026
+copy-candidates/exact-copy-capacity-def/ka.run.csv	
+copy-candidates/exact-copy-capacity-def/ka.run.csv	14215275771,,cycles:u,4251742550,100.00,,
+copy-candidates/exact-copy-capacity-def/ka.run.csv	38031685053,,instructions:u,4251742550,100.00,,
+copy-candidates/exact-copy-capacity-def/ka.run.csv	1838862096,,ls_bad_status2.stli_other:u,4251742550,100.00,,
+copy-candidates/exact-copy-capacity-def/ka.run.csv	58623506,,branch-misses:u,4251742550,100.00,,
+copy-candidates/exact-copy-capacity-def/ka.run.csv	570131376,,de_dis_uop_queue_empty_di0:u,4251742550,100.00,,
+copy-candidates/exact-copy-capacity-def/ka.run.csv	24060,,probe_parser:ctxparse_ka,4251742550,100.00,,
+copy-candidates/exact-copy-capacity-def/kb.base.csv	# started on Tue Oct  6 14:55:55 2026
+copy-candidates/exact-copy-capacity-def/kb.base.csv	
+copy-candidates/exact-copy-capacity-def/kb.base.csv	477878693,,cycles:u,196651587,100.00,,
+copy-candidates/exact-copy-capacity-def/kb.base.csv	1239898371,,instructions:u,196651587,100.00,,
+copy-candidates/exact-copy-capacity-def/kb.base.csv	43163233,,ls_bad_status2.stli_other:u,196651587,100.00,,
+copy-candidates/exact-copy-capacity-def/kb.base.csv	1400457,,branch-misses:u,196651587,100.00,,
+copy-candidates/exact-copy-capacity-def/kb.base.csv	24507935,,de_dis_uop_queue_empty_di0:u,196651587,100.00,,
+copy-candidates/exact-copy-capacity-def/kb.base.csv	5,,probe_parser:ctxparse_kb,196651587,100.00,,
+copy-candidates/exact-copy-capacity-def/kb.run.csv	# started on Tue Oct  6 14:55:55 2026
+copy-candidates/exact-copy-capacity-def/kb.run.csv	
+copy-candidates/exact-copy-capacity-def/kb.run.csv	14147350607,,cycles:u,4224232632,100.00,,
+copy-candidates/exact-copy-capacity-def/kb.run.csv	37773297895,,instructions:u,4224232632,100.00,,
+copy-candidates/exact-copy-capacity-def/kb.run.csv	1830762279,,ls_bad_status2.stli_other:u,4224232632,100.00,,
+copy-candidates/exact-copy-capacity-def/kb.run.csv	57756128,,branch-misses:u,4224232632,100.00,,
+copy-candidates/exact-copy-capacity-def/kb.run.csv	677007107,,de_dis_uop_queue_empty_di0:u,4224232632,100.00,,
+copy-candidates/exact-copy-capacity-def/kb.run.csv	23891,,probe_parser:ctxparse_kb,4224232632,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/basea.base.csv	# started on Tue Oct  6 14:56:20 2026
+copy-candidates/exact-copy-capacity-def-r2/basea.base.csv	
+copy-candidates/exact-copy-capacity-def-r2/basea.base.csv	474813261,,cycles:u,195506799,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/basea.base.csv	1238209403,,instructions:u,195506799,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/basea.base.csv	43682789,,ls_bad_status2.stli_other:u,195506799,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/basea.base.csv	1382657,,branch-misses:u,195506799,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/basea.base.csv	23711443,,de_dis_uop_queue_empty_di0:u,195506799,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/basea.base.csv	5,,probe_parser:ctxparse_basea,195506799,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/basea.run.csv	# started on Tue Oct  6 14:56:20 2026
+copy-candidates/exact-copy-capacity-def-r2/basea.run.csv	
+copy-candidates/exact-copy-capacity-def-r2/basea.run.csv	14077537487,,cycles:u,4210126026,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/basea.run.csv	38189941084,,instructions:u,4210126026,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/basea.run.csv	1873506987,,ls_bad_status2.stli_other:u,4210126026,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/basea.run.csv	56321058,,branch-misses:u,4210126026,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/basea.run.csv	532309117,,de_dis_uop_queue_empty_di0:u,4210126026,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/basea.run.csv	24781,,probe_parser:ctxparse_basea,4210126026,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/baseb.base.csv	# started on Tue Oct  6 14:56:35 2026
+copy-candidates/exact-copy-capacity-def-r2/baseb.base.csv	
+copy-candidates/exact-copy-capacity-def-r2/baseb.base.csv	475943962,,cycles:u,196571098,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/baseb.base.csv	1238209001,,instructions:u,196571098,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/baseb.base.csv	43365530,,ls_bad_status2.stli_other:u,196571098,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/baseb.base.csv	1383797,,branch-misses:u,196571098,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/baseb.base.csv	24559835,,de_dis_uop_queue_empty_di0:u,196571098,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/baseb.base.csv	5,,probe_parser:ctxparse_baseb,196571098,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/baseb.run.csv	# started on Tue Oct  6 14:56:35 2026
+copy-candidates/exact-copy-capacity-def-r2/baseb.run.csv	
+copy-candidates/exact-copy-capacity-def-r2/baseb.run.csv	14166670838,,cycles:u,4233136118,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/baseb.run.csv	38103382545,,instructions:u,4233136118,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/baseb.run.csv	1847401955,,ls_bad_status2.stli_other:u,4233136118,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/baseb.run.csv	56543667,,branch-misses:u,4233136118,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/baseb.run.csv	530979628,,de_dis_uop_queue_empty_di0:u,4233136118,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/baseb.run.csv	24723,,probe_parser:ctxparse_baseb,4233136118,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/ka.base.csv	# started on Tue Oct  6 14:56:25 2026
+copy-candidates/exact-copy-capacity-def-r2/ka.base.csv	
+copy-candidates/exact-copy-capacity-def-r2/ka.base.csv	472600255,,cycles:u,195026763,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/ka.base.csv	1239895713,,instructions:u,195026763,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/ka.base.csv	44319767,,ls_bad_status2.stli_other:u,195026763,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/ka.base.csv	1380355,,branch-misses:u,195026763,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/ka.base.csv	22803667,,de_dis_uop_queue_empty_di0:u,195026763,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/ka.base.csv	5,,probe_parser:ctxparse_ka,195026763,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/ka.run.csv	# started on Tue Oct  6 14:56:25 2026
+copy-candidates/exact-copy-capacity-def-r2/ka.run.csv	
+copy-candidates/exact-copy-capacity-def-r2/ka.run.csv	14214352841,,cycles:u,4243330752,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/ka.run.csv	38050602932,,instructions:u,4243330752,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/ka.run.csv	1847608641,,ls_bad_status2.stli_other:u,4243330752,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/ka.run.csv	59074849,,branch-misses:u,4243330752,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/ka.run.csv	626176920,,de_dis_uop_queue_empty_di0:u,4243330752,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/ka.run.csv	24063,,probe_parser:ctxparse_ka,4243330752,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/kb.base.csv	# started on Tue Oct  6 14:56:30 2026
+copy-candidates/exact-copy-capacity-def-r2/kb.base.csv	
+copy-candidates/exact-copy-capacity-def-r2/kb.base.csv	464294521,,cycles:u,191806473,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/kb.base.csv	1239895357,,instructions:u,191806473,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/kb.base.csv	43719473,,ls_bad_status2.stli_other:u,191806473,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/kb.base.csv	1378655,,branch-misses:u,191806473,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/kb.base.csv	22557030,,de_dis_uop_queue_empty_di0:u,191806473,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/kb.base.csv	5,,probe_parser:ctxparse_kb,191806473,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/kb.run.csv	# started on Tue Oct  6 14:56:30 2026
+copy-candidates/exact-copy-capacity-def-r2/kb.run.csv	
+copy-candidates/exact-copy-capacity-def-r2/kb.run.csv	14212632937,,cycles:u,4246102695,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/kb.run.csv	38058200542,,instructions:u,4246102695,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/kb.run.csv	1863969670,,ls_bad_status2.stli_other:u,4246102695,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/kb.run.csv	58868378,,branch-misses:u,4246102695,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/kb.run.csv	546202120,,de_dis_uop_queue_empty_di0:u,4246102695,100.00,,
+copy-candidates/exact-copy-capacity-def-r2/kb.run.csv	24068,,probe_parser:ctxparse_kb,4246102695,100.00,,
+copy-candidates/exact-copy-capacity-load/basea.base.csv	# started on Tue Oct  6 14:58:14 2026
+copy-candidates/exact-copy-capacity-load/basea.base.csv	
+copy-candidates/exact-copy-capacity-load/basea.base.csv	463743381,,cycles:u,190864708,100.00,,
+copy-candidates/exact-copy-capacity-load/basea.base.csv	1238209142,,instructions:u,190864708,100.00,,
+copy-candidates/exact-copy-capacity-load/basea.base.csv	44184404,,ls_bad_status2.stli_other:u,190864708,100.00,,
+copy-candidates/exact-copy-capacity-load/basea.base.csv	1393052,,branch-misses:u,190864708,100.00,,
+copy-candidates/exact-copy-capacity-load/basea.base.csv	21994258,,de_dis_uop_queue_empty_di0:u,190864708,100.00,,
+copy-candidates/exact-copy-capacity-load/basea.base.csv	16,,probe_parser:ctxparse_basea,190864708,100.00,,
+copy-candidates/exact-copy-capacity-load/basea.run.csv	# started on Tue Oct  6 14:58:14 2026
+copy-candidates/exact-copy-capacity-load/basea.run.csv	
+copy-candidates/exact-copy-capacity-load/basea.run.csv	14195109872,,cycles:u,4204228277,100.00,,
+copy-candidates/exact-copy-capacity-load/basea.run.csv	45613873518,,instructions:u,4204228277,100.00,,
+copy-candidates/exact-copy-capacity-load/basea.run.csv	970622649,,ls_bad_status2.stli_other:u,4204228277,100.00,,
+copy-candidates/exact-copy-capacity-load/basea.run.csv	47080602,,branch-misses:u,4204228277,100.00,,
+copy-candidates/exact-copy-capacity-load/basea.run.csv	650392533,,de_dis_uop_queue_empty_di0:u,4204228277,100.00,,
+copy-candidates/exact-copy-capacity-load/basea.run.csv	422,,probe_parser:ctxparse_basea,4204228277,100.00,,
+copy-candidates/exact-copy-capacity-load/baseb.base.csv	# started on Tue Oct  6 14:58:28 2026
+copy-candidates/exact-copy-capacity-load/baseb.base.csv	
+copy-candidates/exact-copy-capacity-load/baseb.base.csv	464961724,,cycles:u,191177490,100.00,,
+copy-candidates/exact-copy-capacity-load/baseb.base.csv	1238209928,,instructions:u,191177490,100.00,,
+copy-candidates/exact-copy-capacity-load/baseb.base.csv	44438417,,ls_bad_status2.stli_other:u,191177490,100.00,,
+copy-candidates/exact-copy-capacity-load/baseb.base.csv	1383717,,branch-misses:u,191177490,100.00,,
+copy-candidates/exact-copy-capacity-load/baseb.base.csv	20652469,,de_dis_uop_queue_empty_di0:u,191177490,100.00,,
+copy-candidates/exact-copy-capacity-load/baseb.base.csv	16,,probe_parser:ctxparse_baseb,191177490,100.00,,
+copy-candidates/exact-copy-capacity-load/baseb.run.csv	# started on Tue Oct  6 14:58:29 2026
+copy-candidates/exact-copy-capacity-load/baseb.run.csv	
+copy-candidates/exact-copy-capacity-load/baseb.run.csv	14086156408,,cycles:u,4173910718,100.00,,
+copy-candidates/exact-copy-capacity-load/baseb.run.csv	45176602995,,instructions:u,4173910718,100.00,,
+copy-candidates/exact-copy-capacity-load/baseb.run.csv	968714016,,ls_bad_status2.stli_other:u,4173910718,100.00,,
+copy-candidates/exact-copy-capacity-load/baseb.run.csv	47751292,,branch-misses:u,4173910718,100.00,,
+copy-candidates/exact-copy-capacity-load/baseb.run.csv	667865701,,de_dis_uop_queue_empty_di0:u,4173910718,100.00,,
+copy-candidates/exact-copy-capacity-load/baseb.run.csv	418,,probe_parser:ctxparse_baseb,4173910718,100.00,,
+copy-candidates/exact-copy-capacity-load/ka.base.csv	# started on Tue Oct  6 14:58:19 2026
+copy-candidates/exact-copy-capacity-load/ka.base.csv	
+copy-candidates/exact-copy-capacity-load/ka.base.csv	464598192,,cycles:u,192114514,100.00,,
+copy-candidates/exact-copy-capacity-load/ka.base.csv	1239898847,,instructions:u,192114514,100.00,,
+copy-candidates/exact-copy-capacity-load/ka.base.csv	44050784,,ls_bad_status2.stli_other:u,192114514,100.00,,
+copy-candidates/exact-copy-capacity-load/ka.base.csv	1367534,,branch-misses:u,192114514,100.00,,
+copy-candidates/exact-copy-capacity-load/ka.base.csv	22157290,,de_dis_uop_queue_empty_di0:u,192114514,100.00,,
+copy-candidates/exact-copy-capacity-load/ka.base.csv	16,,probe_parser:ctxparse_ka,192114514,100.00,,
+copy-candidates/exact-copy-capacity-load/ka.run.csv	# started on Tue Oct  6 14:58:19 2026
+copy-candidates/exact-copy-capacity-load/ka.run.csv	
+copy-candidates/exact-copy-capacity-load/ka.run.csv	14154951567,,cycles:u,4192958531,100.00,,
+copy-candidates/exact-copy-capacity-load/ka.run.csv	45411256058,,instructions:u,4192958531,100.00,,
+copy-candidates/exact-copy-capacity-load/ka.run.csv	959512289,,ls_bad_status2.stli_other:u,4192958531,100.00,,
+copy-candidates/exact-copy-capacity-load/ka.run.csv	47688665,,branch-misses:u,4192958531,100.00,,
+copy-candidates/exact-copy-capacity-load/ka.run.csv	703856926,,de_dis_uop_queue_empty_di0:u,4192958531,100.00,,
+copy-candidates/exact-copy-capacity-load/ka.run.csv	420,,probe_parser:ctxparse_ka,4192958531,100.00,,
+copy-candidates/exact-copy-capacity-load/kb.base.csv	# started on Tue Oct  6 14:58:24 2026
+copy-candidates/exact-copy-capacity-load/kb.base.csv	
+copy-candidates/exact-copy-capacity-load/kb.base.csv	466191766,,cycles:u,190244463,100.00,,
+copy-candidates/exact-copy-capacity-load/kb.base.csv	1239897860,,instructions:u,190244463,100.00,,
+copy-candidates/exact-copy-capacity-load/kb.base.csv	44085777,,ls_bad_status2.stli_other:u,190244463,100.00,,
+copy-candidates/exact-copy-capacity-load/kb.base.csv	1394340,,branch-misses:u,190244463,100.00,,
+copy-candidates/exact-copy-capacity-load/kb.base.csv	22169301,,de_dis_uop_queue_empty_di0:u,190244463,100.00,,
+copy-candidates/exact-copy-capacity-load/kb.base.csv	16,,probe_parser:ctxparse_kb,190244463,100.00,,
+copy-candidates/exact-copy-capacity-load/kb.run.csv	# started on Tue Oct  6 14:58:24 2026
+copy-candidates/exact-copy-capacity-load/kb.run.csv	
+copy-candidates/exact-copy-capacity-load/kb.run.csv	13189331974,,cycles:u,3913694327,100.00,,
+copy-candidates/exact-copy-capacity-load/kb.run.csv	40382477854,,instructions:u,3913694327,100.00,,
+copy-candidates/exact-copy-capacity-load/kb.run.csv	838877097,,ls_bad_status2.stli_other:u,3913694327,100.00,,
+copy-candidates/exact-copy-capacity-load/kb.run.csv	42289255,,branch-misses:u,3913694327,100.00,,
+copy-candidates/exact-copy-capacity-load/kb.run.csv	772544242,,de_dis_uop_queue_empty_di0:u,3913694327,100.00,,
+copy-candidates/exact-copy-capacity-load/kb.run.csv	374,,probe_parser:ctxparse_kb,3913694327,100.00,,
+copy-candidates/exact-copy-capacity-syn/basea.base.csv	# started on Tue Oct  6 14:55:06 2026
+copy-candidates/exact-copy-capacity-syn/basea.base.csv	
+copy-candidates/exact-copy-capacity-syn/basea.base.csv	465636873,,cycles:u,191315703,100.00,,
+copy-candidates/exact-copy-capacity-syn/basea.base.csv	1238328814,,instructions:u,191315703,100.00,,
+copy-candidates/exact-copy-capacity-syn/basea.base.csv	44412147,,ls_bad_status2.stli_other:u,191315703,100.00,,
+copy-candidates/exact-copy-capacity-syn/basea.base.csv	1382460,,branch-misses:u,191315703,100.00,,
+copy-candidates/exact-copy-capacity-syn/basea.base.csv	21744041,,de_dis_uop_queue_empty_di0:u,191315703,100.00,,
+copy-candidates/exact-copy-capacity-syn/basea.base.csv	5,,probe_parser:ctxparse_basea,191315703,100.00,,
+copy-candidates/exact-copy-capacity-syn/basea.run.csv	# started on Tue Oct  6 14:55:06 2026
+copy-candidates/exact-copy-capacity-syn/basea.run.csv	
+copy-candidates/exact-copy-capacity-syn/basea.run.csv	14164381823,,cycles:u,4195115789,100.00,,
+copy-candidates/exact-copy-capacity-syn/basea.run.csv	40421101392,,instructions:u,4195115789,100.00,,
+copy-candidates/exact-copy-capacity-syn/basea.run.csv	1967629680,,ls_bad_status2.stli_other:u,4195115789,100.00,,
+copy-candidates/exact-copy-capacity-syn/basea.run.csv	34459542,,branch-misses:u,4195115789,100.00,,
+copy-candidates/exact-copy-capacity-syn/basea.run.csv	391600575,,de_dis_uop_queue_empty_di0:u,4195115789,100.00,,
+copy-candidates/exact-copy-capacity-syn/basea.run.csv	946,,probe_parser:ctxparse_basea,4195115789,100.00,,
+copy-candidates/exact-copy-capacity-syn/baseb.base.csv	# started on Tue Oct  6 14:55:21 2026
+copy-candidates/exact-copy-capacity-syn/baseb.base.csv	
+copy-candidates/exact-copy-capacity-syn/baseb.base.csv	457367049,,cycles:u,190645487,100.00,,
+copy-candidates/exact-copy-capacity-syn/baseb.base.csv	1238332211,,instructions:u,190645487,100.00,,
+copy-candidates/exact-copy-capacity-syn/baseb.base.csv	44204146,,ls_bad_status2.stli_other:u,190645487,100.00,,
+copy-candidates/exact-copy-capacity-syn/baseb.base.csv	1392313,,branch-misses:u,190645487,100.00,,
+copy-candidates/exact-copy-capacity-syn/baseb.base.csv	21565513,,de_dis_uop_queue_empty_di0:u,190645487,100.00,,
+copy-candidates/exact-copy-capacity-syn/baseb.base.csv	5,,probe_parser:ctxparse_baseb,190645487,100.00,,
+copy-candidates/exact-copy-capacity-syn/baseb.run.csv	# started on Tue Oct  6 14:55:21 2026
+copy-candidates/exact-copy-capacity-syn/baseb.run.csv	
+copy-candidates/exact-copy-capacity-syn/baseb.run.csv	14220650518,,cycles:u,4212453543,100.00,,
+copy-candidates/exact-copy-capacity-syn/baseb.run.csv	40421209021,,instructions:u,4212453543,100.00,,
+copy-candidates/exact-copy-capacity-syn/baseb.run.csv	1961813810,,ls_bad_status2.stli_other:u,4212453543,100.00,,
+copy-candidates/exact-copy-capacity-syn/baseb.run.csv	34340090,,branch-misses:u,4212453543,100.00,,
+copy-candidates/exact-copy-capacity-syn/baseb.run.csv	458131988,,de_dis_uop_queue_empty_di0:u,4212453543,100.00,,
+copy-candidates/exact-copy-capacity-syn/baseb.run.csv	946,,probe_parser:ctxparse_baseb,4212453543,100.00,,
+copy-candidates/exact-copy-capacity-syn/ka.base.csv	# started on Tue Oct  6 14:55:11 2026
+copy-candidates/exact-copy-capacity-syn/ka.base.csv	
+copy-candidates/exact-copy-capacity-syn/ka.base.csv	472534604,,cycles:u,193945685,100.00,,
+copy-candidates/exact-copy-capacity-syn/ka.base.csv	1239896928,,instructions:u,193945685,100.00,,
+copy-candidates/exact-copy-capacity-syn/ka.base.csv	44653315,,ls_bad_status2.stli_other:u,193945685,100.00,,
+copy-candidates/exact-copy-capacity-syn/ka.base.csv	1379974,,branch-misses:u,193945685,100.00,,
+copy-candidates/exact-copy-capacity-syn/ka.base.csv	22908983,,de_dis_uop_queue_empty_di0:u,193945685,100.00,,
+copy-candidates/exact-copy-capacity-syn/ka.base.csv	5,,probe_parser:ctxparse_ka,193945685,100.00,,
+copy-candidates/exact-copy-capacity-syn/ka.run.csv	# started on Tue Oct  6 14:55:11 2026
+copy-candidates/exact-copy-capacity-syn/ka.run.csv	
+copy-candidates/exact-copy-capacity-syn/ka.run.csv	13872834388,,cycles:u,4111943396,100.00,,
+copy-candidates/exact-copy-capacity-syn/ka.run.csv	38451198713,,instructions:u,4111943396,100.00,,
+copy-candidates/exact-copy-capacity-syn/ka.run.csv	1831479036,,ls_bad_status2.stli_other:u,4111943396,100.00,,
+copy-candidates/exact-copy-capacity-syn/ka.run.csv	32865706,,branch-misses:u,4111943396,100.00,,
+copy-candidates/exact-copy-capacity-syn/ka.run.csv	483932219,,de_dis_uop_queue_empty_di0:u,4111943396,100.00,,
+copy-candidates/exact-copy-capacity-syn/ka.run.csv	874,,probe_parser:ctxparse_ka,4111943396,100.00,,
+copy-candidates/exact-copy-capacity-syn/kb.base.csv	# started on Tue Oct  6 14:55:16 2026
+copy-candidates/exact-copy-capacity-syn/kb.base.csv	
+copy-candidates/exact-copy-capacity-syn/kb.base.csv	473200898,,cycles:u,195385795,100.00,,
+copy-candidates/exact-copy-capacity-syn/kb.base.csv	1239899777,,instructions:u,195385795,100.00,,
+copy-candidates/exact-copy-capacity-syn/kb.base.csv	43925063,,ls_bad_status2.stli_other:u,195385795,100.00,,
+copy-candidates/exact-copy-capacity-syn/kb.base.csv	1379053,,branch-misses:u,195385795,100.00,,
+copy-candidates/exact-copy-capacity-syn/kb.base.csv	22992947,,de_dis_uop_queue_empty_di0:u,195385795,100.00,,
+copy-candidates/exact-copy-capacity-syn/kb.base.csv	5,,probe_parser:ctxparse_kb,195385795,100.00,,
+copy-candidates/exact-copy-capacity-syn/kb.run.csv	# started on Tue Oct  6 14:55:16 2026
+copy-candidates/exact-copy-capacity-syn/kb.run.csv	
+copy-candidates/exact-copy-capacity-syn/kb.run.csv	14179481705,,cycles:u,4202394177,100.00,,
+copy-candidates/exact-copy-capacity-syn/kb.run.csv	40078096830,,instructions:u,4202394177,100.00,,
+copy-candidates/exact-copy-capacity-syn/kb.run.csv	1937431678,,ls_bad_status2.stli_other:u,4202394177,100.00,,
+copy-candidates/exact-copy-capacity-syn/kb.run.csv	34048282,,branch-misses:u,4202394177,100.00,,
+copy-candidates/exact-copy-capacity-syn/kb.run.csv	405402012,,de_dis_uop_queue_empty_di0:u,4202394177,100.00,,
+copy-candidates/exact-copy-capacity-syn/kb.run.csv	912,,probe_parser:ctxparse_kb,4202394177,100.00,,
+copy-candidates/structured-flag-copy-deep/basea.base.csv	# started on Tue Oct  6 14:39:00 2026
+copy-candidates/structured-flag-copy-deep/basea.base.csv	
+copy-candidates/structured-flag-copy-deep/basea.base.csv	466209082,,cycles:u,195442369,100.00,,
+copy-candidates/structured-flag-copy-deep/basea.base.csv	1238210450,,instructions:u,195442369,100.00,,
+copy-candidates/structured-flag-copy-deep/basea.base.csv	44364162,,ls_bad_status2.stli_other:u,195442369,100.00,,
+copy-candidates/structured-flag-copy-deep/basea.base.csv	1375843,,branch-misses:u,195442369,100.00,,
+copy-candidates/structured-flag-copy-deep/basea.base.csv	22041030,,de_dis_uop_queue_empty_di0:u,195442369,100.00,,
+copy-candidates/structured-flag-copy-deep/basea.base.csv	5,,probe_parser:ctxparse_basea,195442369,100.00,,
+copy-candidates/structured-flag-copy-deep/basea.run.csv	# started on Tue Oct  6 14:39:00 2026
+copy-candidates/structured-flag-copy-deep/basea.run.csv	
+copy-candidates/structured-flag-copy-deep/basea.run.csv	14103522351,,cycles:u,4201412925,100.00,,
+copy-candidates/structured-flag-copy-deep/basea.run.csv	43738453840,,instructions:u,4201412925,100.00,,
+copy-candidates/structured-flag-copy-deep/basea.run.csv	2111536849,,ls_bad_status2.stli_other:u,4201412925,100.00,,
+copy-candidates/structured-flag-copy-deep/basea.run.csv	3679245,,branch-misses:u,4201412925,100.00,,
+copy-candidates/structured-flag-copy-deep/basea.run.csv	324406730,,de_dis_uop_queue_empty_di0:u,4201412925,100.00,,
+copy-candidates/structured-flag-copy-deep/basea.run.csv	13258,,probe_parser:ctxparse_basea,4201412925,100.00,,
+copy-candidates/structured-flag-copy-deep/baseb.base.csv	# started on Tue Oct  6 14:39:15 2026
+copy-candidates/structured-flag-copy-deep/baseb.base.csv	
+copy-candidates/structured-flag-copy-deep/baseb.base.csv	460127398,,cycles:u,187683189,100.00,,
+copy-candidates/structured-flag-copy-deep/baseb.base.csv	1238211111,,instructions:u,187683189,100.00,,
+copy-candidates/structured-flag-copy-deep/baseb.base.csv	43833216,,ls_bad_status2.stli_other:u,187683189,100.00,,
+copy-candidates/structured-flag-copy-deep/baseb.base.csv	1386431,,branch-misses:u,187683189,100.00,,
+copy-candidates/structured-flag-copy-deep/baseb.base.csv	22069478,,de_dis_uop_queue_empty_di0:u,187683189,100.00,,
+copy-candidates/structured-flag-copy-deep/baseb.base.csv	5,,probe_parser:ctxparse_baseb,187683189,100.00,,
+copy-candidates/structured-flag-copy-deep/baseb.run.csv	# started on Tue Oct  6 14:39:15 2026
+copy-candidates/structured-flag-copy-deep/baseb.run.csv	
+copy-candidates/structured-flag-copy-deep/baseb.run.csv	14069295677,,cycles:u,4189854763,100.00,,
+copy-candidates/structured-flag-copy-deep/baseb.run.csv	44023756398,,instructions:u,4189854763,100.00,,
+copy-candidates/structured-flag-copy-deep/baseb.run.csv	2090951543,,ls_bad_status2.stli_other:u,4189854763,100.00,,
+copy-candidates/structured-flag-copy-deep/baseb.run.csv	3666661,,branch-misses:u,4189854763,100.00,,
+copy-candidates/structured-flag-copy-deep/baseb.run.csv	239379820,,de_dis_uop_queue_empty_di0:u,4189854763,100.00,,
+copy-candidates/structured-flag-copy-deep/baseb.run.csv	13347,,probe_parser:ctxparse_baseb,4189854763,100.00,,
+copy-candidates/structured-flag-copy-deep/ka.base.csv	# started on Tue Oct  6 14:39:05 2026
+copy-candidates/structured-flag-copy-deep/ka.base.csv	
+copy-candidates/structured-flag-copy-deep/ka.base.csv	460568323,,cycles:u,189001247,100.00,,
+copy-candidates/structured-flag-copy-deep/ka.base.csv	1236722071,,instructions:u,189001247,100.00,,
+copy-candidates/structured-flag-copy-deep/ka.base.csv	44075564,,ls_bad_status2.stli_other:u,189001247,100.00,,
+copy-candidates/structured-flag-copy-deep/ka.base.csv	1387646,,branch-misses:u,189001247,100.00,,
+copy-candidates/structured-flag-copy-deep/ka.base.csv	21752436,,de_dis_uop_queue_empty_di0:u,189001247,100.00,,
+copy-candidates/structured-flag-copy-deep/ka.base.csv	5,,probe_parser:ctxparse_ka,189001247,100.00,,
+copy-candidates/structured-flag-copy-deep/ka.run.csv	# started on Tue Oct  6 14:39:05 2026
+copy-candidates/structured-flag-copy-deep/ka.run.csv	
+copy-candidates/structured-flag-copy-deep/ka.run.csv	14023451027,,cycles:u,4173246165,100.00,,
+copy-candidates/structured-flag-copy-deep/ka.run.csv	44133556066,,instructions:u,4173246165,100.00,,
+copy-candidates/structured-flag-copy-deep/ka.run.csv	2014552380,,ls_bad_status2.stli_other:u,4173246165,100.00,,
+copy-candidates/structured-flag-copy-deep/ka.run.csv	3610892,,branch-misses:u,4173246165,100.00,,
+copy-candidates/structured-flag-copy-deep/ka.run.csv	225335589,,de_dis_uop_queue_empty_di0:u,4173246165,100.00,,
+copy-candidates/structured-flag-copy-deep/ka.run.csv	13240,,probe_parser:ctxparse_ka,4173246165,100.00,,
+copy-candidates/structured-flag-copy-deep/kb.base.csv	# started on Tue Oct  6 14:39:10 2026
+copy-candidates/structured-flag-copy-deep/kb.base.csv	
+copy-candidates/structured-flag-copy-deep/kb.base.csv	467813807,,cycles:u,195221597,100.00,,
+copy-candidates/structured-flag-copy-deep/kb.base.csv	1236725614,,instructions:u,195221597,100.00,,
+copy-candidates/structured-flag-copy-deep/kb.base.csv	44679171,,ls_bad_status2.stli_other:u,195221597,100.00,,
+copy-candidates/structured-flag-copy-deep/kb.base.csv	1381394,,branch-misses:u,195221597,100.00,,
+copy-candidates/structured-flag-copy-deep/kb.base.csv	22164327,,de_dis_uop_queue_empty_di0:u,195221597,100.00,,
+copy-candidates/structured-flag-copy-deep/kb.base.csv	5,,probe_parser:ctxparse_kb,195221597,100.00,,
+copy-candidates/structured-flag-copy-deep/kb.run.csv	# started on Tue Oct  6 14:39:10 2026
+copy-candidates/structured-flag-copy-deep/kb.run.csv	
+copy-candidates/structured-flag-copy-deep/kb.run.csv	14019857611,,cycles:u,4171308077,100.00,,
+copy-candidates/structured-flag-copy-deep/kb.run.csv	43673470399,,instructions:u,4171308077,100.00,,
+copy-candidates/structured-flag-copy-deep/kb.run.csv	1965680433,,ls_bad_status2.stli_other:u,4171308077,100.00,,
+copy-candidates/structured-flag-copy-deep/kb.run.csv	3570547,,branch-misses:u,4171308077,100.00,,
+copy-candidates/structured-flag-copy-deep/kb.run.csv	326070016,,de_dis_uop_queue_empty_di0:u,4171308077,100.00,,
+copy-candidates/structured-flag-copy-deep/kb.run.csv	13098,,probe_parser:ctxparse_kb,4171308077,100.00,,
+copy-candidates/structured-flag-copy-def/basea.base.csv	# started on Tue Oct  6 14:38:31 2026
+copy-candidates/structured-flag-copy-def/basea.base.csv	
+copy-candidates/structured-flag-copy-def/basea.base.csv	470315374,,cycles:u,191688299,100.00,,
+copy-candidates/structured-flag-copy-def/basea.base.csv	1238330930,,instructions:u,191688299,100.00,,
+copy-candidates/structured-flag-copy-def/basea.base.csv	44464902,,ls_bad_status2.stli_other:u,191688299,100.00,,
+copy-candidates/structured-flag-copy-def/basea.base.csv	1388726,,branch-misses:u,191688299,100.00,,
+copy-candidates/structured-flag-copy-def/basea.base.csv	22937704,,de_dis_uop_queue_empty_di0:u,191688299,100.00,,
+copy-candidates/structured-flag-copy-def/basea.base.csv	5,,probe_parser:ctxparse_basea,191688299,100.00,,
+copy-candidates/structured-flag-copy-def/basea.run.csv	# started on Tue Oct  6 14:38:31 2026
+copy-candidates/structured-flag-copy-def/basea.run.csv	
+copy-candidates/structured-flag-copy-def/basea.run.csv	14095463517,,cycles:u,4202908523,100.00,,
+copy-candidates/structured-flag-copy-def/basea.run.csv	37928263261,,instructions:u,4202908523,100.00,,
+copy-candidates/structured-flag-copy-def/basea.run.csv	1848554618,,ls_bad_status2.stli_other:u,4202908523,100.00,,
+copy-candidates/structured-flag-copy-def/basea.run.csv	57679403,,branch-misses:u,4202908523,100.00,,
+copy-candidates/structured-flag-copy-def/basea.run.csv	547739500,,de_dis_uop_queue_empty_di0:u,4202908523,100.00,,
+copy-candidates/structured-flag-copy-def/basea.run.csv	24608,,probe_parser:ctxparse_basea,4202908523,100.00,,
+copy-candidates/structured-flag-copy-def/baseb.base.csv	# started on Tue Oct  6 14:38:46 2026
+copy-candidates/structured-flag-copy-def/baseb.base.csv	
+copy-candidates/structured-flag-copy-def/baseb.base.csv	456903071,,cycles:u,188796732,100.00,,
+copy-candidates/structured-flag-copy-def/baseb.base.csv	1238329059,,instructions:u,188796732,100.00,,
+copy-candidates/structured-flag-copy-def/baseb.base.csv	44347351,,ls_bad_status2.stli_other:u,188796732,100.00,,
+copy-candidates/structured-flag-copy-def/baseb.base.csv	1375853,,branch-misses:u,188796732,100.00,,
+copy-candidates/structured-flag-copy-def/baseb.base.csv	20903078,,de_dis_uop_queue_empty_di0:u,188796732,100.00,,
+copy-candidates/structured-flag-copy-def/baseb.base.csv	5,,probe_parser:ctxparse_baseb,188796732,100.00,,
+copy-candidates/structured-flag-copy-def/baseb.run.csv	# started on Tue Oct  6 14:38:46 2026
+copy-candidates/structured-flag-copy-def/baseb.run.csv	
+copy-candidates/structured-flag-copy-def/baseb.run.csv	14075699001,,cycles:u,4214733309,100.00,,
+copy-candidates/structured-flag-copy-def/baseb.run.csv	37737080924,,instructions:u,4214733309,100.00,,
+copy-candidates/structured-flag-copy-def/baseb.run.csv	1857852999,,ls_bad_status2.stli_other:u,4214733309,100.00,,
+copy-candidates/structured-flag-copy-def/baseb.run.csv	59356332,,branch-misses:u,4214733309,100.00,,
+copy-candidates/structured-flag-copy-def/baseb.run.csv	544784242,,de_dis_uop_queue_empty_di0:u,4214733309,100.00,,
+copy-candidates/structured-flag-copy-def/baseb.run.csv	24480,,probe_parser:ctxparse_baseb,4214733309,100.00,,
+copy-candidates/structured-flag-copy-def/ka.base.csv	# started on Tue Oct  6 14:38:36 2026
+copy-candidates/structured-flag-copy-def/ka.base.csv	
+copy-candidates/structured-flag-copy-def/ka.base.csv	466806261,,cycles:u,192331082,100.00,,
+copy-candidates/structured-flag-copy-def/ka.base.csv	1236724688,,instructions:u,192331082,100.00,,
+copy-candidates/structured-flag-copy-def/ka.base.csv	44291826,,ls_bad_status2.stli_other:u,192331082,100.00,,
+copy-candidates/structured-flag-copy-def/ka.base.csv	1367372,,branch-misses:u,192331082,100.00,,
+copy-candidates/structured-flag-copy-def/ka.base.csv	21386965,,de_dis_uop_queue_empty_di0:u,192331082,100.00,,
+copy-candidates/structured-flag-copy-def/ka.base.csv	5,,probe_parser:ctxparse_ka,192331082,100.00,,
+copy-candidates/structured-flag-copy-def/ka.run.csv	# started on Tue Oct  6 14:38:36 2026
+copy-candidates/structured-flag-copy-def/ka.run.csv	
+copy-candidates/structured-flag-copy-def/ka.run.csv	14327993383,,cycles:u,4275353808,100.00,,
+copy-candidates/structured-flag-copy-def/ka.run.csv	37090835793,,instructions:u,4275353808,100.00,,
+copy-candidates/structured-flag-copy-def/ka.run.csv	1847204176,,ls_bad_status2.stli_other:u,4275353808,100.00,,
+copy-candidates/structured-flag-copy-def/ka.run.csv	56826139,,branch-misses:u,4275353808,100.00,,
+copy-candidates/structured-flag-copy-def/ka.run.csv	564493882,,de_dis_uop_queue_empty_di0:u,4275353808,100.00,,
+copy-candidates/structured-flag-copy-def/ka.run.csv	25014,,probe_parser:ctxparse_ka,4275353808,100.00,,
+copy-candidates/structured-flag-copy-def/kb.base.csv	# started on Tue Oct  6 14:38:41 2026
+copy-candidates/structured-flag-copy-def/kb.base.csv	
+copy-candidates/structured-flag-copy-def/kb.base.csv	490416954,,cycles:u,198875831,100.00,,
+copy-candidates/structured-flag-copy-def/kb.base.csv	1236720893,,instructions:u,198875831,100.00,,
+copy-candidates/structured-flag-copy-def/kb.base.csv	44210655,,ls_bad_status2.stli_other:u,198875831,100.00,,
+copy-candidates/structured-flag-copy-def/kb.base.csv	1453512,,branch-misses:u,198875831,100.00,,
+copy-candidates/structured-flag-copy-def/kb.base.csv	24971873,,de_dis_uop_queue_empty_di0:u,198875831,100.00,,
+copy-candidates/structured-flag-copy-def/kb.base.csv	5,,probe_parser:ctxparse_kb,198875831,100.00,,
+copy-candidates/structured-flag-copy-def/kb.run.csv	# started on Tue Oct  6 14:38:41 2026
+copy-candidates/structured-flag-copy-def/kb.run.csv	
+copy-candidates/structured-flag-copy-def/kb.run.csv	14058830759,,cycles:u,4203248562,100.00,,
+copy-candidates/structured-flag-copy-def/kb.run.csv	36635983727,,instructions:u,4203248562,100.00,,
+copy-candidates/structured-flag-copy-def/kb.run.csv	1840573620,,ls_bad_status2.stli_other:u,4203248562,100.00,,
+copy-candidates/structured-flag-copy-def/kb.run.csv	55838561,,branch-misses:u,4203248562,100.00,,
+copy-candidates/structured-flag-copy-def/kb.run.csv	567144165,,de_dis_uop_queue_empty_di0:u,4203248562,100.00,,
+copy-candidates/structured-flag-copy-def/kb.run.csv	24697,,probe_parser:ctxparse_kb,4203248562,100.00,,
+copy-candidates/structured-flag-copy-load/basea.base.csv	# started on Tue Oct  6 14:39:20 2026
+copy-candidates/structured-flag-copy-load/basea.base.csv	
+copy-candidates/structured-flag-copy-load/basea.base.csv	462252614,,cycles:u,194124896,100.00,,
+copy-candidates/structured-flag-copy-load/basea.base.csv	1238209604,,instructions:u,194124896,100.00,,
+copy-candidates/structured-flag-copy-load/basea.base.csv	44193802,,ls_bad_status2.stli_other:u,194124896,100.00,,
+copy-candidates/structured-flag-copy-load/basea.base.csv	1377625,,branch-misses:u,194124896,100.00,,
+copy-candidates/structured-flag-copy-load/basea.base.csv	21017954,,de_dis_uop_queue_empty_di0:u,194124896,100.00,,
+copy-candidates/structured-flag-copy-load/basea.base.csv	16,,probe_parser:ctxparse_basea,194124896,100.00,,
+copy-candidates/structured-flag-copy-load/basea.run.csv	# started on Tue Oct  6 14:39:20 2026
+copy-candidates/structured-flag-copy-load/basea.run.csv	
+copy-candidates/structured-flag-copy-load/basea.run.csv	14095061655,,cycles:u,4177820190,100.00,,
+copy-candidates/structured-flag-copy-load/basea.run.csv	45504570657,,instructions:u,4177820190,100.00,,
+copy-candidates/structured-flag-copy-load/basea.run.csv	969258657,,ls_bad_status2.stli_other:u,4177820190,100.00,,
+copy-candidates/structured-flag-copy-load/basea.run.csv	47255425,,branch-misses:u,4177820190,100.00,,
+copy-candidates/structured-flag-copy-load/basea.run.csv	662756264,,de_dis_uop_queue_empty_di0:u,4177820190,100.00,,
+copy-candidates/structured-flag-copy-load/basea.run.csv	421,,probe_parser:ctxparse_basea,4177820190,100.00,,
+copy-candidates/structured-flag-copy-load/baseb.base.csv	# started on Tue Oct  6 14:39:34 2026
+copy-candidates/structured-flag-copy-load/baseb.base.csv	
+copy-candidates/structured-flag-copy-load/baseb.base.csv	458442132,,cycles:u,184612536,100.00,,
+copy-candidates/structured-flag-copy-load/baseb.base.csv	1238210197,,instructions:u,184612536,100.00,,
+copy-candidates/structured-flag-copy-load/baseb.base.csv	44161362,,ls_bad_status2.stli_other:u,184612536,100.00,,
+copy-candidates/structured-flag-copy-load/baseb.base.csv	1390271,,branch-misses:u,184612536,100.00,,
+copy-candidates/structured-flag-copy-load/baseb.base.csv	20477234,,de_dis_uop_queue_empty_di0:u,184612536,100.00,,
+copy-candidates/structured-flag-copy-load/baseb.base.csv	16,,probe_parser:ctxparse_baseb,184612536,100.00,,
+copy-candidates/structured-flag-copy-load/baseb.run.csv	# started on Tue Oct  6 14:39:35 2026
+copy-candidates/structured-flag-copy-load/baseb.run.csv	
+copy-candidates/structured-flag-copy-load/baseb.run.csv	14210559730,,cycles:u,4209069585,100.00,,
+copy-candidates/structured-flag-copy-load/baseb.run.csv	45723091743,,instructions:u,4209069585,100.00,,
+copy-candidates/structured-flag-copy-load/baseb.run.csv	971025727,,ls_bad_status2.stli_other:u,4209069585,100.00,,
+copy-candidates/structured-flag-copy-load/baseb.run.csv	48514520,,branch-misses:u,4209069585,100.00,,
+copy-candidates/structured-flag-copy-load/baseb.run.csv	675952751,,de_dis_uop_queue_empty_di0:u,4209069585,100.00,,
+copy-candidates/structured-flag-copy-load/baseb.run.csv	423,,probe_parser:ctxparse_baseb,4209069585,100.00,,
+copy-candidates/structured-flag-copy-load/ka.base.csv	# started on Tue Oct  6 14:39:24 2026
+copy-candidates/structured-flag-copy-load/ka.base.csv	
+copy-candidates/structured-flag-copy-load/ka.base.csv	462062906,,cycles:u,188516634,100.00,,
+copy-candidates/structured-flag-copy-load/ka.base.csv	1236722760,,instructions:u,188516634,100.00,,
+copy-candidates/structured-flag-copy-load/ka.base.csv	44351212,,ls_bad_status2.stli_other:u,188516634,100.00,,
+copy-candidates/structured-flag-copy-load/ka.base.csv	1377408,,branch-misses:u,188516634,100.00,,
+copy-candidates/structured-flag-copy-load/ka.base.csv	21906860,,de_dis_uop_queue_empty_di0:u,188516634,100.00,,
+copy-candidates/structured-flag-copy-load/ka.base.csv	16,,probe_parser:ctxparse_ka,188516634,100.00,,
+copy-candidates/structured-flag-copy-load/ka.run.csv	# started on Tue Oct  6 14:39:25 2026
+copy-candidates/structured-flag-copy-load/ka.run.csv	
+copy-candidates/structured-flag-copy-load/ka.run.csv	14074326948,,cycles:u,4170866776,100.00,,
+copy-candidates/structured-flag-copy-load/ka.run.csv	44169156895,,instructions:u,4170866776,100.00,,
+copy-candidates/structured-flag-copy-load/ka.run.csv	942929649,,ls_bad_status2.stli_other:u,4170866776,100.00,,
+copy-candidates/structured-flag-copy-load/ka.run.csv	51439683,,branch-misses:u,4170866776,100.00,,
+copy-candidates/structured-flag-copy-load/ka.run.csv	774311224,,de_dis_uop_queue_empty_di0:u,4170866776,100.00,,
+copy-candidates/structured-flag-copy-load/ka.run.csv	409,,probe_parser:ctxparse_ka,4170866776,100.00,,
+copy-candidates/structured-flag-copy-load/kb.base.csv	# started on Tue Oct  6 14:39:29 2026
+copy-candidates/structured-flag-copy-load/kb.base.csv	
+copy-candidates/structured-flag-copy-load/kb.base.csv	458910039,,cycles:u,187607488,100.00,,
+copy-candidates/structured-flag-copy-load/kb.base.csv	1236720619,,instructions:u,187607488,100.00,,
+copy-candidates/structured-flag-copy-load/kb.base.csv	44397310,,ls_bad_status2.stli_other:u,187607488,100.00,,
+copy-candidates/structured-flag-copy-load/kb.base.csv	1376832,,branch-misses:u,187607488,100.00,,
+copy-candidates/structured-flag-copy-load/kb.base.csv	21468184,,de_dis_uop_queue_empty_di0:u,187607488,100.00,,
+copy-candidates/structured-flag-copy-load/kb.base.csv	16,,probe_parser:ctxparse_kb,187607488,100.00,,
+copy-candidates/structured-flag-copy-load/kb.run.csv	# started on Tue Oct  6 14:39:30 2026
+copy-candidates/structured-flag-copy-load/kb.run.csv	
+copy-candidates/structured-flag-copy-load/kb.run.csv	14137783729,,cycles:u,4188123931,100.00,,
+copy-candidates/structured-flag-copy-load/kb.run.csv	45479598931,,instructions:u,4188123931,100.00,,
+copy-candidates/structured-flag-copy-load/kb.run.csv	972489815,,ls_bad_status2.stli_other:u,4188123931,100.00,,
+copy-candidates/structured-flag-copy-load/kb.run.csv	46853962,,branch-misses:u,4188123931,100.00,,
+copy-candidates/structured-flag-copy-load/kb.run.csv	701640896,,de_dis_uop_queue_empty_di0:u,4188123931,100.00,,
+copy-candidates/structured-flag-copy-load/kb.run.csv	421,,probe_parser:ctxparse_kb,4188123931,100.00,,
+copy-candidates/structured-flag-copy-syn/basea.base.csv	# started on Tue Oct  6 14:37:47 2026
+copy-candidates/structured-flag-copy-syn/basea.base.csv	
+copy-candidates/structured-flag-copy-syn/basea.base.csv	467187771,,cycles:u,191889535,100.00,,
+copy-candidates/structured-flag-copy-syn/basea.base.csv	1238330060,,instructions:u,191889535,100.00,,
+copy-candidates/structured-flag-copy-syn/basea.base.csv	45071311,,ls_bad_status2.stli_other:u,191889535,100.00,,
+copy-candidates/structured-flag-copy-syn/basea.base.csv	1375005,,branch-misses:u,191889535,100.00,,
+copy-candidates/structured-flag-copy-syn/basea.base.csv	21899822,,de_dis_uop_queue_empty_di0:u,191889535,100.00,,
+copy-candidates/structured-flag-copy-syn/basea.base.csv	5,,probe_parser:ctxparse_basea,191889535,100.00,,
+copy-candidates/structured-flag-copy-syn/basea.run.csv	# started on Tue Oct  6 14:37:48 2026
+copy-candidates/structured-flag-copy-syn/basea.run.csv	
+copy-candidates/structured-flag-copy-syn/basea.run.csv	14152323447,,cycles:u,4195128560,100.00,,
+copy-candidates/structured-flag-copy-syn/basea.run.csv	40587577996,,instructions:u,4195128560,100.00,,
+copy-candidates/structured-flag-copy-syn/basea.run.csv	1978047124,,ls_bad_status2.stli_other:u,4195128560,100.00,,
+copy-candidates/structured-flag-copy-syn/basea.run.csv	34804498,,branch-misses:u,4195128560,100.00,,
+copy-candidates/structured-flag-copy-syn/basea.run.csv	400207844,,de_dis_uop_queue_empty_di0:u,4195128560,100.00,,
+copy-candidates/structured-flag-copy-syn/basea.run.csv	950,,probe_parser:ctxparse_basea,4195128560,100.00,,
+copy-candidates/structured-flag-copy-syn/baseb.base.csv	# started on Tue Oct  6 14:38:02 2026
+copy-candidates/structured-flag-copy-syn/baseb.base.csv	
+copy-candidates/structured-flag-copy-syn/baseb.base.csv	462961290,,cycles:u,190983938,100.00,,
+copy-candidates/structured-flag-copy-syn/baseb.base.csv	1238331212,,instructions:u,190983938,100.00,,
+copy-candidates/structured-flag-copy-syn/baseb.base.csv	44508698,,ls_bad_status2.stli_other:u,190983938,100.00,,
+copy-candidates/structured-flag-copy-syn/baseb.base.csv	1369197,,branch-misses:u,190983938,100.00,,
+copy-candidates/structured-flag-copy-syn/baseb.base.csv	21421394,,de_dis_uop_queue_empty_di0:u,190983938,100.00,,
+copy-candidates/structured-flag-copy-syn/baseb.base.csv	5,,probe_parser:ctxparse_baseb,190983938,100.00,,
+copy-candidates/structured-flag-copy-syn/baseb.run.csv	# started on Tue Oct  6 14:38:02 2026
+copy-candidates/structured-flag-copy-syn/baseb.run.csv	
+copy-candidates/structured-flag-copy-syn/baseb.run.csv	14198743383,,cycles:u,4206380023,100.00,,
+copy-candidates/structured-flag-copy-syn/baseb.run.csv	40504420387,,instructions:u,4206380023,100.00,,
+copy-candidates/structured-flag-copy-syn/baseb.run.csv	1960544501,,ls_bad_status2.stli_other:u,4206380023,100.00,,
+copy-candidates/structured-flag-copy-syn/baseb.run.csv	34720696,,branch-misses:u,4206380023,100.00,,
+copy-candidates/structured-flag-copy-syn/baseb.run.csv	473439528,,de_dis_uop_queue_empty_di0:u,4206380023,100.00,,
+copy-candidates/structured-flag-copy-syn/baseb.run.csv	948,,probe_parser:ctxparse_baseb,4206380023,100.00,,
+copy-candidates/structured-flag-copy-syn/ka.base.csv	# started on Tue Oct  6 14:37:52 2026
+copy-candidates/structured-flag-copy-syn/ka.base.csv	
+copy-candidates/structured-flag-copy-syn/ka.base.csv	460218204,,cycles:u,189344336,100.00,,
+copy-candidates/structured-flag-copy-syn/ka.base.csv	1236721257,,instructions:u,189344336,100.00,,
+copy-candidates/structured-flag-copy-syn/ka.base.csv	43950563,,ls_bad_status2.stli_other:u,189344336,100.00,,
+copy-candidates/structured-flag-copy-syn/ka.base.csv	1377499,,branch-misses:u,189344336,100.00,,
+copy-candidates/structured-flag-copy-syn/ka.base.csv	21338897,,de_dis_uop_queue_empty_di0:u,189344336,100.00,,
+copy-candidates/structured-flag-copy-syn/ka.base.csv	5,,probe_parser:ctxparse_ka,189344336,100.00,,
+copy-candidates/structured-flag-copy-syn/ka.run.csv	# started on Tue Oct  6 14:37:53 2026
+copy-candidates/structured-flag-copy-syn/ka.run.csv	
+copy-candidates/structured-flag-copy-syn/ka.run.csv	14358693154,,cycles:u,4251609917,100.00,,
+copy-candidates/structured-flag-copy-syn/ka.run.csv	39489861148,,instructions:u,4251609917,100.00,,
+copy-candidates/structured-flag-copy-syn/ka.run.csv	1971178348,,ls_bad_status2.stli_other:u,4251609917,100.00,,
+copy-candidates/structured-flag-copy-syn/ka.run.csv	34422716,,branch-misses:u,4251609917,100.00,,
+copy-candidates/structured-flag-copy-syn/ka.run.csv	419186680,,de_dis_uop_queue_empty_di0:u,4251609917,100.00,,
+copy-candidates/structured-flag-copy-syn/ka.run.csv	961,,probe_parser:ctxparse_ka,4251609917,100.00,,
+copy-candidates/structured-flag-copy-syn/kb.base.csv	# started on Tue Oct  6 14:37:57 2026
+copy-candidates/structured-flag-copy-syn/kb.base.csv	
+copy-candidates/structured-flag-copy-syn/kb.base.csv	464542110,,cycles:u,188573566,100.00,,
+copy-candidates/structured-flag-copy-syn/kb.base.csv	1236721543,,instructions:u,188573566,100.00,,
+copy-candidates/structured-flag-copy-syn/kb.base.csv	44126847,,ls_bad_status2.stli_other:u,188573566,100.00,,
+copy-candidates/structured-flag-copy-syn/kb.base.csv	1381080,,branch-misses:u,188573566,100.00,,
+copy-candidates/structured-flag-copy-syn/kb.base.csv	22003078,,de_dis_uop_queue_empty_di0:u,188573566,100.00,,
+copy-candidates/structured-flag-copy-syn/kb.base.csv	5,,probe_parser:ctxparse_kb,188573566,100.00,,
+copy-candidates/structured-flag-copy-syn/kb.run.csv	# started on Tue Oct  6 14:37:57 2026
+copy-candidates/structured-flag-copy-syn/kb.run.csv	
+copy-candidates/structured-flag-copy-syn/kb.run.csv	14454640265,,cycles:u,4279683311,100.00,,
+copy-candidates/structured-flag-copy-syn/kb.run.csv	39449998015,,instructions:u,4279683311,100.00,,
+copy-candidates/structured-flag-copy-syn/kb.run.csv	1953951081,,ls_bad_status2.stli_other:u,4279683311,100.00,,
+copy-candidates/structured-flag-copy-syn/kb.run.csv	34602474,,branch-misses:u,4279683311,100.00,,
+copy-candidates/structured-flag-copy-syn/kb.run.csv	487315823,,de_dis_uop_queue_empty_di0:u,4279683311,100.00,,
+copy-candidates/structured-flag-copy-syn/kb.run.csv	960,,probe_parser:ctxparse_kb,4279683311,100.00,,
+copy-candidates/k2a-deep/basea.base.csv	# started on Tue Oct  6 14:46:54 2026
+copy-candidates/k2a-deep/basea.base.csv	
+copy-candidates/k2a-deep/basea.base.csv	490913829,,cycles:u,202012858,100.00,,
+copy-candidates/k2a-deep/basea.base.csv	1238215751,,instructions:u,202012858,100.00,,
+copy-candidates/k2a-deep/basea.base.csv	41265914,,ls_bad_status2.stli_other:u,202012858,100.00,,
+copy-candidates/k2a-deep/basea.base.csv	1402127,,branch-misses:u,202012858,100.00,,
+copy-candidates/k2a-deep/basea.base.csv	26534333,,de_dis_uop_queue_empty_di0:u,202012858,100.00,,
+copy-candidates/k2a-deep/basea.base.csv	5,,probe_parser:ctxparse_basea,202012858,100.00,,
+copy-candidates/k2a-deep/basea.run.csv	# started on Tue Oct  6 14:46:54 2026
+copy-candidates/k2a-deep/basea.run.csv	
+copy-candidates/k2a-deep/basea.run.csv	14001784491,,cycles:u,4170666506,100.00,,
+copy-candidates/k2a-deep/basea.run.csv	42747156672,,instructions:u,4170666506,100.00,,
+copy-candidates/k2a-deep/basea.run.csv	2089829071,,ls_bad_status2.stli_other:u,4170666506,100.00,,
+copy-candidates/k2a-deep/basea.run.csv	3822631,,branch-misses:u,4170666506,100.00,,
+copy-candidates/k2a-deep/basea.run.csv	348642116,,de_dis_uop_queue_empty_di0:u,4170666506,100.00,,
+copy-candidates/k2a-deep/basea.run.csv	12955,,probe_parser:ctxparse_basea,4170666506,100.00,,
+copy-candidates/k2a-deep/baseb.base.csv	# started on Tue Oct  6 14:47:08 2026
+copy-candidates/k2a-deep/baseb.base.csv	
+copy-candidates/k2a-deep/baseb.base.csv	473153574,,cycles:u,194705737,100.00,,
+copy-candidates/k2a-deep/baseb.base.csv	1238210861,,instructions:u,194705737,100.00,,
+copy-candidates/k2a-deep/baseb.base.csv	44015818,,ls_bad_status2.stli_other:u,194705737,100.00,,
+copy-candidates/k2a-deep/baseb.base.csv	1387308,,branch-misses:u,194705737,100.00,,
+copy-candidates/k2a-deep/baseb.base.csv	23001421,,de_dis_uop_queue_empty_di0:u,194705737,100.00,,
+copy-candidates/k2a-deep/baseb.base.csv	5,,probe_parser:ctxparse_baseb,194705737,100.00,,
+copy-candidates/k2a-deep/baseb.run.csv	# started on Tue Oct  6 14:47:09 2026
+copy-candidates/k2a-deep/baseb.run.csv	
+copy-candidates/k2a-deep/baseb.run.csv	14121359255,,cycles:u,4209886848,100.00,,
+copy-candidates/k2a-deep/baseb.run.csv	43519527688,,instructions:u,4209886848,100.00,,
+copy-candidates/k2a-deep/baseb.run.csv	2066446024,,ls_bad_status2.stli_other:u,4209886848,100.00,,
+copy-candidates/k2a-deep/baseb.run.csv	3810742,,branch-misses:u,4209886848,100.00,,
+copy-candidates/k2a-deep/baseb.run.csv	320803254,,de_dis_uop_queue_empty_di0:u,4209886848,100.00,,
+copy-candidates/k2a-deep/baseb.run.csv	13196,,probe_parser:ctxparse_baseb,4209886848,100.00,,
+copy-candidates/k2a-deep/ka.base.csv	# started on Tue Oct  6 14:46:59 2026
+copy-candidates/k2a-deep/ka.base.csv	
+copy-candidates/k2a-deep/ka.base.csv	483570572,,cycles:u,199042024,100.00,,
+copy-candidates/k2a-deep/ka.base.csv	1237798417,,instructions:u,199042024,100.00,,
+copy-candidates/k2a-deep/ka.base.csv	43239728,,ls_bad_status2.stli_other:u,199042024,100.00,,
+copy-candidates/k2a-deep/ka.base.csv	1386884,,branch-misses:u,199042024,100.00,,
+copy-candidates/k2a-deep/ka.base.csv	24261846,,de_dis_uop_queue_empty_di0:u,199042024,100.00,,
+copy-candidates/k2a-deep/ka.base.csv	5,,probe_parser:ctxparse_ka,199042024,100.00,,
+copy-candidates/k2a-deep/ka.run.csv	# started on Tue Oct  6 14:46:59 2026
+copy-candidates/k2a-deep/ka.run.csv	
+copy-candidates/k2a-deep/ka.run.csv	14044777346,,cycles:u,4184209867,100.00,,
+copy-candidates/k2a-deep/ka.run.csv	41712320647,,instructions:u,4184209867,100.00,,
+copy-candidates/k2a-deep/ka.run.csv	1860877431,,ls_bad_status2.stli_other:u,4184209867,100.00,,
+copy-candidates/k2a-deep/ka.run.csv	3753899,,branch-misses:u,4184209867,100.00,,
+copy-candidates/k2a-deep/ka.run.csv	429310942,,de_dis_uop_queue_empty_di0:u,4184209867,100.00,,
+copy-candidates/k2a-deep/ka.run.csv	12454,,probe_parser:ctxparse_ka,4184209867,100.00,,
+copy-candidates/k2a-deep/kb.base.csv	# started on Tue Oct  6 14:47:03 2026
+copy-candidates/k2a-deep/kb.base.csv	
+copy-candidates/k2a-deep/kb.base.csv	512846809,,cycles:u,208292617,100.00,,
+copy-candidates/k2a-deep/kb.base.csv	1237800464,,instructions:u,208292617,100.00,,
+copy-candidates/k2a-deep/kb.base.csv	43553005,,ls_bad_status2.stli_other:u,208292617,100.00,,
+copy-candidates/k2a-deep/kb.base.csv	1410647,,branch-misses:u,208292617,100.00,,
+copy-candidates/k2a-deep/kb.base.csv	27814472,,de_dis_uop_queue_empty_di0:u,208292617,100.00,,
+copy-candidates/k2a-deep/kb.base.csv	5,,probe_parser:ctxparse_kb,208292617,100.00,,
+copy-candidates/k2a-deep/kb.run.csv	# started on Tue Oct  6 14:47:04 2026
+copy-candidates/k2a-deep/kb.run.csv	
+copy-candidates/k2a-deep/kb.run.csv	14042075149,,cycles:u,4181825230,100.00,,
+copy-candidates/k2a-deep/kb.run.csv	42840349396,,instructions:u,4181825230,100.00,,
+copy-candidates/k2a-deep/kb.run.csv	1961124669,,ls_bad_status2.stli_other:u,4181825230,100.00,,
+copy-candidates/k2a-deep/kb.run.csv	3637147,,branch-misses:u,4181825230,100.00,,
+copy-candidates/k2a-deep/kb.run.csv	254392862,,de_dis_uop_queue_empty_di0:u,4181825230,100.00,,
+copy-candidates/k2a-deep/kb.run.csv	12801,,probe_parser:ctxparse_kb,4181825230,100.00,,
+copy-candidates/k2a-def/basea.base.csv	# started on Tue Oct  6 14:45:37 2026
+copy-candidates/k2a-def/basea.base.csv	
+copy-candidates/k2a-def/basea.base.csv	471125528,,cycles:u,194998389,100.00,,
+copy-candidates/k2a-def/basea.base.csv	1238207568,,instructions:u,194998389,100.00,,
+copy-candidates/k2a-def/basea.base.csv	44105959,,ls_bad_status2.stli_other:u,194998389,100.00,,
+copy-candidates/k2a-def/basea.base.csv	1385335,,branch-misses:u,194998389,100.00,,
+copy-candidates/k2a-def/basea.base.csv	22754311,,de_dis_uop_queue_empty_di0:u,194998389,100.00,,
+copy-candidates/k2a-def/basea.base.csv	5,,probe_parser:ctxparse_basea,194998389,100.00,,
+copy-candidates/k2a-def/basea.run.csv	# started on Tue Oct  6 14:45:37 2026
+copy-candidates/k2a-def/basea.run.csv	
+copy-candidates/k2a-def/basea.run.csv	14141430073,,cycles:u,4219227716,100.00,,
+copy-candidates/k2a-def/basea.run.csv	37971304854,,instructions:u,4219227716,100.00,,
+copy-candidates/k2a-def/basea.run.csv	1855341095,,ls_bad_status2.stli_other:u,4219227716,100.00,,
+copy-candidates/k2a-def/basea.run.csv	57660784,,branch-misses:u,4219227716,100.00,,
+copy-candidates/k2a-def/basea.run.csv	547947875,,de_dis_uop_queue_empty_di0:u,4219227716,100.00,,
+copy-candidates/k2a-def/basea.run.csv	24637,,probe_parser:ctxparse_basea,4219227716,100.00,,
+copy-candidates/k2a-def/baseb.base.csv	# started on Tue Oct  6 14:45:52 2026
+copy-candidates/k2a-def/baseb.base.csv	
+copy-candidates/k2a-def/baseb.base.csv	503840739,,cycles:u,204705488,100.00,,
+copy-candidates/k2a-def/baseb.base.csv	1238211777,,instructions:u,204705488,100.00,,
+copy-candidates/k2a-def/baseb.base.csv	41982397,,ls_bad_status2.stli_other:u,204705488,100.00,,
+copy-candidates/k2a-def/baseb.base.csv	1382955,,branch-misses:u,204705488,100.00,,
+copy-candidates/k2a-def/baseb.base.csv	26806195,,de_dis_uop_queue_empty_di0:u,204705488,100.00,,
+copy-candidates/k2a-def/baseb.base.csv	5,,probe_parser:ctxparse_baseb,204705488,100.00,,
+copy-candidates/k2a-def/baseb.run.csv	# started on Tue Oct  6 14:45:52 2026
+copy-candidates/k2a-def/baseb.run.csv	
+copy-candidates/k2a-def/baseb.run.csv	14109570994,,cycles:u,4219478647,100.00,,
+copy-candidates/k2a-def/baseb.run.csv	37060294944,,instructions:u,4219478647,100.00,,
+copy-candidates/k2a-def/baseb.run.csv	1785416742,,ls_bad_status2.stli_other:u,4219478647,100.00,,
+copy-candidates/k2a-def/baseb.run.csv	57041582,,branch-misses:u,4219478647,100.00,,
+copy-candidates/k2a-def/baseb.run.csv	660900611,,de_dis_uop_queue_empty_di0:u,4219478647,100.00,,
+copy-candidates/k2a-def/baseb.run.csv	24026,,probe_parser:ctxparse_baseb,4219478647,100.00,,
+copy-candidates/k2a-def/ka.base.csv	# started on Tue Oct  6 14:45:42 2026
+copy-candidates/k2a-def/ka.base.csv	
+copy-candidates/k2a-def/ka.base.csv	473206755,,cycles:u,194711521,100.00,,
+copy-candidates/k2a-def/ka.base.csv	1237798706,,instructions:u,194711521,100.00,,
+copy-candidates/k2a-def/ka.base.csv	44614022,,ls_bad_status2.stli_other:u,194711521,100.00,,
+copy-candidates/k2a-def/ka.base.csv	1378632,,branch-misses:u,194711521,100.00,,
+copy-candidates/k2a-def/ka.base.csv	21865976,,de_dis_uop_queue_empty_di0:u,194711521,100.00,,
+copy-candidates/k2a-def/ka.base.csv	5,,probe_parser:ctxparse_ka,194711521,100.00,,
+copy-candidates/k2a-def/ka.run.csv	# started on Tue Oct  6 14:45:42 2026
+copy-candidates/k2a-def/ka.run.csv	
+copy-candidates/k2a-def/ka.run.csv	14150803806,,cycles:u,4225113269,100.00,,
+copy-candidates/k2a-def/ka.run.csv	36603724782,,instructions:u,4225113269,100.00,,
+copy-candidates/k2a-def/ka.run.csv	1895742584,,ls_bad_status2.stli_other:u,4225113269,100.00,,
+copy-candidates/k2a-def/ka.run.csv	55793910,,branch-misses:u,4225113269,100.00,,
+copy-candidates/k2a-def/ka.run.csv	646209896,,de_dis_uop_queue_empty_di0:u,4225113269,100.00,,
+copy-candidates/k2a-def/ka.run.csv	24060,,probe_parser:ctxparse_ka,4225113269,100.00,,
+copy-candidates/k2a-def/kb.base.csv	# started on Tue Oct  6 14:45:47 2026
+copy-candidates/k2a-def/kb.base.csv	
+copy-candidates/k2a-def/kb.base.csv	461177079,,cycles:u,189458590,100.00,,
+copy-candidates/k2a-def/kb.base.csv	1237799637,,instructions:u,189458590,100.00,,
+copy-candidates/k2a-def/kb.base.csv	44647380,,ls_bad_status2.stli_other:u,189458590,100.00,,
+copy-candidates/k2a-def/kb.base.csv	1354444,,branch-misses:u,189458590,100.00,,
+copy-candidates/k2a-def/kb.base.csv	20759793,,de_dis_uop_queue_empty_di0:u,189458590,100.00,,
+copy-candidates/k2a-def/kb.base.csv	5,,probe_parser:ctxparse_kb,189458590,100.00,,
+copy-candidates/k2a-def/kb.run.csv	# started on Tue Oct  6 14:45:47 2026
+copy-candidates/k2a-def/kb.run.csv	
+copy-candidates/k2a-def/kb.run.csv	14117261737,,cycles:u,4215402825,100.00,,
+copy-candidates/k2a-def/kb.run.csv	36481698999,,instructions:u,4215402825,100.00,,
+copy-candidates/k2a-def/kb.run.csv	1894207735,,ls_bad_status2.stli_other:u,4215402825,100.00,,
+copy-candidates/k2a-def/kb.run.csv	55631589,,branch-misses:u,4215402825,100.00,,
+copy-candidates/k2a-def/kb.run.csv	618820628,,de_dis_uop_queue_empty_di0:u,4215402825,100.00,,
+copy-candidates/k2a-def/kb.run.csv	23977,,probe_parser:ctxparse_kb,4215402825,100.00,,
+copy-candidates/k2a-def-r2/basea.base.csv	# started on Tue Oct  6 14:46:25 2026
+copy-candidates/k2a-def-r2/basea.base.csv	
+copy-candidates/k2a-def-r2/basea.base.csv	465217568,,cycles:u,191838820,100.00,,
+copy-candidates/k2a-def-r2/basea.base.csv	1238208490,,instructions:u,191838820,100.00,,
+copy-candidates/k2a-def-r2/basea.base.csv	44281963,,ls_bad_status2.stli_other:u,191838820,100.00,,
+copy-candidates/k2a-def-r2/basea.base.csv	1389587,,branch-misses:u,191838820,100.00,,
+copy-candidates/k2a-def-r2/basea.base.csv	21738055,,de_dis_uop_queue_empty_di0:u,191838820,100.00,,
+copy-candidates/k2a-def-r2/basea.base.csv	5,,probe_parser:ctxparse_basea,191838820,100.00,,
+copy-candidates/k2a-def-r2/basea.run.csv	# started on Tue Oct  6 14:46:25 2026
+copy-candidates/k2a-def-r2/basea.run.csv	
+copy-candidates/k2a-def-r2/basea.run.csv	14241270406,,cycles:u,4256541943,100.00,,
+copy-candidates/k2a-def-r2/basea.run.csv	38125772541,,instructions:u,4256541943,100.00,,
+copy-candidates/k2a-def-r2/basea.run.csv	1849378754,,ls_bad_status2.stli_other:u,4256541943,100.00,,
+copy-candidates/k2a-def-r2/basea.run.csv	57222835,,branch-misses:u,4256541943,100.00,,
+copy-candidates/k2a-def-r2/basea.run.csv	548473106,,de_dis_uop_queue_empty_di0:u,4256541943,100.00,,
+copy-candidates/k2a-def-r2/basea.run.csv	24738,,probe_parser:ctxparse_basea,4256541943,100.00,,
+copy-candidates/k2a-def-r2/baseb.base.csv	# started on Tue Oct  6 14:46:40 2026
+copy-candidates/k2a-def-r2/baseb.base.csv	
+copy-candidates/k2a-def-r2/baseb.base.csv	468729934,,cycles:u,192181904,100.00,,
+copy-candidates/k2a-def-r2/baseb.base.csv	1238205335,,instructions:u,192181904,100.00,,
+copy-candidates/k2a-def-r2/baseb.base.csv	44227787,,ls_bad_status2.stli_other:u,192181904,100.00,,
+copy-candidates/k2a-def-r2/baseb.base.csv	1387866,,branch-misses:u,192181904,100.00,,
+copy-candidates/k2a-def-r2/baseb.base.csv	21880639,,de_dis_uop_queue_empty_di0:u,192181904,100.00,,
+copy-candidates/k2a-def-r2/baseb.base.csv	5,,probe_parser:ctxparse_baseb,192181904,100.00,,
+copy-candidates/k2a-def-r2/baseb.run.csv	# started on Tue Oct  6 14:46:40 2026
+copy-candidates/k2a-def-r2/baseb.run.csv	
+copy-candidates/k2a-def-r2/baseb.run.csv	14143105737,,cycles:u,4226849434,100.00,,
+copy-candidates/k2a-def-r2/baseb.run.csv	38230221101,,instructions:u,4226849434,100.00,,
+copy-candidates/k2a-def-r2/baseb.run.csv	1884988267,,ls_bad_status2.stli_other:u,4226849434,100.00,,
+copy-candidates/k2a-def-r2/baseb.run.csv	56514526,,branch-misses:u,4226849434,100.00,,
+copy-candidates/k2a-def-r2/baseb.run.csv	533846591,,de_dis_uop_queue_empty_di0:u,4226849434,100.00,,
+copy-candidates/k2a-def-r2/baseb.run.csv	24808,,probe_parser:ctxparse_baseb,4226849434,100.00,,
+copy-candidates/k2a-def-r2/ka.base.csv	# started on Tue Oct  6 14:46:30 2026
+copy-candidates/k2a-def-r2/ka.base.csv	
+copy-candidates/k2a-def-r2/ka.base.csv	469604700,,cycles:u,194401239,100.00,,
+copy-candidates/k2a-def-r2/ka.base.csv	1237751013,,instructions:u,194401239,100.00,,
+copy-candidates/k2a-def-r2/ka.base.csv	44991888,,ls_bad_status2.stli_other:u,194401239,100.00,,
+copy-candidates/k2a-def-r2/ka.base.csv	1368530,,branch-misses:u,194401239,100.00,,
+copy-candidates/k2a-def-r2/ka.base.csv	21159009,,de_dis_uop_queue_empty_di0:u,194401239,100.00,,
+copy-candidates/k2a-def-r2/ka.base.csv	5,,probe_parser:ctxparse_ka,194401239,100.00,,
+copy-candidates/k2a-def-r2/ka.run.csv	# started on Tue Oct  6 14:46:30 2026
+copy-candidates/k2a-def-r2/ka.run.csv	
+copy-candidates/k2a-def-r2/ka.run.csv	14215543328,,cycles:u,4248509801,100.00,,
+copy-candidates/k2a-def-r2/ka.run.csv	36493371143,,instructions:u,4248509801,100.00,,
+copy-candidates/k2a-def-r2/ka.run.csv	1875635155,,ls_bad_status2.stli_other:u,4248509801,100.00,,
+copy-candidates/k2a-def-r2/ka.run.csv	56316511,,branch-misses:u,4248509801,100.00,,
+copy-candidates/k2a-def-r2/ka.run.csv	617454245,,de_dis_uop_queue_empty_di0:u,4248509801,100.00,,
+copy-candidates/k2a-def-r2/ka.run.csv	23985,,probe_parser:ctxparse_ka,4248509801,100.00,,
+copy-candidates/k2a-def-r2/kb.base.csv	# started on Tue Oct  6 14:46:35 2026
+copy-candidates/k2a-def-r2/kb.base.csv	
+copy-candidates/k2a-def-r2/kb.base.csv	467904730,,cycles:u,193764336,100.00,,
+copy-candidates/k2a-def-r2/kb.base.csv	1237749924,,instructions:u,193764336,100.00,,
+copy-candidates/k2a-def-r2/kb.base.csv	44876837,,ls_bad_status2.stli_other:u,193764336,100.00,,
+copy-candidates/k2a-def-r2/kb.base.csv	1360422,,branch-misses:u,193764336,100.00,,
+copy-candidates/k2a-def-r2/kb.base.csv	21199106,,de_dis_uop_queue_empty_di0:u,193764336,100.00,,
+copy-candidates/k2a-def-r2/kb.base.csv	5,,probe_parser:ctxparse_kb,193764336,100.00,,
+copy-candidates/k2a-def-r2/kb.run.csv	# started on Tue Oct  6 14:46:35 2026
+copy-candidates/k2a-def-r2/kb.run.csv	
+copy-candidates/k2a-def-r2/kb.run.csv	14163816094,,cycles:u,4228470181,100.00,,
+copy-candidates/k2a-def-r2/kb.run.csv	36552241681,,instructions:u,4228470181,100.00,,
+copy-candidates/k2a-def-r2/kb.run.csv	1884371243,,ls_bad_status2.stli_other:u,4228470181,100.00,,
+copy-candidates/k2a-def-r2/kb.run.csv	56177282,,branch-misses:u,4228470181,100.00,,
+copy-candidates/k2a-def-r2/kb.run.csv	622171024,,de_dis_uop_queue_empty_di0:u,4228470181,100.00,,
+copy-candidates/k2a-def-r2/kb.run.csv	24025,,probe_parser:ctxparse_kb,4228470181,100.00,,
+copy-candidates/k2a-load/basea.base.csv	# started on Tue Oct  6 14:47:13 2026
+copy-candidates/k2a-load/basea.base.csv	
+copy-candidates/k2a-load/basea.base.csv	470793603,,cycles:u,193744804,100.00,,
+copy-candidates/k2a-load/basea.base.csv	1238211698,,instructions:u,193744804,100.00,,
+copy-candidates/k2a-load/basea.base.csv	44233854,,ls_bad_status2.stli_other:u,193744804,100.00,,
+copy-candidates/k2a-load/basea.base.csv	1379128,,branch-misses:u,193744804,100.00,,
+copy-candidates/k2a-load/basea.base.csv	22393258,,de_dis_uop_queue_empty_di0:u,193744804,100.00,,
+copy-candidates/k2a-load/basea.base.csv	16,,probe_parser:ctxparse_basea,193744804,100.00,,
+copy-candidates/k2a-load/basea.run.csv	# started on Tue Oct  6 14:47:14 2026
+copy-candidates/k2a-load/basea.run.csv	
+copy-candidates/k2a-load/basea.run.csv	14094057489,,cycles:u,4184758366,100.00,,
+copy-candidates/k2a-load/basea.run.csv	43954265915,,instructions:u,4184758366,100.00,,
+copy-candidates/k2a-load/basea.run.csv	928237943,,ls_bad_status2.stli_other:u,4184758366,100.00,,
+copy-candidates/k2a-load/basea.run.csv	46317262,,branch-misses:u,4184758366,100.00,,
+copy-candidates/k2a-load/basea.run.csv	709506335,,de_dis_uop_queue_empty_di0:u,4184758366,100.00,,
+copy-candidates/k2a-load/basea.run.csv	407,,probe_parser:ctxparse_basea,4184758366,100.00,,
+copy-candidates/k2a-load/baseb.base.csv	# started on Tue Oct  6 14:47:28 2026
+copy-candidates/k2a-load/baseb.base.csv	
+copy-candidates/k2a-load/baseb.base.csv	650410166,,cycles:u,260749282,100.00,,
+copy-candidates/k2a-load/baseb.base.csv	1238211317,,instructions:u,260749282,100.00,,
+copy-candidates/k2a-load/baseb.base.csv	31631569,,ls_bad_status2.stli_other:u,260749282,100.00,,
+copy-candidates/k2a-load/baseb.base.csv	1486784,,branch-misses:u,260749282,100.00,,
+copy-candidates/k2a-load/baseb.base.csv	65120794,,de_dis_uop_queue_empty_di0:u,260749282,100.00,,
+copy-candidates/k2a-load/baseb.base.csv	16,,probe_parser:ctxparse_baseb,260749282,100.00,,
+copy-candidates/k2a-load/baseb.run.csv	# started on Tue Oct  6 14:47:28 2026
+copy-candidates/k2a-load/baseb.run.csv	
+copy-candidates/k2a-load/baseb.run.csv	16387533652,,cycles:u,4850025362,100.00,,
+copy-candidates/k2a-load/baseb.run.csv	36088830274,,instructions:u,4850025362,100.00,,
+copy-candidates/k2a-load/baseb.run.csv	648884151,,ls_bad_status2.stli_other:u,4850025362,100.00,,
+copy-candidates/k2a-load/baseb.run.csv	41684898,,branch-misses:u,4850025362,100.00,,
+copy-candidates/k2a-load/baseb.run.csv	1695600648,,de_dis_uop_queue_empty_di0:u,4850025362,100.00,,
+copy-candidates/k2a-load/baseb.run.csv	335,,probe_parser:ctxparse_baseb,4850025362,100.00,,
+copy-candidates/k2a-load/ka.base.csv	# started on Tue Oct  6 14:47:18 2026
+copy-candidates/k2a-load/ka.base.csv	
+copy-candidates/k2a-load/ka.base.csv	465242546,,cycles:u,193908626,100.00,,
+copy-candidates/k2a-load/ka.base.csv	1237796150,,instructions:u,193908626,100.00,,
+copy-candidates/k2a-load/ka.base.csv	44931747,,ls_bad_status2.stli_other:u,193908626,100.00,,
+copy-candidates/k2a-load/ka.base.csv	1371969,,branch-misses:u,193908626,100.00,,
+copy-candidates/k2a-load/ka.base.csv	21088172,,de_dis_uop_queue_empty_di0:u,193908626,100.00,,
+copy-candidates/k2a-load/ka.base.csv	16,,probe_parser:ctxparse_ka,193908626,100.00,,
+copy-candidates/k2a-load/ka.run.csv	# started on Tue Oct  6 14:47:19 2026
+copy-candidates/k2a-load/ka.run.csv	
+copy-candidates/k2a-load/ka.run.csv	14112684656,,cycles:u,4175720366,100.00,,
+copy-candidates/k2a-load/ka.run.csv	45153125609,,instructions:u,4175720366,100.00,,
+copy-candidates/k2a-load/ka.run.csv	988848981,,ls_bad_status2.stli_other:u,4175720366,100.00,,
+copy-candidates/k2a-load/ka.run.csv	46493031,,branch-misses:u,4175720366,100.00,,
+copy-candidates/k2a-load/ka.run.csv	648518035,,de_dis_uop_queue_empty_di0:u,4175720366,100.00,,
+copy-candidates/k2a-load/ka.run.csv	418,,probe_parser:ctxparse_ka,4175720366,100.00,,
+copy-candidates/k2a-load/kb.base.csv	# started on Tue Oct  6 14:47:23 2026
+copy-candidates/k2a-load/kb.base.csv	
+copy-candidates/k2a-load/kb.base.csv	467028573,,cycles:u,193743871,100.00,,
+copy-candidates/k2a-load/kb.base.csv	1237798954,,instructions:u,193743871,100.00,,
+copy-candidates/k2a-load/kb.base.csv	44867413,,ls_bad_status2.stli_other:u,193743871,100.00,,
+copy-candidates/k2a-load/kb.base.csv	1371967,,branch-misses:u,193743871,100.00,,
+copy-candidates/k2a-load/kb.base.csv	21013268,,de_dis_uop_queue_empty_di0:u,193743871,100.00,,
+copy-candidates/k2a-load/kb.base.csv	16,,probe_parser:ctxparse_kb,193743871,100.00,,
+copy-candidates/k2a-load/kb.run.csv	# started on Tue Oct  6 14:47:23 2026
+copy-candidates/k2a-load/kb.run.csv	
+copy-candidates/k2a-load/kb.run.csv	14027009773,,cycles:u,4155020292,100.00,,
+copy-candidates/k2a-load/kb.run.csv	43951647472,,instructions:u,4155020292,100.00,,
+copy-candidates/k2a-load/kb.run.csv	956193873,,ls_bad_status2.stli_other:u,4155020292,100.00,,
+copy-candidates/k2a-load/kb.run.csv	45499656,,branch-misses:u,4155020292,100.00,,
+copy-candidates/k2a-load/kb.run.csv	663631106,,de_dis_uop_queue_empty_di0:u,4155020292,100.00,,
+copy-candidates/k2a-load/kb.run.csv	407,,probe_parser:ctxparse_kb,4155020292,100.00,,
+copy-candidates/k2a-load-r2/basea.base.csv	# started on Tue Oct  6 14:47:41 2026
+copy-candidates/k2a-load-r2/basea.base.csv	
+copy-candidates/k2a-load-r2/basea.base.csv	464791625,,cycles:u,194631706,100.00,,
+copy-candidates/k2a-load-r2/basea.base.csv	1238214868,,instructions:u,194631706,100.00,,
+copy-candidates/k2a-load-r2/basea.base.csv	44323572,,ls_bad_status2.stli_other:u,194631706,100.00,,
+copy-candidates/k2a-load-r2/basea.base.csv	1380800,,branch-misses:u,194631706,100.00,,
+copy-candidates/k2a-load-r2/basea.base.csv	21512678,,de_dis_uop_queue_empty_di0:u,194631706,100.00,,
+copy-candidates/k2a-load-r2/basea.base.csv	16,,probe_parser:ctxparse_basea,194631706,100.00,,
+copy-candidates/k2a-load-r2/basea.run.csv	# started on Tue Oct  6 14:47:41 2026
+copy-candidates/k2a-load-r2/basea.run.csv	
+copy-candidates/k2a-load-r2/basea.run.csv	14165594799,,cycles:u,4196656003,100.00,,
+copy-candidates/k2a-load-r2/basea.run.csv	45374109934,,instructions:u,4196656003,100.00,,
+copy-candidates/k2a-load-r2/basea.run.csv	964046555,,ls_bad_status2.stli_other:u,4196656003,100.00,,
+copy-candidates/k2a-load-r2/basea.run.csv	47289307,,branch-misses:u,4196656003,100.00,,
+copy-candidates/k2a-load-r2/basea.run.csv	667435695,,de_dis_uop_queue_empty_di0:u,4196656003,100.00,,
+copy-candidates/k2a-load-r2/basea.run.csv	420,,probe_parser:ctxparse_basea,4196656003,100.00,,
+copy-candidates/k2a-load-r2/baseb.base.csv	# started on Tue Oct  6 14:47:55 2026
+copy-candidates/k2a-load-r2/baseb.base.csv	
+copy-candidates/k2a-load-r2/baseb.base.csv	458405406,,cycles:u,191180326,100.00,,
+copy-candidates/k2a-load-r2/baseb.base.csv	1238210661,,instructions:u,191180326,100.00,,
+copy-candidates/k2a-load-r2/baseb.base.csv	44305934,,ls_bad_status2.stli_other:u,191180326,100.00,,
+copy-candidates/k2a-load-r2/baseb.base.csv	1378397,,branch-misses:u,191180326,100.00,,
+copy-candidates/k2a-load-r2/baseb.base.csv	21192235,,de_dis_uop_queue_empty_di0:u,191180326,100.00,,
+copy-candidates/k2a-load-r2/baseb.base.csv	16,,probe_parser:ctxparse_baseb,191180326,100.00,,
+copy-candidates/k2a-load-r2/baseb.run.csv	# started on Tue Oct  6 14:47:56 2026
+copy-candidates/k2a-load-r2/baseb.run.csv	
+copy-candidates/k2a-load-r2/baseb.run.csv	14217230055,,cycles:u,4209196985,100.00,,
+copy-candidates/k2a-load-r2/baseb.run.csv	45483319786,,instructions:u,4209196985,100.00,,
+copy-candidates/k2a-load-r2/baseb.run.csv	964484461,,ls_bad_status2.stli_other:u,4209196985,100.00,,
+copy-candidates/k2a-load-r2/baseb.run.csv	47898262,,branch-misses:u,4209196985,100.00,,
+copy-candidates/k2a-load-r2/baseb.run.csv	677044807,,de_dis_uop_queue_empty_di0:u,4209196985,100.00,,
+copy-candidates/k2a-load-r2/baseb.run.csv	421,,probe_parser:ctxparse_baseb,4209196985,100.00,,
+copy-candidates/k2a-load-r2/ka.base.csv	# started on Tue Oct  6 14:47:46 2026
+copy-candidates/k2a-load-r2/ka.base.csv	
+copy-candidates/k2a-load-r2/ka.base.csv	463683343,,cycles:u,188511557,100.00,,
+copy-candidates/k2a-load-r2/ka.base.csv	1237746197,,instructions:u,188511557,100.00,,
+copy-candidates/k2a-load-r2/ka.base.csv	44754027,,ls_bad_status2.stli_other:u,188511557,100.00,,
+copy-candidates/k2a-load-r2/ka.base.csv	1360818,,branch-misses:u,188511557,100.00,,
+copy-candidates/k2a-load-r2/ka.base.csv	20449115,,de_dis_uop_queue_empty_di0:u,188511557,100.00,,
+copy-candidates/k2a-load-r2/ka.base.csv	16,,probe_parser:ctxparse_ka,188511557,100.00,,
+copy-candidates/k2a-load-r2/ka.run.csv	# started on Tue Oct  6 14:47:46 2026
+copy-candidates/k2a-load-r2/ka.run.csv	
+copy-candidates/k2a-load-r2/ka.run.csv	14202064858,,cycles:u,4206297646,100.00,,
+copy-candidates/k2a-load-r2/ka.run.csv	45822876172,,instructions:u,4206297646,100.00,,
+copy-candidates/k2a-load-r2/ka.run.csv	1008890671,,ls_bad_status2.stli_other:u,4206297646,100.00,,
+copy-candidates/k2a-load-r2/ka.run.csv	46394905,,branch-misses:u,4206297646,100.00,,
+copy-candidates/k2a-load-r2/ka.run.csv	616759184,,de_dis_uop_queue_empty_di0:u,4206297646,100.00,,
+copy-candidates/k2a-load-r2/ka.run.csv	424,,probe_parser:ctxparse_ka,4206297646,100.00,,
+copy-candidates/k2a-load-r2/kb.base.csv	# started on Tue Oct  6 14:47:51 2026
+copy-candidates/k2a-load-r2/kb.base.csv	
+copy-candidates/k2a-load-r2/kb.base.csv	460261217,,cycles:u,187796908,100.00,,
+copy-candidates/k2a-load-r2/kb.base.csv	1237748732,,instructions:u,187796908,100.00,,
+copy-candidates/k2a-load-r2/kb.base.csv	44828011,,ls_bad_status2.stli_other:u,187796908,100.00,,
+copy-candidates/k2a-load-r2/kb.base.csv	1362438,,branch-misses:u,187796908,100.00,,
+copy-candidates/k2a-load-r2/kb.base.csv	20417535,,de_dis_uop_queue_empty_di0:u,187796908,100.00,,
+copy-candidates/k2a-load-r2/kb.base.csv	16,,probe_parser:ctxparse_kb,187796908,100.00,,
+copy-candidates/k2a-load-r2/kb.run.csv	# started on Tue Oct  6 14:47:51 2026
+copy-candidates/k2a-load-r2/kb.run.csv	
+copy-candidates/k2a-load-r2/kb.run.csv	13982760188,,cycles:u,4138706825,100.00,,
+copy-candidates/k2a-load-r2/kb.run.csv	45276634668,,instructions:u,4138706825,100.00,,
+copy-candidates/k2a-load-r2/kb.run.csv	1011439308,,ls_bad_status2.stli_other:u,4138706825,100.00,,
+copy-candidates/k2a-load-r2/kb.run.csv	46757111,,branch-misses:u,4138706825,100.00,,
+copy-candidates/k2a-load-r2/kb.run.csv	612416206,,de_dis_uop_queue_empty_di0:u,4138706825,100.00,,
+copy-candidates/k2a-load-r2/kb.run.csv	419,,probe_parser:ctxparse_kb,4138706825,100.00,,
+copy-candidates/k2a-syn/basea.base.csv	# started on Tue Oct  6 14:45:17 2026
+copy-candidates/k2a-syn/basea.base.csv	
+copy-candidates/k2a-syn/basea.base.csv	471465106,,cycles:u,192746534,100.00,,
+copy-candidates/k2a-syn/basea.base.csv	1238211257,,instructions:u,192746534,100.00,,
+copy-candidates/k2a-syn/basea.base.csv	44446906,,ls_bad_status2.stli_other:u,192746534,100.00,,
+copy-candidates/k2a-syn/basea.base.csv	1379590,,branch-misses:u,192746534,100.00,,
+copy-candidates/k2a-syn/basea.base.csv	22361381,,de_dis_uop_queue_empty_di0:u,192746534,100.00,,
+copy-candidates/k2a-syn/basea.base.csv	5,,probe_parser:ctxparse_basea,192746534,100.00,,
+copy-candidates/k2a-syn/basea.run.csv	# started on Tue Oct  6 14:45:18 2026
+copy-candidates/k2a-syn/basea.run.csv	
+copy-candidates/k2a-syn/basea.run.csv	14180543159,,cycles:u,4199055509,100.00,,
+copy-candidates/k2a-syn/basea.run.csv	40421081794,,instructions:u,4199055509,100.00,,
+copy-candidates/k2a-syn/basea.run.csv	1957874354,,ls_bad_status2.stli_other:u,4199055509,100.00,,
+copy-candidates/k2a-syn/basea.run.csv	35032213,,branch-misses:u,4199055509,100.00,,
+copy-candidates/k2a-syn/basea.run.csv	408252885,,de_dis_uop_queue_empty_di0:u,4199055509,100.00,,
+copy-candidates/k2a-syn/basea.run.csv	946,,probe_parser:ctxparse_basea,4199055509,100.00,,
+copy-candidates/k2a-syn/baseb.base.csv	# started on Tue Oct  6 14:45:32 2026
+copy-candidates/k2a-syn/baseb.base.csv	
+copy-candidates/k2a-syn/baseb.base.csv	469985248,,cycles:u,194840040,100.00,,
+copy-candidates/k2a-syn/baseb.base.csv	1238212404,,instructions:u,194840040,100.00,,
+copy-candidates/k2a-syn/baseb.base.csv	43921527,,ls_bad_status2.stli_other:u,194840040,100.00,,
+copy-candidates/k2a-syn/baseb.base.csv	1392210,,branch-misses:u,194840040,100.00,,
+copy-candidates/k2a-syn/baseb.base.csv	22328675,,de_dis_uop_queue_empty_di0:u,194840040,100.00,,
+copy-candidates/k2a-syn/baseb.base.csv	5,,probe_parser:ctxparse_baseb,194840040,100.00,,
+copy-candidates/k2a-syn/baseb.run.csv	# started on Tue Oct  6 14:45:32 2026
+copy-candidates/k2a-syn/baseb.run.csv	
+copy-candidates/k2a-syn/baseb.run.csv	14072380209,,cycles:u,4170690514,100.00,,
+copy-candidates/k2a-syn/baseb.run.csv	39630092854,,instructions:u,4170690514,100.00,,
+copy-candidates/k2a-syn/baseb.run.csv	1924185189,,ls_bad_status2.stli_other:u,4170690514,100.00,,
+copy-candidates/k2a-syn/baseb.run.csv	34000346,,branch-misses:u,4170690514,100.00,,
+copy-candidates/k2a-syn/baseb.run.csv	404783142,,de_dis_uop_queue_empty_di0:u,4170690514,100.00,,
+copy-candidates/k2a-syn/baseb.run.csv	927,,probe_parser:ctxparse_baseb,4170690514,100.00,,
+copy-candidates/k2a-syn/ka.base.csv	# started on Tue Oct  6 14:45:22 2026
+copy-candidates/k2a-syn/ka.base.csv	
+copy-candidates/k2a-syn/ka.base.csv	470189797,,cycles:u,193720161,100.00,,
+copy-candidates/k2a-syn/ka.base.csv	1237796558,,instructions:u,193720161,100.00,,
+copy-candidates/k2a-syn/ka.base.csv	44607733,,ls_bad_status2.stli_other:u,193720161,100.00,,
+copy-candidates/k2a-syn/ka.base.csv	1388612,,branch-misses:u,193720161,100.00,,
+copy-candidates/k2a-syn/ka.base.csv	21775944,,de_dis_uop_queue_empty_di0:u,193720161,100.00,,
+copy-candidates/k2a-syn/ka.base.csv	5,,probe_parser:ctxparse_ka,193720161,100.00,,
+copy-candidates/k2a-syn/ka.run.csv	# started on Tue Oct  6 14:45:23 2026
+copy-candidates/k2a-syn/ka.run.csv	
+copy-candidates/k2a-syn/ka.run.csv	14241822397,,cycles:u,4222729840,100.00,,
+copy-candidates/k2a-syn/ka.run.csv	38015270381,,instructions:u,4222729840,100.00,,
+copy-candidates/k2a-syn/ka.run.csv	1957084614,,ls_bad_status2.stli_other:u,4222729840,100.00,,
+copy-candidates/k2a-syn/ka.run.csv	32760167,,branch-misses:u,4222729840,100.00,,
+copy-candidates/k2a-syn/ka.run.csv	462475203,,de_dis_uop_queue_empty_di0:u,4222729840,100.00,,
+copy-candidates/k2a-syn/ka.run.csv	901,,probe_parser:ctxparse_ka,4222729840,100.00,,
+copy-candidates/k2a-syn/kb.base.csv	# started on Tue Oct  6 14:45:27 2026
+copy-candidates/k2a-syn/kb.base.csv	
+copy-candidates/k2a-syn/kb.base.csv	474350328,,cycles:u,196928452,100.00,,
+copy-candidates/k2a-syn/kb.base.csv	1237798580,,instructions:u,196928452,100.00,,
+copy-candidates/k2a-syn/kb.base.csv	45027142,,ls_bad_status2.stli_other:u,196928452,100.00,,
+copy-candidates/k2a-syn/kb.base.csv	1378527,,branch-misses:u,196928452,100.00,,
+copy-candidates/k2a-syn/kb.base.csv	21451044,,de_dis_uop_queue_empty_di0:u,196928452,100.00,,
+copy-candidates/k2a-syn/kb.base.csv	5,,probe_parser:ctxparse_kb,196928452,100.00,,
+copy-candidates/k2a-syn/kb.run.csv	# started on Tue Oct  6 14:45:27 2026
+copy-candidates/k2a-syn/kb.run.csv	
+copy-candidates/k2a-syn/kb.run.csv	14305610503,,cycles:u,4239047388,100.00,,
+copy-candidates/k2a-syn/kb.run.csv	38959115963,,instructions:u,4239047388,100.00,,
+copy-candidates/k2a-syn/kb.run.csv	2011459823,,ls_bad_status2.stli_other:u,4239047388,100.00,,
+copy-candidates/k2a-syn/kb.run.csv	33439332,,branch-misses:u,4239047388,100.00,,
+copy-candidates/k2a-syn/kb.run.csv	445883560,,de_dis_uop_queue_empty_di0:u,4239047388,100.00,,
+copy-candidates/k2a-syn/kb.run.csv	924,,probe_parser:ctxparse_kb,4239047388,100.00,,
+copy-candidates/window-percent-scan-deep/basea.base.csv	# started on Tue Oct  6 15:07:33 2026
+copy-candidates/window-percent-scan-deep/basea.base.csv	
+copy-candidates/window-percent-scan-deep/basea.base.csv	455137036,,cycles:u,188329689,100.00,,
+copy-candidates/window-percent-scan-deep/basea.base.csv	1238209620,,instructions:u,188329689,100.00,,
+copy-candidates/window-percent-scan-deep/basea.base.csv	44540821,,ls_bad_status2.stli_other:u,188329689,100.00,,
+copy-candidates/window-percent-scan-deep/basea.base.csv	1372529,,branch-misses:u,188329689,100.00,,
+copy-candidates/window-percent-scan-deep/basea.base.csv	21127827,,de_dis_uop_queue_empty_di0:u,188329689,100.00,,
+copy-candidates/window-percent-scan-deep/basea.base.csv	5,,probe_parser:ctxparse_basea,188329689,100.00,,
+copy-candidates/window-percent-scan-deep/basea.run.csv	# started on Tue Oct  6 15:07:34 2026
+copy-candidates/window-percent-scan-deep/basea.run.csv	
+copy-candidates/window-percent-scan-deep/basea.run.csv	14095455257,,cycles:u,4194641259,100.00,,
+copy-candidates/window-percent-scan-deep/basea.run.csv	43994934346,,instructions:u,4194641259,100.00,,
+copy-candidates/window-percent-scan-deep/basea.run.csv	2067957161,,ls_bad_status2.stli_other:u,4194641259,100.00,,
+copy-candidates/window-percent-scan-deep/basea.run.csv	3707928,,branch-misses:u,4194641259,100.00,,
+copy-candidates/window-percent-scan-deep/basea.run.csv	263805805,,de_dis_uop_queue_empty_di0:u,4194641259,100.00,,
+copy-candidates/window-percent-scan-deep/basea.run.csv	13338,,probe_parser:ctxparse_basea,4194641259,100.00,,
+copy-candidates/window-percent-scan-deep/baseb.base.csv	# started on Tue Oct  6 15:07:48 2026
+copy-candidates/window-percent-scan-deep/baseb.base.csv	
+copy-candidates/window-percent-scan-deep/baseb.base.csv	463120235,,cycles:u,192421549,100.00,,
+copy-candidates/window-percent-scan-deep/baseb.base.csv	1238209165,,instructions:u,192421549,100.00,,
+copy-candidates/window-percent-scan-deep/baseb.base.csv	44209732,,ls_bad_status2.stli_other:u,192421549,100.00,,
+copy-candidates/window-percent-scan-deep/baseb.base.csv	1382139,,branch-misses:u,192421549,100.00,,
+copy-candidates/window-percent-scan-deep/baseb.base.csv	21306816,,de_dis_uop_queue_empty_di0:u,192421549,100.00,,
+copy-candidates/window-percent-scan-deep/baseb.base.csv	5,,probe_parser:ctxparse_baseb,192421549,100.00,,
+copy-candidates/window-percent-scan-deep/baseb.run.csv	# started on Tue Oct  6 15:07:48 2026
+copy-candidates/window-percent-scan-deep/baseb.run.csv	
+copy-candidates/window-percent-scan-deep/baseb.run.csv	14045894584,,cycles:u,4183061492,100.00,,
+copy-candidates/window-percent-scan-deep/baseb.run.csv	43260592924,,instructions:u,4183061492,100.00,,
+copy-candidates/window-percent-scan-deep/baseb.run.csv	2061907870,,ls_bad_status2.stli_other:u,4183061492,100.00,,
+copy-candidates/window-percent-scan-deep/baseb.run.csv	3643093,,branch-misses:u,4183061492,100.00,,
+copy-candidates/window-percent-scan-deep/baseb.run.csv	328121061,,de_dis_uop_queue_empty_di0:u,4183061492,100.00,,
+copy-candidates/window-percent-scan-deep/baseb.run.csv	13109,,probe_parser:ctxparse_baseb,4183061492,100.00,,
+copy-candidates/window-percent-scan-deep/ka.base.csv	# started on Tue Oct  6 15:07:38 2026
+copy-candidates/window-percent-scan-deep/ka.base.csv	
+copy-candidates/window-percent-scan-deep/ka.base.csv	462088764,,cycles:u,191114985,100.00,,
+copy-candidates/window-percent-scan-deep/ka.base.csv	1236935792,,instructions:u,191114985,100.00,,
+copy-candidates/window-percent-scan-deep/ka.base.csv	44286209,,ls_bad_status2.stli_other:u,191114985,100.00,,
+copy-candidates/window-percent-scan-deep/ka.base.csv	1362295,,branch-misses:u,191114985,100.00,,
+copy-candidates/window-percent-scan-deep/ka.base.csv	21435292,,de_dis_uop_queue_empty_di0:u,191114985,100.00,,
+copy-candidates/window-percent-scan-deep/ka.base.csv	5,,probe_parser:ctxparse_ka,191114985,100.00,,
+copy-candidates/window-percent-scan-deep/ka.run.csv	# started on Tue Oct  6 15:07:39 2026
+copy-candidates/window-percent-scan-deep/ka.run.csv	
+copy-candidates/window-percent-scan-deep/ka.run.csv	13838279951,,cycles:u,4124594442,100.00,,
+copy-candidates/window-percent-scan-deep/ka.run.csv	40910152561,,instructions:u,4124594442,100.00,,
+copy-candidates/window-percent-scan-deep/ka.run.csv	1966027000,,ls_bad_status2.stli_other:u,4124594442,100.00,,
+copy-candidates/window-percent-scan-deep/ka.run.csv	3567006,,branch-misses:u,4124594442,100.00,,
+copy-candidates/window-percent-scan-deep/ka.run.csv	516505231,,de_dis_uop_queue_empty_di0:u,4124594442,100.00,,
+copy-candidates/window-percent-scan-deep/ka.run.csv	12418,,probe_parser:ctxparse_ka,4124594442,100.00,,
+copy-candidates/window-percent-scan-deep/kb.base.csv	# started on Tue Oct  6 15:07:43 2026
+copy-candidates/window-percent-scan-deep/kb.base.csv	
+copy-candidates/window-percent-scan-deep/kb.base.csv	685837103,,cycles:u,271868127,100.00,,
+copy-candidates/window-percent-scan-deep/kb.base.csv	1236937573,,instructions:u,271868127,100.00,,
+copy-candidates/window-percent-scan-deep/kb.base.csv	31185932,,ls_bad_status2.stli_other:u,271868127,100.00,,
+copy-candidates/window-percent-scan-deep/kb.base.csv	1478803,,branch-misses:u,271868127,100.00,,
+copy-candidates/window-percent-scan-deep/kb.base.csv	47000189,,de_dis_uop_queue_empty_di0:u,271868127,100.00,,
+copy-candidates/window-percent-scan-deep/kb.base.csv	5,,probe_parser:ctxparse_kb,271868127,100.00,,
+copy-candidates/window-percent-scan-deep/kb.run.csv	# started on Tue Oct  6 15:07:43 2026
+copy-candidates/window-percent-scan-deep/kb.run.csv	
+copy-candidates/window-percent-scan-deep/kb.run.csv	14038599566,,cycles:u,4182086189,100.00,,
+copy-candidates/window-percent-scan-deep/kb.run.csv	43559599796,,instructions:u,4182086189,100.00,,
+copy-candidates/window-percent-scan-deep/kb.run.csv	2107772598,,ls_bad_status2.stli_other:u,4182086189,100.00,,
+copy-candidates/window-percent-scan-deep/kb.run.csv	3559569,,branch-misses:u,4182086189,100.00,,
+copy-candidates/window-percent-scan-deep/kb.run.csv	267445195,,de_dis_uop_queue_empty_di0:u,4182086189,100.00,,
+copy-candidates/window-percent-scan-deep/kb.run.csv	13247,,probe_parser:ctxparse_kb,4182086189,100.00,,
+copy-candidates/window-percent-scan-def/basea.base.csv	# started on Tue Oct  6 15:05:48 2026
+copy-candidates/window-percent-scan-def/basea.base.csv	
+copy-candidates/window-percent-scan-def/basea.base.csv	474442350,,cycles:u,196533589,100.00,,
+copy-candidates/window-percent-scan-def/basea.base.csv	1238331720,,instructions:u,196533589,100.00,,
+copy-candidates/window-percent-scan-def/basea.base.csv	44071918,,ls_bad_status2.stli_other:u,196533589,100.00,,
+copy-candidates/window-percent-scan-def/basea.base.csv	1394733,,branch-misses:u,196533589,100.00,,
+copy-candidates/window-percent-scan-def/basea.base.csv	22860113,,de_dis_uop_queue_empty_di0:u,196533589,100.00,,
+copy-candidates/window-percent-scan-def/basea.base.csv	5,,probe_parser:ctxparse_basea,196533589,100.00,,
+copy-candidates/window-percent-scan-def/basea.run.csv	# started on Tue Oct  6 15:05:49 2026
+copy-candidates/window-percent-scan-def/basea.run.csv	
+copy-candidates/window-percent-scan-def/basea.run.csv	14396281572,,cycles:u,4302524747,100.00,,
+copy-candidates/window-percent-scan-def/basea.run.csv	38108355744,,instructions:u,4302524747,100.00,,
+copy-candidates/window-percent-scan-def/basea.run.csv	1823449769,,ls_bad_status2.stli_other:u,4302524747,100.00,,
+copy-candidates/window-percent-scan-def/basea.run.csv	58637748,,branch-misses:u,4302524747,100.00,,
+copy-candidates/window-percent-scan-def/basea.run.csv	607136561,,de_dis_uop_queue_empty_di0:u,4302524747,100.00,,
+copy-candidates/window-percent-scan-def/basea.run.csv	24729,,probe_parser:ctxparse_basea,4302524747,100.00,,
+copy-candidates/window-percent-scan-def/baseb.base.csv	# started on Tue Oct  6 15:06:03 2026
+copy-candidates/window-percent-scan-def/baseb.base.csv	
+copy-candidates/window-percent-scan-def/baseb.base.csv	468700072,,cycles:u,193169408,100.00,,
+copy-candidates/window-percent-scan-def/baseb.base.csv	1238325641,,instructions:u,193169408,100.00,,
+copy-candidates/window-percent-scan-def/baseb.base.csv	44503998,,ls_bad_status2.stli_other:u,193169408,100.00,,
+copy-candidates/window-percent-scan-def/baseb.base.csv	1377380,,branch-misses:u,193169408,100.00,,
+copy-candidates/window-percent-scan-def/baseb.base.csv	22138674,,de_dis_uop_queue_empty_di0:u,193169408,100.00,,
+copy-candidates/window-percent-scan-def/baseb.base.csv	5,,probe_parser:ctxparse_baseb,193169408,100.00,,
+copy-candidates/window-percent-scan-def/baseb.run.csv	# started on Tue Oct  6 15:06:03 2026
+copy-candidates/window-percent-scan-def/baseb.run.csv	
+copy-candidates/window-percent-scan-def/baseb.run.csv	14087980669,,cycles:u,4207153503,100.00,,
+copy-candidates/window-percent-scan-def/baseb.run.csv	38036759974,,instructions:u,4207153503,100.00,,
+copy-candidates/window-percent-scan-def/baseb.run.csv	1856943300,,ls_bad_status2.stli_other:u,4207153503,100.00,,
+copy-candidates/window-percent-scan-def/baseb.run.csv	57447288,,branch-misses:u,4207153503,100.00,,
+copy-candidates/window-percent-scan-def/baseb.run.csv	554559354,,de_dis_uop_queue_empty_di0:u,4207153503,100.00,,
+copy-candidates/window-percent-scan-def/baseb.run.csv	24681,,probe_parser:ctxparse_baseb,4207153503,100.00,,
+copy-candidates/window-percent-scan-def/ka.base.csv	# started on Tue Oct  6 15:05:53 2026
+copy-candidates/window-percent-scan-def/ka.base.csv	
+copy-candidates/window-percent-scan-def/ka.base.csv	470350423,,cycles:u,192832193,100.00,,
+copy-candidates/window-percent-scan-def/ka.base.csv	1236938072,,instructions:u,192832193,100.00,,
+copy-candidates/window-percent-scan-def/ka.base.csv	44414073,,ls_bad_status2.stli_other:u,192832193,100.00,,
+copy-candidates/window-percent-scan-def/ka.base.csv	1373165,,branch-misses:u,192832193,100.00,,
+copy-candidates/window-percent-scan-def/ka.base.csv	21355210,,de_dis_uop_queue_empty_di0:u,192832193,100.00,,
+copy-candidates/window-percent-scan-def/ka.base.csv	5,,probe_parser:ctxparse_ka,192832193,100.00,,
+copy-candidates/window-percent-scan-def/ka.run.csv	# started on Tue Oct  6 15:05:54 2026
+copy-candidates/window-percent-scan-def/ka.run.csv	
+copy-candidates/window-percent-scan-def/ka.run.csv	14257357806,,cycles:u,4255943246,100.00,,
+copy-candidates/window-percent-scan-def/ka.run.csv	36086188039,,instructions:u,4255943246,100.00,,
+copy-candidates/window-percent-scan-def/ka.run.csv	1917871820,,ls_bad_status2.stli_other:u,4255943246,100.00,,
+copy-candidates/window-percent-scan-def/ka.run.csv	43265419,,branch-misses:u,4255943246,100.00,,
+copy-candidates/window-percent-scan-def/ka.run.csv	496078208,,de_dis_uop_queue_empty_di0:u,4255943246,100.00,,
+copy-candidates/window-percent-scan-def/ka.run.csv	24160,,probe_parser:ctxparse_ka,4255943246,100.00,,
+copy-candidates/window-percent-scan-def/kb.base.csv	# started on Tue Oct  6 15:05:58 2026
+copy-candidates/window-percent-scan-def/kb.base.csv	
+copy-candidates/window-percent-scan-def/kb.base.csv	461805319,,cycles:u,190971988,100.00,,
+copy-candidates/window-percent-scan-def/kb.base.csv	1236936515,,instructions:u,190971988,100.00,,
+copy-candidates/window-percent-scan-def/kb.base.csv	44344787,,ls_bad_status2.stli_other:u,190971988,100.00,,
+copy-candidates/window-percent-scan-def/kb.base.csv	1371065,,branch-misses:u,190971988,100.00,,
+copy-candidates/window-percent-scan-def/kb.base.csv	21117884,,de_dis_uop_queue_empty_di0:u,190971988,100.00,,
+copy-candidates/window-percent-scan-def/kb.base.csv	5,,probe_parser:ctxparse_kb,190971988,100.00,,
+copy-candidates/window-percent-scan-def/kb.run.csv	# started on Tue Oct  6 15:05:58 2026
+copy-candidates/window-percent-scan-def/kb.run.csv	
+copy-candidates/window-percent-scan-def/kb.run.csv	14193533108,,cycles:u,4238008196,100.00,,
+copy-candidates/window-percent-scan-def/kb.run.csv	35788792363,,instructions:u,4238008196,100.00,,
+copy-candidates/window-percent-scan-def/kb.run.csv	1890862079,,ls_bad_status2.stli_other:u,4238008196,100.00,,
+copy-candidates/window-percent-scan-def/kb.run.csv	42611419,,branch-misses:u,4238008196,100.00,,
+copy-candidates/window-percent-scan-def/kb.run.csv	517943463,,de_dis_uop_queue_empty_di0:u,4238008196,100.00,,
+copy-candidates/window-percent-scan-def/kb.run.csv	23954,,probe_parser:ctxparse_kb,4238008196,100.00,,
+copy-candidates/window-percent-scan-def-r2/basea.base.csv	# started on Tue Oct  6 15:07:14 2026
+copy-candidates/window-percent-scan-def-r2/basea.base.csv	
+copy-candidates/window-percent-scan-def-r2/basea.base.csv	476109080,,cycles:u,195674308,100.00,,
+copy-candidates/window-percent-scan-def-r2/basea.base.csv	1238211416,,instructions:u,195674308,100.00,,
+copy-candidates/window-percent-scan-def-r2/basea.base.csv	43968436,,ls_bad_status2.stli_other:u,195674308,100.00,,
+copy-candidates/window-percent-scan-def-r2/basea.base.csv	1367612,,branch-misses:u,195674308,100.00,,
+copy-candidates/window-percent-scan-def-r2/basea.base.csv	24065630,,de_dis_uop_queue_empty_di0:u,195674308,100.00,,
+copy-candidates/window-percent-scan-def-r2/basea.base.csv	5,,probe_parser:ctxparse_basea,195674308,100.00,,
+copy-candidates/window-percent-scan-def-r2/basea.run.csv	# started on Tue Oct  6 15:07:14 2026
+copy-candidates/window-percent-scan-def-r2/basea.run.csv	
+copy-candidates/window-percent-scan-def-r2/basea.run.csv	14053461371,,cycles:u,4197640477,100.00,,
+copy-candidates/window-percent-scan-def-r2/basea.run.csv	38125743004,,instructions:u,4197640477,100.00,,
+copy-candidates/window-percent-scan-def-r2/basea.run.csv	1865429767,,ls_bad_status2.stli_other:u,4197640477,100.00,,
+copy-candidates/window-percent-scan-def-r2/basea.run.csv	56611570,,branch-misses:u,4197640477,100.00,,
+copy-candidates/window-percent-scan-def-r2/basea.run.csv	533621753,,de_dis_uop_queue_empty_di0:u,4197640477,100.00,,
+copy-candidates/window-percent-scan-def-r2/basea.run.csv	24738,,probe_parser:ctxparse_basea,4197640477,100.00,,
+copy-candidates/window-percent-scan-def-r2/baseb.base.csv	# started on Tue Oct  6 15:07:28 2026
+copy-candidates/window-percent-scan-def-r2/baseb.base.csv	
+copy-candidates/window-percent-scan-def-r2/baseb.base.csv	467710022,,cycles:u,194917497,100.00,,
+copy-candidates/window-percent-scan-def-r2/baseb.base.csv	1238211877,,instructions:u,194917497,100.00,,
+copy-candidates/window-percent-scan-def-r2/baseb.base.csv	44526166,,ls_bad_status2.stli_other:u,194917497,100.00,,
+copy-candidates/window-percent-scan-def-r2/baseb.base.csv	1385892,,branch-misses:u,194917497,100.00,,
+copy-candidates/window-percent-scan-def-r2/baseb.base.csv	22026962,,de_dis_uop_queue_empty_di0:u,194917497,100.00,,
+copy-candidates/window-percent-scan-def-r2/baseb.base.csv	5,,probe_parser:ctxparse_baseb,194917497,100.00,,
+copy-candidates/window-percent-scan-def-r2/baseb.run.csv	# started on Tue Oct  6 15:07:29 2026
+copy-candidates/window-percent-scan-def-r2/baseb.run.csv	
+copy-candidates/window-percent-scan-def-r2/baseb.run.csv	14078803640,,cycles:u,4203330827,100.00,,
+copy-candidates/window-percent-scan-def-r2/baseb.run.csv	37905114948,,instructions:u,4203330827,100.00,,
+copy-candidates/window-percent-scan-def-r2/baseb.run.csv	1856432960,,ls_bad_status2.stli_other:u,4203330827,100.00,,
+copy-candidates/window-percent-scan-def-r2/baseb.run.csv	56678155,,branch-misses:u,4203330827,100.00,,
+copy-candidates/window-percent-scan-def-r2/baseb.run.csv	556070156,,de_dis_uop_queue_empty_di0:u,4203330827,100.00,,
+copy-candidates/window-percent-scan-def-r2/baseb.run.csv	24590,,probe_parser:ctxparse_baseb,4203330827,100.00,,
+copy-candidates/window-percent-scan-def-r2/ka.base.csv	# started on Tue Oct  6 15:07:18 2026
+copy-candidates/window-percent-scan-def-r2/ka.base.csv	
+copy-candidates/window-percent-scan-def-r2/ka.base.csv	473894235,,cycles:u,195808070,100.00,,
+copy-candidates/window-percent-scan-def-r2/ka.base.csv	1236932694,,instructions:u,195808070,100.00,,
+copy-candidates/window-percent-scan-def-r2/ka.base.csv	43923482,,ls_bad_status2.stli_other:u,195808070,100.00,,
+copy-candidates/window-percent-scan-def-r2/ka.base.csv	1378061,,branch-misses:u,195808070,100.00,,
+copy-candidates/window-percent-scan-def-r2/ka.base.csv	22188896,,de_dis_uop_queue_empty_di0:u,195808070,100.00,,
+copy-candidates/window-percent-scan-def-r2/ka.base.csv	5,,probe_parser:ctxparse_ka,195808070,100.00,,
+copy-candidates/window-percent-scan-def-r2/ka.run.csv	# started on Tue Oct  6 15:07:19 2026
+copy-candidates/window-percent-scan-def-r2/ka.run.csv	
+copy-candidates/window-percent-scan-def-r2/ka.run.csv	14056746895,,cycles:u,4199332202,100.00,,
+copy-candidates/window-percent-scan-def-r2/ka.run.csv	35313996180,,instructions:u,4199332202,100.00,,
+copy-candidates/window-percent-scan-def-r2/ka.run.csv	1862669444,,ls_bad_status2.stli_other:u,4199332202,100.00,,
+copy-candidates/window-percent-scan-def-r2/ka.run.csv	43137177,,branch-misses:u,4199332202,100.00,,
+copy-candidates/window-percent-scan-def-r2/ka.run.csv	510243983,,de_dis_uop_queue_empty_di0:u,4199332202,100.00,,
+copy-candidates/window-percent-scan-def-r2/ka.run.csv	23630,,probe_parser:ctxparse_ka,4199332202,100.00,,
+copy-candidates/window-percent-scan-def-r2/kb.base.csv	# started on Tue Oct  6 15:07:23 2026
+copy-candidates/window-percent-scan-def-r2/kb.base.csv	
+copy-candidates/window-percent-scan-def-r2/kb.base.csv	461297021,,cycles:u,191810097,100.00,,
+copy-candidates/window-percent-scan-def-r2/kb.base.csv	1236933246,,instructions:u,191810097,100.00,,
+copy-candidates/window-percent-scan-def-r2/kb.base.csv	44579631,,ls_bad_status2.stli_other:u,191810097,100.00,,
+copy-candidates/window-percent-scan-def-r2/kb.base.csv	1358775,,branch-misses:u,191810097,100.00,,
+copy-candidates/window-percent-scan-def-r2/kb.base.csv	21367301,,de_dis_uop_queue_empty_di0:u,191810097,100.00,,
+copy-candidates/window-percent-scan-def-r2/kb.base.csv	5,,probe_parser:ctxparse_kb,191810097,100.00,,
+copy-candidates/window-percent-scan-def-r2/kb.run.csv	# started on Tue Oct  6 15:07:24 2026
+copy-candidates/window-percent-scan-def-r2/kb.run.csv	
+copy-candidates/window-percent-scan-def-r2/kb.run.csv	14161245345,,cycles:u,4224665090,100.00,,
+copy-candidates/window-percent-scan-def-r2/kb.run.csv	35645670947,,instructions:u,4224665090,100.00,,
+copy-candidates/window-percent-scan-def-r2/kb.run.csv	1915605228,,ls_bad_status2.stli_other:u,4224665090,100.00,,
+copy-candidates/window-percent-scan-def-r2/kb.run.csv	41917054,,branch-misses:u,4224665090,100.00,,
+copy-candidates/window-percent-scan-def-r2/kb.run.csv	540316208,,de_dis_uop_queue_empty_di0:u,4224665090,100.00,,
+copy-candidates/window-percent-scan-def-r2/kb.run.csv	23860,,probe_parser:ctxparse_kb,4224665090,100.00,,
+copy-candidates/window-percent-scan-load/basea.base.csv	# started on Tue Oct  6 15:08:12 2026
+copy-candidates/window-percent-scan-load/basea.base.csv	
+copy-candidates/window-percent-scan-load/basea.base.csv	462533668,,cycles:u,189233819,100.00,,
+copy-candidates/window-percent-scan-load/basea.base.csv	1238212059,,instructions:u,189233819,100.00,,
+copy-candidates/window-percent-scan-load/basea.base.csv	44298402,,ls_bad_status2.stli_other:u,189233819,100.00,,
+copy-candidates/window-percent-scan-load/basea.base.csv	1375878,,branch-misses:u,189233819,100.00,,
+copy-candidates/window-percent-scan-load/basea.base.csv	21400738,,de_dis_uop_queue_empty_di0:u,189233819,100.00,,
+copy-candidates/window-percent-scan-load/basea.base.csv	16,,probe_parser:ctxparse_basea,189233819,100.00,,
+copy-candidates/window-percent-scan-load/basea.run.csv	# started on Tue Oct  6 15:08:13 2026
+copy-candidates/window-percent-scan-load/basea.run.csv	
+copy-candidates/window-percent-scan-load/basea.run.csv	14165080957,,cycles:u,4198022528,100.00,,
+copy-candidates/window-percent-scan-load/basea.run.csv	45504609636,,instructions:u,4198022528,100.00,,
+copy-candidates/window-percent-scan-load/basea.run.csv	970339340,,ls_bad_status2.stli_other:u,4198022528,100.00,,
+copy-candidates/window-percent-scan-load/basea.run.csv	48105579,,branch-misses:u,4198022528,100.00,,
+copy-candidates/window-percent-scan-load/basea.run.csv	659900676,,de_dis_uop_queue_empty_di0:u,4198022528,100.00,,
+copy-candidates/window-percent-scan-load/basea.run.csv	421,,probe_parser:ctxparse_basea,4198022528,100.00,,
+copy-candidates/window-percent-scan-load/baseb.base.csv	# started on Tue Oct  6 15:08:27 2026
+copy-candidates/window-percent-scan-load/baseb.base.csv	
+copy-candidates/window-percent-scan-load/baseb.base.csv	455339902,,cycles:u,187252696,100.00,,
+copy-candidates/window-percent-scan-load/baseb.base.csv	1238211729,,instructions:u,187252696,100.00,,
+copy-candidates/window-percent-scan-load/baseb.base.csv	44503219,,ls_bad_status2.stli_other:u,187252696,100.00,,
+copy-candidates/window-percent-scan-load/baseb.base.csv	1380309,,branch-misses:u,187252696,100.00,,
+copy-candidates/window-percent-scan-load/baseb.base.csv	20226156,,de_dis_uop_queue_empty_di0:u,187252696,100.00,,
+copy-candidates/window-percent-scan-load/baseb.base.csv	16,,probe_parser:ctxparse_baseb,187252696,100.00,,
+copy-candidates/window-percent-scan-load/baseb.run.csv	# started on Tue Oct  6 15:08:27 2026
+copy-candidates/window-percent-scan-load/baseb.run.csv	
+copy-candidates/window-percent-scan-load/baseb.run.csv	13981167414,,cycles:u,4141623339,100.00,,
+copy-candidates/window-percent-scan-load/baseb.run.csv	44193062757,,instructions:u,4141623339,100.00,,
+copy-candidates/window-percent-scan-load/baseb.run.csv	945626395,,ls_bad_status2.stli_other:u,4141623339,100.00,,
+copy-candidates/window-percent-scan-load/baseb.run.csv	46298167,,branch-misses:u,4141623339,100.00,,
+copy-candidates/window-percent-scan-load/baseb.run.csv	637680491,,de_dis_uop_queue_empty_di0:u,4141623339,100.00,,
+copy-candidates/window-percent-scan-load/baseb.run.csv	409,,probe_parser:ctxparse_baseb,4141623339,100.00,,
+copy-candidates/window-percent-scan-load/ka.base.csv	# started on Tue Oct  6 15:08:17 2026
+copy-candidates/window-percent-scan-load/ka.base.csv	
+copy-candidates/window-percent-scan-load/ka.base.csv	467484782,,cycles:u,190502054,100.00,,
+copy-candidates/window-percent-scan-load/ka.base.csv	1236935116,,instructions:u,190502054,100.00,,
+copy-candidates/window-percent-scan-load/ka.base.csv	44315235,,ls_bad_status2.stli_other:u,190502054,100.00,,
+copy-candidates/window-percent-scan-load/ka.base.csv	1372942,,branch-misses:u,190502054,100.00,,
+copy-candidates/window-percent-scan-load/ka.base.csv	21403593,,de_dis_uop_queue_empty_di0:u,190502054,100.00,,
+copy-candidates/window-percent-scan-load/ka.base.csv	16,,probe_parser:ctxparse_ka,190502054,100.00,,
+copy-candidates/window-percent-scan-load/ka.run.csv	# started on Tue Oct  6 15:08:18 2026
+copy-candidates/window-percent-scan-load/ka.run.csv	
+copy-candidates/window-percent-scan-load/ka.run.csv	14097902769,,cycles:u,4178177964,100.00,,
+copy-candidates/window-percent-scan-load/ka.run.csv	45261518568,,instructions:u,4178177964,100.00,,
+copy-candidates/window-percent-scan-load/ka.run.csv	971065763,,ls_bad_status2.stli_other:u,4178177964,100.00,,
+copy-candidates/window-percent-scan-load/ka.run.csv	46971434,,branch-misses:u,4178177964,100.00,,
+copy-candidates/window-percent-scan-load/ka.run.csv	665646728,,de_dis_uop_queue_empty_di0:u,4178177964,100.00,,
+copy-candidates/window-percent-scan-load/ka.run.csv	419,,probe_parser:ctxparse_ka,4178177964,100.00,,
+copy-candidates/window-percent-scan-load/kb.base.csv	# started on Tue Oct  6 15:08:22 2026
+copy-candidates/window-percent-scan-load/kb.base.csv	
+copy-candidates/window-percent-scan-load/kb.base.csv	501659450,,cycles:u,201931446,100.00,,
+copy-candidates/window-percent-scan-load/kb.base.csv	1236932420,,instructions:u,201931446,100.00,,
+copy-candidates/window-percent-scan-load/kb.base.csv	42564242,,ls_bad_status2.stli_other:u,201931446,100.00,,
+copy-candidates/window-percent-scan-load/kb.base.csv	1393091,,branch-misses:u,201931446,100.00,,
+copy-candidates/window-percent-scan-load/kb.base.csv	28591115,,de_dis_uop_queue_empty_di0:u,201931446,100.00,,
+copy-candidates/window-percent-scan-load/kb.base.csv	16,,probe_parser:ctxparse_kb,201931446,100.00,,
+copy-candidates/window-percent-scan-load/kb.run.csv	# started on Tue Oct  6 15:08:23 2026
+copy-candidates/window-percent-scan-load/kb.run.csv	
+copy-candidates/window-percent-scan-load/kb.run.csv	14177700874,,cycles:u,4198599902,100.00,,
+copy-candidates/window-percent-scan-load/kb.run.csv	44824628542,,instructions:u,4198599902,100.00,,
+copy-candidates/window-percent-scan-load/kb.run.csv	958456467,,ls_bad_status2.stli_other:u,4198599902,100.00,,
+copy-candidates/window-percent-scan-load/kb.run.csv	47032424,,branch-misses:u,4198599902,100.00,,
+copy-candidates/window-percent-scan-load/kb.run.csv	673908022,,de_dis_uop_queue_empty_di0:u,4198599902,100.00,,
+copy-candidates/window-percent-scan-load/kb.run.csv	415,,probe_parser:ctxparse_kb,4198599902,100.00,,
+copy-candidates/window-percent-scan-syn/basea.base.csv	# started on Tue Oct  6 15:05:02 2026
+copy-candidates/window-percent-scan-syn/basea.base.csv	
+copy-candidates/window-percent-scan-syn/basea.base.csv	475496144,,cycles:u,195403041,100.00,,
+copy-candidates/window-percent-scan-syn/basea.base.csv	1238328690,,instructions:u,195403041,100.00,,
+copy-candidates/window-percent-scan-syn/basea.base.csv	44359621,,ls_bad_status2.stli_other:u,195403041,100.00,,
+copy-candidates/window-percent-scan-syn/basea.base.csv	1390370,,branch-misses:u,195403041,100.00,,
+copy-candidates/window-percent-scan-syn/basea.base.csv	23086317,,de_dis_uop_queue_empty_di0:u,195403041,100.00,,
+copy-candidates/window-percent-scan-syn/basea.base.csv	5,,probe_parser:ctxparse_basea,195403041,100.00,,
+copy-candidates/window-percent-scan-syn/basea.run.csv	# started on Tue Oct  6 15:05:02 2026
+copy-candidates/window-percent-scan-syn/basea.run.csv	
+copy-candidates/window-percent-scan-syn/basea.run.csv	15306771192,,cycles:u,4531164773,100.00,,
+copy-candidates/window-percent-scan-syn/basea.run.csv	40504337252,,instructions:u,4531164773,100.00,,
+copy-candidates/window-percent-scan-syn/basea.run.csv	1908554975,,ls_bad_status2.stli_other:u,4531164773,100.00,,
+copy-candidates/window-percent-scan-syn/basea.run.csv	36817084,,branch-misses:u,4531164773,100.00,,
+copy-candidates/window-percent-scan-syn/basea.run.csv	549805996,,de_dis_uop_queue_empty_di0:u,4531164773,100.00,,
+copy-candidates/window-percent-scan-syn/basea.run.csv	948,,probe_parser:ctxparse_basea,4531164773,100.00,,
+copy-candidates/window-percent-scan-syn/baseb.base.csv	# started on Tue Oct  6 15:05:17 2026
+copy-candidates/window-percent-scan-syn/baseb.base.csv	
+copy-candidates/window-percent-scan-syn/baseb.base.csv	470138988,,cycles:u,194149946,100.00,,
+copy-candidates/window-percent-scan-syn/baseb.base.csv	1238326112,,instructions:u,194149946,100.00,,
+copy-candidates/window-percent-scan-syn/baseb.base.csv	44521268,,ls_bad_status2.stli_other:u,194149946,100.00,,
+copy-candidates/window-percent-scan-syn/baseb.base.csv	1374424,,branch-misses:u,194149946,100.00,,
+copy-candidates/window-percent-scan-syn/baseb.base.csv	23093663,,de_dis_uop_queue_empty_di0:u,194149946,100.00,,
+copy-candidates/window-percent-scan-syn/baseb.base.csv	5,,probe_parser:ctxparse_baseb,194149946,100.00,,
+copy-candidates/window-percent-scan-syn/baseb.run.csv	# started on Tue Oct  6 15:05:17 2026
+copy-candidates/window-percent-scan-syn/baseb.run.csv	
+copy-candidates/window-percent-scan-syn/baseb.run.csv	14223932415,,cycles:u,4217900804,100.00,,
+copy-candidates/window-percent-scan-syn/baseb.run.csv	40462678257,,instructions:u,4217900804,100.00,,
+copy-candidates/window-percent-scan-syn/baseb.run.csv	1978752004,,ls_bad_status2.stli_other:u,4217900804,100.00,,
+copy-candidates/window-percent-scan-syn/baseb.run.csv	34763941,,branch-misses:u,4217900804,100.00,,
+copy-candidates/window-percent-scan-syn/baseb.run.csv	406982740,,de_dis_uop_queue_empty_di0:u,4217900804,100.00,,
+copy-candidates/window-percent-scan-syn/baseb.run.csv	947,,probe_parser:ctxparse_baseb,4217900804,100.00,,
+copy-candidates/window-percent-scan-syn/ka.base.csv	# started on Tue Oct  6 15:05:07 2026
+copy-candidates/window-percent-scan-syn/ka.base.csv	
+copy-candidates/window-percent-scan-syn/ka.base.csv	457586798,,cycles:u,189571369,100.00,,
+copy-candidates/window-percent-scan-syn/ka.base.csv	1236933281,,instructions:u,189571369,100.00,,
+copy-candidates/window-percent-scan-syn/ka.base.csv	44796224,,ls_bad_status2.stli_other:u,189571369,100.00,,
+copy-candidates/window-percent-scan-syn/ka.base.csv	1366106,,branch-misses:u,189571369,100.00,,
+copy-candidates/window-percent-scan-syn/ka.base.csv	20495380,,de_dis_uop_queue_empty_di0:u,189571369,100.00,,
+copy-candidates/window-percent-scan-syn/ka.base.csv	5,,probe_parser:ctxparse_ka,189571369,100.00,,
+copy-candidates/window-percent-scan-syn/ka.run.csv	# started on Tue Oct  6 15:05:07 2026
+copy-candidates/window-percent-scan-syn/ka.run.csv	
+copy-candidates/window-percent-scan-syn/ka.run.csv	14425046812,,cycles:u,4270505467,100.00,,
+copy-candidates/window-percent-scan-syn/ka.run.csv	37847185032,,instructions:u,4270505467,100.00,,
+copy-candidates/window-percent-scan-syn/ka.run.csv	2000585606,,ls_bad_status2.stli_other:u,4270505467,100.00,,
+copy-candidates/window-percent-scan-syn/ka.run.csv	25257253,,branch-misses:u,4270505467,100.00,,
+copy-candidates/window-percent-scan-syn/ka.run.csv	412869239,,de_dis_uop_queue_empty_di0:u,4270505467,100.00,,
+copy-candidates/window-percent-scan-syn/ka.run.csv	914,,probe_parser:ctxparse_ka,4270505467,100.00,,
+copy-candidates/window-percent-scan-syn/kb.base.csv	# started on Tue Oct  6 15:05:12 2026
+copy-candidates/window-percent-scan-syn/kb.base.csv	
+copy-candidates/window-percent-scan-syn/kb.base.csv	458049505,,cycles:u,188537650,100.00,,
+copy-candidates/window-percent-scan-syn/kb.base.csv	1236936445,,instructions:u,188537650,100.00,,
+copy-candidates/window-percent-scan-syn/kb.base.csv	44463173,,ls_bad_status2.stli_other:u,188537650,100.00,,
+copy-candidates/window-percent-scan-syn/kb.base.csv	1360706,,branch-misses:u,188537650,100.00,,
+copy-candidates/window-percent-scan-syn/kb.base.csv	20565801,,de_dis_uop_queue_empty_di0:u,188537650,100.00,,
+copy-candidates/window-percent-scan-syn/kb.base.csv	5,,probe_parser:ctxparse_kb,188537650,100.00,,
+copy-candidates/window-percent-scan-syn/kb.run.csv	# started on Tue Oct  6 15:05:12 2026
+copy-candidates/window-percent-scan-syn/kb.run.csv	
+copy-candidates/window-percent-scan-syn/kb.run.csv	14305253419,,cycles:u,4241335285,100.00,,
+copy-candidates/window-percent-scan-syn/kb.run.csv	37726355162,,instructions:u,4241335285,100.00,,
+copy-candidates/window-percent-scan-syn/kb.run.csv	1991616684,,ls_bad_status2.stli_other:u,4241335285,100.00,,
+copy-candidates/window-percent-scan-syn/kb.run.csv	25091933,,branch-misses:u,4241335285,100.00,,
+copy-candidates/window-percent-scan-syn/kb.run.csv	400750796,,de_dis_uop_queue_empty_di0:u,4241335285,100.00,,
+copy-candidates/window-percent-scan-syn/kb.run.csv	911,,probe_parser:ctxparse_kb,4241335285,100.00,,
+copy-candidates/window-percent-scan-syn-r2/basea.base.csv	# started on Tue Oct  6 15:05:28 2026
+copy-candidates/window-percent-scan-syn-r2/basea.base.csv	
+copy-candidates/window-percent-scan-syn-r2/basea.base.csv	464154289,,cycles:u,193748251,100.00,,
+copy-candidates/window-percent-scan-syn-r2/basea.base.csv	1238209639,,instructions:u,193748251,100.00,,
+copy-candidates/window-percent-scan-syn-r2/basea.base.csv	44037202,,ls_bad_status2.stli_other:u,193748251,100.00,,
+copy-candidates/window-percent-scan-syn-r2/basea.base.csv	1371101,,branch-misses:u,193748251,100.00,,
+copy-candidates/window-percent-scan-syn-r2/basea.base.csv	21616795,,de_dis_uop_queue_empty_di0:u,193748251,100.00,,
+copy-candidates/window-percent-scan-syn-r2/basea.base.csv	5,,probe_parser:ctxparse_basea,193748251,100.00,,
+copy-candidates/window-percent-scan-syn-r2/basea.run.csv	# started on Tue Oct  6 15:05:29 2026
+copy-candidates/window-percent-scan-syn-r2/basea.run.csv	
+copy-candidates/window-percent-scan-syn-r2/basea.run.csv	14064926270,,cycles:u,4170107440,100.00,,
+copy-candidates/window-percent-scan-syn-r2/basea.run.csv	39705691342,,instructions:u,4170107440,100.00,,
+copy-candidates/window-percent-scan-syn-r2/basea.run.csv	1939030126,,ls_bad_status2.stli_other:u,4170107440,100.00,,
+copy-candidates/window-percent-scan-syn-r2/basea.run.csv	34769086,,branch-misses:u,4170107440,100.00,,
+copy-candidates/window-percent-scan-syn-r2/basea.run.csv	411387011,,de_dis_uop_queue_empty_di0:u,4170107440,100.00,,
+copy-candidates/window-percent-scan-syn-r2/basea.run.csv	929,,probe_parser:ctxparse_basea,4170107440,100.00,,
+copy-candidates/window-percent-scan-syn-r2/baseb.base.csv	# started on Tue Oct  6 15:05:43 2026
+copy-candidates/window-percent-scan-syn-r2/baseb.base.csv	
+copy-candidates/window-percent-scan-syn-r2/baseb.base.csv	469354038,,cycles:u,191212734,100.00,,
+copy-candidates/window-percent-scan-syn-r2/baseb.base.csv	1238212246,,instructions:u,191212734,100.00,,
+copy-candidates/window-percent-scan-syn-r2/baseb.base.csv	43887690,,ls_bad_status2.stli_other:u,191212734,100.00,,
+copy-candidates/window-percent-scan-syn-r2/baseb.base.csv	1373590,,branch-misses:u,191212734,100.00,,
+copy-candidates/window-percent-scan-syn-r2/baseb.base.csv	22574650,,de_dis_uop_queue_empty_di0:u,191212734,100.00,,
+copy-candidates/window-percent-scan-syn-r2/baseb.base.csv	5,,probe_parser:ctxparse_baseb,191212734,100.00,,
+copy-candidates/window-percent-scan-syn-r2/baseb.run.csv	# started on Tue Oct  6 15:05:43 2026
+copy-candidates/window-percent-scan-syn-r2/baseb.run.csv	
+copy-candidates/window-percent-scan-syn-r2/baseb.run.csv	14245152955,,cycles:u,4216976534,100.00,,
+copy-candidates/window-percent-scan-syn-r2/baseb.run.csv	40454937129,,instructions:u,4216976534,100.00,,
+copy-candidates/window-percent-scan-syn-r2/baseb.run.csv	1964202400,,ls_bad_status2.stli_other:u,4216976534,100.00,,
+copy-candidates/window-percent-scan-syn-r2/baseb.run.csv	34787704,,branch-misses:u,4216976534,100.00,,
+copy-candidates/window-percent-scan-syn-r2/baseb.run.csv	395161416,,de_dis_uop_queue_empty_di0:u,4216976534,100.00,,
+copy-candidates/window-percent-scan-syn-r2/baseb.run.csv	947,,probe_parser:ctxparse_baseb,4216976534,100.00,,
+copy-candidates/window-percent-scan-syn-r2/ka.base.csv	# started on Tue Oct  6 15:05:33 2026
+copy-candidates/window-percent-scan-syn-r2/ka.base.csv	
+copy-candidates/window-percent-scan-syn-r2/ka.base.csv	466141847,,cycles:u,191977453,100.00,,
+copy-candidates/window-percent-scan-syn-r2/ka.base.csv	1236936334,,instructions:u,191977453,100.00,,
+copy-candidates/window-percent-scan-syn-r2/ka.base.csv	44534252,,ls_bad_status2.stli_other:u,191977453,100.00,,
+copy-candidates/window-percent-scan-syn-r2/ka.base.csv	1371364,,branch-misses:u,191977453,100.00,,
+copy-candidates/window-percent-scan-syn-r2/ka.base.csv	22096778,,de_dis_uop_queue_empty_di0:u,191977453,100.00,,
+copy-candidates/window-percent-scan-syn-r2/ka.base.csv	5,,probe_parser:ctxparse_ka,191977453,100.00,,
+copy-candidates/window-percent-scan-syn-r2/ka.run.csv	# started on Tue Oct  6 15:05:34 2026
+copy-candidates/window-percent-scan-syn-r2/ka.run.csv	
+copy-candidates/window-percent-scan-syn-r2/ka.run.csv	14441888020,,cycles:u,4281596028,100.00,,
+copy-candidates/window-percent-scan-syn-r2/ka.run.csv	37852335276,,instructions:u,4281596028,100.00,,
+copy-candidates/window-percent-scan-syn-r2/ka.run.csv	1995255850,,ls_bad_status2.stli_other:u,4281596028,100.00,,
+copy-candidates/window-percent-scan-syn-r2/ka.run.csv	25431119,,branch-misses:u,4281596028,100.00,,
+copy-candidates/window-percent-scan-syn-r2/ka.run.csv	421997359,,de_dis_uop_queue_empty_di0:u,4281596028,100.00,,
+copy-candidates/window-percent-scan-syn-r2/ka.run.csv	914,,probe_parser:ctxparse_ka,4281596028,100.00,,
+copy-candidates/window-percent-scan-syn-r2/kb.base.csv	# started on Tue Oct  6 15:05:38 2026
+copy-candidates/window-percent-scan-syn-r2/kb.base.csv	
+copy-candidates/window-percent-scan-syn-r2/kb.base.csv	465492785,,cycles:u,190215372,100.00,,
+copy-candidates/window-percent-scan-syn-r2/kb.base.csv	1236937517,,instructions:u,190215372,100.00,,
+copy-candidates/window-percent-scan-syn-r2/kb.base.csv	44447228,,ls_bad_status2.stli_other:u,190215372,100.00,,
+copy-candidates/window-percent-scan-syn-r2/kb.base.csv	1382516,,branch-misses:u,190215372,100.00,,
+copy-candidates/window-percent-scan-syn-r2/kb.base.csv	21419031,,de_dis_uop_queue_empty_di0:u,190215372,100.00,,
+copy-candidates/window-percent-scan-syn-r2/kb.base.csv	5,,probe_parser:ctxparse_kb,190215372,100.00,,
+copy-candidates/window-percent-scan-syn-r2/kb.run.csv	# started on Tue Oct  6 15:05:39 2026
+copy-candidates/window-percent-scan-syn-r2/kb.run.csv	
+copy-candidates/window-percent-scan-syn-r2/kb.run.csv	14357315412,,cycles:u,4249992454,100.00,,
+copy-candidates/window-percent-scan-syn-r2/kb.run.csv	37892624315,,instructions:u,4249992454,100.00,,
+copy-candidates/window-percent-scan-syn-r2/kb.run.csv	2004986796,,ls_bad_status2.stli_other:u,4249992454,100.00,,
+copy-candidates/window-percent-scan-syn-r2/kb.run.csv	24846488,,branch-misses:u,4249992454,100.00,,
+copy-candidates/window-percent-scan-syn-r2/kb.run.csv	429207404,,de_dis_uop_queue_empty_di0:u,4249992454,100.00,,
+copy-candidates/window-percent-scan-syn-r2/kb.run.csv	915,,probe_parser:ctxparse_kb,4249992454,100.00,,
+copy-candidates/k3a-deep/basea.base.csv	# started on Tue Oct  6 15:15:20 2026
+copy-candidates/k3a-deep/basea.base.csv	
+copy-candidates/k3a-deep/basea.base.csv	469738876,,cycles:u,195359048,100.00,,
+copy-candidates/k3a-deep/basea.base.csv	1238215799,,instructions:u,195359048,100.00,,
+copy-candidates/k3a-deep/basea.base.csv	44181484,,ls_bad_status2.stli_other:u,195359048,100.00,,
+copy-candidates/k3a-deep/basea.base.csv	1378392,,branch-misses:u,195359048,100.00,,
+copy-candidates/k3a-deep/basea.base.csv	22278109,,de_dis_uop_queue_empty_di0:u,195359048,100.00,,
+copy-candidates/k3a-deep/basea.base.csv	5,,probe_parser:ctxparse_basea,195359048,100.00,,
+copy-candidates/k3a-deep/basea.run.csv	# started on Tue Oct  6 15:15:21 2026
+copy-candidates/k3a-deep/basea.run.csv	
+copy-candidates/k3a-deep/basea.run.csv	14110535707,,cycles:u,4193596634,100.00,,
+copy-candidates/k3a-deep/basea.run.csv	44234370011,,instructions:u,4193596634,100.00,,
+copy-candidates/k3a-deep/basea.run.csv	2201312459,,ls_bad_status2.stli_other:u,4193596634,100.00,,
+copy-candidates/k3a-deep/basea.run.csv	3771713,,branch-misses:u,4193596634,100.00,,
+copy-candidates/k3a-deep/basea.run.csv	301229862,,de_dis_uop_queue_empty_di0:u,4193596634,100.00,,
+copy-candidates/k3a-deep/basea.run.csv	13419,,probe_parser:ctxparse_basea,4193596634,100.00,,
+copy-candidates/k3a-deep/baseb.base.csv	# started on Tue Oct  6 15:15:35 2026
+copy-candidates/k3a-deep/baseb.base.csv	
+copy-candidates/k3a-deep/baseb.base.csv	468404984,,cycles:u,191573907,100.00,,
+copy-candidates/k3a-deep/baseb.base.csv	1238215930,,instructions:u,191573907,100.00,,
+copy-candidates/k3a-deep/baseb.base.csv	43008051,,ls_bad_status2.stli_other:u,191573907,100.00,,
+copy-candidates/k3a-deep/baseb.base.csv	1400936,,branch-misses:u,191573907,100.00,,
+copy-candidates/k3a-deep/baseb.base.csv	24041627,,de_dis_uop_queue_empty_di0:u,191573907,100.00,,
+copy-candidates/k3a-deep/baseb.base.csv	5,,probe_parser:ctxparse_baseb,191573907,100.00,,
+copy-candidates/k3a-deep/baseb.run.csv	# started on Tue Oct  6 15:15:35 2026
+copy-candidates/k3a-deep/baseb.run.csv	
+copy-candidates/k3a-deep/baseb.run.csv	14053542743,,cycles:u,4185878918,100.00,,
+copy-candidates/k3a-deep/baseb.run.csv	43881954849,,instructions:u,4185878918,100.00,,
+copy-candidates/k3a-deep/baseb.run.csv	2126285948,,ls_bad_status2.stli_other:u,4185878918,100.00,,
+copy-candidates/k3a-deep/baseb.run.csv	3784955,,branch-misses:u,4185878918,100.00,,
+copy-candidates/k3a-deep/baseb.run.csv	305971293,,de_dis_uop_queue_empty_di0:u,4185878918,100.00,,
+copy-candidates/k3a-deep/baseb.run.csv	13309,,probe_parser:ctxparse_baseb,4185878918,100.00,,
+copy-candidates/k3a-deep/ka.base.csv	# started on Tue Oct  6 15:15:25 2026
+copy-candidates/k3a-deep/ka.base.csv	
+copy-candidates/k3a-deep/ka.base.csv	464399641,,cycles:u,189015375,100.00,,
+copy-candidates/k3a-deep/ka.base.csv	1237265217,,instructions:u,189015375,100.00,,
+copy-candidates/k3a-deep/ka.base.csv	44394496,,ls_bad_status2.stli_other:u,189015375,100.00,,
+copy-candidates/k3a-deep/ka.base.csv	1369018,,branch-misses:u,189015375,100.00,,
+copy-candidates/k3a-deep/ka.base.csv	22634664,,de_dis_uop_queue_empty_di0:u,189015375,100.00,,
+copy-candidates/k3a-deep/ka.base.csv	5,,probe_parser:ctxparse_ka,189015375,100.00,,
+copy-candidates/k3a-deep/ka.run.csv	# started on Tue Oct  6 15:15:26 2026
+copy-candidates/k3a-deep/ka.run.csv	
+copy-candidates/k3a-deep/ka.run.csv	14129624917,,cycles:u,4207669726,100.00,,
+copy-candidates/k3a-deep/ka.run.csv	44032358277,,instructions:u,4207669726,100.00,,
+copy-candidates/k3a-deep/ka.run.csv	2191173788,,ls_bad_status2.stli_other:u,4207669726,100.00,,
+copy-candidates/k3a-deep/ka.run.csv	3580248,,branch-misses:u,4207669726,100.00,,
+copy-candidates/k3a-deep/ka.run.csv	266119916,,de_dis_uop_queue_empty_di0:u,4207669726,100.00,,
+copy-candidates/k3a-deep/ka.run.csv	13353,,probe_parser:ctxparse_ka,4207669726,100.00,,
+copy-candidates/k3a-deep/kb.base.csv	# started on Tue Oct  6 15:15:30 2026
+copy-candidates/k3a-deep/kb.base.csv	
+copy-candidates/k3a-deep/kb.base.csv	456371150,,cycles:u,183065394,100.00,,
+copy-candidates/k3a-deep/kb.base.csv	1237260748,,instructions:u,183065394,100.00,,
+copy-candidates/k3a-deep/kb.base.csv	45148835,,ls_bad_status2.stli_other:u,183065394,100.00,,
+copy-candidates/k3a-deep/kb.base.csv	1369688,,branch-misses:u,183065394,100.00,,
+copy-candidates/k3a-deep/kb.base.csv	21220800,,de_dis_uop_queue_empty_di0:u,183065394,100.00,,
+copy-candidates/k3a-deep/kb.base.csv	5,,probe_parser:ctxparse_kb,183065394,100.00,,
+copy-candidates/k3a-deep/kb.run.csv	# started on Tue Oct  6 15:15:31 2026
+copy-candidates/k3a-deep/kb.run.csv	
+copy-candidates/k3a-deep/kb.run.csv	13955484468,,cycles:u,4152782570,100.00,,
+copy-candidates/k3a-deep/kb.run.csv	43080000044,,instructions:u,4152782570,100.00,,
+copy-candidates/k3a-deep/kb.run.csv	2133392903,,ls_bad_status2.stli_other:u,4152782570,100.00,,
+copy-candidates/k3a-deep/kb.run.csv	3541936,,branch-misses:u,4152782570,100.00,,
+copy-candidates/k3a-deep/kb.run.csv	248649913,,de_dis_uop_queue_empty_di0:u,4152782570,100.00,,
+copy-candidates/k3a-deep/kb.run.csv	13056,,probe_parser:ctxparse_kb,4152782570,100.00,,
+copy-candidates/k3a-def/basea.base.csv	# started on Tue Oct  6 15:13:56 2026
+copy-candidates/k3a-def/basea.base.csv	
+copy-candidates/k3a-def/basea.base.csv	688695002,,cycles:u,276040696,100.00,,
+copy-candidates/k3a-def/basea.base.csv	1238210271,,instructions:u,276040696,100.00,,
+copy-candidates/k3a-def/basea.base.csv	30625237,,ls_bad_status2.stli_other:u,276040696,100.00,,
+copy-candidates/k3a-def/basea.base.csv	1503931,,branch-misses:u,276040696,100.00,,
+copy-candidates/k3a-def/basea.base.csv	72150701,,de_dis_uop_queue_empty_di0:u,276040696,100.00,,
+copy-candidates/k3a-def/basea.base.csv	5,,probe_parser:ctxparse_basea,276040696,100.00,,
+copy-candidates/k3a-def/basea.run.csv	# started on Tue Oct  6 15:13:57 2026
+copy-candidates/k3a-def/basea.run.csv	
+copy-candidates/k3a-def/basea.run.csv	14052126004,,cycles:u,4209624997,100.00,,
+copy-candidates/k3a-def/basea.run.csv	26578591217,,instructions:u,4209624997,100.00,,
+copy-candidates/k3a-def/basea.run.csv	903657866,,ls_bad_status2.stli_other:u,4209624997,100.00,,
+copy-candidates/k3a-def/basea.run.csv	49802895,,branch-misses:u,4209624997,100.00,,
+copy-candidates/k3a-def/basea.run.csv	1329540382,,de_dis_uop_queue_empty_di0:u,4209624997,100.00,,
+copy-candidates/k3a-def/basea.run.csv	16998,,probe_parser:ctxparse_basea,4209624997,100.00,,
+copy-candidates/k3a-def/baseb.base.csv	# started on Tue Oct  6 15:14:11 2026
+copy-candidates/k3a-def/baseb.base.csv	
+copy-candidates/k3a-def/baseb.base.csv	453732187,,cycles:u,188195038,100.00,,
+copy-candidates/k3a-def/baseb.base.csv	1238207570,,instructions:u,188195038,100.00,,
+copy-candidates/k3a-def/baseb.base.csv	44373297,,ls_bad_status2.stli_other:u,188195038,100.00,,
+copy-candidates/k3a-def/baseb.base.csv	1379172,,branch-misses:u,188195038,100.00,,
+copy-candidates/k3a-def/baseb.base.csv	20904085,,de_dis_uop_queue_empty_di0:u,188195038,100.00,,
+copy-candidates/k3a-def/baseb.base.csv	5,,probe_parser:ctxparse_baseb,188195038,100.00,,
+copy-candidates/k3a-def/baseb.run.csv	# started on Tue Oct  6 15:14:11 2026
+copy-candidates/k3a-def/baseb.run.csv	
+copy-candidates/k3a-def/baseb.run.csv	14064122922,,cycles:u,4198140417,100.00,,
+copy-candidates/k3a-def/baseb.run.csv	37963682487,,instructions:u,4198140417,100.00,,
+copy-candidates/k3a-def/baseb.run.csv	1867012276,,ls_bad_status2.stli_other:u,4198140417,100.00,,
+copy-candidates/k3a-def/baseb.run.csv	57377443,,branch-misses:u,4198140417,100.00,,
+copy-candidates/k3a-def/baseb.run.csv	557936828,,de_dis_uop_queue_empty_di0:u,4198140417,100.00,,
+copy-candidates/k3a-def/baseb.run.csv	24632,,probe_parser:ctxparse_baseb,4198140417,100.00,,
+copy-candidates/k3a-def/ka.base.csv	# started on Tue Oct  6 15:14:01 2026
+copy-candidates/k3a-def/ka.base.csv	
+copy-candidates/k3a-def/ka.base.csv	685410671,,cycles:u,267769787,100.00,,
+copy-candidates/k3a-def/ka.base.csv	1237262808,,instructions:u,267769787,100.00,,
+copy-candidates/k3a-def/ka.base.csv	31031055,,ls_bad_status2.stli_other:u,267769787,100.00,,
+copy-candidates/k3a-def/ka.base.csv	1498042,,branch-misses:u,267769787,100.00,,
+copy-candidates/k3a-def/ka.base.csv	71972556,,de_dis_uop_queue_empty_di0:u,267769787,100.00,,
+copy-candidates/k3a-def/ka.base.csv	5,,probe_parser:ctxparse_ka,267769787,100.00,,
+copy-candidates/k3a-def/ka.run.csv	# started on Tue Oct  6 15:14:02 2026
+copy-candidates/k3a-def/ka.run.csv	
+copy-candidates/k3a-def/ka.run.csv	14359230153,,cycles:u,4304303227,100.00,,
+copy-candidates/k3a-def/ka.run.csv	26774286721,,instructions:u,4304303227,100.00,,
+copy-candidates/k3a-def/ka.run.csv	912916818,,ls_bad_status2.stli_other:u,4304303227,100.00,,
+copy-candidates/k3a-def/ka.run.csv	39838354,,branch-misses:u,4304303227,100.00,,
+copy-candidates/k3a-def/ka.run.csv	1178683856,,de_dis_uop_queue_empty_di0:u,4304303227,100.00,,
+copy-candidates/k3a-def/ka.run.csv	17577,,probe_parser:ctxparse_ka,4304303227,100.00,,
+copy-candidates/k3a-def/kb.base.csv	# started on Tue Oct  6 15:14:06 2026
+copy-candidates/k3a-def/kb.base.csv	
+copy-candidates/k3a-def/kb.base.csv	696570189,,cycles:u,275460841,100.00,,
+copy-candidates/k3a-def/kb.base.csv	1237264396,,instructions:u,275460841,100.00,,
+copy-candidates/k3a-def/kb.base.csv	30861142,,ls_bad_status2.stli_other:u,275460841,100.00,,
+copy-candidates/k3a-def/kb.base.csv	1497976,,branch-misses:u,275460841,100.00,,
+copy-candidates/k3a-def/kb.base.csv	74418005,,de_dis_uop_queue_empty_di0:u,275460841,100.00,,
+copy-candidates/k3a-def/kb.base.csv	5,,probe_parser:ctxparse_kb,275460841,100.00,,
+copy-candidates/k3a-def/kb.run.csv	# started on Tue Oct  6 15:14:07 2026
+copy-candidates/k3a-def/kb.run.csv	
+copy-candidates/k3a-def/kb.run.csv	12655873865,,cycles:u,3803630206,100.00,,
+copy-candidates/k3a-def/kb.run.csv	27218959276,,instructions:u,3803630206,100.00,,
+copy-candidates/k3a-def/kb.run.csv	1143175173,,ls_bad_status2.stli_other:u,3803630206,100.00,,
+copy-candidates/k3a-def/kb.run.csv	37326618,,branch-misses:u,3803630206,100.00,,
+copy-candidates/k3a-def/kb.run.csv	793576921,,de_dis_uop_queue_empty_di0:u,3803630206,100.00,,
+copy-candidates/k3a-def/kb.run.csv	17883,,probe_parser:ctxparse_kb,3803630206,100.00,,
+copy-candidates/k3a-def-r2/basea.base.csv	# started on Tue Oct  6 15:14:41 2026
+copy-candidates/k3a-def-r2/basea.base.csv	
+copy-candidates/k3a-def-r2/basea.base.csv	467806435,,cycles:u,192491790,100.00,,
+copy-candidates/k3a-def-r2/basea.base.csv	1238211802,,instructions:u,192491790,100.00,,
+copy-candidates/k3a-def-r2/basea.base.csv	44431714,,ls_bad_status2.stli_other:u,192491790,100.00,,
+copy-candidates/k3a-def-r2/basea.base.csv	1377014,,branch-misses:u,192491790,100.00,,
+copy-candidates/k3a-def-r2/basea.base.csv	22286213,,de_dis_uop_queue_empty_di0:u,192491790,100.00,,
+copy-candidates/k3a-def-r2/basea.base.csv	5,,probe_parser:ctxparse_basea,192491790,100.00,,
+copy-candidates/k3a-def-r2/basea.run.csv	# started on Tue Oct  6 15:14:41 2026
+copy-candidates/k3a-def-r2/basea.run.csv	
+copy-candidates/k3a-def-r2/basea.run.csv	14071787405,,cycles:u,4207736949,100.00,,
+copy-candidates/k3a-def-r2/basea.run.csv	38230168621,,instructions:u,4207736949,100.00,,
+copy-candidates/k3a-def-r2/basea.run.csv	1867844479,,ls_bad_status2.stli_other:u,4207736949,100.00,,
+copy-candidates/k3a-def-r2/basea.run.csv	56595777,,branch-misses:u,4207736949,100.00,,
+copy-candidates/k3a-def-r2/basea.run.csv	512123147,,de_dis_uop_queue_empty_di0:u,4207736949,100.00,,
+copy-candidates/k3a-def-r2/basea.run.csv	24808,,probe_parser:ctxparse_basea,4207736949,100.00,,
+copy-candidates/k3a-def-r2/baseb.base.csv	# started on Tue Oct  6 15:14:56 2026
+copy-candidates/k3a-def-r2/baseb.base.csv	
+copy-candidates/k3a-def-r2/baseb.base.csv	463981696,,cycles:u,194267632,100.00,,
+copy-candidates/k3a-def-r2/baseb.base.csv	1238218079,,instructions:u,194267632,100.00,,
+copy-candidates/k3a-def-r2/baseb.base.csv	44131775,,ls_bad_status2.stli_other:u,194267632,100.00,,
+copy-candidates/k3a-def-r2/baseb.base.csv	1394686,,branch-misses:u,194267632,100.00,,
+copy-candidates/k3a-def-r2/baseb.base.csv	22836061,,de_dis_uop_queue_empty_di0:u,194267632,100.00,,
+copy-candidates/k3a-def-r2/baseb.base.csv	5,,probe_parser:ctxparse_baseb,194267632,100.00,,
+copy-candidates/k3a-def-r2/baseb.run.csv	# started on Tue Oct  6 15:14:56 2026
+copy-candidates/k3a-def-r2/baseb.run.csv	
+copy-candidates/k3a-def-r2/baseb.run.csv	14107753982,,cycles:u,4215254132,100.00,,
+copy-candidates/k3a-def-r2/baseb.run.csv	38057163040,,instructions:u,4215254132,100.00,,
+copy-candidates/k3a-def-r2/baseb.run.csv	1844127205,,ls_bad_status2.stli_other:u,4215254132,100.00,,
+copy-candidates/k3a-def-r2/baseb.run.csv	57251619,,branch-misses:u,4215254132,100.00,,
+copy-candidates/k3a-def-r2/baseb.run.csv	600978802,,de_dis_uop_queue_empty_di0:u,4215254132,100.00,,
+copy-candidates/k3a-def-r2/baseb.run.csv	24692,,probe_parser:ctxparse_baseb,4215254132,100.00,,
+copy-candidates/k3a-def-r2/ka.base.csv	# started on Tue Oct  6 15:14:46 2026
+copy-candidates/k3a-def-r2/ka.base.csv	
+copy-candidates/k3a-def-r2/ka.base.csv	472170693,,cycles:u,196227012,100.00,,
+copy-candidates/k3a-def-r2/ka.base.csv	1237214865,,instructions:u,196227012,100.00,,
+copy-candidates/k3a-def-r2/ka.base.csv	44346815,,ls_bad_status2.stli_other:u,196227012,100.00,,
+copy-candidates/k3a-def-r2/ka.base.csv	1367009,,branch-misses:u,196227012,100.00,,
+copy-candidates/k3a-def-r2/ka.base.csv	22712436,,de_dis_uop_queue_empty_di0:u,196227012,100.00,,
+copy-candidates/k3a-def-r2/ka.base.csv	5,,probe_parser:ctxparse_ka,196227012,100.00,,
+copy-candidates/k3a-def-r2/ka.run.csv	# started on Tue Oct  6 15:14:46 2026
+copy-candidates/k3a-def-r2/ka.run.csv	
+copy-candidates/k3a-def-r2/ka.run.csv	14149506847,,cycles:u,4227399233,100.00,,
+copy-candidates/k3a-def-r2/ka.run.csv	37445874867,,instructions:u,4227399233,100.00,,
+copy-candidates/k3a-def-r2/ka.run.csv	1956238113,,ls_bad_status2.stli_other:u,4227399233,100.00,,
+copy-candidates/k3a-def-r2/ka.run.csv	45408659,,branch-misses:u,4227399233,100.00,,
+copy-candidates/k3a-def-r2/ka.run.csv	461504946,,de_dis_uop_queue_empty_di0:u,4227399233,100.00,,
+copy-candidates/k3a-def-r2/ka.run.csv	24918,,probe_parser:ctxparse_ka,4227399233,100.00,,
+copy-candidates/k3a-def-r2/kb.base.csv	# started on Tue Oct  6 15:14:51 2026
+copy-candidates/k3a-def-r2/kb.base.csv	
+copy-candidates/k3a-def-r2/kb.base.csv	472135793,,cycles:u,196034202,100.00,,
+copy-candidates/k3a-def-r2/kb.base.csv	1237217011,,instructions:u,196034202,100.00,,
+copy-candidates/k3a-def-r2/kb.base.csv	44398837,,ls_bad_status2.stli_other:u,196034202,100.00,,
+copy-candidates/k3a-def-r2/kb.base.csv	1376053,,branch-misses:u,196034202,100.00,,
+copy-candidates/k3a-def-r2/kb.base.csv	22975784,,de_dis_uop_queue_empty_di0:u,196034202,100.00,,
+copy-candidates/k3a-def-r2/kb.base.csv	5,,probe_parser:ctxparse_kb,196034202,100.00,,
+copy-candidates/k3a-def-r2/kb.run.csv	# started on Tue Oct  6 15:14:51 2026
+copy-candidates/k3a-def-r2/kb.run.csv	
+copy-candidates/k3a-def-r2/kb.run.csv	14105247586,,cycles:u,4212607241,100.00,,
+copy-candidates/k3a-def-r2/kb.run.csv	37123336530,,instructions:u,4212607241,100.00,,
+copy-candidates/k3a-def-r2/kb.run.csv	1941948205,,ls_bad_status2.stli_other:u,4212607241,100.00,,
+copy-candidates/k3a-def-r2/kb.run.csv	45687306,,branch-misses:u,4212607241,100.00,,
+copy-candidates/k3a-def-r2/kb.run.csv	477549495,,de_dis_uop_queue_empty_di0:u,4212607241,100.00,,
+copy-candidates/k3a-def-r2/kb.run.csv	24696,,probe_parser:ctxparse_kb,4212607241,100.00,,
+copy-candidates/k3a-load/basea.base.csv	# started on Tue Oct  6 15:15:45 2026
+copy-candidates/k3a-load/basea.base.csv	
+copy-candidates/k3a-load/basea.base.csv	483916599,,cycles:u,203414401,100.00,,
+copy-candidates/k3a-load/basea.base.csv	1238212306,,instructions:u,203414401,100.00,,
+copy-candidates/k3a-load/basea.base.csv	42936869,,ls_bad_status2.stli_other:u,203414401,100.00,,
+copy-candidates/k3a-load/basea.base.csv	1386573,,branch-misses:u,203414401,100.00,,
+copy-candidates/k3a-load/basea.base.csv	25814823,,de_dis_uop_queue_empty_di0:u,203414401,100.00,,
+copy-candidates/k3a-load/basea.base.csv	16,,probe_parser:ctxparse_basea,203414401,100.00,,
+copy-candidates/k3a-load/basea.run.csv	# started on Tue Oct  6 15:15:46 2026
+copy-candidates/k3a-load/basea.run.csv	
+copy-candidates/k3a-load/basea.run.csv	14217488947,,cycles:u,4211493266,100.00,,
+copy-candidates/k3a-load/basea.run.csv	45483294809,,instructions:u,4211493266,100.00,,
+copy-candidates/k3a-load/basea.run.csv	971430972,,ls_bad_status2.stli_other:u,4211493266,100.00,,
+copy-candidates/k3a-load/basea.run.csv	47383619,,branch-misses:u,4211493266,100.00,,
+copy-candidates/k3a-load/basea.run.csv	668337291,,de_dis_uop_queue_empty_di0:u,4211493266,100.00,,
+copy-candidates/k3a-load/basea.run.csv	421,,probe_parser:ctxparse_basea,4211493266,100.00,,
+copy-candidates/k3a-load/baseb.base.csv	# started on Tue Oct  6 15:16:00 2026
+copy-candidates/k3a-load/baseb.base.csv	
+copy-candidates/k3a-load/baseb.base.csv	464464239,,cycles:u,189599733,100.00,,
+copy-candidates/k3a-load/baseb.base.csv	1238213681,,instructions:u,189599733,100.00,,
+copy-candidates/k3a-load/baseb.base.csv	44524015,,ls_bad_status2.stli_other:u,189599733,100.00,,
+copy-candidates/k3a-load/baseb.base.csv	1393982,,branch-misses:u,189599733,100.00,,
+copy-candidates/k3a-load/baseb.base.csv	20825128,,de_dis_uop_queue_empty_di0:u,189599733,100.00,,
+copy-candidates/k3a-load/baseb.base.csv	16,,probe_parser:ctxparse_baseb,189599733,100.00,,
+copy-candidates/k3a-load/baseb.run.csv	# started on Tue Oct  6 15:16:00 2026
+copy-candidates/k3a-load/baseb.run.csv	
+copy-candidates/k3a-load/baseb.run.csv	14237930272,,cycles:u,4212054720,100.00,,
+copy-candidates/k3a-load/baseb.run.csv	45701857352,,instructions:u,4212054720,100.00,,
+copy-candidates/k3a-load/baseb.run.csv	973942326,,ls_bad_status2.stli_other:u,4212054720,100.00,,
+copy-candidates/k3a-load/baseb.run.csv	48106471,,branch-misses:u,4212054720,100.00,,
+copy-candidates/k3a-load/baseb.run.csv	684624859,,de_dis_uop_queue_empty_di0:u,4212054720,100.00,,
+copy-candidates/k3a-load/baseb.run.csv	423,,probe_parser:ctxparse_baseb,4212054720,100.00,,
+copy-candidates/k3a-load/ka.base.csv	# started on Tue Oct  6 15:15:50 2026
+copy-candidates/k3a-load/ka.base.csv	
+copy-candidates/k3a-load/ka.base.csv	461135546,,cycles:u,188204454,100.00,,
+copy-candidates/k3a-load/ka.base.csv	1237266185,,instructions:u,188204454,100.00,,
+copy-candidates/k3a-load/ka.base.csv	44301168,,ls_bad_status2.stli_other:u,188204454,100.00,,
+copy-candidates/k3a-load/ka.base.csv	1368255,,branch-misses:u,188204454,100.00,,
+copy-candidates/k3a-load/ka.base.csv	22005846,,de_dis_uop_queue_empty_di0:u,188204454,100.00,,
+copy-candidates/k3a-load/ka.base.csv	16,,probe_parser:ctxparse_ka,188204454,100.00,,
+copy-candidates/k3a-load/ka.run.csv	# started on Tue Oct  6 15:15:50 2026
+copy-candidates/k3a-load/ka.run.csv	
+copy-candidates/k3a-load/ka.run.csv	14231809431,,cycles:u,4208098905,100.00,,
+copy-candidates/k3a-load/ka.run.csv	45807917988,,instructions:u,4208098905,100.00,,
+copy-candidates/k3a-load/ka.run.csv	970971562,,ls_bad_status2.stli_other:u,4208098905,100.00,,
+copy-candidates/k3a-load/ka.run.csv	47248802,,branch-misses:u,4208098905,100.00,,
+copy-candidates/k3a-load/ka.run.csv	737683765,,de_dis_uop_queue_empty_di0:u,4208098905,100.00,,
+copy-candidates/k3a-load/ka.run.csv	424,,probe_parser:ctxparse_ka,4208098905,100.00,,
+copy-candidates/k3a-load/kb.base.csv	# started on Tue Oct  6 15:15:55 2026
+copy-candidates/k3a-load/kb.base.csv	
+copy-candidates/k3a-load/kb.base.csv	460874226,,cycles:u,188966222,100.00,,
+copy-candidates/k3a-load/kb.base.csv	1237263540,,instructions:u,188966222,100.00,,
+copy-candidates/k3a-load/kb.base.csv	44633406,,ls_bad_status2.stli_other:u,188966222,100.00,,
+copy-candidates/k3a-load/kb.base.csv	1358123,,branch-misses:u,188966222,100.00,,
+copy-candidates/k3a-load/kb.base.csv	21573145,,de_dis_uop_queue_empty_di0:u,188966222,100.00,,
+copy-candidates/k3a-load/kb.base.csv	16,,probe_parser:ctxparse_kb,188966222,100.00,,
+copy-candidates/k3a-load/kb.run.csv	# started on Tue Oct  6 15:15:55 2026
+copy-candidates/k3a-load/kb.run.csv	
+copy-candidates/k3a-load/kb.run.csv	13965291863,,cycles:u,4130351165,100.00,,
+copy-candidates/k3a-load/kb.run.csv	44169632752,,instructions:u,4130351165,100.00,,
+copy-candidates/k3a-load/kb.run.csv	938688316,,ls_bad_status2.stli_other:u,4130351165,100.00,,
+copy-candidates/k3a-load/kb.run.csv	46220513,,branch-misses:u,4130351165,100.00,,
+copy-candidates/k3a-load/kb.run.csv	744703168,,de_dis_uop_queue_empty_di0:u,4130351165,100.00,,
+copy-candidates/k3a-load/kb.run.csv	409,,probe_parser:ctxparse_kb,4130351165,100.00,,
+copy-candidates/k3a-syn/basea.base.csv	# started on Tue Oct  6 15:13:37 2026
+copy-candidates/k3a-syn/basea.base.csv	
+copy-candidates/k3a-syn/basea.base.csv	466753593,,cycles:u,189780166,100.00,,
+copy-candidates/k3a-syn/basea.base.csv	1238211080,,instructions:u,189780166,100.00,,
+copy-candidates/k3a-syn/basea.base.csv	44937352,,ls_bad_status2.stli_other:u,189780166,100.00,,
+copy-candidates/k3a-syn/basea.base.csv	1386678,,branch-misses:u,189780166,100.00,,
+copy-candidates/k3a-syn/basea.base.csv	22076132,,de_dis_uop_queue_empty_di0:u,189780166,100.00,,
+copy-candidates/k3a-syn/basea.base.csv	5,,probe_parser:ctxparse_basea,189780166,100.00,,
+copy-candidates/k3a-syn/basea.run.csv	# started on Tue Oct  6 15:13:37 2026
+copy-candidates/k3a-syn/basea.run.csv	
+copy-candidates/k3a-syn/basea.run.csv	14152150335,,cycles:u,4195436638,100.00,,
+copy-candidates/k3a-syn/basea.run.csv	40546054448,,instructions:u,4195436638,100.00,,
+copy-candidates/k3a-syn/basea.run.csv	1976443317,,ls_bad_status2.stli_other:u,4195436638,100.00,,
+copy-candidates/k3a-syn/basea.run.csv	34421699,,branch-misses:u,4195436638,100.00,,
+copy-candidates/k3a-syn/basea.run.csv	442761999,,de_dis_uop_queue_empty_di0:u,4195436638,100.00,,
+copy-candidates/k3a-syn/basea.run.csv	949,,probe_parser:ctxparse_basea,4195436638,100.00,,
+copy-candidates/k3a-syn/baseb.base.csv	# started on Tue Oct  6 15:13:51 2026
+copy-candidates/k3a-syn/baseb.base.csv	
+copy-candidates/k3a-syn/baseb.base.csv	456687875,,cycles:u,186749957,100.00,,
+copy-candidates/k3a-syn/baseb.base.csv	1238208572,,instructions:u,186749957,100.00,,
+copy-candidates/k3a-syn/baseb.base.csv	44094765,,ls_bad_status2.stli_other:u,186749957,100.00,,
+copy-candidates/k3a-syn/baseb.base.csv	1377208,,branch-misses:u,186749957,100.00,,
+copy-candidates/k3a-syn/baseb.base.csv	21132520,,de_dis_uop_queue_empty_di0:u,186749957,100.00,,
+copy-candidates/k3a-syn/baseb.base.csv	5,,probe_parser:ctxparse_baseb,186749957,100.00,,
+copy-candidates/k3a-syn/baseb.run.csv	# started on Tue Oct  6 15:13:52 2026
+copy-candidates/k3a-syn/baseb.run.csv	
+copy-candidates/k3a-syn/baseb.run.csv	14186596653,,cycles:u,4204689716,100.00,,
+copy-candidates/k3a-syn/baseb.run.csv	40712516010,,instructions:u,4204689716,100.00,,
+copy-candidates/k3a-syn/baseb.run.csv	1984468396,,ls_bad_status2.stli_other:u,4204689716,100.00,,
+copy-candidates/k3a-syn/baseb.run.csv	34893874,,branch-misses:u,4204689716,100.00,,
+copy-candidates/k3a-syn/baseb.run.csv	423172139,,de_dis_uop_queue_empty_di0:u,4204689716,100.00,,
+copy-candidates/k3a-syn/baseb.run.csv	953,,probe_parser:ctxparse_baseb,4204689716,100.00,,
+copy-candidates/k3a-syn/ka.base.csv	# started on Tue Oct  6 15:13:41 2026
+copy-candidates/k3a-syn/ka.base.csv	
+copy-candidates/k3a-syn/ka.base.csv	464553387,,cycles:u,192930830,100.00,,
+copy-candidates/k3a-syn/ka.base.csv	1237265344,,instructions:u,192930830,100.00,,
+copy-candidates/k3a-syn/ka.base.csv	44036422,,ls_bad_status2.stli_other:u,192930830,100.00,,
+copy-candidates/k3a-syn/ka.base.csv	1379369,,branch-misses:u,192930830,100.00,,
+copy-candidates/k3a-syn/ka.base.csv	22304422,,de_dis_uop_queue_empty_di0:u,192930830,100.00,,
+copy-candidates/k3a-syn/ka.base.csv	5,,probe_parser:ctxparse_ka,192930830,100.00,,
+copy-candidates/k3a-syn/ka.run.csv	# started on Tue Oct  6 15:13:42 2026
+copy-candidates/k3a-syn/ka.run.csv	
+copy-candidates/k3a-syn/ka.run.csv	14243132967,,cycles:u,4222899505,100.00,,
+copy-candidates/k3a-syn/ka.run.csv	39225004905,,instructions:u,4222899505,100.00,,
+copy-candidates/k3a-syn/ka.run.csv	1876384474,,ls_bad_status2.stli_other:u,4222899505,100.00,,
+copy-candidates/k3a-syn/ka.run.csv	49077889,,branch-misses:u,4222899505,100.00,,
+copy-candidates/k3a-syn/ka.run.csv	1040096693,,de_dis_uop_queue_empty_di0:u,4222899505,100.00,,
+copy-candidates/k3a-syn/ka.run.csv	941,,probe_parser:ctxparse_ka,4222899505,100.00,,
+copy-candidates/k3a-syn/kb.base.csv	# started on Tue Oct  6 15:13:46 2026
+copy-candidates/k3a-syn/kb.base.csv	
+copy-candidates/k3a-syn/kb.base.csv	461696019,,cycles:u,190194553,100.00,,
+copy-candidates/k3a-syn/kb.base.csv	1237262981,,instructions:u,190194553,100.00,,
+copy-candidates/k3a-syn/kb.base.csv	44632996,,ls_bad_status2.stli_other:u,190194553,100.00,,
+copy-candidates/k3a-syn/kb.base.csv	1379171,,branch-misses:u,190194553,100.00,,
+copy-candidates/k3a-syn/kb.base.csv	21368113,,de_dis_uop_queue_empty_di0:u,190194553,100.00,,
+copy-candidates/k3a-syn/kb.base.csv	5,,probe_parser:ctxparse_kb,190194553,100.00,,
+copy-candidates/k3a-syn/kb.run.csv	# started on Tue Oct  6 15:13:47 2026
+copy-candidates/k3a-syn/kb.run.csv	
+copy-candidates/k3a-syn/kb.run.csv	14215966169,,cycles:u,4213366072,100.00,,
+copy-candidates/k3a-syn/kb.run.csv	39468675179,,instructions:u,4213366072,100.00,,
+copy-candidates/k3a-syn/kb.run.csv	2074318558,,ls_bad_status2.stli_other:u,4213366072,100.00,,
+copy-candidates/k3a-syn/kb.run.csv	26160157,,branch-misses:u,4213366072,100.00,,
+copy-candidates/k3a-syn/kb.run.csv	336572289,,de_dis_uop_queue_empty_di0:u,4213366072,100.00,,
+copy-candidates/k3a-syn/kb.run.csv	947,,probe_parser:ctxparse_kb,4213366072,100.00,,

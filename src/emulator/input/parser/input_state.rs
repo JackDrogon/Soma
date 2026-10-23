@@ -23,13 +23,12 @@ use crate::kernel::invalidation::Invalidation;
 use crate::kernel::model_key::PaneKey;
 use crate::kernel::option_choices::{AllowPassthrough, ExtendedKeys};
 use crate::log_debug;
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::log::LogBytes;
 use crate::platform::text_diagnostics::WidthTableExt;
 use crate::process::PaneProcess;
-use crate::text::strtonum;
 use crate::text::utf8::Utf8Char;
-use std::ffi::CStr;
+use crate::text::{c_string_bytes, strtonum};
+use bstr::BString;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The handler a transition runs on the current byte (tmux's `handler`).
@@ -122,7 +121,7 @@ impl InputTransition {
 /// It is kept between reads, so a sequence split across any number of them
 /// continues where the previous read stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::emulator::input) enum InputState {
+pub(crate) enum InputState {
     Ground,
     EscEnter,
     EscIntermediate,
@@ -144,25 +143,25 @@ pub(in crate::emulator::input) enum InputState {
 
 impl InputState {
     /// tmux's name for the state, as the debug log shows it.
-    pub(super) fn name(self) -> &'static CStr {
+    pub(super) fn name(self) -> &'static str {
         match self {
-            Self::Ground => c"ground",
-            Self::EscEnter => c"esc_enter",
-            Self::EscIntermediate => c"esc_intermediate",
-            Self::CsiEnter => c"csi_enter",
-            Self::CsiParameter => c"csi_parameter",
-            Self::CsiIntermediate => c"csi_intermediate",
-            Self::CsiIgnore => c"csi_ignore",
-            Self::DcsEnter => c"dcs_enter",
-            Self::DcsParameter => c"dcs_parameter",
-            Self::DcsIntermediate => c"dcs_intermediate",
-            Self::DcsHandler => c"dcs_handler",
-            Self::DcsEscape => c"dcs_escape",
-            Self::DcsIgnore => c"dcs_ignore",
-            Self::OscString => c"osc_string",
-            Self::ApcString => c"apc_string",
-            Self::RenameString => c"rename_string",
-            Self::ConsumeSt => c"consume_st",
+            Self::Ground => "ground",
+            Self::EscEnter => "esc_enter",
+            Self::EscIntermediate => "esc_intermediate",
+            Self::CsiEnter => "csi_enter",
+            Self::CsiParameter => "csi_parameter",
+            Self::CsiIntermediate => "csi_intermediate",
+            Self::CsiIgnore => "csi_ignore",
+            Self::DcsEnter => "dcs_enter",
+            Self::DcsParameter => "dcs_parameter",
+            Self::DcsIntermediate => "dcs_intermediate",
+            Self::DcsHandler => "dcs_handler",
+            Self::DcsEscape => "dcs_escape",
+            Self::DcsIgnore => "dcs_ignore",
+            Self::OscString => "osc_string",
+            Self::ApcString => "apc_string",
+            Self::RenameString => "rename_string",
+            Self::ConsumeSt => "consume_st",
         }
     }
 
@@ -269,12 +268,12 @@ impl<'a> OscDispatch<'a> {
             return;
         }
         // The handlers below reach back into the parser, so they work on a copy.
-        let payload = self
-            .parser
-            .string_buffer()
-            .as_c_str()
-            .to_owned();
-        let bytes = payload.to_bytes();
+        let payload = BString::from(
+            self.parser
+                .string_buffer()
+                .text_bytes(),
+        );
+        let bytes = payload.as_slice();
         if !bytes
             .first()
             .is_some_and(u8::is_ascii_digit)
@@ -1813,13 +1812,13 @@ impl<'a> ApcDispatch<'a> {
         {
             return;
         }
-        let title = self
-            .parser
-            .string_buffer()
-            .as_c_str()
-            .to_owned();
-        crate::log_debug!("input_exit_apc: \"{}\"", LogBytes::new(title.to_bytes()));
-        OscDispatch::new(self.input, self.parser, self.facts, self.effects).set_title(writer, title.to_bytes());
+        let title = BString::from(
+            self.parser
+                .string_buffer()
+                .text_bytes(),
+        );
+        crate::log_debug!("input_exit_apc: \"{}\"", LogBytes::new(&title));
+        OscDispatch::new(self.input, self.parser, self.facts, self.effects).set_title(writer, &title);
     }
 
     /// The end of a rename string (`ESC k name ST`): names the window if
@@ -1849,18 +1848,18 @@ impl<'a> ApcDispatch<'a> {
         {
             return;
         }
-        let name = self
-            .parser
-            .string_buffer()
-            .as_c_str()
-            .to_owned();
-        crate::log_debug!("input_exit_rename: \"{}\"", LogBytes::new(name.to_bytes()));
+        let name = BString::from(
+            self.parser
+                .string_buffer()
+                .text_bytes(),
+        );
+        crate::log_debug!("input_exit_rename: \"{}\"", LogBytes::new(&name));
         let grid = writer
             .screen()
             .grid();
         if !grid
             .widths()
-            .is_valid(name.to_bytes())
+            .is_valid(&name)
         {
             return;
         }
@@ -1870,9 +1869,7 @@ impl<'a> ApcDispatch<'a> {
         self.effects
             .push(InputEffect::Rename {
                 window: facts.window,
-                name: name
-                    .to_bytes()
-                    .into(),
+                name,
             });
     }
 }

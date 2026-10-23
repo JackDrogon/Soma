@@ -45,7 +45,7 @@ pub(crate) fn window_client_init(
                 .expect("-F has a value")
                 .to_vec(),
         ),
-        _ => BString::from(WINDOW_CLIENT_DEFAULT_FORMAT.to_bytes()),
+        _ => BString::from(WINDOW_CLIENT_DEFAULT_FORMAT),
     });
     state.set_key_format(match arguments {
         Some(arguments) if arguments.flag_count(b'K') != 0 => BString::new(
@@ -54,7 +54,7 @@ pub(crate) fn window_client_init(
                 .expect("-K has a value")
                 .to_vec(),
         ),
-        _ => BString::from(WINDOW_CLIENT_DEFAULT_KEY_FORMAT.to_bytes()),
+        _ => BString::from(WINDOW_CLIENT_DEFAULT_KEY_FORMAT),
     });
     state.set_command(match arguments {
         Some(arguments) if arguments.count() != 0 => BString::new(
@@ -63,7 +63,7 @@ pub(crate) fn window_client_init(
                 .expect("first argument exists")
                 .to_vec(),
         ),
-        _ => BString::from(WINDOW_CLIENT_DEFAULT_COMMAND.to_bytes()),
+        _ => BString::from(WINDOW_CLIENT_DEFAULT_COMMAND),
     });
     // Step 2: install before zoom and the first build, whose callbacks reenter the state.
     let preview_is_info = state.preview_is_info();

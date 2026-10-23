@@ -392,7 +392,7 @@ mod tests {
         #[test]
         fn mode_suppression_and_floating_status_keep_their_precedence() {
             static MODE: ModeFixture =
-                ModeFixture::new(&MODE, c"hidden-status", WindowPanesFlags::HIDE_PANE_STATUS, |_, ()| {});
+                ModeFixture::new(&MODE, "hidden-status", WindowPanesFlags::HIDE_PANE_STATUS, |_, ()| {});
             let fixture = PaneFixture::new(0);
             let core = fixture.core();
             let mux = core.mux_borrow();

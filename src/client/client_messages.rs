@@ -5,11 +5,11 @@ use crate::kernel::error::Result;
 use crate::kernel::model_key::ClientKey;
 use crate::kernel::model_key::SessionKey;
 use crate::mux::session::SessionTime;
-use crate::platform::bytes::build_c_string;
 use crate::platform::log::LogBytes;
 use crate::runtime::IoContext;
 use crate::runtime::witness::Descriptor;
-use crate::runtime::{ModelLink, QuiesceIntent, UnregisteredResource};
+use crate::runtime::{QuiesceIntent, UnregisteredResource};
+use crate::text::c_string_bytes;
 use crate::tty::features::{TerminalFeatures, tty_get_features};
 use bstr::BString;
 use nix::unistd::Pid;
@@ -69,7 +69,12 @@ impl<'a> ClientIdentify<'a> {
                 client
                     .terminal_mut()
                     .add_features(features);
-                crate::log_debug!("client {client:p} IDENTIFY_FEATURES {}", LogBytes::new(names.as_bytes()));
+                crate::log_debug!(
+                    "client {:#x} IDENTIFY_FEATURES {}",
+                    self.client
+                        .key(),
+                    LogBytes::new(&names)
+                );
             });
     }
 
@@ -80,7 +85,11 @@ impl<'a> ClientIdentify<'a> {
         self.client
             .update(|client| {
                 client.apply_flags(flags, ClientFlags::empty());
-                crate::log_debug!("client {client:p} IDENTIFY_FLAGS {logged:#x}");
+                crate::log_debug!(
+                    "client {:#x} IDENTIFY_FLAGS {logged:#x}",
+                    self.client
+                        .key()
+                );
             });
     }
 
@@ -89,7 +98,12 @@ impl<'a> ClientIdentify<'a> {
         self.client
             .update(|client| {
                 client.apply_flags(flags, ClientFlags::empty());
-                crate::log_debug!("client {client:p} IDENTIFY_LONGFLAGS {:#x}", flags.bits());
+                crate::log_debug!(
+                    "client {:#x} IDENTIFY_LONGFLAGS {:#x}",
+                    self.client
+                        .key(),
+                    flags.bits()
+                );
             });
     }
 
@@ -98,7 +112,12 @@ impl<'a> ClientIdentify<'a> {
         let name = BString::from(name);
         self.client
             .update(|client| {
-                crate::log_debug!("client {client:p} IDENTIFY_TERM {}", LogBytes::new(&name));
+                crate::log_debug!(
+                    "client {:#x} IDENTIFY_TERM {}",
+                    self.client
+                        .key(),
+                    LogBytes::new(&name)
+                );
                 client
                     .terminal_mut()
                     .set_term_name(name);
@@ -110,7 +129,12 @@ impl<'a> ClientIdentify<'a> {
         let capability = BString::from(capability);
         self.client
             .update(|client| {
-                crate::log_debug!("client {client:p} IDENTIFY_TERMINFO {}", LogBytes::new(&capability));
+                crate::log_debug!(
+                    "client {:#x} IDENTIFY_TERMINFO {}",
+                    self.client
+                        .key(),
+                    LogBytes::new(&capability)
+                );
                 client
                     .terminal_mut()
                     .push_term_cap(capability);
@@ -122,7 +146,12 @@ impl<'a> ClientIdentify<'a> {
         let name = BString::from(name);
         self.client
             .update(|client| {
-                crate::log_debug!("client {client:p} IDENTIFY_TTYNAME {}", LogBytes::new(&name));
+                crate::log_debug!(
+                    "client {:#x} IDENTIFY_TTYNAME {}",
+                    self.client
+                        .key(),
+                    LogBytes::new(&name)
+                );
                 client
                     .terminal_mut()
                     .set_ttyname(name);
@@ -133,8 +162,7 @@ impl<'a> ClientIdentify<'a> {
     pub fn cwd(&self, cwd: &[u8]) {
         let client = &self.client;
         let cwd = BString::from(cwd);
-        let path = build_c_string(|writer| writer.bytes(&cwd));
-        let accessible = rustix::fs::access(path.as_c_str(), rustix::fs::Access::EXEC_OK).is_ok();
+        let accessible = rustix::fs::access(c_string_bytes(&cwd), rustix::fs::Access::EXEC_OK).is_ok();
         let home = if accessible {
             None
         } else {
@@ -147,7 +175,12 @@ impl<'a> ClientIdentify<'a> {
             )
         };
         client.update(|client| {
-            crate::log_debug!("client {client:p} IDENTIFY_CWD {}", LogBytes::new(&cwd));
+            crate::log_debug!(
+                "client {:#x} IDENTIFY_CWD {}",
+                self.client
+                    .key(),
+                LogBytes::new(&cwd)
+            );
             client.set_cwd(Some(home.unwrap_or(cwd)));
         });
     }
@@ -162,7 +195,11 @@ impl<'a> ClientIdentify<'a> {
                 client
                     .identified()
                     .replace_stdin(descriptor);
-                crate::log_debug!("client {client:p} IDENTIFY_STDIN {fd}");
+                crate::log_debug!(
+                    "client {:#x} IDENTIFY_STDIN {fd}",
+                    self.client
+                        .key()
+                );
             });
     }
 
@@ -176,7 +213,11 @@ impl<'a> ClientIdentify<'a> {
                 client
                     .identified()
                     .replace_stdout(descriptor);
-                crate::log_debug!("client {client:p} IDENTIFY_STDOUT {fd}");
+                crate::log_debug!(
+                    "client {:#x} IDENTIFY_STDOUT {fd}",
+                    self.client
+                        .key()
+                );
             });
     }
 
@@ -190,7 +231,12 @@ impl<'a> ClientIdentify<'a> {
                         .environ_mut()
                         .put(&entry, false);
                 }
-                crate::log_debug!("client {client:p} IDENTIFY_ENVIRON {}", LogBytes::new(&entry));
+                crate::log_debug!(
+                    "client {:#x} IDENTIFY_ENVIRON {}",
+                    self.client
+                        .key(),
+                    LogBytes::new(&entry)
+                );
             });
     }
 
@@ -202,7 +248,11 @@ impl<'a> ClientIdentify<'a> {
                 client
                     .peer_identity_mut()
                     .set_pid(pid);
-                crate::log_debug!("client {client:p} IDENTIFY_CLIENTPID {pid}");
+                crate::log_debug!(
+                    "client {:#x} IDENTIFY_CLIENTPID {pid}",
+                    self.client
+                        .key()
+                );
             });
     }
 
@@ -258,7 +308,7 @@ pub fn install_identified_terminal(
     let raw_fd = descriptor.as_raw_fd();
     let resource = match io
         .resources_mut()
-        .try_register(UnregisteredResource::fd(descriptor), ModelLink::Role)
+        .try_register(UnregisteredResource::fd(descriptor))
     {
         Ok(resource) => resource,
         Err(error) => {
@@ -404,10 +454,11 @@ mod tests {
         use std::time::Duration;
 
         use super::super::{BString, Client, ClientIdentify};
-        use crate::runtime::witness::Descriptor;
         #[cfg(soma_internal_resource_probe)]
-        use crate::runtime::witness::live_counts;
+        use crate::runtime::test_support::live_counts;
+        use crate::runtime::witness::Descriptor;
         use crate::tmux_transport::PeerMessage;
+        use crate::tmux_transport::test_support::received_message;
         use soma_tmux_ipc::{FrameHeader, MessageType, WIRE_HEADER_LEN};
 
         mod messages {
@@ -559,14 +610,14 @@ mod tests {
         /// no payload, and the descriptor owned by the message until a consumer
         /// takes it.
         fn identify_message(descriptor: Option<UnixStream>) -> PeerMessage {
-            PeerMessage::from_parts(
+            received_message(
                 FrameHeader {
                     message_type: u32::from(MessageType::MSG_IDENTIFY_STDIN),
                     encoded_len: WIRE_HEADER_LEN as u32,
                     peer_id: 0,
                     process_id: 0,
                 },
-                Vec::new(),
+                &[],
                 descriptor.map(|descriptor| Descriptor::owned(OwnedFd::from(descriptor))),
             )
         }

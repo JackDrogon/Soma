@@ -1,8 +1,8 @@
 use super::ServerBorrow;
 use crate::client::ClientView;
-use crate::kernel::identity::ResourceId;
 use crate::kernel::model_key::ClientKey;
 use crate::runtime::flow::{DataEntrySender, ResourceEpoch, ResourceFlowProducer, TransportProgress};
+use crate::runtime::identity::ResourceId;
 use crate::runtime::{IoResources, QuiesceIntent, QuiesceOutcome, ResourceLifecycle};
 use crate::tty::driver::{TtyEventSender, TtyOutputSender, TtyRestore, set_nonblocking, tty_output_channel};
 use crate::tty::{TtyDriveOutcome, TtyDriver, TtyNativeLifecycle, TtyTransport};
@@ -214,7 +214,7 @@ impl<'core, 'driver> TtyLifecycle<'core, 'driver> {
         };
         let Ok(lease) = self
             .resources
-            .try_lease_tty_restore(resource)
+            .try_lease_quiescing(resource)
         else {
             return TtyStopStep::Complete(TtyDriveOutcome::None);
         };

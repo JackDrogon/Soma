@@ -1,0 +1,21 @@
+TRACE perf-stat probe label=p6a symbol='<parser::command::parser::Context>::parse' address=0x000000000050ec20
+TRACE perf-stat start label=p6a kind=base filter=^nomatch$
+TRACE perf-stat start label=p6a kind=run filter=^load-real/synthetic10k$
+TRACE perf-stat probe label=w3a symbol='<parser::command::parser::Context>::parse' address=0x000000000050f170
+TRACE perf-stat start label=w3a kind=base filter=^nomatch$
+TRACE perf-stat start label=w3a kind=run filter=^load-real/synthetic10k$
+TRACE perf-stat probe label=w3b symbol='<parser::command::parser::Context>::parse' address=0x000000000050f170
+TRACE perf-stat start label=w3b kind=base filter=^nomatch$
+TRACE perf-stat start label=w3b kind=run filter=^load-real/synthetic10k$
+TRACE perf-stat probe label=p6b symbol='<parser::command::parser::Context>::parse' address=0x000000000050ec20
+TRACE perf-stat start label=p6b kind=base filter=^nomatch$
+TRACE perf-stat start label=p6b kind=run filter=^load-real/synthetic10k$
+per iteration                        p6a           w3a           w3b           p6b
+iterations                           344           346           347           344
+cycles:u                      3.9574e+07    3.9484e+07    3.9568e+07    3.9653e+07
+instructions:u                  1.23e+08    1.2278e+08     1.228e+08    1.2301e+08
+ls_bad_status2.stli_other:u    3.7242e+06    3.4935e+06    3.4905e+06    3.6765e+06
+branch-misses:u               1.1561e+05    1.1558e+05    1.1642e+05    1.1653e+05
+de_dis_uop_queue_empty_di0:u    1.5499e+06    1.5688e+06    1.5813e+06    1.7202e+06
+op_cache_hit_miss.op_cache_miss:u    1.3789e+06     2.072e+06    2.0759e+06     1.407e+06
+cpu55 busy=0%

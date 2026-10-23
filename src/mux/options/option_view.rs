@@ -3,8 +3,8 @@ use crate::config::options::{OptionEntry, OptionFlags, OptionName, OptionOwner};
 use crate::kernel::cell::GRID_DEFAULT_CELL;
 use crate::kernel::style::{Style, StyleLinks};
 use crate::language::CmdList;
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::log::LogBytes;
+use crate::text::c_string_bytes;
 use bstr::BString;
 use std::fmt;
 use std::rc::Rc;
@@ -272,7 +272,7 @@ mod tests {
             .set_string(b"@local", b"local-\xfe", false);
         let window = core
             .mux_borrow()
-            .with_registry_mut(|registry| registry.insert_window(Box::new(window)));
+            .with_registry_mut(|registry| registry.insert_window(window));
         let owner = OptionOwner::Window(window);
         let options = core.options(owner);
 
@@ -546,10 +546,10 @@ mod tests {
             .options_mut()
             .set_command(b"test-command", local.clone());
         let local: Rc<CmdList> = local;
-        let window = mux.with_registry_mut(|registry| registry.insert_window(Box::new(window)));
+        let window = mux.with_registry_mut(|registry| registry.insert_window(window));
         let mut pane = Pane::empty();
         pane.move_to_window(window);
-        let pane = mux.with_registry_mut(|registry| registry.insert_pane(Box::new(pane)));
+        let pane = mux.with_registry_mut(|registry| registry.insert_pane(pane));
         let view = core.options(OptionOwner::Pane(pane));
         let inherited: Rc<CmdList> = view
             .command(b"test-command")
@@ -584,14 +584,14 @@ mod tests {
             window
                 .options_mut()
                 .set_string(b"@value", b"parent-\xff", false);
-            let window = mux
-                .with_registry_mut(|registry| WindowRegistryMut::new(registry).create_window(Box::new(window)));
+            let window =
+                mux.with_registry_mut(|registry| WindowRegistryMut::new(registry).create_window(window));
             let mut pane = Pane::empty();
             pane.move_to_window(window);
             pane.options_mut()
                 .set_string(b"@value", b"local-\xfe", false);
             let pane = mux.with_registry_mut(|registry| {
-                let key = registry.insert_pane(Box::new(pane));
+                let key = registry.insert_pane(pane);
                 registry
                     .pane_mut(key)
                     .unwrap()
@@ -632,7 +632,7 @@ mod tests {
                 let mut next = test_support::window_empty();
                 next.options_mut()
                     .set_string(b"@value", b"new-parent-\xfc", false);
-                let next = registry.insert_window(Box::new(next));
+                let next = registry.insert_window(next);
                 registry
                     .pane_mut(pane)
                     .unwrap()

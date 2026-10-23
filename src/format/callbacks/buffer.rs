@@ -18,11 +18,7 @@ pub(super) fn format_cb_buffer_sample(tree: &mut FormatTree) -> Option<BString> 
             tree.borrow()
                 .widths(),
         );
-    Some(
-        sample
-            .into_bytes()
-            .into(),
-    )
+    Some(sample)
 }
 /// Port of `format_cb_buffer_full()`; produces `#{buffer_full}` as buffer bytes up to the first NUL.
 /// Returns `None` without a target buffer; an empty buffer produces an empty value.
@@ -49,5 +45,5 @@ pub(super) fn format_cb_buffer_created(tree: &mut FormatTree) -> Option<i64> {
 /// Port of `format_cb_buffer_mode_format()`; produces `#{buffer_mode_format}` as the buffer mode template.
 /// Needs no target and shares the template with the mode descriptor.
 pub(super) fn format_cb_buffer_mode_format(_tree: &mut FormatTree) -> Option<BString> {
-    Some(literal_value(WINDOW_BUFFER_DEFAULT_FORMAT.to_bytes()))
+    Some(literal_value(WINDOW_BUFFER_DEFAULT_FORMAT.as_bytes()))
 }

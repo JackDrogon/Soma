@@ -15,7 +15,7 @@ use crate::runtime::EndpointEvent;
 use crate::runtime::flow::ResourceEpoch;
 use crate::server::ServerActions;
 
-pub(in crate::command) const CMD_PIPE_PANE_EXEC: CmdExec = cmd_pipe_pane_exec;
+pub(crate) const CMD_PIPE_PANE_EXEC: CmdExec = cmd_pipe_pane_exec;
 /// Executes `pipe-pane`, port of `cmd_pipe_pane_exec()` in `cmd-pipe-pane.c`.
 /// Expands shell text for `-t`; `-I` reads into the pane and `-O` writes pane output (the default).
 /// Empty text or `-o` with an existing pipe closes it. Replacement waits for endpoint closure;

@@ -2,7 +2,7 @@ use std::mem;
 
 use crate::kernel::model_key::{SessionGroupKey, SessionKey, WinLinkKey};
 use crate::mux::{ModelRegistry, MuxBorrow};
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 
 use super::{SessionGroup, SessionRecords};
 
@@ -39,7 +39,7 @@ impl<'a> SessionRecordsMut<'a> {
             return key;
         }
         self.registry
-            .insert_group(Box::new(SessionGroup::new(name)))
+            .insert_group(SessionGroup::new(name))
     }
 
     /// Appends a session only if it is not in any indexed group, preserving member order.
@@ -63,7 +63,7 @@ impl<'a> SessionRecordsMut<'a> {
     /// Commits the mutation part of `session_group_remove()`; the group must exist.
     /// Returns the retired owner for dropping outside the borrow, or `None` while
     /// members remain. Any removal notification must be prepared before this call.
-    fn remove_group_member(&mut self, group: SessionGroupKey, session: SessionKey) -> Option<Box<SessionGroup>> {
+    fn remove_group_member(&mut self, group: SessionGroupKey, session: SessionKey) -> Option<SessionGroup> {
         let owner = self
             .registry
             .group_mut(group)
@@ -256,7 +256,7 @@ mod tests {
                 for &member in &members {
                     owner.add_member(member);
                 }
-                let group = registry.insert_group(Box::new(owner));
+                let group = registry.insert_group(owner);
                 let owner = registry
                     .group(group)
                     .unwrap();
@@ -279,7 +279,7 @@ mod tests {
                         .group_attached_count(group),
                     5
                 );
-                let window = registry.insert_window(Box::new(crate::mux::window::test_support::window_empty()));
+                let window = registry.insert_window(crate::mux::window::test_support::window_empty());
                 registry
                     .retain_window_link(window)
                     .unwrap();

@@ -245,7 +245,7 @@ mod tests {
         use crate::ui::mode::panes::WindowPanesFlags;
 
         static MODE: ModeFixture =
-            ModeFixture::new(&MODE, c"hidden-status", WindowPanesFlags::HIDE_PANE_STATUS, |_, ()| {});
+            ModeFixture::new(&MODE, "hidden-status", WindowPanesFlags::HIDE_PANE_STATUS, |_, ()| {});
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
         let fixture = crate::emulator::test_support::input::PaneFixture::new(0);

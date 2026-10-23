@@ -1,4 +1,4 @@
-use std::ffi::{CStr, OsString};
+use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::unix::ffi::OsStringExt;
@@ -10,7 +10,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use jiff::Timestamp;
 use rustix::io::{FdFlags, fcntl_setfd};
 
-use super::LogBytes;
+use super::{LogBytes, LogMessage};
 use crate::kernel::error::bytes::build_bytes;
 use crate::text::vis::{VisFlags, strvisx_into};
 
@@ -55,6 +55,7 @@ pub fn log_open(name: &[u8]) {
     if log_get_level() == 0 {
         return;
     }
+    install_facade_logger();
     super::log_close();
     // Failing to open the debug log stays silent: diagnostics must never
     // become the reason a session cannot start.
@@ -77,6 +78,37 @@ pub fn log_open(name: &[u8]) {
                 .replace(file)
         };
         drop(old_file);
+    }
+}
+
+/// Carries `log` facade records (the standalone crates, which cannot reach these macros) into this logger, writing
+/// exactly what `log_debug!` writes for the same text: same escaping, same record, same lock, so the order holds.
+struct FacadeLogger;
+
+static FACADE_LOGGER: FacadeLogger = FacadeLogger;
+
+impl log::Log for FacadeLogger {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.level() <= log::Level::Debug && log_enabled()
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
+        let message = LogMessage::default();
+        message.format(*record.args());
+        log_write(b"", &message.into_bytes());
+    }
+
+    fn flush(&self) {}
+}
+
+/// The facade takes one logger per process; a later open finds it already installed, which is the only way
+/// installation fails here.
+fn install_facade_logger() {
+    if log::set_logger(&FACADE_LOGGER).is_ok() {
+        log::set_max_level(log::LevelFilter::Debug);
     }
 }
 
@@ -149,12 +181,12 @@ pub fn log_write(prefix: &[u8], message: &[u8]) {
 }
 
 /// Logs indexed raw-byte command words with a prefix without UTF-8 conversion, as `cmd_log_argv()` in `cmd.c`.
-pub fn log_argv_bytes<'a>(words: impl IntoIterator<Item = &'a [u8]>, prefix: &CStr) {
+pub fn log_argv_bytes<'a>(words: impl IntoIterator<Item = &'a [u8]>, prefix: &str) {
     for (index, word) in words
         .into_iter()
         .enumerate()
     {
-        crate::log_debug!("{}: argv[{}]={}", LogBytes::new(prefix.to_bytes()), index, LogBytes::new(word));
+        crate::log_debug!("{}: argv[{}]={}", LogBytes::new(prefix.as_bytes()), index, LogBytes::new(word));
     }
 }
 
@@ -433,6 +465,33 @@ mod tests {
             Scenario::run("macro-disabled").assert_success();
         }
 
+        /// Given an open log, when both macros format the same text, then their escaped message bytes match.
+        #[test]
+        fn facade_records_match_the_log_macro() {
+            let run = Scenario::run("facade-matches-macro");
+            run.assert_success();
+            let messages = run.log_messages();
+            assert_eq!(messages.len(), 2);
+            assert_eq!(messages[0], b"facade\\tvalue 0x2a");
+            assert_eq!(messages[1], messages[0]);
+        }
+
+        /// Given an installed facade, when the log is closed, then later debug records append nothing.
+        #[test]
+        fn facade_writes_nothing_while_the_log_is_closed() {
+            let run = Scenario::run("facade-closed");
+            run.assert_success();
+            assert_eq!(run.log_messages(), vec![b"before close".to_vec()]);
+        }
+
+        /// Given an open log, when trace and debug records are emitted, then only the debug record is written.
+        #[test]
+        fn facade_skips_trace_records() {
+            let run = Scenario::run("facade-skips-trace");
+            run.assert_success();
+            assert_eq!(run.log_messages(), vec![b"debug record".to_vec()]);
+        }
+
         #[test]
         fn fatal_macros_log_their_prefix_and_exit_one() {
             let fatal = Scenario::run("macro-fatal");
@@ -481,6 +540,9 @@ mod tests {
                 b"macro-raw-bytes" => child_macro_raw_bytes(),
                 b"macro-reordered" => child_macro_reordered(),
                 b"macro-disabled" => child_macro_disabled(),
+                b"facade-matches-macro" => child_facade_matches_macro(),
+                b"facade-closed" => child_facade_closed(),
+                b"facade-skips-trace" => child_facade_skips_trace(),
                 b"macro-fatal" => child_macro_fatal(),
                 b"macro-fatalx" => child_macro_fatalx(),
                 other => panic!("unknown scenario {}", String::from_utf8_lossy(other)),
@@ -597,6 +659,28 @@ mod tests {
             assert_eq!(LogBytes::new(b"a\xffb").to_string(), "a\u{fffd}b");
             // A null C string prints like glibc's `%s`: an unidentified client has no name yet.
             assert_eq!(LogBytes::optional(None).to_string(), "(null)");
+        }
+
+        fn child_facade_matches_macro() {
+            log_add_level();
+            log_open(b"facade-matches-macro");
+            crate::log_debug!("facade\tvalue {:#x}", 42_u32);
+            log::debug!("facade\tvalue {:#x}", 42_u32);
+        }
+
+        fn child_facade_closed() {
+            log_add_level();
+            log_open(b"facade-closed");
+            log::debug!("before close");
+            log_close();
+            log::debug!("after close");
+        }
+
+        fn child_facade_skips_trace() {
+            log_add_level();
+            log_open(b"facade-skips-trace");
+            log::trace!("trace record");
+            log::debug!("debug record");
         }
 
         fn child_macro_fatal() {

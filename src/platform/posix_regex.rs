@@ -3,7 +3,7 @@ use std::fmt::Write;
 use std::ops::Range;
 use std::str;
 
-use super::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 use regex::bytes::{CaptureLocations, Regex, RegexBuilder};
 
 /// Byte regex with tmux's newline, case-folding and suffix-offset conventions.
@@ -117,7 +117,6 @@ fn byte_pattern(pattern: &[u8]) -> Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::CStr;
 
     mod matching_options {
         use super::*;
@@ -169,41 +168,41 @@ mod tests {
         type MatrixRow = Option<[Option<(usize, usize)>; 7]>;
 
         /// glibc spans in the C locale, followed by the approved byte-regex spans on the same subjects.
-        const CORPUS: &[(&CStr, MatrixRow, MatrixRow)] = &[
-            (c"", Some([Some((0, 0)); 7]), Some([Some((0, 0)); 7])),
+        const CORPUS: &[(&[u8], MatrixRow, MatrixRow)] = &[
+            (b"", Some([Some((0, 0)); 7]), Some([Some((0, 0)); 7])),
             (
-                c"a|aa",
+                b"a|aa",
                 Some([None, Some((0, 1)), Some((0, 2)), Some((0, 1)), None, None, None]),
                 Some([None, Some((0, 1)), Some((0, 1)), Some((0, 1)), None, None, None]),
             ),
             (
-                c"(a|aa)(a?)",
+                b"(a|aa)(a?)",
                 Some([None, Some((0, 1)), Some((0, 2)), Some((0, 1)), None, None, None]),
                 Some([None, Some((0, 1)), Some((0, 2)), Some((0, 1)), None, None, None]),
             ),
             (
-                c"(a)?b",
+                b"(a)?b",
                 Some([None, None, None, Some((0, 2)), Some((0, 1)), None, None]),
                 Some([None, None, None, Some((0, 2)), Some((0, 1)), None, None]),
             ),
-            (c"(a)\\1", Some([None, None, Some((0, 2)), None, None, None, None]), None),
+            (b"(a)\\1", Some([None, None, Some((0, 2)), None, None, None, None]), None),
             (
-                c"[[:alpha:]]+",
+                b"[[:alpha:]]+",
                 Some([None, Some((0, 1)), Some((0, 2)), Some((0, 2)), Some((0, 1)), Some((0, 1)), None]),
                 Some([None, Some((0, 1)), Some((0, 2)), Some((0, 2)), Some((0, 1)), Some((0, 1)), None]),
             ),
             (
-                c"[[.a.]]",
+                b"[[.a.]]",
                 Some([None, Some((0, 1)), Some((0, 1)), Some((0, 1)), None, None, None]),
                 Some([None, Some((0, 1)), Some((0, 1)), Some((0, 1)), None, None, None]),
             ),
             (
-                c"[[=a=]]",
+                b"[[=a=]]",
                 Some([None, Some((0, 1)), Some((0, 1)), Some((0, 1)), None, None, None]),
                 Some([None, Some((0, 1)), Some((0, 1)), Some((0, 1)), None, None, None]),
             ),
             (
-                c"a+?",
+                b"a+?",
                 Some([
                     Some((0, 0)),
                     Some((0, 1)),
@@ -216,49 +215,49 @@ mod tests {
                 Some([None, Some((0, 1)), Some((0, 1)), Some((0, 1)), None, None, None]),
             ),
             (
-                c"\\d+",
+                b"\\d+",
                 Some([None, None, None, None, None, Some((0, 1)), None]),
                 Some([None, None, None, None, None, Some((1, 2)), None]),
             ),
             (
-                c"a{1,2}",
+                b"a{1,2}",
                 Some([None, Some((0, 1)), Some((0, 2)), Some((0, 1)), None, None, None]),
                 Some([None, Some((0, 1)), Some((0, 2)), Some((0, 1)), None, None, None]),
             ),
             (
-                c"^a",
+                b"^a",
                 Some([None, Some((0, 1)), Some((0, 1)), Some((0, 1)), None, None, None]),
                 Some([None, Some((0, 1)), Some((0, 1)), Some((0, 1)), None, None, None]),
             ),
             (
-                c"b$",
+                b"b$",
                 Some([None, None, None, Some((1, 2)), Some((0, 1)), None, None]),
                 Some([None, None, None, Some((1, 2)), Some((0, 1)), None, None]),
             ),
             (
-                c".",
+                b".",
                 Some([None, Some((0, 1)), Some((0, 1)), Some((0, 1)), Some((0, 1)), Some((0, 1)), Some((0, 1))]),
                 Some([None, Some((0, 1)), Some((0, 1)), Some((0, 1)), Some((0, 1)), Some((0, 1)), Some((0, 1))]),
             ),
-            (c"[", None, None),
-            (c"(", None, None),
-            (c"a{2,1}", None, None),
-            (c"[[:unknown:]]", None, Some([None; 7])),
-            (c"(?i)a", None, Some([None, Some((0, 1)), Some((0, 1)), Some((0, 1)), None, None, None])),
-            (c"\\xff", Some([None; 7]), Some([None, None, None, None, None, None, Some((0, 1))])),
+            (b"[", None, None),
+            (b"(", None, None),
+            (b"a{2,1}", None, None),
+            (b"[[:unknown:]]", None, Some([None; 7])),
+            (b"(?i)a", None, Some([None, Some((0, 1)), Some((0, 1)), Some((0, 1)), None, None, None])),
+            (b"\\xff", Some([None; 7]), Some([None, None, None, None, None, None, Some((0, 1))])),
         ];
 
         /// Given a frozen pattern × subject matrix, when executed, then compilation and match spans are pinned.
         #[test]
         fn pattern_subject_matrix_preserves_declared_results() {
             // Given
-            let subjects = [c"", c"a", c"aa", c"ab", c"b", c"d1", c"\xff\n"];
+            let subjects: [&[u8]; 7] = [b"", b"a", b"aa", b"ab", b"b", b"d1", b"\xff\n"];
             for &(pattern, glibc, native) in CORPUS {
                 // When
-                let actual = PosixRegex::new(pattern.to_bytes(), false).map(|mut regex| {
+                let actual = PosixRegex::new(pattern, false).map(|mut regex| {
                     subjects.map(|subject| {
                         let mut captures = [None];
-                        if !regex.exec_at(subject.to_bytes(), 0, &mut captures, false) {
+                        if !regex.exec_at(subject, 0, &mut captures, false) {
                             return None;
                         }
                         captures[0]
@@ -275,7 +274,7 @@ mod tests {
         #[test]
         fn case_and_execution_flag_matrix_preserves_spans() {
             // Given
-            let subjects = [c"a", c"A", c"ab", c"AB", c"b", c"B", c"a\nb"];
+            let subjects: [&[u8]; 7] = [b"a", b"A", b"ab", b"AB", b"b", b"B", b"a\nb"];
             for (case_insensitive, not_bol, expected) in [
                 (false, false, [Some((0, 1)), None, Some((0, 1)), None, Some((0, 1)), None, Some((0, 1))]),
                 (false, true, [None, None, Some((1, 2)), None, Some((0, 1)), None, Some((2, 3))]),
@@ -314,18 +313,13 @@ mod tests {
     }
 
     /// NOTBOL subjects carry one unsearchable context byte; ordinary searches reset at their suffix.
-    fn subject_with_context(subject: &CStr, start: usize, not_bol: bool) -> (Vec<u8>, usize) {
+    fn subject_with_context(subject: &[u8], start: usize, not_bol: bool) -> (Vec<u8>, usize) {
         if not_bol {
             let mut text = vec![b' '];
-            text.extend_from_slice(&subject.to_bytes()[start..]);
+            text.extend_from_slice(&subject[start..]);
             (text, 1)
         } else {
-            (
-                subject
-                    .to_bytes()
-                    .to_vec(),
-                start,
-            )
+            (subject.to_vec(), start)
         }
     }
 
@@ -360,18 +354,18 @@ mod tests {
         fn suffixes_preserve_capture_offsets_and_notbol_alternatives() {
             // Given
             for (pattern, text, start, not_bol, expected) in [
-                (c"a.b", c"xa\nb", 0, false, [(1, 4), (-1, -1), (-1, -1)]),
-                (c"(a)?b", c"xb", 1, false, [(0, 1), (-1, -1), (-1, -1)]),
-                (c"(a*)(b)", c"xaaab", 1, false, [(0, 4), (0, 3), (3, 4)]),
-                (c"^a|b", c"ab", 0, true, [(1, 2), (-1, -1), (-1, -1)]),
-                (c"a", c"ab", 0, true, [(0, 1), (-1, -1), (-1, -1)]),
-                (c"^a", c"xa", 1, false, [(0, 1), (-1, -1), (-1, -1)]),
-                (c"$", c"a\n", 0, false, [(2, 2), (-1, -1), (-1, -1)]),
-                (c".", c"\xff", 0, false, [(0, 1), (-1, -1), (-1, -1)]),
-                (c"\xff+", c"x\xff\xff", 0, false, [(1, 3), (-1, -1), (-1, -1)]),
-                (c"\\\xff", c"x\xff", 0, false, [(1, 2), (-1, -1), (-1, -1)]),
+                (b"a.b".as_slice(), b"xa\nb".as_slice(), 0, false, [(1, 4), (-1, -1), (-1, -1)]),
+                (b"(a)?b", b"xb", 1, false, [(0, 1), (-1, -1), (-1, -1)]),
+                (b"(a*)(b)", b"xaaab", 1, false, [(0, 4), (0, 3), (3, 4)]),
+                (b"^a|b", b"ab", 0, true, [(1, 2), (-1, -1), (-1, -1)]),
+                (b"a", b"ab", 0, true, [(0, 1), (-1, -1), (-1, -1)]),
+                (b"^a", b"xa", 1, false, [(0, 1), (-1, -1), (-1, -1)]),
+                (b"$", b"a\n", 0, false, [(2, 2), (-1, -1), (-1, -1)]),
+                (b".", b"\xff", 0, false, [(0, 1), (-1, -1), (-1, -1)]),
+                (b"\xff+", b"x\xff\xff", 0, false, [(1, 3), (-1, -1), (-1, -1)]),
+                (b"\\\xff", b"x\xff", 0, false, [(1, 2), (-1, -1), (-1, -1)]),
             ] {
-                let mut regex = PosixRegex::new(pattern.to_bytes(), false).unwrap();
+                let mut regex = PosixRegex::new(pattern, false).unwrap();
                 let (text, start) = subject_with_context(text, start, not_bol);
                 let mut captures = [const { None }; 3];
                 // When

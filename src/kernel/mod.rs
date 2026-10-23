@@ -3,7 +3,6 @@ pub mod border;
 pub mod cell;
 pub mod client_flags;
 pub mod colour;
-mod companion_slots;
 mod deferred_free;
 pub mod environment;
 pub mod error;
@@ -15,6 +14,7 @@ pub mod invalidation;
 pub mod key;
 pub mod key_event;
 pub mod link;
+pub mod log_key;
 pub mod model_key;
 pub mod mouse;
 pub mod mux_id;
@@ -37,11 +37,11 @@ pub mod theme;
 pub mod utf8;
 mod version;
 
-pub use companion_slots::{CompanionError, CompanionSlots};
 pub use deferred_free::DeferredFree;
 pub use pane_buffer_offset::PaneBufferOffset;
 pub use pane_mode_facts::PaneModeFacts;
 pub use root_id::RootId;
+pub use slots::CompanionSlots;
 pub use version::getversion;
 
 #[cfg(test)]

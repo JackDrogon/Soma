@@ -8,7 +8,6 @@ use crate::tty::term::{TermCapValue, TermFlags};
 use crate::tty::terminfo::tparm::Variables;
 use crate::tty::tty_state::TtyState;
 use crate::tty::{Tty, TtyCode};
-use std::ffi::CStr;
 use std::fs::OpenOptions;
 use std::os::unix::fs::OpenOptionsExt;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -62,10 +61,7 @@ pub(super) fn tty_restore_plan(
         return Some(RestorePlan::new(saved_termios, None, Vec::new()));
     };
     let csr_format = match term.capability(TtyCode::TTYC_CSR) {
-        TermCapValue::String(csr) => Some(
-            csr.to_bytes()
-                .to_vec(),
-        ),
+        TermCapValue::String(csr) => Some(csr.to_vec()),
         _ => None,
     };
     let mut controls = Vec::new();
@@ -122,12 +118,8 @@ pub(super) fn tty_restore_plan(
 }
 
 /// Owns one capability's bytes in the restore plan, preserving empty controls and sequence order.
-fn push_control(controls: &mut Vec<Vec<u8>>, value: &CStr) {
-    controls.push(
-        value
-            .to_bytes()
-            .to_vec(),
-    );
+fn push_control(controls: &mut Vec<Vec<u8>>, value: &[u8]) {
+    controls.push(value.to_vec());
 }
 
 #[cfg(test)]

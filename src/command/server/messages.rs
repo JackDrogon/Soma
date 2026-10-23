@@ -3,7 +3,7 @@ use crate::command::queue::CmdCtx;
 use crate::command::queue::queues::CommandQueues;
 use crate::kernel::error::bytes::build_bytes;
 use crate::kernel::model_key::ClientKey;
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 
 use crate::command::table::{CmdExec, CmdResult};
 pub use crate::format::FormatTree;
@@ -14,7 +14,7 @@ use crate::tty::TermId;
 use crate::tty::term::{TERM_CAPABILITY_COUNT, TtyCode};
 
 pub const SHOW_MESSAGES_TEMPLATE: &[u8] = b"#{t/p:message_time}: #{message_text}";
-pub(in crate::command) const CMD_SHOW_MESSAGES_EXEC: CmdExec = cmd_show_messages_exec;
+pub(crate) const CMD_SHOW_MESSAGES_EXEC: CmdExec = cmd_show_messages_exec;
 /// Owned terminal diagnostic lines: a header followed by capability descriptions, safe to print
 /// after releasing the registry borrow that located the terminal's client owner.
 type TerminalSnapshot = Vec<Vec<u8>>;

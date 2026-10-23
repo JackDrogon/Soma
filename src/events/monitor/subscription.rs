@@ -1,4 +1,4 @@
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 use bstr::BString;
 use std::str;
 

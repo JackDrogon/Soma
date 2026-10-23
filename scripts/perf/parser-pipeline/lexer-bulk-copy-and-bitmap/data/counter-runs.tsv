@@ -1,0 +1,189 @@
+file	csv_row
+bitmap-and-handoffs/stat-parse/p3c.base.csv	# started on Tue Oct  6 03:57:06 2026
+bitmap-and-handoffs/stat-parse/p3c.base.csv	
+bitmap-and-handoffs/stat-parse/p3c.base.csv	313.66,msec,task-clock,313661792,100.00,,
+bitmap-and-handoffs/stat-parse/p3c.base.csv	13296,,page-faults,313661792,100.00,,
+bitmap-and-handoffs/stat-parse/p3c.base.csv	821230070,,cycles:u,313661792,100.00,,
+bitmap-and-handoffs/stat-parse/p3c.base.csv	257286499,,cycles:k,313661792,100.00,,
+bitmap-and-handoffs/stat-parse/p3c.base.csv	1471426724,,instructions:u,313661792,100.00,,
+bitmap-and-handoffs/stat-parse/p3c.base.csv	1736680,,branch-misses:u,313661792,100.00,,
+bitmap-and-handoffs/stat-parse/p3c.base.csv	15987461,,L1-dcache-load-misses:u,313661792,100.00,,
+bitmap-and-handoffs/stat-parse/p3c.base.csv	16,,probe_parser:ctxparse_p3c,313661792,100.00,,
+bitmap-and-handoffs/stat-parse/p3c.run.csv	# started on Tue Oct  6 03:57:07 2026
+bitmap-and-handoffs/stat-parse/p3c.run.csv	
+bitmap-and-handoffs/stat-parse/p3c.run.csv	4794.36,msec,task-clock,4794363725,100.00,,
+bitmap-and-handoffs/stat-parse/p3c.run.csv	13313,,page-faults,4794363725,100.00,,
+bitmap-and-handoffs/stat-parse/p3c.run.csv	16170726651,,cycles:u,4794363725,100.00,,
+bitmap-and-handoffs/stat-parse/p3c.run.csv	336881080,,cycles:k,4794363725,100.00,,
+bitmap-and-handoffs/stat-parse/p3c.run.csv	36282231770,,instructions:u,4794363725,100.00,,
+bitmap-and-handoffs/stat-parse/p3c.run.csv	42893548,,branch-misses:u,4794363725,100.00,,
+bitmap-and-handoffs/stat-parse/p3c.run.csv	161770593,,L1-dcache-load-misses:u,4794363725,100.00,,
+bitmap-and-handoffs/stat-parse/p3c.run.csv	396,,probe_parser:ctxparse_p3c,4794363725,100.00,,
+bitmap-and-handoffs/stat-parse/p4a.base.csv	# started on Tue Oct  6 03:57:12 2026
+bitmap-and-handoffs/stat-parse/p4a.base.csv	
+bitmap-and-handoffs/stat-parse/p4a.base.csv	226.53,msec,task-clock,226530995,100.00,,
+bitmap-and-handoffs/stat-parse/p4a.base.csv	13298,,page-faults,226530995,100.00,,
+bitmap-and-handoffs/stat-parse/p4a.base.csv	561884144,,cycles:u,226530995,100.00,,
+bitmap-and-handoffs/stat-parse/p4a.base.csv	194843519,,cycles:k,226530995,100.00,,
+bitmap-and-handoffs/stat-parse/p4a.base.csv	1470736939,,instructions:u,226530995,100.00,,
+bitmap-and-handoffs/stat-parse/p4a.base.csv	1509601,,branch-misses:u,226530995,100.00,,
+bitmap-and-handoffs/stat-parse/p4a.base.csv	13393657,,L1-dcache-load-misses:u,226530995,100.00,,
+bitmap-and-handoffs/stat-parse/p4a.base.csv	16,,probe_parser:ctxparse_p4a,226530995,100.00,,
+bitmap-and-handoffs/stat-parse/p4a.run.csv	# started on Tue Oct  6 03:57:12 2026
+bitmap-and-handoffs/stat-parse/p4a.run.csv	
+bitmap-and-handoffs/stat-parse/p4a.run.csv	5240.23,msec,task-clock,5240233946,100.00,,
+bitmap-and-handoffs/stat-parse/p4a.run.csv	13313,,page-faults,5240233946,100.00,,
+bitmap-and-handoffs/stat-parse/p4a.run.csv	17740933515,,cycles:u,5240233946,100.00,,
+bitmap-and-handoffs/stat-parse/p4a.run.csv	283460077,,cycles:k,5240233946,100.00,,
+bitmap-and-handoffs/stat-parse/p4a.run.csv	56962588839,,instructions:u,5240233946,100.00,,
+bitmap-and-handoffs/stat-parse/p4a.run.csv	52774023,,branch-misses:u,5240233946,100.00,,
+bitmap-and-handoffs/stat-parse/p4a.run.csv	148213480,,L1-dcache-load-misses:u,5240233946,100.00,,
+bitmap-and-handoffs/stat-parse/p4a.run.csv	583,,probe_parser:ctxparse_p4a,5240233946,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4a.base.csv	# started on Tue Oct  6 04:10:37 2026
+bitmap-and-handoffs/stat-parse-b/p4a.base.csv	
+bitmap-and-handoffs/stat-parse-b/p4a.base.csv	227.60,msec,task-clock,227602348,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4a.base.csv	13298,,page-faults,227602348,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4a.base.csv	570190458,,cycles:u,227602348,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4a.base.csv	197747274,,cycles:k,227602348,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4a.base.csv	1470573410,,instructions:u,227602348,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4a.base.csv	1535577,,branch-misses:u,227602348,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4a.base.csv	13768679,,L1-dcache-load-misses:u,227602348,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4a.base.csv	16,,probe_parser:ctxparse_p4a,227602348,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4a.run.csv	# started on Tue Oct  6 04:10:37 2026
+bitmap-and-handoffs/stat-parse-b/p4a.run.csv	
+bitmap-and-handoffs/stat-parse-b/p4a.run.csv	5246.35,msec,task-clock,5246345565,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4a.run.csv	13309,,page-faults,5246345565,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4a.run.csv	17760829452,,cycles:u,5246345565,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4a.run.csv	299985657,,cycles:k,5246345565,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4a.run.csv	56961279375,,instructions:u,5246345565,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4a.run.csv	53314612,,branch-misses:u,5246345565,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4a.run.csv	149110513,,L1-dcache-load-misses:u,5246345565,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4a.run.csv	583,,probe_parser:ctxparse_p4a,5246345565,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4b.base.csv	# started on Tue Oct  6 04:10:43 2026
+bitmap-and-handoffs/stat-parse-b/p4b.base.csv	
+bitmap-and-handoffs/stat-parse-b/p4b.base.csv	218.45,msec,task-clock,218452479,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4b.base.csv	13298,,page-faults,218452479,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4b.base.csv	534679828,,cycles:u,218452479,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4b.base.csv	193173277,,cycles:k,218452479,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4b.base.csv	1340851606,,instructions:u,218452479,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4b.base.csv	1517469,,branch-misses:u,218452479,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4b.base.csv	13434953,,L1-dcache-load-misses:u,218452479,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4b.base.csv	16,,probe_parser:ctxparse_p4b,218452479,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4b.run.csv	# started on Tue Oct  6 04:10:43 2026
+bitmap-and-handoffs/stat-parse-b/p4b.run.csv	
+bitmap-and-handoffs/stat-parse-b/p4b.run.csv	5228.97,msec,task-clock,5228967049,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4b.run.csv	13300,,page-faults,5228967049,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4b.run.csv	17685378624,,cycles:u,5228967049,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4b.run.csv	310544176,,cycles:k,5228967049,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4b.run.csv	52116651178,,instructions:u,5228967049,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4b.run.csv	64986770,,branch-misses:u,5228967049,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4b.run.csv	188730198,,L1-dcache-load-misses:u,5228967049,100.00,,
+bitmap-and-handoffs/stat-parse-b/p4b.run.csv	746,,probe_parser:ctxparse_p4b,5228967049,100.00,,
+bitmap-and-handoffs/stat-parse-c/p3c.base.csv	# started on Tue Oct  6 04:17:08 2026
+bitmap-and-handoffs/stat-parse-c/p3c.base.csv	
+bitmap-and-handoffs/stat-parse-c/p3c.base.csv	228.52,msec,task-clock,228521368,100.00,,
+bitmap-and-handoffs/stat-parse-c/p3c.base.csv	13296,,page-faults,228521368,100.00,,
+bitmap-and-handoffs/stat-parse-c/p3c.base.csv	576080544,,cycles:u,228521368,100.00,,
+bitmap-and-handoffs/stat-parse-c/p3c.base.csv	192966003,,cycles:k,228521368,100.00,,
+bitmap-and-handoffs/stat-parse-c/p3c.base.csv	1471392320,,instructions:u,228521368,100.00,,
+bitmap-and-handoffs/stat-parse-c/p3c.base.csv	1594838,,branch-misses:u,228521368,100.00,,
+bitmap-and-handoffs/stat-parse-c/p3c.base.csv	14004134,,L1-dcache-load-misses:u,228521368,100.00,,
+bitmap-and-handoffs/stat-parse-c/p3c.base.csv	16,,probe_parser:ctxparse_p3c,228521368,100.00,,
+bitmap-and-handoffs/stat-parse-c/p3c.run.csv	# started on Tue Oct  6 04:17:08 2026
+bitmap-and-handoffs/stat-parse-c/p3c.run.csv	
+bitmap-and-handoffs/stat-parse-c/p3c.run.csv	5316.49,msec,task-clock,5316485536,100.00,,
+bitmap-and-handoffs/stat-parse-c/p3c.run.csv	13311,,page-faults,5316485536,100.00,,
+bitmap-and-handoffs/stat-parse-c/p3c.run.csv	18002904734,,cycles:u,5316485536,100.00,,
+bitmap-and-handoffs/stat-parse-c/p3c.run.csv	292877434,,cycles:k,5316485536,100.00,,
+bitmap-and-handoffs/stat-parse-c/p3c.run.csv	54419921633,,instructions:u,5316485536,100.00,,
+bitmap-and-handoffs/stat-parse-c/p3c.run.csv	57428221,,branch-misses:u,5316485536,100.00,,
+bitmap-and-handoffs/stat-parse-c/p3c.run.csv	215913149,,L1-dcache-load-misses:u,5316485536,100.00,,
+bitmap-and-handoffs/stat-parse-c/p3c.run.csv	594,,probe_parser:ctxparse_p3c,5316485536,100.00,,
+bitmap-and-handoffs/stat-parse-c/p4b.base.csv	# started on Tue Oct  6 04:17:14 2026
+bitmap-and-handoffs/stat-parse-c/p4b.base.csv	
+bitmap-and-handoffs/stat-parse-c/p4b.base.csv	215.22,msec,task-clock,215218614,100.00,,
+bitmap-and-handoffs/stat-parse-c/p4b.base.csv	13301,,page-faults,215218614,100.00,,
+bitmap-and-handoffs/stat-parse-c/p4b.base.csv	530803968,,cycles:u,215218614,100.00,,
+bitmap-and-handoffs/stat-parse-c/p4b.base.csv	190009842,,cycles:k,215218614,100.00,,
+bitmap-and-handoffs/stat-parse-c/p4b.base.csv	1340850412,,instructions:u,215218614,100.00,,
+bitmap-and-handoffs/stat-parse-c/p4b.base.csv	1510171,,branch-misses:u,215218614,100.00,,
+bitmap-and-handoffs/stat-parse-c/p4b.base.csv	13439368,,L1-dcache-load-misses:u,215218614,100.00,,
+bitmap-and-handoffs/stat-parse-c/p4b.base.csv	16,,probe_parser:ctxparse_p4b,215218614,100.00,,
+bitmap-and-handoffs/stat-parse-c/p4b.run.csv	# started on Tue Oct  6 04:17:14 2026
+bitmap-and-handoffs/stat-parse-c/p4b.run.csv	
+bitmap-and-handoffs/stat-parse-c/p4b.run.csv	5237.09,msec,task-clock,5237085963,100.00,,
+bitmap-and-handoffs/stat-parse-c/p4b.run.csv	13303,,page-faults,5237085963,100.00,,
+bitmap-and-handoffs/stat-parse-c/p4b.run.csv	17700529687,,cycles:u,5237085963,100.00,,
+bitmap-and-handoffs/stat-parse-c/p4b.run.csv	319687143,,cycles:k,5237085963,100.00,,
+bitmap-and-handoffs/stat-parse-c/p4b.run.csv	52186310446,,instructions:u,5237085963,100.00,,
+bitmap-and-handoffs/stat-parse-c/p4b.run.csv	65490251,,branch-misses:u,5237085963,100.00,,
+bitmap-and-handoffs/stat-parse-c/p4b.run.csv	189332554,,L1-dcache-load-misses:u,5237085963,100.00,,
+bitmap-and-handoffs/stat-parse-c/p4b.run.csv	747,,probe_parser:ctxparse_p4b,5237085963,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4b.base.csv	# started on Tue Oct  6 04:23:49 2026
+bitmap-and-handoffs/stat-parse-d/p4b.base.csv	
+bitmap-and-handoffs/stat-parse-d/p4b.base.csv	222.47,msec,task-clock,222470815,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4b.base.csv	13307,,page-faults,222470815,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4b.base.csv	539676965,,cycles:u,222470815,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4b.base.csv	203465209,,cycles:k,222470815,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4b.base.csv	1340857906,,instructions:u,222470815,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4b.base.csv	1523224,,branch-misses:u,222470815,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4b.base.csv	13494353,,L1-dcache-load-misses:u,222470815,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4b.base.csv	16,,probe_parser:ctxparse_p4b,222470815,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4b.run.csv	# started on Tue Oct  6 04:23:50 2026
+bitmap-and-handoffs/stat-parse-d/p4b.run.csv	
+bitmap-and-handoffs/stat-parse-d/p4b.run.csv	5191.45,msec,task-clock,5191447041,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4b.run.csv	13304,,page-faults,5191447041,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4b.run.csv	17551547354,,cycles:u,5191447041,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4b.run.csv	306297927,,cycles:k,5191447041,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4b.run.csv	51351609153,,instructions:u,5191447041,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4b.run.csv	64077663,,branch-misses:u,5191447041,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4b.run.csv	186014402,,L1-dcache-load-misses:u,5191447041,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4b.run.csv	735,,probe_parser:ctxparse_p4b,5191447041,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4c.base.csv	# started on Tue Oct  6 04:23:55 2026
+bitmap-and-handoffs/stat-parse-d/p4c.base.csv	
+bitmap-and-handoffs/stat-parse-d/p4c.base.csv	213.24,msec,task-clock,213243002,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4c.base.csv	13295,,page-faults,213243002,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4c.base.csv	520658593,,cycles:u,213243002,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4c.base.csv	200629344,,cycles:k,213243002,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4c.base.csv	1324089365,,instructions:u,213243002,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4c.base.csv	1501647,,branch-misses:u,213243002,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4c.base.csv	13391497,,L1-dcache-load-misses:u,213243002,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4c.base.csv	16,,probe_parser:ctxparse_p4c,213243002,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4c.run.csv	# started on Tue Oct  6 04:23:56 2026
+bitmap-and-handoffs/stat-parse-d/p4c.run.csv	
+bitmap-and-handoffs/stat-parse-d/p4c.run.csv	5219.18,msec,task-clock,5219178452,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4c.run.csv	13304,,page-faults,5219178452,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4c.run.csv	17650013559,,cycles:u,5219178452,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4c.run.csv	302562787,,cycles:k,5219178452,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4c.run.csv	53296430956,,instructions:u,5219178452,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4c.run.csv	70035846,,branch-misses:u,5219178452,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4c.run.csv	203645235,,L1-dcache-load-misses:u,5219178452,100.00,,
+bitmap-and-handoffs/stat-parse-d/p4c.run.csv	804,,probe_parser:ctxparse_p4c,5219178452,100.00,,
+bitmap-and-handoffs/stat-stli/p3c.base.csv	# started on Tue Oct  6 05:24:33 2026
+bitmap-and-handoffs/stat-stli/p3c.base.csv	
+bitmap-and-handoffs/stat-stli/p3c.base.csv	589854949,,cycles:u,233214725,100.00,,
+bitmap-and-handoffs/stat-stli/p3c.base.csv	1471424261,,instructions:u,233214725,100.00,,
+bitmap-and-handoffs/stat-stli/p3c.base.csv	64163718,,ls_bad_status2.stli_other:u,233214725,100.00,,
+bitmap-and-handoffs/stat-stli/p3c.base.csv	74315230,,ls_stlf:u,233214725,100.00,,
+bitmap-and-handoffs/stat-stli/p3c.base.csv	16,,probe_parser:ctxparse_p3c,233214725,100.00,,
+bitmap-and-handoffs/stat-stli/p3c.run.csv	# started on Tue Oct  6 05:24:33 2026
+bitmap-and-handoffs/stat-stli/p3c.run.csv	
+bitmap-and-handoffs/stat-stli/p3c.run.csv	14051733526,,cycles:u,4169769177,100.00,,
+bitmap-and-handoffs/stat-stli/p3c.run.csv	36375755775,,instructions:u,4169769177,100.00,,
+bitmap-and-handoffs/stat-stli/p3c.run.csv	1650297422,,ls_bad_status2.stli_other:u,4169769177,100.00,,
+bitmap-and-handoffs/stat-stli/p3c.run.csv	2119954846,,ls_stlf:u,4169769177,100.00,,
+bitmap-and-handoffs/stat-stli/p3c.run.csv	234,,probe_parser:ctxparse_p3c,4169769177,100.00,,
+bitmap-and-handoffs/stat-stli/p4c.base.csv	# started on Tue Oct  6 05:24:38 2026
+bitmap-and-handoffs/stat-stli/p4c.base.csv	
+bitmap-and-handoffs/stat-stli/p4c.base.csv	529395302,,cycles:u,212089500,100.00,,
+bitmap-and-handoffs/stat-stli/p4c.base.csv	1324256236,,instructions:u,212089500,100.00,,
+bitmap-and-handoffs/stat-stli/p4c.base.csv	55521129,,ls_bad_status2.stli_other:u,212089500,100.00,,
+bitmap-and-handoffs/stat-stli/p4c.base.csv	68547803,,ls_stlf:u,212089500,100.00,,
+bitmap-and-handoffs/stat-stli/p4c.base.csv	16,,probe_parser:ctxparse_p4c,212089500,100.00,,
+bitmap-and-handoffs/stat-stli/p4c.run.csv	# started on Tue Oct  6 05:24:38 2026
+bitmap-and-handoffs/stat-stli/p4c.run.csv	
+bitmap-and-handoffs/stat-stli/p4c.run.csv	14368172978,,cycles:u,4257990648,100.00,,
+bitmap-and-handoffs/stat-stli/p4c.run.csv	36707493664,,instructions:u,4257990648,100.00,,
+bitmap-and-handoffs/stat-stli/p4c.run.csv	1530870119,,ls_bad_status2.stli_other:u,4257990648,100.00,,
+bitmap-and-handoffs/stat-stli/p4c.run.csv	2368334054,,ls_stlf:u,4257990648,100.00,,
+bitmap-and-handoffs/stat-stli/p4c.run.csv	298,,probe_parser:ctxparse_p4c,4257990648,100.00,,

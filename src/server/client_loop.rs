@@ -4,16 +4,16 @@ use crate::client::{
     file::{ClientFiles, FileScope},
 };
 use crate::config::options::OptionOwner;
+use crate::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
 use crate::emulator::pane_screens::ScreenFlags;
 use crate::emulator::screen::ScreenMode;
 use crate::kernel::client_flags::ClientFlags;
 use crate::kernel::model_key::{ClientKey, WindowKey};
 use crate::mux::window::{PaneFlags, Windows};
-use crate::platform::bytes::build_c_string;
 use crate::platform::log::LogBytes;
-use crate::runtime::{DeadlineKind, DeadlineOwner, DueDeadline};
 use crate::server::{ServerActions, finish_client_loss, server_client_lost};
 use crate::server::{ServerBorrow, ServerIo};
+use crate::text::c_string_bytes;
 use crate::tty::TtyDriveOutcome;
 use crate::tty::{TtyFlags, TtyOutputCommand};
 use crate::ui::mode::Modes;
@@ -717,14 +717,11 @@ pub(crate) fn check_exit(server: ServerBorrow<'_>, key: ClientKey, force: bool) 
             ExitReply::Detach {
                 mode,
                 session,
-            } => {
-                let session_name = build_c_string(|message| message.bytes(session));
-                message::Detach {
-                    kill: *mode == DetachMode::KillParent,
-                    session: session_name.as_bytes(),
-                }
-                .encode()
+            } => message::Detach {
+                kill: *mode == DetachMode::KillParent,
+                session: c_string_bytes(session),
             }
+            .encode(),
         }
     });
     let _ = client.send(&outgoing);
@@ -806,7 +803,7 @@ mod tests {
                 let window_key = mux.with_registry_mut(|registry| {
                     let window_key = registry
                         .window_registry_mut()
-                        .create_window(Box::new(window));
+                        .create_window(window);
                     let link_key = registry
                         .winlinks_mut()
                         .add_winlink(session_key, 0)
@@ -992,9 +989,10 @@ mod tests {
         use super::*;
         use crate::app::core::CoreState;
         use crate::app::driver::{RoleDriver, run_role};
+        use crate::app::test_support::receive_input;
         use crate::mux::window::Pane;
         use crate::process::PaneProcessRecord;
-        use crate::runtime::test_support::{pending_endpoint, receive_input};
+        use crate::runtime::test_support::pending_endpoint;
 
         /// A pane with six binary bytes, four consumed by the parser and two by an optional pipe.
         async fn buffered_pane(core: &CoreState, driver: &mut RoleDriver, with_pipe: bool) -> PaneKey {
@@ -1016,7 +1014,7 @@ mod tests {
                 .set_used(104);
             core.mux_borrow()
                 .with_registry_and_pane_process_mut(|registry, processes| {
-                    let key = registry.insert_pane(Box::new(Pane::empty()));
+                    let key = registry.insert_pane(Pane::empty());
                     registry
                         .pane_mut(key)
                         .unwrap()

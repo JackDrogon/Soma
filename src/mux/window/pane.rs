@@ -21,14 +21,14 @@ use crate::kernel::queue_item::QueueItemId;
 use crate::kernel::style::Style;
 use crate::kernel::theme::ClientTheme;
 use crate::mux::ModelRegistry;
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::fnmatch;
 use crate::platform::log::LogBytes;
 use crate::platform::posix_regex::PosixRegex;
 use crate::process::PaneIo;
 use crate::process::PaneProcess;
 use crate::process::PaneResize;
-use crate::runtime::{DeadlineDispatchOrder, ModelLink, NativeEndpoint};
+use crate::runtime::{DeadlineDispatchOrder, NativeEndpoint};
+use crate::text::c_string_bytes;
 use bstr::BString;
 use std::collections::VecDeque;
 use std::os::fd::OwnedFd;
@@ -265,7 +265,7 @@ impl Pane {
     /// exit status when needed. The caller supplies the process companion's pending wait/editor facts.
     /// Unsupported pending-data queries do not prevent destruction.
     pub fn is_destroy_ready(&self, io: &PaneIo, wait_item: Option<QueueItemId>, editor_pending: bool) -> bool {
-        crate::runtime::probe::observe_pipe_queue(
+        crate::resource_probe::observe_pipe_queue(
             self.id
                 .get(),
             "destroy_ready",
@@ -648,16 +648,14 @@ impl Pane {
             .and_then(|pending| pending.advance(self, io));
     }
 
-    /// Tests owner-local pending work and endpoint presence, even if a descriptor already retired.
-    /// Parent-window lifecycle checks are added by the registry query view.
+    /// Tests owner-local pending work and PTY endpoint presence, even if a descriptor already retired.
+    /// The pipe does not count: a respawn keeps it open (C `spawn_pane()`). Parent-window lifecycle checks,
+    /// and the pipes of panes a window respawn destroys, are added by the registry query view.
     pub(super) fn respawn_needs_close(&self, io: &PaneIo) -> bool {
         self.pending_lifecycle
             .is_some()
             || io
                 .endpoint()
-                .is_some()
-            || io
-                .pipe_endpoint()
                 .is_some()
     }
 
@@ -937,7 +935,7 @@ impl Pane {
         descriptor: Option<OwnedFd>,
     ) -> Option<InputParserHandle> {
         if let Some(descriptor) = descriptor {
-            io.install_endpoint(NativeEndpoint::create(descriptor, ModelLink::Pane(self.id()), true, true));
+            io.install_endpoint(NativeEndpoint::create(descriptor, true, true));
         }
         screens.install_input_parser(InputParserHandle::new(input, InputOwner::Pane(self.model_key())))
     }
@@ -946,12 +944,12 @@ impl Pane {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::deadline::{DeadlineKind, DeadlineOwner};
     use crate::emulator::screen::ScreenMode;
     use crate::kernel::PaneBufferOffset;
     use crate::mux::window::Panes;
     use crate::mux::window::test_support;
     use crate::mux::window::test_support::window_empty;
-    use crate::runtime::{DeadlineKind, DeadlineOwner};
 
     mod mouse_positions {
         use crate::emulator::test_support::input::PaneFixture;
@@ -1459,7 +1457,6 @@ mod tests {
 
     mod layout_snapshot {
         use super::*;
-        use crate::kernel::slots::GenerationalKey;
 
         /// Given a pane layout, when zoom saves and restores it, then the original cell returns and zoom clears.
         #[test]
@@ -1536,7 +1533,6 @@ mod tests {
 
     mod appearance {
         use super::*;
-        use crate::kernel::slots::GenerationalKey;
 
         /// Given identical style caches, when only active dimming changes, then the pane needs redraw.
         #[test]
@@ -1703,12 +1699,7 @@ mod tests {
                     .get_mut(key)
                     .unwrap()
                     .io_mut()
-                    .install_endpoint(NativeEndpoint::create(
-                        endpoint.into(),
-                        ModelLink::Pane(pane.id()),
-                        true,
-                        true,
-                    ));
+                    .install_endpoint(NativeEndpoint::create(endpoint.into(), true, true));
                 mux.screens()
                     .with_pane_mut(key, |screens| {
                         screens

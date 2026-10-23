@@ -219,7 +219,7 @@ impl<'a> CommandPrinter<'a> {
                 command
                     .entry()
                     .name
-                    .to_bytes(),
+                    .as_bytes(),
             );
         self.out
             .push(b' ');

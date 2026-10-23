@@ -1,7 +1,7 @@
 //! Process startup composition, option/socket selection and entry helpers from tmux `tmux.c`.
 
 use bstr::{BString, ByteSlice};
-use std::ffi::{CStr, CString, OsStr};
+use std::ffi::OsStr;
 use std::fs::{self, DirBuilder};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -56,7 +56,7 @@ impl StartupOptions {
     /// on the first `-f`. Returns usage/version requests or usage failure for invalid options and
     /// operands conflicting with `-c`/`-D`; getopt may print its own option diagnostic first.
     fn parse(
-        args: &[&CStr],
+        args: &[&[u8]],
         flags: ClientFlags,
         config_files: Vec<BString>,
     ) -> std::result::Result<Self, StartupExit> {
@@ -73,7 +73,7 @@ impl StartupOptions {
         };
         let mut getopt = GetOpt::new(args, b"2c:CDdf:hlL:NqS:T:uUvV");
         while let Some((option, argument)) = getopt.next_opt() {
-            let value = || CStr::to_bytes(argument.expect("required option value"));
+            let value = || argument.expect("required option value");
             match option {
                 b'2' => tty_parse_features(b"256", b":,", &mut options.terminal_features, None),
                 b'c' => options.shell_command = Some(value().into()),
@@ -353,17 +353,14 @@ fn environment_uses_utf8() -> bool {
 /// socket failure prints its diagnostic and returns 1, otherwise the client role supplies the status.
 /// # Panics
 /// `arguments` must contain the process name at index zero.
-fn start(arguments: &[&CStr]) -> i32 {
+fn start(arguments: &[&[u8]]) -> i32 {
     // Step 1: capture environment and defaults even when parsing will exit early.
     let user_id = rustix::process::getuid().as_raw();
 
     let core = CoreOwner::new(TimeLocale::from_environment());
     let state = &*core;
     let mut flags = ClientFlags::empty();
-    if arguments[0]
-        .to_bytes()
-        .starts_with(b"-")
-    {
+    if arguments[0].starts_with(b"-") {
         flags.insert(ClientFlags::LOGIN);
     }
     // Capture environment and default config paths before even usage/version exits, as upstream does.
@@ -548,14 +545,14 @@ fn initialize_default_options(state: &CoreState) {
 }
 
 /// Unix process entry for tmux `main()`: retains raw argv bytes through startup and exits with its status.
-/// Owned C strings outlive every borrowed argument passed to the startup/role flow.
+/// Owned byte vectors outlive every borrowed argument passed to the startup/role flow.
 pub fn main() {
-    let arguments: Vec<CString> = std::env::args_os()
-        .map(|argument| CString::new(argument.into_vec()).expect("process argument contains NUL"))
+    let arguments: Vec<Vec<u8>> = std::env::args_os()
+        .map(|argument| argument.into_vec())
         .collect();
-    let arguments: Vec<&CStr> = arguments
+    let arguments: Vec<&[u8]> = arguments
         .iter()
-        .map(CString::as_c_str)
+        .map(Vec::as_slice)
         .collect();
     std::process::exit(start(&arguments))
 }
@@ -568,18 +565,9 @@ mod tests {
         use super::StartupOptions;
         use crate::kernel::client_flags::ClientFlags;
         use bstr::BString;
-        use std::ffi::CString;
 
         fn parse_options(arguments: &[&[u8]], defaults: Vec<BString>) -> StartupOptions {
-            let arguments = arguments
-                .iter()
-                .map(|argument| CString::new(*argument).unwrap())
-                .collect::<Vec<_>>();
-            let arguments = arguments
-                .iter()
-                .map(CString::as_c_str)
-                .collect::<Vec<_>>();
-            StartupOptions::parse(&arguments, ClientFlags::empty(), defaults).unwrap()
+            StartupOptions::parse(arguments, ClientFlags::empty(), defaults).unwrap()
         }
 
         #[test]

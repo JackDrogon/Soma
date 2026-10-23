@@ -272,23 +272,23 @@ mod tests {
 
     #[test]
     fn hexadecimal_prefixes_keep_signs_end_positions_and_saturation() {
-        let cases = [
-            (c"", 0, 0),
-            (c" \t+", 0, 0),
-            (c"0x", 0, 1),
-            (c"0xg", 0, 1),
-            (c" \t+0X41-U+42", 0x41, 7),
-            (c"-1!", u64::MAX, 2),
-            (c"-FFFFFFFFFFFFFFFF", 1, 17),
-            (c"FFFFFFFFFFFFFFFF", u64::MAX, 16),
-            (c"10000000000000000!", u64::MAX, 17),
-            (c"-10000000000000000!", u64::MAX, 18),
-            (c"000000000000000000000041", 0x41, 24),
-            (c"+ 41", 0, 0),
-            (c"\xff41", 0, 0),
+        let cases: [(&[u8], u64, usize); 13] = [
+            (b"", 0, 0),
+            (b" \t+", 0, 0),
+            (b"0x", 0, 1),
+            (b"0xg", 0, 1),
+            (b" \t+0X41-U+42", 0x41, 7),
+            (b"-1!", u64::MAX, 2),
+            (b"-FFFFFFFFFFFFFFFF", 1, 17),
+            (b"FFFFFFFFFFFFFFFF", u64::MAX, 16),
+            (b"10000000000000000!", u64::MAX, 17),
+            (b"-10000000000000000!", u64::MAX, 18),
+            (b"000000000000000000000041", 0x41, 24),
+            (b"+ 41", 0, 0),
+            (b"\xff41", 0, 0),
         ];
         for (text, value, consumed) in cases {
-            assert_eq!(hex_prefix(text.to_bytes()), (value, consumed), "{text:?}");
+            assert_eq!(hex_prefix(text), (value, consumed), "{text:?}");
         }
     }
 

@@ -1,6 +1,7 @@
 use super::ServerBorrow;
 use crate::client::ClientView;
 use crate::config::options::OptionOwner;
+use crate::deadline::{DeadlineKind, DueDeadline};
 use crate::emulator::screen::{Screen, ScreenMode};
 use crate::emulator::screen_output::ScreenAppearance;
 use crate::kernel::client_flags::ClientFlags;
@@ -11,7 +12,7 @@ use crate::mux::window::ScrollbarPosition;
 use crate::mux::window::visible::{window_position_is_visible, window_visible_ranges};
 use crate::platform::apply_termios;
 use crate::platform::log::{LogBytes, log_get_level};
-use crate::runtime::{DeadlineKind, DueDeadline, IoResources};
+use crate::runtime::IoResources;
 use crate::tty::driver::terminal_size;
 use crate::tty::keys::KeyTrie;
 use crate::tty::request_time;
@@ -84,7 +85,7 @@ pub fn open(server: ServerBorrow<'_>, key: ClientKey) -> Result<()> {
     if flags.intersects(ClientFlags::CONTROL) {
         return Ok(());
     }
-    let mut is_server_terminal = tty_name.as_slice() == crate::platform::PATH_TTY.to_bytes();
+    let mut is_server_terminal = tty_name.as_slice() == crate::platform::PATH_TTY.as_bytes();
     if !is_server_terminal {
         let (stdin, stdout, stderr) = (std::io::stdin(), std::io::stdout(), std::io::stderr());
         for descriptor in [stdin.as_fd(), stdout.as_fd(), stderr.as_fd()] {
@@ -1166,7 +1167,7 @@ mod tests {
             });
             // Then
             let names = client.read(|client| tty_get_features(client.effective_features()));
-            assert_eq!(names.as_bytes(), b"256,focus", "excluded clipboard was restored");
+            assert_eq!(names.as_slice(), b"256,focus", "excluded clipboard was restored");
         }
 
         /// Given a feature reply with an unknown name, when parsed, then only preceding names are applied.
@@ -1184,7 +1185,7 @@ mod tests {
             });
             // Then
             let names = client.read(|client| tty_get_features(client.effective_features()));
-            assert_eq!(names.as_bytes(), b"256", "features after the unknown name were applied");
+            assert_eq!(names.as_slice(), b"256", "features after the unknown name were applied");
         }
     }
 
@@ -1311,7 +1312,7 @@ mod tests {
 
     mod queries {
         use super::*;
-        use crate::runtime::DeadlineOwner;
+        use crate::deadline::DeadlineOwner;
 
         const COLOUR_QUERIES: &[u8] = b"\x1B]10;?\x1B\\\x1B]11;?\x1B\\";
 

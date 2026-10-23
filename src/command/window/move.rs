@@ -11,7 +11,7 @@ use crate::language::catalogue::window::CMD_MOVE_WINDOW_ENTRY;
 use crate::server::ServerActions;
 use crate::server::window_resizes::WindowResizes;
 
-pub(in crate::command) const CMD_MOVE_WINDOW_EXEC: CmdExec = cmd_move_window_exec;
+pub(crate) const CMD_MOVE_WINDOW_EXEC: CmdExec = cmd_move_window_exec;
 /// Executes `move-window` and `link-window`, port of `cmd_move_window_exec()` in `cmd-move-window.c`.
 /// `-r` renumbers the `-t` session; otherwise links `-s` at `-t` with `-a`/`-b` placement, `-k`
 /// replacement, and `-d` detached selection, then unlinks the source for move-window and recalculates

@@ -4,7 +4,7 @@ use crate::kernel::key::Key;
 use crate::kernel::model_key::ClientKey;
 use crate::kernel::model_key::PaneKey;
 use crate::kernel::mouse::MouseEvent;
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 use crate::ui::mode::Modes;
 use crate::ui::prompt::{
     Prompt, PromptContinuation, PromptFire, PromptInput, PromptKeyAction, PromptKeyResult, PromptResult,

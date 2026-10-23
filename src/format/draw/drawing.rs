@@ -14,8 +14,8 @@ use crate::kernel::model_key::PaneKey;
 use crate::kernel::style::StyleRange;
 use crate::kernel::style_line::StyleRanges;
 use crate::log_debug;
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::log::LogBytes;
+use crate::text::c_string_bytes;
 use bstr::BString;
 use std::rc::Rc;
 
@@ -1373,7 +1373,7 @@ mod tests {
                     .grid()
                     .line_text(0)
                     .unwrap();
-                assert_eq!(line.as_bytes(), expected, "input {input:?}");
+                assert_eq!(line.as_slice(), expected, "input {input:?}");
             }
         }
 
@@ -1425,8 +1425,7 @@ mod tests {
                     screen
                         .grid()
                         .line_text(0)
-                        .unwrap()
-                        .into_bytes(),
+                        .unwrap(),
                 );
                 assert_eq!(screen.cursor(), Point::default(), "{format:?}");
             }
@@ -1481,7 +1480,7 @@ mod tests {
                             .grid()
                             .line_text(0)
                             .unwrap()
-                            .as_bytes(),
+                            .as_slice(),
                         expected,
                         "{format}"
                     );
@@ -1538,7 +1537,7 @@ mod tests {
                     .grid()
                     .line_text(0)
                     .unwrap();
-                assert_eq!(line.as_bytes(), expected, "list {list:?}, width {width}");
+                assert_eq!(line.as_slice(), expected, "list {list:?}, width {width}");
             }
         }
 
@@ -1590,7 +1589,7 @@ mod tests {
                     .grid()
                     .line_text(0)
                     .unwrap();
-                assert_eq!(line.as_bytes(), expected, "list {list:?}");
+                assert_eq!(line.as_slice(), expected, "list {list:?}");
             }
         }
 
@@ -1632,7 +1631,7 @@ mod tests {
                 .grid()
                 .line_text(0)
                 .unwrap();
-            assert_eq!(line.as_bytes(), b"01234>");
+            assert_eq!(line.as_slice(), b"01234>");
         }
 
         /// Given hash escapes and an unterminated style, when drawn, then composition is skipped without ranges.
@@ -1734,7 +1733,7 @@ mod tests {
                     .grid()
                     .line_text(1)
                     .unwrap()
-                    .as_bytes(),
+                    .as_slice(),
                 b"  ab   cd   ef"
             );
             let range = ranges
@@ -1751,8 +1750,9 @@ mod tests {
                             .hyperlinks()
                             .unwrap()
                     )
-                    .as_deref(),
-                Some(c"https://example.invalid/")
+                    .as_ref()
+                    .map(|value| value.as_slice()),
+                Some(b"https://example.invalid/".as_slice())
             );
         }
     }

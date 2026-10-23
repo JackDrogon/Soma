@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::client::file::ClientFile;
 use crate::kernel::model_key::{ClientFileKey, ClientKey};
-use crate::kernel::owners::Owners;
+use crate::kernel::slots::SlotMap;
 
 /// Namespace for file stream indexes: one client or the role's own transfers.
 /// Non-owning scope keys keep equal stream numbers for different owners distinct;
@@ -18,25 +18,25 @@ pub enum FileScope {
 /// Owns file transfers and their scoped stream-number indexes for one role.
 #[derive(Default)]
 pub struct ClientFileRegistry {
-    client_files: Owners<ClientFileKey, ClientFile>,
+    client_files: SlotMap<ClientFileKey, ClientFile>,
     client_file_index: BTreeMap<(FileScope, i32), ClientFileKey>,
 }
 
 impl ClientFileRegistry {
     /// Atomically owns a file-transfer state and indexes its scoped stream number.
-    /// An occupied stream returns the untouched allocation in `Err` with no mutation;
+    /// An occupied stream returns the untouched value boxed in `Err` with no mutation;
     /// success transfers ownership but does not perform file I/O or invoke callbacks.
     pub(crate) fn try_insert_client_file(
         &mut self,
         scope: FileScope,
         stream: i32,
-        value: Box<ClientFile>,
+        value: ClientFile,
     ) -> std::result::Result<ClientFileKey, Box<ClientFile>> {
         if self
             .client_file_index
             .contains_key(&(scope, stream))
         {
-            return Err(value);
+            return Err(Box::new(value));
         }
         let key = self
             .client_files
@@ -79,10 +79,10 @@ impl ClientFileRegistry {
             .keys()
     }
 
-    /// Detaches the owner and its index before returning the allocation.
+    /// Detaches the owner and its index before returning the value.
     /// Callbacks and `Drop` must run only after this method returns.
     /// Stale or removed keys return `None`; no file I/O is performed here.
-    pub(crate) fn remove_client_file(&mut self, key: ClientFileKey) -> Option<Box<ClientFile>> {
+    pub(crate) fn remove_client_file(&mut self, key: ClientFileKey) -> Option<ClientFile> {
         let value = self
             .client_files
             .remove(key)?;

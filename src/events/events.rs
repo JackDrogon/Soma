@@ -24,7 +24,7 @@ impl<'a> Events<'a> {
 
     /// Whether the registry owns a hook sink for this exact event name.
     pub fn is_hook_event(&self, name: &[u8]) -> bool {
-        let name = crate::platform::bytes::c_string_bytes(name);
+        let name = crate::text::c_string_bytes(name);
         let registry = self
             .dispatch
             .registry();
@@ -211,7 +211,7 @@ pub(super) mod tests {
         count
     }
 
-    pub(in crate::events) fn assert_idle_dispatch(events: Events<'_>) {
+    pub(crate) fn assert_idle_dispatch(events: Events<'_>) {
         let owner = Rc::new(());
         let released = Rc::downgrade(&owner);
         let sink = events.add_sink(

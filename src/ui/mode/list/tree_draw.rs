@@ -16,12 +16,10 @@ use crate::kernel::style::Align;
 use crate::ui::prompt::PromptDrawContext;
 use bstr::BString;
 use std::cell::RefCell;
-use std::ffi::CStr;
 use std::mem;
 use std::rc::Rc;
 
-pub const MODE_TREE_PREFIX_FORMAT: &CStr =
-    c"#[fg=themelightgrey]#[bg=default]#[noacs]#{p/#{mode_tree_key_width}:#{?#{!=:#{mode_tree_key},},(#{mode_tree_key}),}}#{R:#{?mode_tree_parent_last,    ,#[acs]x#[fg=themelightgrey]#[bg=default]#[noacs]   },#{mode_tree_repeat}}#{?mode_tree_branch,#[acs]#{?mode_tree_last,mq,tq}+#[fg=themelightgrey]#[bg=default]#[noacs] ,}#{?mode_tree_has_children,#{?mode_tree_expanded,#[fg=themered]-#[fg=themelightgrey]#[bg=default]#[noacs] ,#[fg=themegreen]+#[fg=themelightgrey]#[bg=default]#[noacs] },#{?mode_tree_flat,,  }}";
+pub const MODE_TREE_PREFIX_FORMAT: &str = "#[fg=themelightgrey]#[bg=default]#[noacs]#{p/#{mode_tree_key_width}:#{?#{!=:#{mode_tree_key},},(#{mode_tree_key}),}}#{R:#{?mode_tree_parent_last,    ,#[acs]x#[fg=themelightgrey]#[bg=default]#[noacs]   },#{mode_tree_repeat}}#{?mode_tree_branch,#[acs]#{?mode_tree_last,mq,tq}+#[fg=themelightgrey]#[bg=default]#[noacs] ,}#{?mode_tree_has_children,#{?mode_tree_expanded,#[fg=themered]-#[fg=themelightgrey]#[bg=default]#[noacs] ,#[fg=themegreen]+#[fg=themelightgrey]#[bg=default]#[noacs] },#{?mode_tree_flat,,  }}";
 
 /// A frame's viewport and column widths, measured before styles are resolved.
 ///
@@ -242,7 +240,7 @@ impl<'a> TreeDraw<'a> {
         }
         let tagged = item.tagged();
         drop(state);
-        let prefix = formats.expand(MODE_TREE_PREFIX_FORMAT.to_bytes());
+        let prefix = formats.expand(MODE_TREE_PREFIX_FORMAT.as_bytes());
         TreeDrawRow {
             row,
             prefix,
@@ -408,7 +406,7 @@ impl<'a> TreeDraw<'a> {
                 .order()
                 .name()
                 .expect("tree sort order");
-            title.extend_from_slice(order_name.to_bytes());
+            title.extend_from_slice(order_name.as_bytes());
             if sort.reversed() != 0 {
                 title.extend_from_slice(b", reversed");
             }
@@ -450,7 +448,7 @@ impl<'a> TreeDraw<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{TreeItem, test_support};
+    use super::super::{ObjectTag, TreeItem, test_support};
     use super::*;
     use crate::config::options::OptionOwner;
     use crate::emulator::test_support::screen_write::ScreenOptions;
@@ -546,7 +544,6 @@ mod tests {
     mod rendering {
         use super::*;
         use crate::emulator::grid::GridStringFlags;
-        use crate::kernel::slots::GenerationalKey;
 
         /// Row sampling preserves an already-read row and observes changes to the next row.
         #[test]
@@ -557,12 +554,12 @@ mod tests {
             let core = options.core();
             let ui = core.ui_borrow();
             let tree = test_support::tree();
-            let first = tree.add(None, TreeItem::None, 1, b"first", None, true);
-            let second = tree.add(None, TreeItem::None, 2, b"second", None, true);
+            let first = tree.add(None, TreeItem::None, ObjectTag::Value(1), b"first", None, true);
+            let second = tree.add(None, TreeItem::None, ObjectTag::Value(2), b"second", None, true);
             tree.build_lines(ui, &[first, second], 0);
             tree.with_screen_mut(|screen| screen.init(ui.screen_resources(), 30, 2, 0));
             tree.model()
-                .prepare_rebuilt_geometry(&mut 0);
+                .prepare_rebuilt_geometry(&mut ObjectTag::Value(0));
             let mut draw = TreeDraw::new(tree.model());
             let layout = draw
                 .prepare_layout()
@@ -617,7 +614,7 @@ mod tests {
             let mode =
                 crate::mux::window::test_support::install_mode_screen(core, fixture.pane(), Screen::default());
             let mut tree = test_support::tree();
-            let row = tree.add(None, TreeItem::None, 1, b"row", None, true);
+            let row = tree.add(None, TreeItem::None, ObjectTag::Value(1), b"row", None, true);
             tree.build_lines(ui, &[row], 0);
             tree.with_screen_mut(|screen| screen.init(ui.screen_resources(), 45, 25, 0));
             tree.model()
@@ -625,7 +622,7 @@ mod tests {
             tree.model()
                 .cycle_preview();
             tree.model()
-                .prepare_rebuilt_geometry(&mut 0);
+                .prepare_rebuilt_geometry(&mut ObjectTag::Value(0));
             tree.model()
                 .mode()
                 .set(Some(mode));
@@ -722,7 +719,7 @@ mod tests {
             let mode =
                 crate::mux::window::test_support::install_mode_screen(core, fixture.pane(), Screen::default());
             let mut tree = test_support::tree();
-            let row = tree.add(None, TreeItem::None, 1, b"row", None, true);
+            let row = tree.add(None, TreeItem::None, ObjectTag::Value(1), b"row", None, true);
             tree.build_lines(ui, &[row], 0);
             tree.with_screen_mut(|screen| screen.init(ui.screen_resources(), 30, 10, 0));
             tree.model()
@@ -820,7 +817,7 @@ mod tests {
             for (has_row, width, height) in [(false, 8, 2), (true, 0, 2), (true, 8, 0)] {
                 let tree = test_support::tree();
                 if has_row {
-                    let row = tree.add(None, TreeItem::None, 1, b"row", None, true);
+                    let row = tree.add(None, TreeItem::None, ObjectTag::Value(1), b"row", None, true);
                     tree.build_lines(ui, &[row], 0);
                 }
                 {
@@ -901,7 +898,7 @@ mod tests {
                 }
             }
             let tree = test_support::tree();
-            let row = tree.add(None, TreeItem::None, 1, b"alpha", Some(b"detail"), true);
+            let row = tree.add(None, TreeItem::None, ObjectTag::Value(1), b"alpha", Some(b"detail"), true);
             tree.build_lines(ui, &[row], 0);
             {
                 let state = tree
@@ -915,7 +912,7 @@ mod tests {
                     .init(ui.screen_resources(), 30, 3, 0);
             }
             tree.model()
-                .prepare_rebuilt_geometry(&mut 0);
+                .prepare_rebuilt_geometry(&mut ObjectTag::Value(0));
             super::super::super::mode_tree::TreeKeys::new(&tree).tag_visible_rows(true);
             // When
             tree.draw_frame(ui, PaneKey::from_parts(1, 1).unwrap(), OptionOwner::GlobalWindow);

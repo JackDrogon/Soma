@@ -76,7 +76,6 @@ impl Drop for InputEffects {
 mod tests {
     use super::*;
     use crate::kernel::model_key::PaneKey;
-    use crate::kernel::slots::GenerationalKey;
 
     /// Spilling the inline buffer preserves every independently owned title in FIFO order.
     #[test]

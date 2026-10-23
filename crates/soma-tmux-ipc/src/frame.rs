@@ -23,16 +23,80 @@ use crate::{MessageType, PROTOCOL_VERSION};
 use std::fmt;
 
 /// Bytes in the fixed frame header: message type, length, peer ID and process ID, each a native-endian `u32`.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::{FrameHeader, MessageType, WIRE_HEADER_LEN};
+///
+/// assert_eq!(WIRE_HEADER_LEN, 16);
+/// assert_eq!(
+///     FrameHeader::outgoing(MessageType::MSG_READY, 0)
+///         .encode(0, false)
+///         .len(),
+///     WIRE_HEADER_LEN
+/// );
+/// ```
 pub const WIRE_HEADER_LEN: usize = 4 * size_of::<u32>();
 /// Largest frame, header included, that upstream imsg accepts.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::{MAX_IMSGSIZE, MAX_PAYLOAD_LEN, WIRE_HEADER_LEN};
+///
+/// assert_eq!(MAX_IMSGSIZE as usize, WIRE_HEADER_LEN + MAX_PAYLOAD_LEN);
+/// ```
 pub const MAX_IMSGSIZE: i32 = 16_384;
 /// High bit of the imsg length field, reserved for an attached descriptor rather than frame size.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::{FrameHeader, IMSG_FD_MARK, MessageType};
+///
+/// let with_fd = FrameHeader::outgoing(MessageType::MSG_IDENTIFY_STDOUT, 0).encode(0, true);
+/// let without_fd = FrameHeader::outgoing(MessageType::MSG_IDENTIFY_STDOUT, 0).encode(0, false);
+/// let length = |bytes: [u8; 16]| {
+///     u32::from_ne_bytes(
+///         bytes[4..8]
+///             .try_into()
+///             .unwrap(),
+///     )
+/// };
+/// assert_eq!(length(with_fd) ^ length(without_fd), IMSG_FD_MARK);
+/// ```
 pub const IMSG_FD_MARK: u32 = 0x80000000;
 
 /// Largest payload of one frame: upstream imsg_compose rejects a larger one.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::MAX_PAYLOAD_LEN;
+///
+/// assert_eq!(MAX_PAYLOAD_LEN, 16_368);
+/// ```
 pub const MAX_PAYLOAD_LEN: usize = MAX_IMSGSIZE as usize - WIRE_HEADER_LEN;
 
 /// Fields of `struct imsg_hdr`; a header alone does not own or validate its payload.
+///
+/// # Examples
+///
+/// A header survives an encode/decode round trip, with `encoded_len` filled in from the payload length:
+///
+/// ```
+/// use soma_tmux_ipc::{FrameHeader, MAX_IMSGSIZE, MessageType, WIRE_HEADER_LEN};
+///
+/// let header = FrameHeader::outgoing(MessageType::MSG_READY, 42);
+/// let bytes = header.encode(3, false);
+///
+/// let (decoded, descriptor) = FrameHeader::decode(bytes, MAX_IMSGSIZE as u32).unwrap();
+/// assert_eq!(decoded.message_type, u32::from(MessageType::MSG_READY));
+/// assert_eq!(decoded.encoded_len, (WIRE_HEADER_LEN + 3) as u32);
+/// assert_eq!(decoded.process_id, 42);
+/// assert!(!descriptor);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameHeader {
     /// The wire number of the message type, including unrecognized numbers on receipt.
@@ -47,6 +111,17 @@ pub struct FrameHeader {
 
 impl FrameHeader {
     /// Creates an outgoing header carrying `PROTOCOL_VERSION`; `encode` computes its length later.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::{FrameHeader, MessageType, PROTOCOL_VERSION};
+    ///
+    /// let header = FrameHeader::outgoing(MessageType::MSG_EXITING, 7);
+    /// assert_eq!(header.message_type, 205);
+    /// assert_eq!(header.encoded_len, 0);
+    /// assert_eq!(header.version(), PROTOCOL_VERSION);
+    /// ```
     pub fn outgoing(message_type: MessageType, process_id: u32) -> Self {
         Self {
             message_type: u32::from(message_type),
@@ -57,8 +132,39 @@ impl FrameHeader {
     }
 
     /// The sender's protocol version, restricted to the low peer-ID byte as in upstream `peerid & 0xff`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::{FrameHeader, MessageType};
+    ///
+    /// let header = FrameHeader {
+    ///     peer_id: 0x1208,
+    ///     ..FrameHeader::outgoing(MessageType::MSG_READY, 0)
+    /// };
+    /// assert_eq!(header.version(), 8);
+    /// ```
     pub fn version(self) -> u32 {
         self.peer_id & 0xff
+    }
+
+    /// Accepts version responses or a matching low peer-ID byte, as in upstream `peer_check_version()`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::{FrameHeader, MessageType};
+    ///
+    /// let from_version_7 = |message_type| FrameHeader {
+    ///     peer_id: 7,
+    ///     ..FrameHeader::outgoing(message_type, 0)
+    /// };
+    /// assert!(!from_version_7(MessageType::MSG_READY).version_accepted());
+    /// // A version reply is always read, whatever version the peer speaks.
+    /// assert!(from_version_7(MessageType::MSG_VERSION).version_accepted());
+    /// ```
+    pub fn version_accepted(self) -> bool {
+        self.message_type == u32::from(MessageType::MSG_VERSION) || self.version() == PROTOCOL_VERSION
     }
 
     /// Encodes native-endian fields, ignoring `self.encoded_len` and marking an attached descriptor.
@@ -66,6 +172,21 @@ impl FrameHeader {
     ///
     /// # Panics
     /// Panics if the total length cannot fit below the descriptor marker.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::{FrameHeader, IMSG_FD_MARK, MessageType};
+    ///
+    /// let header = FrameHeader::outgoing(MessageType::MSG_IDENTIFY_STDIN, 1);
+    /// let bytes = header.encode(0, true);
+    /// let wire_len = u32::from_ne_bytes(
+    ///     bytes[4..8]
+    ///         .try_into()
+    ///         .unwrap(),
+    /// );
+    /// assert_eq!(wire_len, 16 | IMSG_FD_MARK);
+    /// ```
     pub fn encode(self, payload_len: usize, descriptor: bool) -> [u8; WIRE_HEADER_LEN] {
         let frame_len = WIRE_HEADER_LEN
             .checked_add(payload_len)
@@ -101,6 +222,20 @@ impl FrameHeader {
     ///
     /// # Errors
     /// Returns `MalformedLength` unless the cleared length lies in `[WIRE_HEADER_LEN, max_frame_len]`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::{FrameHeader, MalformedLength, MessageType};
+    ///
+    /// let bytes = FrameHeader::outgoing(MessageType::MSG_WRITE, 1).encode(48, true);
+    /// let (header, descriptor) = FrameHeader::decode(bytes, 64).unwrap();
+    /// assert_eq!(header.encoded_len, 64);
+    /// assert!(descriptor);
+    ///
+    /// // The same frame is rejected under a smaller limit.
+    /// assert_eq!(FrameHeader::decode(bytes, 63), Err(MalformedLength));
+    /// ```
     pub fn decode(bytes: [u8; WIRE_HEADER_LEN], max_frame_len: u32) -> Result<(Self, bool), MalformedLength> {
         let (fields, _) = bytes.as_chunks::<4>();
         let wire_len = u32::from_ne_bytes(fields[1]);
@@ -119,6 +254,19 @@ impl FrameHeader {
 }
 
 /// The frame length was below the header size or above the limit.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::{FrameHeader, MalformedLength, WIRE_HEADER_LEN};
+///
+/// // A length field shorter than the header itself.
+/// let mut bytes = [0; WIRE_HEADER_LEN];
+/// bytes[4..8].copy_from_slice(&15_u32.to_ne_bytes());
+/// let error = FrameHeader::decode(bytes, 64).unwrap_err();
+/// assert_eq!(error, MalformedLength);
+/// assert_eq!(error.to_string(), "malformed frame length");
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MalformedLength;
 
@@ -133,7 +281,6 @@ impl std::error::Error for MalformedLength {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::version_accepted;
 
     /// Independent wire bytes keep the tests from comparing encode against itself.
     fn wire_header(wire_len: u32) -> [u8; WIRE_HEADER_LEN] {
@@ -233,7 +380,7 @@ mod tests {
                 peer_id,
                 ..FrameHeader::outgoing(message_type, 0)
             };
-            assert_eq!(version_accepted(header), accepted);
+            assert_eq!(header.version_accepted(), accepted);
         }
     }
 }

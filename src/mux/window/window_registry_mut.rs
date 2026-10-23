@@ -19,7 +19,7 @@ impl<'a> WindowRegistryMut<'a> {
 
     /// Owns, binds and publicly indexes a window with a freshly allocated ID.
     /// Ports the registration part of `window_create()`; starts with zero links/pins and no notifications.
-    pub(crate) fn create_window(&mut self, window: Box<Window>) -> WindowKey {
+    pub(crate) fn create_window(&mut self, window: Window) -> WindowKey {
         let id = self
             .registry
             .allocate_window_id();
@@ -186,7 +186,7 @@ mod tests {
                 height: 24,
             };
             for id in 0..2 {
-                let window = Box::new(test_support::window(&core, size));
+                let window = test_support::window(&core, size);
 
                 // When
                 core.mux_borrow()
@@ -194,8 +194,7 @@ mod tests {
                         let window = WindowRegistryMut::new(registry).create_window(window);
                         let settings =
                             crate::mux::emulator_settings::default_emulator_settings().window_defaults;
-                        let pane =
-                            Box::new(Pane::new(core.mux_borrow(), window, size.width, size.height, settings).0);
+                        let pane = Pane::new(core.mux_borrow(), window, size.width, size.height, settings).0;
                         let pane = PaneRecordsMut::new(registry).create_pane(pane);
 
                         // Then
@@ -225,8 +224,8 @@ mod tests {
         fn moving_between_windows_clears_the_old_history() {
             // Given
             let mut registry = ModelRegistry::new();
-            let old_window = WindowRegistryMut::new(&mut registry).create_window(Box::new(window_empty()));
-            let pane = PaneRecordsMut::new(&mut registry).create_pane(Box::new(Pane::empty()));
+            let old_window = WindowRegistryMut::new(&mut registry).create_window(window_empty());
+            let pane = PaneRecordsMut::new(&mut registry).create_pane(Pane::empty());
             registry
                 .window_mut(old_window)
                 .unwrap()
@@ -265,7 +264,7 @@ mod tests {
         fn revisiting_keeps_one_entry_and_removal_clears_only_visited() {
             // Given
             let mut registry = ModelRegistry::new();
-            let pane = PaneRecordsMut::new(&mut registry).create_pane(Box::new(Pane::empty()));
+            let pane = PaneRecordsMut::new(&mut registry).create_pane(Pane::empty());
             registry
                 .pane_mut(pane)
                 .unwrap()

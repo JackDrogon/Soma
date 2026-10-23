@@ -1,10 +1,10 @@
 use super::tty_native::TtyNativeLifecycle;
-use crate::kernel::identity::ResourceId;
+use crate::deadline::DeadlineState;
 use crate::runtime::channel;
-use crate::runtime::deadline_state::DeadlineState;
 use crate::runtime::flow::{
     IoTaskExit, ResourceEpoch, ResourceFlowProducer, TerminalCause, TransitBytes, TransportProgress,
 };
+use crate::runtime::identity::ResourceId;
 use crate::runtime::witness::Payload;
 use crate::runtime::{PollableTaskResource, QuiesceIntent, QuiesceOutcome};
 use crate::tty::Tty;
@@ -720,7 +720,7 @@ mod tests {
                         .resources()
                         .has_task(source)
                 );
-                let (active, exit) = join_terminal_task(&mut driver, IoTaskKind::TtyActive).await;
+                let (active, exit) = join_terminal_task(&mut driver, IoTaskKind::ChunkedWriter).await;
                 assert_eq!(
                     driver
                         .io_context()
@@ -744,7 +744,7 @@ mod tests {
                     TtyDriveOutcome::None
                 );
                 assert_retained(&core, key, fd, term);
-                let (restore, exit) = join_terminal_task(&mut driver, IoTaskKind::TtyRestore).await;
+                let (restore, exit) = join_terminal_task(&mut driver, IoTaskKind::QuiesceTask).await;
                 let restored = timeout(Duration::from_secs(2), async {
                     let mut restored = Vec::new();
                     while restored.len() < b"clear".len() {
@@ -886,8 +886,8 @@ mod tests {
         use super::{TtyDriveOutcome, TtyNativeLifecycle};
         use crate::app::driver::RoleDriver;
         use crate::client::test_support::register_test_client;
-        use crate::kernel::identity::{IoEpoch, ResourceId};
-        use crate::runtime::flow::{ResourceEpoch, TransportProgress};
+        use crate::runtime::flow::TransportProgress;
+        use crate::runtime::test_support;
         use crate::tty::TtyFlags;
         use std::rc::Rc;
 
@@ -902,10 +902,10 @@ mod tests {
                     .client_mut(key)
                     .expect("registered client")
                     .tty_mut();
-                let resource = ResourceId::new(1, 1).expect("resource identity");
+                let resource = test_support::resource(1);
                 tty.native_mut()
                     .register(
-                        ResourceEpoch::new(resource, IoEpoch::INITIAL),
+                        test_support::resource_epoch(resource, test_support::INITIAL_EPOCH),
                         Rc::new(TransportProgress::default()),
                     );
                 tty.remove_flags(tty.flags());
@@ -948,8 +948,8 @@ mod tests {
         use crate::runtime::build_current_thread;
         use crate::runtime::flow::{ResourceFlowProducer, TransportProgress, TryDataEntry, data_entry};
         #[cfg(soma_internal_resource_probe)]
-        use crate::runtime::witness::live_counts;
-        use crate::runtime::{IoResources, ModelLink, UnregisteredResource};
+        use crate::runtime::test_support::live_counts;
+        use crate::runtime::{IoResources, UnregisteredResource};
         use crate::tty::driver::{
             TtyDriverEvent, TtyOutputChunk, TtyOutputSender, set_nonblocking, tty_event_channel,
             tty_output_channel,
@@ -979,7 +979,7 @@ mod tests {
 
                 let mut resources = IoResources::default();
                 let resource = resources
-                    .try_register(UnregisteredResource::fd(master), ModelLink::Role)
+                    .try_register(UnregisteredResource::fd(master))
                     .expect("failed to register the PTY master");
                 let source = resources
                     .source(resource)
@@ -1098,7 +1098,7 @@ mod tests {
 
                 let mut resources = IoResources::default();
                 let resource = resources
-                    .try_register(UnregisteredResource::fd(master), ModelLink::Role)
+                    .try_register(UnregisteredResource::fd(master))
                     .expect("failed to register the PTY master");
                 let source = resources
                     .source(resource)
@@ -1167,7 +1167,11 @@ mod tests {
 
                 let mut physical = 0;
                 while let TryDataEntry::Ready(fact) = data_receiver.try_recv_entry() {
-                    assert_eq!(fact.source(), source, "write progress came from another resource");
+                    assert_eq!(
+                        crate::runtime::test_support::fact_source(&fact),
+                        source,
+                        "write progress came from another resource"
+                    );
                     physical = fact
                         .physical_offset()
                         .get();
@@ -1232,7 +1236,7 @@ mod tests {
 
                 let mut resources = IoResources::default();
                 let resource = resources
-                    .try_register(UnregisteredResource::fd(master), ModelLink::Role)
+                    .try_register(UnregisteredResource::fd(master))
                     .expect("failed to register the PTY master");
                 let source = resources
                     .source(resource)

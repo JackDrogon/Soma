@@ -1,6 +1,6 @@
 use super::format_entry::owned_format_value;
 use crate::kernel::error::bytes::{ByteWriter, build_bytes};
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 use bstr::BString;
 
 /// Appends decimal digits to a caller-owned list buffer without adding a separator or terminator.
@@ -75,7 +75,7 @@ pub(super) fn bool_value(value: bool) -> BString {
 #[cfg(test)]
 mod tests {
     use super::{BString, append_decimal, bounded_value, c_string_bytes, composed_value, nonempty_value};
-    use crate::platform::bytes::build_c_string;
+    use crate::platform::bytes::built_bytes;
     use bstr::ByteSlice;
 
     mod assembled_values {
@@ -140,11 +140,11 @@ mod tests {
     }
 
     #[test]
-    fn format_byte_boundary_adds_one_terminator_and_preserves_empty_semantics() {
-        let value = build_c_string(|value| value.bytes(&[b'a', 0xff, b'b']));
-        assert_eq!(value.to_bytes_with_nul(), &[b'a', 0xff, b'b', 0]);
-        let empty = build_c_string(|value| value.bytes(b""));
-        assert_eq!(empty.to_bytes_with_nul(), &[0]);
+    fn format_byte_boundary_preserves_raw_bytes_and_empty_semantics() {
+        let value = built_bytes(|value| value.bytes(&[b'a', 0xff, b'b']));
+        assert_eq!(value.as_slice(), &[b'a', 0xff, b'b']);
+        let empty = built_bytes(|value| value.bytes(b""));
+        assert_eq!(empty.as_slice(), b"");
         // The list callbacks report an empty join as no key at all.
         assert!(nonempty_value(&[]).is_none());
         assert_eq!(

@@ -24,10 +24,18 @@ def gated_line(lines, index):
     return follow
 
 
+TREES = sys.argv[2:] or ["src"]
+
+
+def rust_sources(root):
+    """The source trees named after the root (check.py passes `SOURCE_TREES`)."""
+    return sorted(path for tree in TREES for path in (root / tree).rglob("*.rs"))
+
+
 def test_module_files(root):
     """Files that are whole test modules (`#[cfg(test)] mod name;`)."""
     files = set()
-    for path in (root / "src").rglob("*.rs"):
+    for path in rust_sources(root):
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
         for index, line in enumerate(lines):
             if not line.strip().startswith("#[cfg(test)]"):
@@ -45,7 +53,7 @@ def test_module_files(root):
 
 def scan(root):
     skip_files = test_module_files(root)
-    for path in sorted((root / "src").rglob("*.rs")):
+    for path in rust_sources(root):
         if path.resolve() in skip_files:
             continue
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()

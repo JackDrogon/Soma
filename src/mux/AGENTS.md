@@ -15,7 +15,7 @@
 | 同一 registry 借用内的目标关系导航 `TargetNavigator`（`ModelRegistry::targets()`；`session_target`、`winlink_target`、`session_window_target`、`window_target`、`winlink_pane_target`、`pane_target`、`default_target`、`mouse_target`）与 session 偏好 `SessionChoice` | `target_navigator.rs` |
 | mux 状态段 `MuxState`（`CoreState` 按值持有）：registry cell、非持有 marked target 与有效性/匹配/设置规则、alert 状态；`borrow_registry` 是与 `MuxBorrow::with_registry` 同规则（拒绝嵌套共享借用）的短查询入口 | `mux_state.rs` |
 | 非持有标记快照 `MarkedTarget`：保留 partial/stale key 与初始/清空 index 的区别，不引用 command 查找策略 | `marked_target.rs` |
-| 共享 owner 容器与 link/pin 计数；代际 slot 存储 | `src/kernel/owners/`；`src/kernel/slots/` |
+| 共享 owner 容器与 link/pin 计数；代际 slot 存储 | `src/kernel/owners/`；`crates/soma-slots/`（经 `kernel::slots` 重导出） |
 | `Session` 聚合根、`SessionTime`、winlink 顺序/相邻查询（上游 `session.c`） | `session/session.rs` |
 | `SessionGroup` 状态与成员操作（上游 `session.c`） | `session/session_group.rs` |
 | 根上的 session 门面 `Sessions`（`Sessions::new(mux)`：创建数据步骤 `register_session`/`finish_session_creation`（中间的 ui 状态缓存更新由 `src/server/session_lifecycle.rs::create_session` 编排）、pin/unpin、回收数据步骤 `take_reclaimable_session`（检查与日志后交回 owner，编排在 `src/server/session_lifecycle.rs`）、活动/锁定（到期判定 `due_lock_session`，锁定用例在 `src/server/session_lock.rs`）、查找、renumber 的数据步骤（编排与旧 link 释放在 `src/server/session_links.rs::renumber_windows`）、theme/history 扇出；不发通知的数据步骤 `link_window`、`commit_current`、`retire`、`clear_history`、`remove_history`、`clear_link_alerts`、`take_links`）；按排序条件取相邻 session（`session_adjacent`，`switch-client -n/-p`）。attach/detach/destroy/选择用例在 `src/server/session_links.rs` | `session/sessions.rs` |

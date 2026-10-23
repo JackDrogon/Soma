@@ -1,11 +1,8 @@
-use std::ffi::CStr;
-
-// The fixed Linux baseline's <paths.h> values (`_PATH_BSHELL`, …) that tmux uses. They are C strings because the
-// shell path is also the exec fallback.
-pub const PATH_BSHELL: &CStr = c"/bin/sh";
-pub const PATH_DEFPATH: &CStr = c"/usr/bin:/bin";
-pub const PATH_TMP: &CStr = c"/tmp/";
-pub const PATH_TTY: &CStr = c"/dev/tty";
+// The fixed Linux baseline's <paths.h> values (`_PATH_BSHELL`, …) that tmux uses.
+pub const PATH_BSHELL: &str = "/bin/sh";
+pub const PATH_DEFPATH: &str = "/usr/bin:/bin";
+pub const PATH_TMP: &str = "/tmp/";
+pub const PATH_TTY: &str = "/dev/tty";
 
 #[cfg(test)]
 mod tests {
@@ -19,9 +16,9 @@ mod tests {
         let default = definition
             .default_string
             .expect("a string option has a default");
-        assert_eq!(default.as_bytes(), PATH_BSHELL.to_bytes());
+        assert_eq!(default.as_bytes(), PATH_BSHELL.as_bytes());
         assert_eq!(default, "/bin/sh", "the option shell changed");
-        assert_eq!(PATH_BSHELL.to_bytes_with_nul(), b"/bin/sh\0", "the exec shell changed");
+        assert_eq!(PATH_BSHELL.as_bytes(), b"/bin/sh", "the exec shell changed");
     }
 
     mod input_buffer_default {

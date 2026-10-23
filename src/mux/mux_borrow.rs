@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use crate::config::config_globals::ConfigGlobals;
+use crate::deadline::DeadlineState;
 use crate::emulator::{PaneScreenStore, PaneScreens};
 use crate::kernel::CompanionSlots;
 use crate::kernel::DeferredFree;
@@ -9,7 +10,6 @@ use crate::mux::ModelRegistry;
 use crate::mux::mux_state::MuxState;
 use crate::process::process_state::ProcessState;
 use crate::process::{PaneProcessRecord, PaneProcessRegistry};
-use crate::runtime::deadline_state::DeadlineState;
 use crate::runtime::deferred_frees::DeferredFrees;
 use crate::runtime::pending_work::PendingWork;
 use crate::text::width::WidthTable;
@@ -24,7 +24,7 @@ pub struct MuxBorrow<'a> {
     globals: &'a ConfigGlobals,
     screens: &'a PaneScreenStore,
     widths: &'a Rc<WidthTable>,
-    deferred_frees: &'a DeferredFrees,
+    deferred_frees: &'a DeferredFrees<DeferredFree>,
     pending_work: &'a PendingWork,
 }
 
@@ -37,7 +37,7 @@ pub struct MuxBorrowInit<'a> {
     pub globals: &'a ConfigGlobals,
     pub screens: &'a PaneScreenStore,
     pub widths: &'a Rc<WidthTable>,
-    pub deferred_frees: &'a DeferredFrees,
+    pub deferred_frees: &'a DeferredFrees<DeferredFree>,
     pub pending_work: &'a PendingWork,
 }
 
@@ -87,7 +87,7 @@ impl<'a> MuxBorrow<'a> {
     }
 
     /// Returns the deferred reclamation queue.
-    pub fn deferred_frees(self) -> &'a DeferredFrees {
+    pub fn deferred_frees(self) -> &'a DeferredFrees<DeferredFree> {
         self.deferred_frees
     }
 
@@ -273,7 +273,6 @@ mod tests {
     use super::*;
     use crate::app::core::test_support::test_core;
     use crate::config::options::{OptionDef, OptionOwner};
-    use crate::kernel::slots::GenerationalKey;
     use crate::mux::options::OptionViews;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 

@@ -8,7 +8,7 @@ use crate::kernel::error::{Error, MuxError};
 use crate::kernel::queue_item::QueueFlow;
 use crate::language::Command;
 
-pub(in crate::command) const CMD_RENAME_WINDOW_EXEC: CmdExec = cmd_rename_window_exec;
+pub(crate) const CMD_RENAME_WINDOW_EXEC: CmdExec = cmd_rename_window_exec;
 /// Executes `rename-window`, port of `cmd_rename_window_exec()` in `cmd-rename-window.c`.
 /// Expands/validates the name for `-t`, applies it, disables automatic rename, and refreshes borders/status.
 /// Invalid names are reported without renaming the window.

@@ -19,7 +19,7 @@ use bstr::BString;
 use std::cell::Cell as ValueCell;
 
 /// Port of `struct hooks_monitor`: a registry owns metadata and both registrations until explicit release.
-pub(in crate::events) struct HookMonitorState {
+pub(crate) struct HookMonitorState {
     options: HookOptionTarget,
     monitor: ValueCell<Option<MonitorKey>>,
     sink: ValueCell<Option<EventSinkKey>>,
@@ -345,9 +345,9 @@ mod tests {
     use crate::app::driver::{RoleDriver, run_role};
     use crate::command::target::{FindFlags, FindState};
     use crate::config::options::{OptionScope, OptionStore};
+    use crate::deadline::{DeadlineKind, DeadlineOwner};
     use crate::events::hooks::{HookMonitor, HookMonitorSpec};
     use crate::events::monitor::MonitorNotifyFlags;
-    use crate::runtime::{DeadlineKind, DeadlineOwner};
     use std::rc::Rc;
 
     mod cleanup {
@@ -382,7 +382,7 @@ mod tests {
                 let core = &self.core;
                 assert!(
                     crate::app::core::test_support::with_monitors_mut(core, |monitors| monitors
-                        .monitor_mut(self.key)
+                        .get_mut(self.key)
                         .is_some()),
                     "monitor set was removed before its sink"
                 );
@@ -456,7 +456,7 @@ mod tests {
                 .registry();
             assert!({
                 let mut sets = records.borrow_mut();
-                sets.monitor_mut(key)
+                sets.get_mut(key)
                     .is_none()
             });
             let deadlines = events
@@ -788,7 +788,7 @@ mod tests {
                     0
                 );
                 assert!(crate::app::core::test_support::with_monitors_mut(&core, |monitors| monitors
-                    .monitor_mut(key)
+                    .get_mut(key)
                     .is_none()));
                 assert!(
                     !core
@@ -862,7 +862,6 @@ mod tests {
         //! is taken when the set goes, and a stale one would otherwise name whatever
         //! the registry hands out next.
 
-        use std::ffi::CStr;
         use std::sync::Arc;
         use tokio::runtime::Builder;
 
@@ -876,12 +875,12 @@ mod tests {
             test_core,
         };
 
-        const HOOK_NAME: &CStr = c"@monitor-test";
+        const HOOK_NAME: &str = "@monitor-test";
 
         /// Reads the hook entry while the root retains its option store.
         fn with_hook_option<R>(core: &CoreState, read: impl FnOnce(&OptionEntry) -> R) -> R {
             core.options(OptionOwner::Global)
-                .with_entry(HOOK_NAME.to_bytes(), |option| {
+                .with_entry(HOOK_NAME.as_bytes(), |option| {
                     read(option.expect("the hook option was created by the monitor"))
                 })
         }
@@ -898,15 +897,15 @@ mod tests {
             })
         }
 
-        fn add_hook_monitor_with_format(core: &CoreState, format: &CStr) {
+        fn add_hook_monitor_with_format(core: &CoreState, format: &str) {
             let mut target = FindState::default();
             target.clear(FindFlags::empty());
             Hooks::new(core.events_borrow()).add_monitor(
                 HookMonitorSpec {
-                    name: HOOK_NAME.to_bytes(),
+                    name: HOOK_NAME.as_bytes(),
                     kind: MonitorTargetKind::MONITOR_SESSION,
                     id: -1,
-                    format: format.to_bytes(),
+                    format: format.as_bytes(),
                     flags: MonitorNotifyFlags::empty(),
                 },
                 target.snapshot(),
@@ -917,7 +916,7 @@ mod tests {
         }
 
         fn add_hook_monitor(core: &CoreState) {
-            add_hook_monitor_with_format(core, c"#{session_name}");
+            add_hook_monitor_with_format(core, "#{session_name}");
         }
 
         /// C hooks.c:428,326 and monitor.c:561,574 replace/unset one sink, deadline and retained session owner.
@@ -931,7 +930,7 @@ mod tests {
             let add = || {
                 Hooks::new(core.events_borrow()).add_monitor(
                     HookMonitorSpec {
-                        name: HOOK_NAME.to_bytes(),
+                        name: HOOK_NAME.as_bytes(),
                         kind: MonitorTargetKind::MONITOR_SESSION,
                         id: -1,
                         format: b"#{session_name}",
@@ -963,11 +962,11 @@ mod tests {
             assert_ne!(first, second);
             assert_eq!((pins(), sinks()), (Some(2), 1));
             assert!(crate::app::core::test_support::with_monitors_mut(&core, |sets| {
-                sets.monitor_mut(first)
+                sets.get_mut(first)
                     .is_none()
             }));
             assert!(crate::app::core::test_support::with_monitors_mut(&core, |sets| {
-                sets.monitor_mut(second)
+                sets.get_mut(second)
                     .is_some()
             }));
             assert!(
@@ -984,12 +983,12 @@ mod tests {
             let removed = globals
                 .global_options()
                 .borrow_mut()
-                .remove(HOOK_NAME.to_bytes());
+                .remove(HOOK_NAME.as_bytes());
             assert!(removed.is_none());
 
             assert_eq!((pins(), sinks()), (Some(1), 0));
             assert!(crate::app::core::test_support::with_monitors_mut(&core, |sets| {
-                sets.monitor_mut(second)
+                sets.get_mut(second)
                     .is_none()
             }));
             assert!(
@@ -1001,7 +1000,7 @@ mod tests {
                     .global_options()
                     .borrow();
                 options
-                    .get_only(HOOK_NAME.to_bytes())
+                    .get_only(HOOK_NAME.as_bytes())
                     .is_none()
             });
         }
@@ -1043,7 +1042,7 @@ mod tests {
                 };
                 Hooks::new(events).add_monitor(
                     HookMonitorSpec {
-                        name: HOOK_NAME.to_bytes(),
+                        name: HOOK_NAME.as_bytes(),
                         kind: MonitorTargetKind::MONITOR_SESSION,
                         id: -1,
                         format: b"#{session_name}",
@@ -1056,7 +1055,7 @@ mod tests {
                 );
                 let key = core
                     .options(option_owner)
-                    .with_entry(HOOK_NAME.to_bytes(), |entry| {
+                    .with_entry(HOOK_NAME.as_bytes(), |entry| {
                         HookMonitor::new(
                             events.hook_monitors(),
                             entry
@@ -1129,7 +1128,7 @@ mod tests {
                     assert_eq!(models.session_pins(retained), Some(1));
                 });
                 assert!(crate::app::core::test_support::with_monitors_mut(&core, |sets| {
-                    sets.monitor_mut(key)
+                    sets.get_mut(key)
                         .is_none()
                 }));
                 assert_eq!(
@@ -1186,7 +1185,7 @@ mod tests {
             // When
             Hooks::new(events).add_monitor(
                 HookMonitorSpec {
-                    name: HOOK_NAME.to_bytes(),
+                    name: HOOK_NAME.as_bytes(),
                     kind: MonitorTargetKind::MONITOR_SESSION,
                     id: -1,
                     format: b"#{session_name}-\xff",
@@ -1219,7 +1218,7 @@ mod tests {
                 )
                 .unwrap();
                 let serialized = monitor
-                    .to_bytes(HOOK_NAME.to_bytes())
+                    .to_bytes(HOOK_NAME.as_bytes())
                     .unwrap();
                 assert_eq!(serialized, b"@monitor-test::#{session_name}-\xff");
             });
@@ -1233,7 +1232,7 @@ mod tests {
                 .global_options()
                 .borrow_mut();
             let entry = options
-                .get_only_mut(HOOK_NAME.to_bytes())
+                .get_only_mut(HOOK_NAME.as_bytes())
                 .expect("hook option exists");
             let monitor = entry.take_monitor();
             drop(options);
@@ -1315,13 +1314,13 @@ mod tests {
             let core = shared_core();
 
             // An embedded NUL cannot reach here: the format arrives as a C string.
-            const FIRST: &CStr = c"#{session_name}";
-            const SECOND: &CStr = c"#{pane_dead}";
+            const FIRST: &str = "#{session_name}";
+            const SECOND: &str = "#{pane_dead}";
 
             add_hook_monitor_with_format(&core, FIRST);
             assert_eq!(
                 read_format(&core),
-                Some(BString::from(FIRST.to_bytes())),
+                Some(BString::from(FIRST)),
                 "the hook reports the format it was given, byte for byte",
             );
             assert_eq!(
@@ -1333,7 +1332,7 @@ mod tests {
             add_hook_monitor_with_format(&core, SECOND);
             assert_eq!(
                 read_format(&core),
-                Some(BString::from(SECOND.to_bytes())),
+                Some(BString::from(SECOND)),
                 "the replacement reports its own format, not the freed one",
             );
 

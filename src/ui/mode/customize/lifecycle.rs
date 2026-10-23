@@ -20,7 +20,7 @@ pub const WINDOW_CUSTOMIZE_MENU_ITEMS: [(&[u8], Key); 11] = [
     (b"Cancel", Key::from_char('q')),
 ];
 pub static WINDOW_CUSTOMIZE_MODE: WindowModeDescriptor =
-    WindowModeDescriptor::new(ModeKind::Customize, c"options-mode", WindowPanesFlags::empty());
+    WindowModeDescriptor::new(ModeKind::Customize, "options-mode", WindowPanesFlags::empty());
 
 pub(super) const WINDOW_CUSTOMIZE_HELP_LINES: [&[u8]; 12] = [
     b"#[fg=themelightgrey]   Enter, s #[#{E:tree-mode-border-style},acs]x#[default] Set %1 value",
@@ -39,7 +39,7 @@ pub(super) const WINDOW_CUSTOMIZE_HELP_LINES: [&[u8]; 12] = [
 /// Port of `window_customize_free()`: takes the editor handle, closes the tree, then cancels any active editor.
 /// Releases the state borrow before cleanup because tree/prompt teardown may reenter the mode.
 /// Returns the zoom the tree applied, for the caller to undo.
-pub(in crate::ui::mode) fn window_customize_mode_teardown(context: &mut ModeCtx<'_>) -> ModeFreed {
+pub(crate) fn window_customize_mode_teardown(context: &mut ModeCtx<'_>) -> ModeFreed {
     let state = context.state::<CustomizeModeState>();
     let (tree, editor) = {
         let mut state = state.borrow_mut();
@@ -58,7 +58,7 @@ pub(in crate::ui::mode) fn window_customize_mode_teardown(context: &mut ModeCtx<
 }
 
 /// Port of `window_customize_resize()`: resizes the shared tree to pane dimensions in cells without a state borrow.
-pub(in crate::ui::mode) fn window_customize_mode_resize(context: &mut ModeCtx<'_>, (sx, sy): (u32, u32)) {
+pub(crate) fn window_customize_mode_resize(context: &mut ModeCtx<'_>, (sx, sy): (u32, u32)) {
     let tree = context
         .state::<CustomizeModeState>()
         .borrow()
@@ -68,6 +68,6 @@ pub(in crate::ui::mode) fn window_customize_mode_resize(context: &mut ModeCtx<'_
 }
 
 /// Port of `window_customize_update()`: refreshes the editor-waiting overlay on the mode screen.
-pub(in crate::ui::mode) fn window_customize_mode_update(context: &mut ModeCtx<'_>) {
+pub(crate) fn window_customize_mode_update(context: &mut ModeCtx<'_>) {
     window_customize_draw_waiting(context);
 }

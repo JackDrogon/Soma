@@ -13,8 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 E2E = ROOT / "tests/e2e"
 sys.path.insert(0, str(E2E))
 
-import build_manifest as BUILD  # noqa: E402 - path is prepared just above.
-import resource_contract as CONTRACT  # noqa: E402
+import resource_contract as CONTRACT  # noqa: E402 - path is prepared just above.
 
 DRIVER = E2E / "check-resource-probe.py"
 SPEC = importlib.util.spec_from_file_location("check_resource_probe", DRIVER)
@@ -309,19 +308,6 @@ class ResourceProbeDriverTests(ProbeTestCase):
         self.assertEqual(report["server_identity"], {"pid": 123, "start_time_ticks": "456"})
         self.assertEqual(report["control_target"], {"pane_id": "%7", "client_pid": 4200})
 
-    def test_a_standalone_run_reports_no_identity_it_cannot_claim(self):
-        """A diagnostic without provenance is still a diagnostic. What it may
-        not do is leave fields that read like an acceptance claim."""
-        self.check.read_provenance()
-
-        self.check.write_report("PASS", True, 0)
-
-        report = json.loads((self.evidence / "report.json").read_text(encoding="utf-8"))
-        self.assertIsNone(report["identity"])
-        self.assertIsNone(report["source_manifest"])
-        self.assertIsNone(report["proofs"])
-        self.assertEqual(report["shutdown"], [])
-
     def test_run_local_artifact_receipts_are_relative_to_the_evidence_directory(self):
         """bwrap names the run `/tmp/work/...`; the report has to remain
         readable on the host. Command argv stays the namespace that actually
@@ -356,115 +342,6 @@ class ResourceProbeDriverTests(ProbeTestCase):
             self.assertNotIn("/tmp/work", entry["path"], name)
         recorded = json.loads((evidence / "actions.jsonl").read_text(encoding="utf-8"))
         self.assertEqual(recorded["argv"], sandbox_argv)
-
-
-class ProvenanceTests(ProbeTestCase):
-    """What a report is allowed to say about the build it came from."""
-
-    def setUp(self):
-        super().setUp()
-        self.build_path = self.root / "build-manifest.json"
-        self.proof_path = self.root / "proof-manifest.json"
-        self.sources = BUILD.scan_sources(ROOT)
-        self.write_build()
-        self.write_proofs()
-
-    def write_build(self, **overrides):
-        document = BUILD.build_document(
-            {
-                "source": "wp9-candidate-fixture",
-                "toolchain": "nightly-2026-03-03",
-                "profile": "debug",
-                "cfg": [PROBE.PROBE_CFG],
-                "rustflags": f"--cfg {PROBE.PROBE_CFG}",
-                "argv": ["fake-cargo", "build", "--locked"],
-            },
-            self.sources,
-            {
-                PROBE.PROBE_ARTIFACT: {
-                    "path": str(self.binary),
-                    "sha256": BUILD.sha256_file(self.binary),
-                }
-            },
-            {},
-        )
-        document.update(overrides)
-        self.build_path.write_text(json.dumps(document), encoding="utf-8")
-        return document
-
-    def write_proofs(self, **overrides):
-        document = {
-            "schema": PROBE.PROOF_MANIFEST_SCHEMA,
-            "fixture": False,
-            "build": {"sources_sha256": BUILD.sources_digest(self.sources)},
-            "receipts": [],
-        }
-        document.update(overrides)
-        self.proof_path.write_text(json.dumps(document), encoding="utf-8")
-
-    def bind(self, *, proofs=False):
-        check = PROBE.ResourceCheck(
-            self.binary,
-            self.root / "provenance.sock",
-            Path(tempfile.mkdtemp(dir=self.root)),
-            provenance=PROBE.Provenance(
-                self.build_path, self.proof_path if proofs else None
-            ),
-        )
-        check.read_provenance()
-        return check
-
-    def test_a_watched_build_becomes_the_reports_identity(self):
-        check = self.bind(proofs=True)
-
-        self.assertEqual(check.identity["source"], "wp9-candidate-fixture")
-        self.assertEqual(check.identity["profile"], PROBE.PROBE_ARTIFACT)
-        self.assertEqual(check.identity["artifact_sha256"], check.binary_sha256)
-        self.assertEqual(
-            check.source_manifest["sources_sha256"], BUILD.sources_digest(self.sources)
-        )
-        self.assertEqual(check.proofs["path"], str(self.proof_path))
-
-    def test_a_manifest_describing_another_binary_is_refused(self):
-        self.write_build()
-        document = json.loads(self.build_path.read_text(encoding="utf-8"))
-        other = self.root / "other-tmux"
-        other.write_bytes(b"a different probe build")
-        document["executables"][PROBE.PROBE_ARTIFACT] = {
-            "path": str(other),
-            "sha256": BUILD.sha256_file(other),
-        }
-        self.build_path.write_text(json.dumps(document), encoding="utf-8")
-
-        with self.assertRaises(CONTRACT.CheckFailure):
-            self.bind()
-
-    def test_a_build_without_the_probe_cfg_is_refused(self):
-        self.write_build(cfg=[], rustflags="")
-
-        with self.assertRaises(CONTRACT.CheckFailure):
-            self.bind()
-
-    def test_an_artifact_checksum_that_the_file_contradicts_is_refused(self):
-        self.write_build()
-        document = json.loads(self.build_path.read_text(encoding="utf-8"))
-        document["executables"][PROBE.PROBE_ARTIFACT]["sha256"] = "e" * 64
-        self.build_path.write_text(json.dumps(document), encoding="utf-8")
-
-        with self.assertRaises(CONTRACT.CheckFailure):
-            self.bind()
-
-    def test_fixture_proofs_are_refused_by_a_production_run(self):
-        self.write_proofs(fixture=True)
-
-        with self.assertRaises(CONTRACT.CheckFailure):
-            self.bind(proofs=True)
-
-    def test_proofs_collected_from_another_tree_are_refused(self):
-        self.write_proofs(build={"sources_sha256": "f" * 64})
-
-        with self.assertRaises(CONTRACT.CheckFailure):
-            self.bind(proofs=True)
 
 
 class ResourceContractTests(ProbeTestCase):

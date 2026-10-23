@@ -14,15 +14,14 @@ use crate::language::Command;
 use crate::ui::sort::{sort_get_key_bindings, sort_order_from_string};
 use crate::ui::status::status_message_plain;
 use bstr::{BStr, BString};
-use std::ffi::CStr;
 
 use crate::config::key_bindings::{KeyBinding, KeyTableRef};
 pub use crate::kernel::key::Key;
 use crate::platform::text_diagnostics::{LoggedCharacterTable, WidthTableExt};
 use crate::text::width::WidthTable;
 
-pub const LIST_KEYS_TEMPLATE: &CStr = c"#{?notes_only,#{key_prefix} #{p|#{key_string_width}:key_string} #{?key_note,#{key_note},#{key_command}},bind-key #{?key_has_repeat,#{?key_repeat,-r,  },} -T #{p|#{key_table_width}:key_table} #{p|#{key_string_width}:#{q|a:key_string}} #{key_command}}";
-pub(in crate::command) const CMD_LIST_KEYS_EXEC: CmdExec = cmd_list_keys_exec;
+pub const LIST_KEYS_TEMPLATE: &str = "#{?notes_only,#{key_prefix} #{p|#{key_string_width}:key_string} #{?key_note,#{key_note},#{key_command}},bind-key #{?key_has_repeat,#{?key_repeat,-r,  },} -T #{p|#{key_table_width}:key_table} #{p|#{key_string_width}:#{q|a:key_string}} #{key_command}}";
+pub(crate) const CMD_LIST_KEYS_EXEC: CmdExec = cmd_list_keys_exec;
 /// Ports `cmd_list_keys_get_prefix()` from `cmd-list-keys.c`.
 /// Names the global session prefix; an unbound prefix produces empty text.
 fn cmd_list_keys_get_prefix(prefix: Key, characters: &LoggedCharacterTable) -> BString {
@@ -274,7 +273,7 @@ fn print_key_bindings(
     let single = arguments.flag_count(b'1') != 0;
     let template = arguments
         .get(b'F')
-        .unwrap_or_else(|| BStr::new(LIST_KEYS_TEMPLATE.to_bytes()));
+        .unwrap_or_else(|| BStr::new(LIST_KEYS_TEMPLATE.as_bytes()));
     let mut ft = FormatTree::new_for_keys(
         command_pack.formats(),
         FormatContext::Jobs,

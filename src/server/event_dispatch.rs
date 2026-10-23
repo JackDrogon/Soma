@@ -20,7 +20,7 @@ pub fn fire(server: ServerBorrow<'_>, mut notification: Notification) {
         crate::log_debug!(
             "events_fire: {}: {}",
             LogBytes::new(name),
-            LogBytes::new(crate::platform::bytes::c_string_bytes(&values)),
+            LogBytes::new(crate::text::c_string_bytes(&values)),
         );
     }
 

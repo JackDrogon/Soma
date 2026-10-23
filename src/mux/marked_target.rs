@@ -61,7 +61,6 @@ impl MarkedTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernel::slots::GenerationalKey;
     use std::mem::needs_drop;
 
     #[test]

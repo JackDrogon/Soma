@@ -199,6 +199,11 @@ impl JobRegistry {
             })
     }
 
+    /// Registry jobs and their pending input.
+    #[cfg(soma_internal_resource_probe)]
+    pub const CENSUS_FAMILY: crate::runtime::census::OwnerFamily =
+        crate::runtime::census::OwnerFamily::new("job");
+
     /// Report the bytes jobs still hold. Descriptors, tasks and leases belong
     /// to the resource table; a job only owns the input it has not handed to
     /// its transport yet.
@@ -208,7 +213,7 @@ impl JobRegistry {
             let (bytes, storage) = job.input_payload();
             census.add_payload(bytes, storage);
         }
-        census.cover(crate::runtime::census::OwnerFamily::Job);
+        census.cover(Self::CENSUS_FAMILY);
     }
 
     /// Detaches both indexes and returns ownership for final release; stale IDs yield `None`.
@@ -490,7 +495,7 @@ fn quiesce_job(
     jobs: &mut JobRegistry,
     resources: &mut IoResources,
     id: JobId,
-    resource: crate::kernel::identity::ResourceId,
+    resource: crate::runtime::identity::ResourceId,
 ) -> Option<JobReleased> {
     let _ = resources.begin_quiesce(resource, QuiesceIntent::Close);
     if resources
@@ -528,10 +533,12 @@ mod tests {
     use super::*;
     use crate::app::core::test_support::test_core;
     use crate::app::driver::{RoleDriver, run_role};
-    use crate::kernel::identity::ResourceId;
     use crate::process::job::{JobInit, JobNotifications, JobOwner};
-    use crate::runtime::flow::{IoTaskExit, ResourceEpoch, ResourceFlowProducer, TerminalCause, TransitBytes};
-    use crate::runtime::{IoTaskKind, JobTerminalCause, ModelLink, TaskMetadata, UnregisteredResource, channel};
+    use crate::runtime::flow::{
+        IoFailure, IoTaskExit, ResourceEpoch, ResourceFlowProducer, TerminalCause, TransitBytes,
+    };
+    use crate::runtime::identity::ResourceId;
+    use crate::runtime::{IoTaskKind, StreamTerminalCause, TaskMetadata, UnregisteredResource, channel};
     use crate::server::ServerIo;
 
     /// Real child, indexed job and socket root; tests inject only the ordered driver events.
@@ -561,7 +568,7 @@ mod tests {
             .io()
             .resources_mut();
         let resource = resources
-            .try_register(UnregisteredResource::fd(OwnedFd::from(descriptor)), ModelLink::Job(id))
+            .try_register(UnregisteredResource::fd(OwnedFd::from(descriptor)))
             .unwrap();
         let source = resources
             .source(resource)
@@ -893,7 +900,7 @@ mod tests {
                     &mut io,
                     JobDriverEvent::Terminal {
                         source: job.source,
-                        cause: JobTerminalCause::Eof,
+                        cause: StreamTerminalCause::Eof,
                     },
                 );
                 let jobs = io
@@ -976,9 +983,10 @@ mod tests {
         run_role(|| async {
             let mut driver = RoleDriver::start(test_core()).unwrap();
             for terminal_first in [false, true] {
-                for cause in
-                    [JobTerminalCause::Eof, JobTerminalCause::Failed(io::ErrorKind::BrokenPipe, Some(32))]
-                {
+                for cause in [
+                    StreamTerminalCause::Eof,
+                    StreamTerminalCause::Failed(IoFailure::from_parts(io::ErrorKind::BrokenPipe, Some(32))),
+                ] {
                     let trace = Rc::new(RefCell::new(Vec::new()));
                     let completed = Rc::clone(&trace);
                     let complete = move |id, io: &mut ServerIo<'_>| {
@@ -1185,7 +1193,10 @@ mod tests {
                     &mut io,
                     JobDriverEvent::Terminal {
                         source: job.source,
-                        cause: JobTerminalCause::Failed(io::ErrorKind::BrokenPipe, Some(32)),
+                        cause: StreamTerminalCause::Failed(IoFailure::from_parts(
+                            io::ErrorKind::BrokenPipe,
+                            Some(32),
+                        )),
                     },
                 );
                 if shutdown {
@@ -1220,7 +1231,7 @@ mod tests {
                     &mut io,
                     JobDriverEvent::Terminal {
                         source: job.source,
-                        cause: JobTerminalCause::Cancelled,
+                        cause: StreamTerminalCause::Cancelled,
                     },
                 );
                 assert!(drive_job(&mut io, job.id).is_none());

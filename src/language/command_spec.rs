@@ -1,5 +1,3 @@
-use std::ffi::CStr;
-
 use super::{ArgumentParseSpec, CommandId};
 use crate::kernel::target::{FindFlags, TargetKind};
 
@@ -7,12 +5,12 @@ use crate::kernel::target::{FindFlags, TargetKind};
 /// Each static spec is the sole source of its metadata; execution is selected separately by [`CommandId`].
 pub struct CommandSpec {
     pub id: CommandId,
-    pub name: &'static CStr,
+    pub name: &'static str,
     /// One-line help text; an empty string represents an entry without a description.
-    pub description: &'static CStr,
-    pub alias: Option<&'static CStr>,
+    pub description: &'static str,
+    pub alias: Option<&'static str>,
     pub args: ArgumentParseSpec,
-    pub usage: &'static CStr,
+    pub usage: &'static str,
     pub source: CommandTargetSpec,
     pub target: CommandTargetSpec,
     pub flags: CmdEntryFlags,

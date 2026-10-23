@@ -1,0 +1,4 @@
+# /data/Work/JackDrogon/Code/Soma/_ref/progress/cmd-pipeline-perf/evidence/p17-wordsink/crit-main: 12 blocks, 0 excluded (sibling limit 50.0 permille)
+metric                                         n    change                95% CI  block sd  A1/A2 sd
+load-real/default-bindings308                 12    -3.66%      [-4.06%, -3.26%]     0.65%      nan%
+load-real/synthetic10k                        12    -3.85%      [-4.35%, -3.35%]     0.82%      nan%

@@ -1,0 +1,266 @@
+--- /data/Work/JackDrogon/Code/Soma/_ref/tmp/pin/lines9/src/command/parser/grammar.rs	2026-10-06 14:23:41.204699832 +0800
++++ /data/Work/JackDrogon/Code/Soma/_ref/tmp/pin/gram/src/command/parser/grammar.rs	2026-10-06 15:24:12.452915009 +0800
+@@ -16,7 +16,7 @@
+ use super::lexer::{CharacterSource, Lexer, Rejected, Token};
+ use super::tree::{ParseArgument, ParseCommand, ParseTree};
+ use super::{CmdParseFlags, Context};
+-use crate::command::arguments::ArgValue;
++use crate::command::arguments::{ArgString, ArgValue};
+ use crate::error::{CommandError, Error};
+ use crate::format::format_true;
+ use crate::platform::bytes::c_string_bytes;
+@@ -560,8 +560,9 @@
+     /// Whether the condition of the one-line `%if` the list opens with held;
+     /// its statement read that `%if`.
+     opening: Option<bool>,
+-    /// Start of the command's pending words while one of its `{ }` arguments is being read.
++    /// Start of this command's words in the arena, or in pending storage after its first block.
+     word_start: Option<usize>,
++    words_pending: bool,
+     commands: CommandScope,
+ }
+ 
+@@ -572,6 +573,7 @@
+             started: false,
+             opening: None,
+             word_start: None,
++            words_pending: false,
+             commands: CommandScope::new(parser),
+         }
+     }
+@@ -613,14 +615,15 @@
+                     Token::Word(word) | Token::Assignment(word) => {
+                         let word = mem::take(word);
+                         parser.shift()?;
+-                        parser
+-                            .pending_words
+-                            .push(ParseArgument::Value(ArgValue::String(word)));
++                        self.add_word(parser, word);
+                         continue;
+                     }
+                     Token::OpenBrace => {
+                         let start = parser.stack_height;
+                         parser.shift()?;
++                        if !self.words_pending {
++                            self.park_words(parser, word_start);
++                        }
+                         let block = Statements::new(StatementsKind::Block, start + 1, parser);
+                         return Ok(Step::Enter(Frame::Statements(block)));
+                     }
+@@ -631,12 +634,17 @@
+                         let arguments = &mut parser
+                             .tree
+                             .arguments;
+-                        let start = arguments.len();
+-                        arguments.extend(
+-                            parser
+-                                .pending_words
+-                                .drain(word_start..),
+-                        );
++                        let start = if self.words_pending {
++                            let start = arguments.len();
++                            arguments.extend(
++                                parser
++                                    .pending_words
++                                    .drain(word_start..),
++                            );
++                            start
++                        } else {
++                            word_start
++                        };
+                         let command = ParseCommand::new(line, start..arguments.len());
+                         self.add_command(parser, command);
+                     }
+@@ -685,13 +693,45 @@
+             parser.shift()?;
+             self.word_start = Some(
+                 parser
+-                    .pending_words
++                    .tree
++                    .arguments
+                     .len(),
+             );
++            self.words_pending = false;
++            self.add_word(parser, name);
++        }
++    }
++
++    /// Children must precede their parent's contiguous words in the arena.
++    #[cold]
++    #[inline(never)]
++    fn park_words(&mut self, parser: &mut Parser<'_, impl CharacterSource>, word_start: usize) {
++        self.word_start = Some(
+             parser
+                 .pending_words
+-                .push(ParseArgument::Value(ArgValue::String(name)));
+-        }
++                .len(),
++        );
++        parser
++            .pending_words
++            .extend(
++                parser
++                    .tree
++                    .arguments
++                    .drain(word_start..),
++            );
++        self.words_pending = true;
++    }
++
++    /// Plain commands write once; only parents suspended for a block need pending word storage.
++    fn add_word(&self, parser: &mut Parser<'_, impl CharacterSource>, word: ArgString) {
++        let words = if self.words_pending {
++            &mut parser.pending_words
++        } else {
++            &mut parser
++                .tree
++                .arguments
++        };
++        words.push(ParseArgument::Value(ArgValue::String(word)));
+     }
+ 
+     /// Adds a command. One that is empty (an assignment) or outside a taken
+@@ -842,6 +882,143 @@
+     use crate::environment::Environment;
+     use crate::error::Message;
+ 
++    /// Given plain statements and blocks at every argument position, when lists suspend and resume,
++    /// then child storage precedes each contiguous parent range and empty or assignment statements add nothing.
++    #[test]
++    fn mixed() {
++        let core = crate::app::core::test_support::test_core();
++        let input = CommandParseInput {
++            flags: CmdParseFlags::PARSE_ONLY,
++            ..Default::default()
++        };
++        let context = Context::new(&core, &input);
++        let mut parser = Parser::new(BufferInput::new(
++            b"plain a; next b\ncmd { head h } before { mid { leaf l } } after { end e }\ntail z\n\n%hidden H=1\nA=1\n",
++        ), &context);
++        let tree = parser
++            .parse()
++            .unwrap();
++        assert_eq!(tree.root, 4..8);
++        let ranges: Vec<_> = tree
++            .commands
++            .iter()
++            .map(|command| {
++                command
++                    .words
++                    .clone()
++            })
++            .collect();
++        assert_eq!(ranges, [4..6, 6..8, 8..10, 10..12, 0..2, 2..4, 12..18, 18..20]);
++        for (index, expected) in [(9, 1..2), (13, 0..1), (15, 2..3), (17, 3..4)] {
++            let ParseArgument::Commands(block) = &tree.arguments[index] else {
++                panic!("block retained")
++            };
++            assert_eq!(*block, expected);
++        }
++        let words: Vec<_> = tree
++            .arguments
++            .iter()
++            .filter_map(|argument| match argument {
++                ParseArgument::Value(ArgValue::String(word)) => Some(word.as_slice()),
++                _ => None,
++            })
++            .collect();
++        assert_eq!(
++            words,
++            [
++                b"plain".as_slice(),
++                b"a",
++                b"next",
++                b"b",
++                b"head",
++                b"h",
++                b"leaf",
++                b"l",
++                b"mid",
++                b"end",
++                b"e",
++                b"cmd",
++                b"before",
++                b"after",
++                b"tail",
++                b"z"
++            ]
++        );
++        assert!(
++            parser
++                .pending_words
++                .is_empty()
++        );
++        assert!(
++            parser
++                .pending_commands
++                .is_empty()
++        );
++    }
++
++    /// Given taken and rejected inline or multiline branches with nested blocks, when statements finish,
++    /// then only the chosen words and commands survive and rejected assignments have no effects.
++    #[test]
++    fn branches() {
++        for branch in [
++            b"%if 1 cmd { child x } tail %elif 1 cmd { bad { leaf x } } %else cmd { bad x } %endif".as_slice(),
++            b"%if 0 cmd { bad { leaf x } } %elif 1 cmd { child x } tail %else cmd { bad x } %endif",
++            b"%if 0 cmd { bad { leaf x } } %elif 0 cmd bad %else cmd { child x } tail %endif",
++            b"%if 1\ncmd { child x } tail\n%elif 1\ncmd { bad { leaf x } }\n%else\ncmd { bad x }\n%endif",
++            b"%if 0\n%hidden H=bad\nA=bad\ncmd { bad { leaf x } }\n%elif 1\ncmd { child x } tail\n%else\ncmd { bad x }\n%endif",
++            b"%if 0\ncmd { bad { leaf x } }\n%elif 0\ncmd bad\n%else\ncmd { child x } tail\n%endif",
++        ] {
++            let core = crate::app::core::test_support::test_core();
++            let input = CommandParseInput::default();
++            let context = Context::new(&core, &input);
++            let source = [b"before p\n".as_slice(), branch, b"\nafter z"].concat();
++            let mut parser = Parser::new(BufferInput::new(&source), &context);
++            let tree = parser.parse().unwrap();
++            assert_eq!(tree.root, 1..4);
++            let ranges: Vec<_> = tree.commands.iter().map(|command| command.words.clone()).collect();
++            assert_eq!(ranges, [2..4, 0..2, 4..7, 7..9]);
++            assert_eq!(tree.arguments.len(), 9);
++            let ParseArgument::Commands(block) = &tree.arguments[5] else { panic!("chosen block retained") };
++            assert_eq!(*block, 0..1);
++            assert!(parser.pending_words.is_empty());
++            assert!(parser.scopes.is_empty());
++            let environment = core.global_environment().borrow();
++            assert!(environment.find(b"H").is_none());
++            assert!(environment.find(b"A").is_none());
++        }
++    }
++
++    /// Given invalid delimiters after a plain or suspended statement, when parsing stops,
++    /// then the offending lookahead and its located line remain unchanged.
++    #[test]
++    fn delimiters() {
++        let core = crate::app::core::test_support::test_core();
++        let input = CommandParseInput {
++            file: Some(BString::from("f.conf")),
++            line: 17,
++            ..Default::default()
++        };
++        let context = Context::new(&core, &input);
++        for (source, line, close) in [
++            (b"cmd a\n}".as_slice(), 18, true),
++            (b"cmd { child x }\n}", 18, true),
++            (b"cmd a \\\n b }", 18, true),
++            (b"{ child x }", 17, false),
++        ] {
++            let mut parser = Parser::new(BufferInput::new(source), &context);
++            let error = parser
++                .parse()
++                .err()
++                .expect("invalid delimiter");
++            assert_eq!(error.message(), format!("f.conf:{line}: syntax error").as_bytes());
++            assert_eq!(parser.line(), line);
++            assert!(matches!(parser.lookahead, Some(Token::CloseBrace)) == close);
++            if !close {
++                assert!(matches!(parser.lookahead, Some(Token::OpenBrace)));
++            }
++        }
++    }
++
+     /// Given plain and fallback words around block and stack boundaries, when parsed from buffers or
+     /// differently chunked files, then raw trees, diagnostics, final lines and stack heights are identical.
+     #[test]

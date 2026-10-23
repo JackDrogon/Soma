@@ -7,7 +7,6 @@ use crate::kernel::error::{CommandError, Result};
 use crate::log_debug;
 use crate::platform::log::LogBytes;
 use bstr::BString;
-use std::ffi::CStr;
 use std::mem;
 
 /// The positional kind requested by a command's argument callback.
@@ -32,7 +31,7 @@ pub(crate) type ArgumentParseCallback = Option<fn(&Args, usize, &mut usize) -> R
 #[derive(Copy, Clone)]
 pub struct ArgumentParseSpec {
     /// ASCII flag letters/digits, followed by `:` for a required value or `::` for an optional value.
-    pub template: &'static CStr,
+    pub template: &'static str,
     /// Fewest positional arguments accepted.
     pub lower: u32,
     /// Most positional arguments accepted; `u32::MAX` leaves the count unbounded.
@@ -223,18 +222,17 @@ mod tests {
     use crate::language::{ArgString, ArgValue, Args};
     use crate::text::width::WidthTable;
     use bstr::BStr;
-    use std::ffi::CStr;
     use std::rc::Rc;
 
     mod flag_rules {
         use super::{
-            ArgString, ArgValue, Args, ArgumentParseSpec, BStr, CStr, CmdList, CommandError, Message, Rc,
+            ArgString, ArgValue, Args, ArgumentParseSpec, BStr, CmdList, CommandError, Message, Rc,
             parse_command, test_core,
         };
         use crate::command::table::CMD_TABLE;
         use crate::kernel::error::{Code, Result};
 
-        fn spec(template: &'static CStr) -> ArgumentParseSpec {
+        fn spec(template: &'static str) -> ArgumentParseSpec {
             ArgumentParseSpec {
                 template,
                 lower: 0,
@@ -244,7 +242,7 @@ mod tests {
         }
 
         fn parse(spec: &ArgumentParseSpec, words: &[&[u8]]) -> Result<Args> {
-            let mut values = vec![ArgValue::from(c"cmd")];
+            let mut values = vec![ArgValue::from("cmd")];
             values.extend(
                 words
                     .iter()
@@ -256,14 +254,14 @@ mod tests {
         /// Given empty and unusual templates, when every byte is a flag, then usage, validity and lookup agree.
         #[test]
         fn bytes() {
-            for template in [c"", c"09AZaz?_:!\x7f\x80\xff"] {
+            for template in ["", "09AZaz?_:!\x7f\u{80}\u{ff}"] {
                 let spec = spec(template);
                 for flag in 0..=u8::MAX {
                     let result = parse(&spec, &[&[b'-', flag]]);
                     if flag == b'-'
                         || (flag.is_ascii_alphanumeric()
                             && template
-                                .to_bytes()
+                                .as_bytes()
                                 .contains(&flag))
                     {
                         let args = result.unwrap();
@@ -298,7 +296,7 @@ mod tests {
         /// Given mixed flag groups, when scanned, then the earliest refusal wins and value tails are not flags.
         #[test]
         fn order() {
-            let spec = spec(c"at:o::");
+            let spec = spec("at:o::");
             for word in [b"-?!".as_slice(), b"-a?z"] {
                 let error = parse(&spec, &[word])
                     .err()
@@ -334,11 +332,11 @@ mod tests {
         /// Given repeated template flags, when parsed, then only their first occurrence defines value rules.
         #[test]
         fn first() {
-            let args = parse(&spec(c"xx:y:y::"), &[b"-xx", b"-y", b"value"]).unwrap();
+            let args = parse(&spec("xx:y:y::"), &[b"-xx", b"-y", b"value"]).unwrap();
             assert_eq!(args.flag_count(b'x'), 2);
             assert_eq!(args.get(b'x'), None);
             assert_eq!(args.get(b'y'), Some(BStr::new(b"value")));
-            let error = parse(&spec(c"xx:y:y::"), &[b"-y"])
+            let error = parse(&spec("xx:y:y::"), &[b"-y"])
                 .err()
                 .unwrap();
             assert!(matches!(
@@ -347,20 +345,20 @@ mod tests {
                     flag: b'y'
                 })
             ));
-            let args = parse(&spec(c"x::xy:y"), &[b"-x"]).unwrap();
+            let args = parse(&spec("x::xy:y"), &[b"-x"]).unwrap();
             assert!(
                 args.flag_entry(b'x')
                     .unwrap()
                     .optional_value()
             );
-            let args = parse(&spec(c"x:xx::"), &[b"-x", b"-?"]).unwrap();
+            let args = parse(&spec("x:xx::"), &[b"-x", b"-?"]).unwrap();
             assert_eq!(args.get(b'x'), Some(BStr::new(b"-?")));
         }
 
         /// Given required and optional values, when absent, separated or non-string, then consumption stays exact.
         #[test]
         fn values() {
-            let spec = spec(c"at:o::");
+            let spec = spec("at:o::");
             let args = parse(&spec, &[b"-o", b"-a", b"--", b"-?"]).unwrap();
             assert!(
                 args.flag_entry(b'o')
@@ -377,7 +375,7 @@ mod tests {
             let core = test_core();
             for flag in *b"to" {
                 let mut values = [
-                    ArgValue::from(c"cmd"),
+                    ArgValue::from("cmd"),
                     ArgValue::String(ArgString::from([b'-', flag].as_slice())),
                     ArgValue::Commands(Rc::new(CmdList::new(
                         core.client_borrow()
@@ -407,7 +405,7 @@ mod tests {
                     let mut values = [
                         ArgValue::from(entry.name),
                         ArgValue::String(ArgString::from([b'-', flag].as_slice())),
-                        ArgValue::from(c"value"),
+                        ArgValue::from("value"),
                     ];
                     let direct = entry
                         .args
@@ -415,10 +413,10 @@ mod tests {
                             &mut values.clone(),
                             entry
                                 .name
-                                .to_bytes(),
+                                .as_bytes(),
                             entry
                                 .usage
-                                .to_bytes(),
+                                .as_bytes(),
                         );
                     let registered = parse_command(&mut values, None, 0, Default::default());
                     match (direct, registered) {
@@ -502,10 +500,10 @@ mod tests {
                 let actual = callback(&args, index, &mut cursor).unwrap();
                 assert!(actual == expected, "seed {seed}, position {index}");
                 let value = if (seed >> (index % 9)) & 1 == 0 {
-                    ArgValue::from(c"")
+                    ArgValue::from("")
                 } else {
                     match (seed + index) % 3 {
-                        0 => ArgValue::from(c"name-\xff"),
+                        0 => ArgValue::from(b"name-\xff"),
                         1 => ArgValue::Commands(Rc::clone(&block)),
                         _ => ArgValue::None,
                     }
@@ -528,11 +526,11 @@ mod tests {
                 .widths(),
         ));
         let mut values = [
-            ArgValue::from(c"cmd"),
-            ArgValue::from(c"-a"),
-            ArgValue::from(c"-t"),
+            ArgValue::from("cmd"),
+            ArgValue::from("-a"),
+            ArgValue::from("-t"),
             ArgValue::String(ArgString::from(vec![0xff; 24])),
-            ArgValue::from(c"-tfused"),
+            ArgValue::from("-tfused"),
             ArgValue::String(ArgString::from(vec![b'x'; 24])),
             ArgValue::Commands(Rc::clone(&block)),
         ];
@@ -543,7 +541,7 @@ mod tests {
             .text()
             .as_ptr();
         let spec = ArgumentParseSpec {
-            template: c"a::t:",
+            template: "a::t:",
             lower: 2,
             upper: 2,
             cb: Some(|_, _, _| Ok(ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING)),
@@ -639,12 +637,12 @@ mod tests {
         fn optional_flags_leave_following_flags_and_raw_words_intact() {
             // Given
             let spec = ArgumentParseSpec {
-                template: c"a::b:",
+                template: "a::b:",
                 lower: 1,
                 upper: 1,
                 cb: None,
             };
-            let mut values: Vec<_> = [c"cmd", c"-a", c"-b", c"value", c"word-\xff"]
+            let mut values: Vec<_> = [b"cmd".as_slice(), b"-a", b"-b", b"value", b"word-\xff"]
                 .into_iter()
                 .map(ArgValue::from)
                 .collect();

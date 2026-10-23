@@ -9,9 +9,9 @@ use crate::mux::layout::custom::{
     commit_candidate_root, validate_candidate,
 };
 use crate::mux::layout::layout_print_tree;
-use crate::platform::bytes::c_string_bytes;
 use crate::server::layout_fix::{fix_panes, layout_changed};
 use crate::server::window_resizes::WindowResizes;
+use crate::text::c_string_bytes;
 
 /// Applies a custom layout's raw bytes and returns the unchanged select-layout error text on failure.
 /// Port of `layout_parse()`; requires a live window and discards only the candidate if parsing or fitting fails.

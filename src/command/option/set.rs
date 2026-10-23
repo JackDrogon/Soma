@@ -1,5 +1,4 @@
 use crate::events::hooks::{HookMonitorSpec, Hooks};
-use std::ffi::CStr;
 use std::ptr;
 
 use crate::command::table::{CmdExec, CmdResult};
@@ -23,9 +22,9 @@ use crate::events::monitor::{MonitorNotifyFlags, MonitorSubscription, monitor_pa
 use crate::kernel::error::{
     Code, CommandError, ConfigError, ControlError, Error, EventsError, OptionName as ErrorOptionName, Result,
 };
-use crate::platform::bytes::build_c_string;
+use crate::text::c_string_bytes;
 use bstr::{BStr, BString};
-pub(in crate::command) const CMD_SET_OPTION_EXEC: CmdExec = cmd_set_option_exec;
+pub(crate) const CMD_SET_OPTION_EXEC: CmdExec = cmd_set_option_exec;
 /// Port of `cmd_set_hook_event_exec()`: fires an expanded custom event with the command target payload.
 /// Reports and returns argument-count or name-prefix errors before dispatch; valid events pin their
 /// target objects while synchronous event callbacks run.
@@ -357,8 +356,8 @@ fn resolved_set_option_name(
 /// Values are captured before pane-wide unsets, which must not change the later local-presence decision.
 struct OptionUpdateFacts<'a> {
     name: &'a [u8],
-    /// C-string form of the optional array key, owned by the surrounding update phase.
-    array_key: Option<&'a CStr>,
+    /// Optional array key, bounded at its first NUL.
+    array_key: Option<&'a [u8]>,
     owner: OptionOwner,
     /// Local entry presence before pane-wide unsets, not inherited presence.
     is_set: bool,
@@ -388,17 +387,16 @@ fn update_selected_option(
     let command_pack = ctx.command_borrow();
     let target = ctx.target();
     let name_bytes = matched.name();
-    let array_key_c = matched
+    let array_key = matched
         .key()
-        .map(|key| build_c_string(|value| value.bytes(key)));
-    let array_key = array_key_c.as_deref();
+        .map(c_string_bytes);
     let owner = oo.owner(scope, target);
     let (is_set, array_item_is_set) = oo.with(|options| {
         let option = options.get_only(name_bytes);
         let array_item_is_set = match array_key {
             Some(key) => option.is_some_and(|option| {
                 option
-                    .array_item(key.to_bytes())
+                    .array_item(key)
                     .is_some()
             }),
             _ => false,
@@ -541,7 +539,7 @@ fn unset_window_pane_options(
                 {
                     return Ok(None);
                 }
-                pane_options.unset(name_bytes, array_key.map(CStr::to_bytes), None)
+                pane_options.unset(name_bytes, array_key, None)
             });
         if let Some(monitor) = result? {
             removed_monitors.push(monitor);
@@ -598,8 +596,7 @@ fn mutate_selected_option(
             }
             _ => None,
         };
-        let monitor =
-            oo.with_mut(|options| options.unset(name_bytes, array_key.map(CStr::to_bytes), prepared))?;
+        let monitor = oo.with_mut(|options| options.unset(name_bytes, array_key, prepared))?;
         if let Some(monitor) = monitor {
             removed_monitors.push(monitor);
         }
@@ -619,13 +616,13 @@ fn mutate_selected_option(
         let Some(value) = value else {
             return Err(ConfigError::OptionValueEmpty.into());
         };
-        let value = build_c_string(|output| output.bytes(value));
+        let value = c_string_bytes(value);
         let definition = definition.expect("an array option has a definition");
         oo.set_array(
             |bytes| crate::command::parser::parse(command_pack, bytes, None),
             definition,
             array_key,
-            &value,
+            value,
             append,
         )
     };
@@ -745,7 +742,7 @@ mod tests {
                     },
                     definition,
                     None,
-                    c"if -x {",
+                    b"if -x {",
                     false,
                 )
                 .unwrap_err();
@@ -776,14 +773,14 @@ mod tests {
             };
 
             for (value, expected) in [
-                (c"if -x {", b"syntax error".as_slice()),
-                (c"ARRAY_PARSE_SEEN=yes\ndisplay-message replacement", b"bad array key: 4294967296"),
+                (b"if -x {".as_slice(), b"syntax error".as_slice()),
+                (b"ARRAY_PARSE_SEEN=yes\ndisplay-message replacement", b"bad array key: 4294967296"),
             ] {
                 let error = selected
                     .set_array(
                         |bytes| crate::command::parser::parse(core.command_borrow(), bytes, None),
                         definition,
-                        Some(c"4294967296"),
+                        Some(b"4294967296"),
                         value,
                         false,
                     )
@@ -854,7 +851,7 @@ mod tests {
                     },
                     definition,
                     None,
-                    c"if -x {",
+                    b"if -x {",
                     false,
                 )
                 .unwrap_err();
@@ -881,8 +878,8 @@ mod tests {
                     crate::command::parser::parse(core.command_borrow(), bytes, None)
                 },
                 definition,
-                Some(c"4294967296"),
-                c"display-message replacement",
+                Some(b"4294967296"),
+                b"display-message replacement",
                 false,
             );
             assert!(parsed, "command parsing precedes array key validation");
@@ -1559,7 +1556,7 @@ mod tests {
                         .append(None, cmdq_get_command(list, None));
                     assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 1);
                     assert!(crate::app::core::test_support::with_monitors_mut(&core, |sets| {
-                        sets.monitor_mut(key)
+                        sets.get_mut(key)
                             .is_none()
                     }));
                 }

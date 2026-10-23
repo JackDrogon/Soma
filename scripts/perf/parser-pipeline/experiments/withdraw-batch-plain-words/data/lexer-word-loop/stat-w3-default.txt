@@ -1,0 +1,21 @@
+TRACE perf-stat probe label=p6a symbol='<parser::command::parser::Context>::parse' address=0x000000000050ec20
+TRACE perf-stat start label=p6a kind=base filter=^nomatch$
+TRACE perf-stat start label=p6a kind=run filter=^lex-grammar-ast/default-bindings308/descent$
+TRACE perf-stat probe label=w3a symbol='<parser::command::parser::Context>::parse' address=0x000000000050f170
+TRACE perf-stat start label=w3a kind=base filter=^nomatch$
+TRACE perf-stat start label=w3a kind=run filter=^lex-grammar-ast/default-bindings308/descent$
+TRACE perf-stat probe label=w3b symbol='<parser::command::parser::Context>::parse' address=0x000000000050f170
+TRACE perf-stat start label=w3b kind=base filter=^nomatch$
+TRACE perf-stat start label=w3b kind=run filter=^lex-grammar-ast/default-bindings308/descent$
+TRACE perf-stat probe label=p6b symbol='<parser::command::parser::Context>::parse' address=0x000000000050ec20
+TRACE perf-stat start label=p6b kind=base filter=^nomatch$
+TRACE perf-stat start label=p6b kind=run filter=^lex-grammar-ast/default-bindings308/descent$
+per iteration                        p6a           w3a           w3b           p6b
+iterations                         20023         20148         20542         20769
+cycles:u                      6.7066e+05    6.6396e+05     6.699e+05    6.5411e+05
+instructions:u                2.2387e+06    2.2353e+06    2.2343e+06    2.2382e+06
+ls_bad_status2.stli_other:u         43750         35418         35294         44036
+branch-misses:u                     2265        2334.8        2342.8        2291.8
+de_dis_uop_queue_empty_di0:u         35495         32398         33310         31546
+op_cache_hit_miss.op_cache_miss:u         25245         28677         27552         24579
+cpu55 busy=4%

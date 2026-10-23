@@ -686,7 +686,7 @@ impl ModeStateScreen for DisplayPanesModeState {
 }
 
 pub static WINDOW_PANES_MODE: WindowModeDescriptor =
-    WindowModeDescriptor::new(crate::ui::mode::ModeKind::Panes, c"panes-mode", WindowPanesFlags::all());
+    WindowModeDescriptor::new(crate::ui::mode::ModeKind::Panes, "panes-mode", WindowPanesFlags::all());
 
 impl DisplayPanesModeState {
     /// Installs the selection owner after preparation or command expansion.
@@ -939,7 +939,7 @@ impl DisplayPanesModeState {
 }
 /// Resizes the installed mode screen, ends its state borrow, then prepares and redraws the preview.
 /// Port of `window_panes_resize()`; format expansion during redraw may reenter the mode.
-pub(in crate::ui::mode) fn window_panes_mode_resize(context: &mut ModeCtx<'_>, (sx, sy): (u32, u32)) {
+pub(crate) fn window_panes_mode_resize(context: &mut ModeCtx<'_>, (sx, sy): (u32, u32)) {
     {
         let state = context.state::<DisplayPanesModeState>();
         state
@@ -952,7 +952,7 @@ pub(in crate::ui::mode) fn window_panes_mode_resize(context: &mut ModeCtx<'_>, (
 
 /// Removes the timer and frees mode resources, returning redraw, unzoom and client-pin release data.
 /// Port of `window_panes_free()`; the caller releases the pin after unzoom and before restoring the next mode.
-pub(in crate::ui::mode) fn window_panes_mode_teardown(context: &mut ModeCtx<'_>) -> ModeFreed {
+pub(crate) fn window_panes_mode_teardown(context: &mut ModeCtx<'_>) -> ModeFreed {
     // Step 1: cancel the timer before taking the selection out of the retained state.
     let (_, owner) = context.deadline_owner();
     let mux = context
@@ -1637,7 +1637,7 @@ mod tests {
                 .mux_borrow()
                 .with_registry_and_screens_mut(|registry, records| {
                     let id = registry.allocate_pane_id();
-                    let key = registry.insert_pane(Box::new(pane));
+                    let key = registry.insert_pane(pane);
                     registry
                         .pane_mut(key)
                         .unwrap()

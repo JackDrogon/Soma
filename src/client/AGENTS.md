@@ -28,7 +28,7 @@ server 侧 `Client` 的连接、identify、输入与文件传输。client **进�
 | TTY 事件分派 `ClientTtyEvents`：按稳定 client 身份，key/output 分派前结束借用 | `client_tty_events.rs` |
 | identify 字段的提交操作 `ClientIdentify`（每个字段一个方法，收已解码的值；`finish` 提交身份并返回 `IdentifiedClient`：Control，或带 stdin 的 Terminal）；终端安装 `install_identified_terminal`（成功交回 `#[must_use]` 凭证 `InstalledTerminal`，由 connection 在 resize 后 `finish`：设 TERMINAL、关 identify stdout；初始化失败的 quiesce/forget/关 stdout 留在这里）；client-created 之后的 `finish_identified_client`（paste 过期，返回本 client 是否启动配置）；resize redraw / wakeup 的 client 状态步骤。协议解码与入站分发在 `src/connection/`，client 不按消息类型分支 | `client_messages.rs`；`src/connection/` |
 | 标题、theme 的纯状态步骤 `ClientAppearance`（只借 `ClientState`：标题比较/提交、theme 提交与比较、terminal palette 提交）；要展开 format 的编排在 `src/server/client_appearance.rs`；事件 target 的唯一规则 `ClientView::notification_target` | `client_appearance.rs`、`client_view.rs` |
-| `ClientRegistry`：client 的 pinned owner 存储、accept 顺序 `client_order`，以及经显式 `&ModelRegistry` 的 session/current window/pane 关系查询（`CoreState.clients`，经 `ClientBorrow::{with_clients[_mut], with_registry_and_clients[_mut]}` 借用） | `client_registry.rs` |
+| `ClientRegistry`：client 的 pinned owner 存储、accept 顺序 `client_order`，持有某个 peer 的 client `client_with_peer`（driver 按它路由帧、判 client 丢失），以及经显式 `&ModelRegistry` 的 session/current window/pane 关系查询（`CoreState.clients`，经 `ClientBorrow::{with_clients[_mut], with_registry_and_clients[_mut]}` 借用） | `client_registry.rs` |
 | 具体 stores 上的 client 目标查询 `ClientTargets`（`client_target`、`inside_pane`、`current_client`、`best_client`），不持有根或对象 pin | `client_targets.rs` |
 | 已 attach client 的纯排序快照 `client_ranks`：尺寸、创建/活动时间与原始字节名字 | `sort.rs` |
 | 共享测试 fixture（注册测试 client、identify 环境） | `test_support.rs`（仅 `cfg(test)`） |

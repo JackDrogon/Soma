@@ -1,5 +1,6 @@
 use super::clipboard_requests::ClipboardRequests;
 use super::{InputParser, InputRequest, InputRequestId, InputRequestKind, InputTerminator};
+use crate::deadline::DeadlineKind;
 use crate::emulator::input::INPUT_REQUEST_TIMEOUT;
 use crate::emulator::input_borrow::InputBorrow;
 use crate::emulator::screen_write::ScreenWriter;
@@ -7,10 +8,10 @@ use crate::kernel::colour::Colour;
 use crate::kernel::error::bytes::ByteWriter;
 use crate::kernel::model_key::ClientKey;
 use crate::kernel::theme::ClientTheme;
-use crate::platform::bytes::{build_c_string, c_string_bytes};
+use crate::platform::bytes::built_bytes;
 use crate::platform::get_timer;
 use crate::platform::log::LogBytes;
-use crate::runtime::DeadlineKind;
+use crate::text::c_string_bytes;
 use tokio::time::{Duration, Instant};
 
 /// A typed answer from a client's terminal, borrowing clipboard bytes only for dispatch.
@@ -41,14 +42,14 @@ impl InputReply<'_> {
 }
 
 /// Reply effects and terminal queries over one parser's ordered queue.
-pub(in crate::emulator::input) struct ReplyDispatch<'a> {
+pub(crate) struct ReplyDispatch<'a> {
     input: InputBorrow<'a>,
     parser: &'a mut InputParser,
 }
 
 impl<'a> ReplyDispatch<'a> {
     /// Borrows the role and parser for synchronous reply queue and terminal effects.
-    pub(in crate::emulator::input) fn new(input: InputBorrow<'a>, parser: &'a mut InputParser) -> Self {
+    pub(crate) fn new(input: InputBorrow<'a>, parser: &'a mut InputParser) -> Self {
         Self {
             input,
             parser,
@@ -57,7 +58,7 @@ impl<'a> ReplyDispatch<'a> {
 
     /// Captures raw reply bytes when a sink is enabled; otherwise enqueues them on the live pane.
     /// No pane means no output. Enqueueing cannot re-enter the registry and performs no direct I/O.
-    pub(in crate::emulator::input) fn write_reply(&mut self, data: &[u8]) {
+    pub(crate) fn write_reply(&mut self, data: &[u8]) {
         if self
             .parser
             .queue_mut()
@@ -80,7 +81,7 @@ impl<'a> ReplyDispatch<'a> {
     }
 
     /// Port of `input_send_reply()`: logs up to NUL, then enqueues all supplied bytes without reentry.
-    pub(in crate::emulator::input) fn send_reply(&mut self, reply: &[u8]) {
+    pub(crate) fn send_reply(&mut self, reply: &[u8]) {
         // C printed the reply with `%.*s`, which stops at a NUL.
         crate::log_debug!("input_send_reply: {}", LogBytes::new(c_string_bytes(reply)));
         self.write_reply(reply);
@@ -88,9 +89,9 @@ impl<'a> ReplyDispatch<'a> {
 
     /// Sends the reply a queued request was holding, once the requests ahead of it
     /// are done. Taking it keeps the request's own teardown from sending it twice.
-    pub(in crate::emulator::input) fn send_queued_reply(&mut self, request: &mut InputRequest) {
+    pub(crate) fn send_queued_reply(&mut self, request: &mut InputRequest) {
         if let Some(reply) = request.take_reply() {
-            self.send_reply(reply.as_bytes());
+            self.send_reply(&reply);
         }
     }
 
@@ -98,8 +99,8 @@ impl<'a> ReplyDispatch<'a> {
     ///
     /// The reply exists in full before anything can happen to it. With `add` it waits behind
     /// the requests already outstanding instead of overtaking their answers.
-    pub(in crate::emulator::input) fn reply(&mut self, add: bool, build: impl FnOnce(&mut ByteWriter)) {
-        let reply = build_c_string(build);
+    pub(crate) fn reply(&mut self, add: bool, build: impl FnOnce(&mut ByteWriter)) {
+        let reply = built_bytes(build);
         if add
             && !self
                 .parser
@@ -111,14 +112,14 @@ impl<'a> ReplyDispatch<'a> {
                 .request_mut(request_id)
                 .set_reply(Some(reply));
         } else {
-            self.send_reply(reply.as_bytes());
+            self.send_reply(&reply);
         }
     }
 
     /// Answers a colour query for OSC `osc` (4 with palette `index`, 10, 11 or
     /// 12) in the terminator the query used. Client answers may still carry
     /// tmux's encoded colour; decode it at this reply boundary, not inside handlers.
-    pub(in crate::emulator::input) fn osc_colour_reply(
+    pub(crate) fn osc_colour_reply(
         &mut self,
         add: bool,
         osc: u32,
@@ -148,7 +149,7 @@ impl<'a> ReplyDispatch<'a> {
 
     /// Drops requests the outer terminal has not answered in time, sending the
     /// replies queued behind them, and checks again while any are left.
-    pub(in crate::emulator::input) fn request_timer_expired(&mut self) {
+    pub(crate) fn request_timer_expired(&mut self) {
         let expired_before = get_timer() - INPUT_REQUEST_TIMEOUT;
         let mut index = 0;
         while index
@@ -188,14 +189,14 @@ impl<'a> ReplyDispatch<'a> {
     ///
     /// # Panics
     /// Panics if the parser has not received its deadline registration.
-    pub(in crate::emulator::input) fn start_request_timer(&self) {
+    pub(crate) fn start_request_timer(&self) {
         self.parser
             .arm_deadline(self.input, DeadlineKind::InputRequest, Instant::now() + Duration::from_millis(100));
     }
 
     /// Queues a request of `request_type` on the parser, starting the timer for
     /// the first one.
-    pub(in crate::emulator::input) fn make_request(&mut self, request_type: InputRequestKind) -> InputRequestId {
+    pub(crate) fn make_request(&mut self, request_type: InputRequestKind) -> InputRequestId {
         let was_empty = self
             .parser
             .queue()
@@ -216,7 +217,7 @@ impl<'a> ReplyDispatch<'a> {
     /// Asks the outer terminal of the most recently active client showing the
     /// pane (palette entry `index`, or the clipboard). A parser without a pane,
     /// or a pane no started client shows, asks nothing.
-    pub(in crate::emulator::input) fn add_request(&mut self, request_type: InputRequestKind, index: i32) {
+    pub(crate) fn add_request(&mut self, request_type: InputRequestKind, index: i32) {
         let Some(pane) = self
             .parser
             .pane_key()
@@ -261,7 +262,7 @@ impl<'a> ReplyDispatch<'a> {
     }
 
     /// Reports the pane's theme (CSI ? 996 n) and clears its pending change.
-    pub(in crate::emulator::input) fn report_current_theme(&mut self, writer: &mut ScreenWriter<'_>) {
+    pub(crate) fn report_current_theme(&mut self, writer: &mut ScreenWriter<'_>) {
         let Some(key) = self
             .parser
             .pane_key()
@@ -408,7 +409,6 @@ pub fn input_cancel_requests(input: InputBorrow<'_>, client: ClientKey) {
 mod tests {
     mod input_request_lifetimes {
         use super::super::ReplyDispatch;
-        use std::ptr;
 
         use crate::app::core::CoreState;
         use crate::client::test_support::register_test_client;
@@ -475,20 +475,21 @@ mod tests {
                 let clients = self
                     .core
                     .client_borrow();
-                let address = clients.with_clients(|clients| {
-                    ptr::from_ref(
-                        clients
-                            .client(self.key)
-                            .expect("registered test client"),
-                    )
-                    .addr()
-                });
                 assert!(clients.with_clients_mut(|clients| clients.detach_client(self.key)));
                 assert_eq!(clients.with_clients_mut(|clients| clients.unpin_client(self.key)), Ok(0));
                 let owner = clients
                     .with_clients_mut(|clients| clients.remove_client(self.key))
                     .expect("test client registration missing");
-                assert_eq!(ptr::from_ref(owner.as_ref()).addr(), address);
+                assert!(
+                    owner
+                        .input_requests()
+                        .is_empty()
+                );
+                assert!(clients.with_clients(|clients| {
+                    clients
+                        .client(self.key)
+                        .is_none()
+                }));
                 drop(owner);
             }
         }

@@ -407,7 +407,6 @@ pub(crate) mod tests {
     //! Logging writes a timestamped file rather than a return value, so the case
     //! re-runs this binary as a child in a private directory and reads that file.
 
-    use std::ffi::CString;
     use std::path::{Path, PathBuf};
     use std::process::Command as ProcessCommand;
 
@@ -509,43 +508,43 @@ pub(crate) mod tests {
         let cases: Vec<(Vec<ArgValue>, Vec<u8>)> = vec![
             (vec![], b"no command".to_vec()),
             (
-                vec![ArgValue::from(c"missing-command"), ArgValue::from(c"-!")],
+                vec![ArgValue::from("missing-command"), ArgValue::from("-!")],
                 b"unknown command: missing-command".to_vec(),
             ),
             (
-                vec![ArgValue::from(c"kill-server"), ArgValue::from(c"-!")],
+                vec![ArgValue::from("kill-server"), ArgValue::from("-!")],
                 b"command kill-server: invalid flag -!".to_vec(),
             ),
             (
-                vec![ArgValue::from(c"kill-server"), ArgValue::from(c"-z")],
+                vec![ArgValue::from("kill-server"), ArgValue::from("-z")],
                 b"command kill-server: unknown flag -z".to_vec(),
             ),
             (
-                vec![ArgValue::from(c"list-keys"), ArgValue::from(c"-T")],
+                vec![ArgValue::from("list-keys"), ArgValue::from("-T")],
                 b"command list-keys: -T expects an argument".to_vec(),
             ),
             (
-                vec![ArgValue::from(c"list-keys"), ArgValue::from(c"-T"), ArgValue::from(Rc::clone(&block))],
+                vec![ArgValue::from("list-keys"), ArgValue::from("-T"), ArgValue::from(Rc::clone(&block))],
                 b"command list-keys: -T argument must be a string".to_vec(),
             ),
             (
-                vec![ArgValue::from(c"if-shell"), ArgValue::from(Rc::clone(&block))],
+                vec![ArgValue::from("if-shell"), ArgValue::from(Rc::clone(&block))],
                 b"command if-shell: argument 1 must be \"string\"".to_vec(),
             ),
             (
-                vec![ArgValue::from(c"if-shell")],
+                vec![ArgValue::from("if-shell")],
                 b"command if-shell: too few arguments (need at least 2)".to_vec(),
             ),
             (
-                vec![ArgValue::from(c"kill-server"), ArgValue::from(c"extra")],
+                vec![ArgValue::from("kill-server"), ArgValue::from("extra")],
                 b"command kill-server: too many arguments (need at most 0)".to_vec(),
             ),
             (
-                vec![ArgValue::from(c"kill-server"), ArgValue::from(Rc::clone(&block))],
+                vec![ArgValue::from("kill-server"), ArgValue::from(Rc::clone(&block))],
                 b"command kill-server: argument 1 must be \"string\"".to_vec(),
             ),
             (
-                vec![ArgValue::from(c"if"), ArgValue::from(c"-?")],
+                vec![ArgValue::from("if"), ArgValue::from("-?")],
                 b"usage: if-shell [-bF] [-t target-pane] shell-command command [command]".to_vec(),
             ),
         ];
@@ -559,7 +558,7 @@ pub(crate) mod tests {
             );
             for _ in 0..count {
                 list.append(
-                    parse_command(&mut [ArgValue::from(c"kill-server")], None, 7, Default::default()).unwrap(),
+                    parse_command(&mut [ArgValue::from("kill-server")], None, 7, Default::default()).unwrap(),
                 );
             }
             let printed = list
@@ -621,7 +620,7 @@ pub(crate) mod tests {
             );
             crate::language::catalogue::registration::append_parsed(
                 &mut list,
-                &mut [ArgValue::from(c"send-keys"), ArgValue::from(c"tail")],
+                &mut [ArgValue::from("send-keys"), ArgValue::from("tail")],
                 Some(Rc::from(b"origin.conf".as_slice())),
                 13,
                 CmdParseFlags::NO_ALIAS,
@@ -664,7 +663,7 @@ pub(crate) mod tests {
                 );
                 if !empty {
                     target.append(
-                        parse_command(&mut [ArgValue::from(c"kill-server")], None, 0, Default::default())
+                        parse_command(&mut [ArgValue::from("kill-server")], None, 0, Default::default())
                             .unwrap(),
                     );
                 }
@@ -676,7 +675,7 @@ pub(crate) mod tests {
                         .widths(),
                 );
                 source.append(
-                    parse_command(&mut [ArgValue::from(c"list-sessions")], None, 0, Default::default()).unwrap(),
+                    parse_command(&mut [ArgValue::from("list-sessions")], None, 0, Default::default()).unwrap(),
                 );
                 assert_eq!(target.printed_text(), if empty { b"".as_slice() } else { b"kill-server" });
                 assert_eq!(source.printed_text(), b"list-sessions");
@@ -812,7 +811,7 @@ pub(crate) mod tests {
         fn wrap(core: &CoreState, child: Rc<CmdList>) -> Rc<CmdList> {
             Rc::new(singleton(
                 core,
-                &mut [ArgValue::from(c"bind-key"), ArgValue::from(c"x"), ArgValue::from(child)],
+                &mut [ArgValue::from("bind-key"), ArgValue::from("x"), ArgValue::from(child)],
                 17,
             ))
         }
@@ -821,7 +820,7 @@ pub(crate) mod tests {
         fn chain(core: &CoreState, depth: usize, leaf: &[u8]) -> Rc<CmdList> {
             let mut list = Rc::new(singleton(
                 core,
-                &mut [ArgValue::from(c"send-keys"), ArgValue::String(ArgString::from(leaf))],
+                &mut [ArgValue::from("send-keys"), ArgValue::String(ArgString::from(leaf))],
                 23,
             ));
             for _ in 0..depth {
@@ -853,11 +852,10 @@ pub(crate) mod tests {
             run_deep_stack(concat!(module_path!(), "::nested_print_shape"), || {
                 let core = crate::app::core::test_support::test_core();
                 let mut list = owned(chain(&core, 64, b"leaf"));
-                let mut same =
-                    singleton(&core, &mut [ArgValue::from(c"send-keys"), ArgValue::from(c"same")], 24);
+                let mut same = singleton(&core, &mut [ArgValue::from("send-keys"), ArgValue::from("same")], 24);
                 list.append_all(&mut same);
                 let mut other =
-                    singleton(&core, &mut [ArgValue::from(c"send-keys"), ArgValue::from(c"other")], 25);
+                    singleton(&core, &mut [ArgValue::from("send-keys"), ArgValue::from("other")], 25);
                 list.start_group(
                     core.client_borrow()
                         .queue()
@@ -931,10 +929,9 @@ pub(crate) mod tests {
                 let core = crate::app::core::test_support::test_core();
                 eprintln!("TRACE copy construct before depth={DEPTH}");
                 let mut original = owned(chain(&core, DEPTH, b"%1"));
-                let mut same = singleton(&core, &mut [ArgValue::from(c"send-keys"), ArgValue::from(c"%1")], 24);
+                let mut same = singleton(&core, &mut [ArgValue::from("send-keys"), ArgValue::from("%1")], 24);
                 original.append_all(&mut same);
-                let mut other =
-                    singleton(&core, &mut [ArgValue::from(c"send-keys"), ArgValue::from(c"tail")], 25);
+                let mut other = singleton(&core, &mut [ArgValue::from("send-keys"), ArgValue::from("tail")], 25);
                 original.start_group(
                     core.client_borrow()
                         .queue()
@@ -1104,9 +1101,9 @@ pub(crate) mod tests {
                 let diamond = Rc::new(singleton(
                     &core,
                     &mut [
-                        ArgValue::from(c"if-shell"),
-                        ArgValue::from(c"-F"),
-                        ArgValue::from(c"1"),
+                        ArgValue::from("if-shell"),
+                        ArgValue::from("-F"),
+                        ArgValue::from("1"),
                         ArgValue::from(left),
                         ArgValue::from(right),
                     ],
@@ -1136,7 +1133,7 @@ pub(crate) mod tests {
                         node.commands()[0]
                             .entry()
                             .name,
-                        c"bind-key"
+                        "bind-key"
                     );
                     node = child(node);
                 }
@@ -1183,7 +1180,7 @@ pub(crate) mod tests {
                 .map(|entry| {
                     entry
                         .name
-                        .to_bytes()
+                        .as_bytes()
                 })
                 .collect();
 
@@ -1206,7 +1203,7 @@ pub(crate) mod tests {
                     .flatten()
                 {
                     // When
-                    let found = cmd_find(name.to_bytes()).expect("registered command resolves");
+                    let found = cmd_find(name.as_bytes()).expect("registered command resolves");
                     // Then
                     assert!(std::ptr::eq(found, entry), "wrong entry for {name:?}");
                 }
@@ -1272,12 +1269,12 @@ pub(crate) mod tests {
     }
 
     fn log_fixture_argv() {
-        let ascii = CString::new("foo").unwrap();
-        let raw = CString::new(b"caf\xe9 \xff".as_slice()).unwrap();
-        let words = [ascii.as_bytes(), raw.as_bytes()];
-        log_argv_bytes(words, c"cmd_pack_argv");
-        log_argv_bytes(words, c"job_run:");
-        log_argv_bytes([], c"args_copy");
+        let ascii = b"foo".as_slice();
+        let raw = b"caf\xe9 \xff".as_slice();
+        let words = [ascii, raw];
+        log_argv_bytes(words, "cmd_pack_argv");
+        log_argv_bytes(words, "job_run:");
+        log_argv_bytes([], "args_copy");
     }
 
     fn expected_messages() -> Vec<Vec<u8>> {
@@ -1377,7 +1374,7 @@ pub(crate) mod tests {
                     .map(|entry| {
                         entry
                             .name
-                            .to_bytes()
+                            .as_bytes()
                     })
                     .map_err(|error| error.message())
             };
@@ -1408,7 +1405,6 @@ pub(crate) mod tests {
     /// only its hash is kept; a mismatch prints it.
     mod snapshot {
         use std::collections::HashMap;
-        use std::ffi::CStr;
         use std::fmt::Write as _;
         use std::rc::Rc;
 
@@ -1424,44 +1420,44 @@ pub(crate) mod tests {
         /// Recorded from the TAILQ-based `Command`/`CmdList` implementation.
         const SNAPSHOT_HASH: u64 = 7_502_695_116_266_572_114;
 
-        const SOURCES: &[&CStr] = &[
-            c"",
-            c"display-message hi",
-            c"display-message a ; display-message b",
-            c"display-message a\ndisplay-message b ; list-keys\n\nkill-server",
-            c"bind-key -n x { display-message hi ; list-keys }",
-            c"bind x { if-shell -F 1 { display-message a ; display-message b } { run-shell -C { list-keys } } }",
-            c"if-shell -F 1 { display-message yes } { display-message no } ; list-keys",
-            c"new-window -n name 'echo hi' ; select-window -t0",
-            c"splitp -h",
-            c"info",
-            c"choose-window -Z ; server-info",
-            c"multi ; kill-server",
-            c"multi\nmulti",
-            c"lsk -T root",
-            c"list-k",
-            c"s",
-            c"unknown-command",
-            c"display-message -Q",
-            c"kill-server extra",
-            c"confirm-before -p 'ok?' 'kill-server'",
-            c"set-option -g @x \"a b\" ; set-option -g @y 'it''s'",
-            c"display-message '%1' %2 \"%%\" '%%%'",
-            c"display-message {",
-            c"start-server ; lock-server ; list-keys",
-            c"attach-session ; detach-client",
+        const SOURCES: &[&str] = &[
+            "",
+            "display-message hi",
+            "display-message a ; display-message b",
+            "display-message a\ndisplay-message b ; list-keys\n\nkill-server",
+            "bind-key -n x { display-message hi ; list-keys }",
+            "bind x { if-shell -F 1 { display-message a ; display-message b } { run-shell -C { list-keys } } }",
+            "if-shell -F 1 { display-message yes } { display-message no } ; list-keys",
+            "new-window -n name 'echo hi' ; select-window -t0",
+            "splitp -h",
+            "info",
+            "choose-window -Z ; server-info",
+            "multi ; kill-server",
+            "multi\nmulti",
+            "lsk -T root",
+            "list-k",
+            "s",
+            "unknown-command",
+            "display-message -Q",
+            "kill-server extra",
+            "confirm-before -p 'ok?' 'kill-server'",
+            "set-option -g @x \"a b\" ; set-option -g @y 'it''s'",
+            "display-message '%1' %2 \"%%\" '%%%'",
+            "display-message {",
+            "start-server ; lock-server ; list-keys",
+            "attach-session ; detach-client",
         ];
 
         /// Parse input variants: file and line, one group, and no aliases.
-        const INPUTS: &[(CmdParseFlags, Option<&CStr>, u32)] = &[
-            (CmdParseFlags::empty(), Some(c"test.conf"), 7),
+        const INPUTS: &[(CmdParseFlags, Option<&str>, u32)] = &[
+            (CmdParseFlags::empty(), Some("test.conf"), 7),
             (CmdParseFlags::ONE_GROUP, None, 0),
             (CmdParseFlags::NO_ALIAS, None, 3),
         ];
 
         enum Word {
             Text(&'static [u8]),
-            Commands(&'static CStr),
+            Commands(&'static str),
         }
         use Word::{Commands, Text};
 
@@ -1471,8 +1467,8 @@ pub(crate) mod tests {
             &[Text(b"display-message"), Text(b"a"), Text(b";"), Text(b"kill-server")],
             &[Text(b"new-window"), Text(b";"), Text(b";")],
             &[Text(b"splitp"), Text(b";"), Text(b"multi")],
-            &[Text(b"if-shell"), Text(b"-F"), Text(b"1"), Commands(c"display-message x ; list-keys")],
-            &[Text(b"bind-key"), Text(b"x"), Commands(c"display-message '%1'"), Text(b";"), Text(b"list-keys")],
+            &[Text(b"if-shell"), Text(b"-F"), Text(b"1"), Commands("display-message x ; list-keys")],
+            &[Text(b"bind-key"), Text(b"x"), Commands("display-message '%1'"), Text(b";"), Text(b"list-keys")],
         ];
 
         /// Every command-entry flag the queue and client ask lists about.
@@ -1532,7 +1528,7 @@ pub(crate) mod tests {
         // --- the representation-specific half of the harness ---
 
         /// A single parsed command, or the parse error.
-        fn parse_one(words: &[&CStr]) -> std::result::Result<Command, String> {
+        fn parse_one(words: &[&str]) -> std::result::Result<Command, String> {
             let mut values: Vec<ArgValue> = words
                 .iter()
                 .map(|word| ArgValue::from(*word))
@@ -1569,7 +1565,7 @@ pub(crate) mod tests {
                         command
                             .entry()
                             .name
-                            .to_bytes()
+                            .as_bytes()
                     ),
                     groups.name(command.group()),
                     file,
@@ -1631,16 +1627,25 @@ pub(crate) mod tests {
                 for source in SOURCES {
                     let mut input = CommandParseInput {
                         flags,
-                        file: file.map(|file| BString::from(file.to_bytes())),
+                        file: file.map(|file| BString::from(file.as_bytes())),
                         line,
                         ..Default::default()
                     };
                     let result = crate::command::parser::parse(
                         core.command_borrow(),
-                        source.to_bytes(),
+                        source.as_bytes(),
                         Some(&mut input),
                     );
-                    writeln!(out, "source {} {:?}:", flags.bits(), source).unwrap();
+                    // The recorded transcript quotes sources the way `CStr`'s Debug did (byte escapes, `'` escaped).
+                    writeln!(
+                        out,
+                        "source {} \"{}\":",
+                        flags.bits(),
+                        source
+                            .as_bytes()
+                            .escape_ascii()
+                    )
+                    .unwrap();
                     record_result(core, out, result);
                 }
             }
@@ -1661,12 +1666,7 @@ pub(crate) mod tests {
                             values.push(ArgValue::String(ArgString::from(*bytes)));
                         }
                         Commands(source) => {
-                            shown.push(format!(
-                                "{{ {} }}",
-                                source
-                                    .to_str()
-                                    .unwrap()
-                            ));
+                            shown.push(format!("{{ {source} }}"));
                             values.push(ArgValue::from(parsed(core, source)));
                         }
                     }
@@ -1679,15 +1679,15 @@ pub(crate) mod tests {
         }
 
         fn record_single_commands(core: &CoreState, out: &mut String) {
-            let cases: &[&[&CStr]] = &[
+            let cases: &[&[&str]] = &[
                 &[],
-                &[c"s"],
-                &[c"nothing-like-this"],
-                &[c"display-message", c"-Q"],
-                &[c"kill-server", c"extra"],
-                &[c"bind-key", c"-T"],
-                &[c"list-keys", c"-T", c"root"],
-                &[c"splitp", c"-h"],
+                &["s"],
+                &["nothing-like-this"],
+                &["display-message", "-Q"],
+                &["kill-server", "extra"],
+                &["bind-key", "-T"],
+                &["list-keys", "-T", "root"],
+                &["splitp", "-h"],
             ];
             for words in cases {
                 match parse_one(words) {
@@ -1708,14 +1708,14 @@ pub(crate) mod tests {
             }
         }
 
-        fn parsed(core: &CoreState, source: &CStr) -> Rc<CmdList> {
-            let Ok(list) = crate::command::parser::parse(core.command_borrow(), source.to_bytes(), None) else {
+        fn parsed(core: &CoreState, source: &str) -> Rc<CmdList> {
+            let Ok(list) = crate::command::parser::parse(core.command_borrow(), source.as_bytes(), None) else {
                 panic!("the test source parses");
             };
             list
         }
 
-        fn parsed_owned(core: &CoreState, source: &CStr) -> CmdList {
+        fn parsed_owned(core: &CoreState, source: &str) -> CmdList {
             match Rc::try_unwrap(parsed(core, source)) {
                 Ok(list) => list,
                 Err(_) => panic!("the parsed list has no other owner"),
@@ -1727,8 +1727,8 @@ pub(crate) mod tests {
             let clients = core.client_borrow();
 
             // append-all takes the commands into the target's group.
-            let mut target = parsed_owned(core, c"display-message t1\ndisplay-message t2");
-            let mut from = parsed_owned(core, c"list-keys\nkill-server ; lock-server");
+            let mut target = parsed_owned(core, "display-message t1\ndisplay-message t2");
+            let mut from = parsed_owned(core, "list-keys\nkill-server ; lock-server");
             target.append_all(&mut from);
             writeln!(out, "append-all target:").unwrap();
             describe(out, &target, &mut groups);
@@ -1737,7 +1737,7 @@ pub(crate) mod tests {
 
             // A move of a one-group list: its commands get a group of their own, then
             // the target starts another for whatever is appended next.
-            let mut moved = parsed_owned(core, c"display-message m1\ndisplay-message m2");
+            let mut moved = parsed_owned(core, "display-message m1\ndisplay-message m2");
             target.start_group(
                 clients
                     .queue()
@@ -1749,14 +1749,14 @@ pub(crate) mod tests {
                     .queue()
                     .list_groups(),
             );
-            target.append(parse_one(&[c"list-buffers"]).unwrap());
+            target.append(parse_one(&["list-buffers"]).unwrap());
             writeln!(out, "move target:").unwrap();
             describe(out, &target, &mut groups);
             writeln!(out, "move source:").unwrap();
             describe(out, &moved, &mut groups);
 
             // Appending to an emptied source uses the source's own group.
-            let mut emptied = parsed_owned(core, c"display-message e");
+            let mut emptied = parsed_owned(core, "display-message e");
             target.start_group(
                 clients
                     .queue()
@@ -1768,8 +1768,8 @@ pub(crate) mod tests {
                     .queue()
                     .list_groups(),
             );
-            emptied.append(parse_one(&[c"list-sessions"]).unwrap());
-            emptied.append(parse_one(&[c"list-windows"]).unwrap());
+            emptied.append(parse_one(&["list-sessions"]).unwrap());
+            emptied.append(parse_one(&["list-windows"]).unwrap());
             writeln!(out, "emptied source:").unwrap();
             describe(out, &emptied, &mut groups);
 
@@ -1813,7 +1813,6 @@ pub(crate) mod tests {
     /// source and target specs, flags, and whether it has a handler.
     mod registry {
         use super::{CMD_TABLE, CommandSpec, CommandTargetSpec};
-        use std::ffi::CStr;
         use std::fmt::Write as _;
 
         /// The recorded registry with command descriptions and help syntax.
@@ -1828,12 +1827,12 @@ pub(crate) mod tests {
                 })
         }
 
-        fn text(value: Option<&CStr>) -> String {
+        fn text(value: Option<&str>) -> String {
             value.map_or_else(
                 || "(null)".to_owned(),
                 |value| {
                     value
-                        .to_bytes()
+                        .as_bytes()
                         .escape_ascii()
                         .to_string()
                 },
@@ -1940,18 +1939,16 @@ pub(crate) mod tests {
         fn group_order() {
             let core = crate::app::core::test_support::test_core();
             let clients = core.client_borrow();
-            let child = Rc::new(singleton(&core, &mut [ArgValue::from(c"send-keys"), ArgValue::from(c"%1")]));
-            let mut source = singleton(
-                &core,
-                &mut [ArgValue::from(c"bind-key"), ArgValue::from(c"x"), ArgValue::from(child)],
-            );
+            let child = Rc::new(singleton(&core, &mut [ArgValue::from("send-keys"), ArgValue::from("%1")]));
+            let mut source =
+                singleton(&core, &mut [ArgValue::from("bind-key"), ArgValue::from("x"), ArgValue::from(child)]);
             source.start_group(
                 clients
                     .queue()
                     .list_groups(),
             );
             source.append(
-                parse_command(&mut [ArgValue::from(c"kill-server")], None, 0, CmdParseFlags::empty()).unwrap(),
+                parse_command(&mut [ArgValue::from("kill-server")], None, 0, CmdParseFlags::empty()).unwrap(),
             );
             let before = clients
                 .queue()
@@ -1996,7 +1993,7 @@ pub(crate) mod tests {
                     .widths(),
             );
             source.append(
-                parse_command(&mut [ArgValue::from(c"kill-server")], None, 0, CmdParseFlags::empty()).unwrap(),
+                parse_command(&mut [ArgValue::from("kill-server")], None, 0, CmdParseFlags::empty()).unwrap(),
             );
             assert_eq!(source.group, 1);
             assert_eq!(
@@ -2034,10 +2031,10 @@ pub(crate) mod tests {
         fn width_identity() {
             let source_core = crate::app::core::test_support::test_core();
             let child =
-                Rc::new(singleton(&source_core, &mut [ArgValue::from(c"send-keys"), ArgValue::from(c"%1")]));
+                Rc::new(singleton(&source_core, &mut [ArgValue::from("send-keys"), ArgValue::from("%1")]));
             let source = singleton(
                 &source_core,
-                &mut [ArgValue::from(c"bind-key"), ArgValue::from(c"x"), ArgValue::from(child)],
+                &mut [ArgValue::from("bind-key"), ArgValue::from("x"), ArgValue::from(child)],
             );
             let core = crate::app::core::test_support::test_core();
             let mux = core.mux_borrow();

@@ -3,8 +3,8 @@ use super::copy_selection::window_copy_handle_drag_deadline;
 use super::scroll::window_copy_handle_refresh_deadline;
 use crate::command::CommandBorrow;
 use crate::config::options::OptionOwner;
+use crate::deadline::{DeadlineKind, DueDeadline};
 use crate::emulator::screen_write::ScreenWriter;
-use crate::runtime::{DeadlineKind, DueDeadline};
 use crate::ui::mode::copy::copy_mode_state::CopyModeState;
 use crate::ui::mode::copy::copy_render_state::window_copy_write_mode_line_ctx;
 use crate::ui::mode::copy::interaction::CopyRecentreState;
@@ -257,7 +257,7 @@ mod tests {
                 presentation
                     .copy_line(pane, 0)
                     .unwrap()
-                    .to_bytes(),
+                    .as_slice(),
                 b"word"
             );
             let mode = window_copy_with_current_mode(core.ui_borrow(), pane, |context| context.id()).unwrap();

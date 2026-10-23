@@ -3,8 +3,9 @@
 use super::{C0Control, KEYC_NUSER, Key, KeyModifiers};
 use crate::kernel::packed_char::{CharacterTable, PackedUtf8Char};
 use crate::kernel::utf8::{TextDiagnostics, append};
+use crate::text::c_string_bytes;
 use crate::text::is_c_space;
-use crate::text::utf8::{Utf8Char, Utf8DecodeStatus, until_nul};
+use crate::text::utf8::{Utf8Char, Utf8DecodeStatus};
 use crate::text::width::WidthTable;
 use bstr::BString;
 
@@ -1650,7 +1651,7 @@ pub(super) fn modified_key_name<D: TextDiagnostics>(characters: &CharacterTable<
     } else if base.is_unicode() {
         // A Unicode key's type bits are zero, so its value fits the packed form.
         let character = characters.unpack(base.bits() as PackedUtf8Char);
-        name.extend_from_slice(until_nul(character.as_bytes()));
+        name.extend_from_slice(c_string_bytes(character.as_bytes()));
     } else if base.bits() > 255 {
         // An invalid key drops the prefixes and shows every bit, flags included.
         return BString::from(format!("Invalid#{:x}", key.bits()));

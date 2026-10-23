@@ -101,7 +101,12 @@ mod tests {
         assert_eq!(buffer.as_bytes(), b"\xffsplit");
         buffer.append(b"\nnext\n");
         assert!(!received_exit_line(&mut buffer));
-        assert_eq!(buffer.len(), 0);
+        assert_eq!(
+            buffer
+                .as_bytes()
+                .len(),
+            0
+        );
         buffer.append(b"\nremaining");
         assert!(received_exit_line(&mut buffer));
         assert_eq!(buffer.as_bytes(), b"remaining");

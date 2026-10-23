@@ -8,6 +8,7 @@ use super::monitor_targets::{MonitorTargetKey, MonitorTargets};
 use super::{
     MonitorBorrow, MonitorNotifyFlags, MonitorRecipient, MonitorSet, MonitorSubscription, MonitorTargetKind,
 };
+use crate::deadline::{DeadlineKind, DeadlineOwner};
 use crate::format::{FormatBorrow, FormatFlags, FormatTag, FormatTree};
 use crate::kernel::model_key::{ClientKey, MonitorKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
 use crate::kernel::mux_id::WindowId;
@@ -15,8 +16,7 @@ use crate::kernel::pane_id::PaneId;
 use crate::log_debug;
 use crate::mux::MuxBorrow;
 use crate::mux::session::Sessions;
-use crate::platform::bytes::c_string_bytes;
-use crate::runtime::{DeadlineKind, DeadlineOwner};
+use crate::text::c_string_bytes;
 use bstr::{BStr, BString, ByteSlice};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -183,7 +183,7 @@ impl<'a> MonitorRef<'a> {
             .registry();
         let owner = records
             .borrow_mut()
-            .remove_monitor(self.key);
+            .remove(self.key);
         let Some(mut owner) = owner else {
             return;
         };
@@ -306,7 +306,7 @@ impl<'a> MonitorRef<'a> {
             .registry()
             .borrow_mut();
         monitors
-            .monitor_mut(self.key)
+            .get_mut(self.key)
             .map(use_monitor)
     }
 
@@ -804,7 +804,6 @@ mod tests {
         };
         use crate::app::core::test_support::test_core;
         use crate::kernel::model_key::HookMonitorKey;
-        use crate::kernel::slots::GenerationalKey;
         use crate::mux::session::Sessions;
         use crate::mux::session::fixtures::register_session;
         use crate::runtime::build_current_thread;
@@ -844,7 +843,7 @@ mod tests {
         crate::app::core::test_support::with_monitors_mut(&core, |monitors| {
             assert!(
                 monitors
-                    .monitor_mut(key)
+                    .get_mut(key)
                     .is_none()
             );
             mux.with_registry(|models| {
@@ -866,11 +865,9 @@ mod tests {
 
     mod monitor_registry {
         use std::cell::RefCell;
-        use std::ffi::CStr;
 
         use crate::app::{CoreOwner, core::test_support::test_core};
         use crate::kernel::model_key::{HookMonitorKey, MonitorKey};
-        use crate::kernel::slots::GenerationalKey;
         use bstr::BString;
 
         use super::super::{
@@ -950,7 +947,7 @@ mod tests {
                 .expect("the fixture's monitor is still registered")
             }
 
-            fn add<'name>(&mut self, name: &'name CStr, flags: MonitorNotifyFlags) -> &'name CStr {
+            fn add<'name>(&mut self, name: &'name str, flags: MonitorNotifyFlags) -> &'name str {
                 let _entered = self
                     .runtime
                     .enter();
@@ -960,7 +957,7 @@ mod tests {
                     self.key,
                 )
                 .subscribe(
-                    name.to_bytes(),
+                    name.as_bytes(),
                     MonitorTargetKind::MONITOR_SESSION,
                     -1,
                     b"#{session_name}",
@@ -970,7 +967,7 @@ mod tests {
                     assert!(
                         monitor
                             .items_mut()
-                            .find(name.to_bytes())
+                            .find(name.as_bytes())
                             .is_some()
                     )
                 });
@@ -989,14 +986,14 @@ mod tests {
                 self.destroyed = true;
             }
 
-            fn check(&mut self, name: &CStr, value: &[u8]) {
+            fn check(&mut self, name: &str, value: &[u8]) {
                 let change = MonitorRef::new(
                     self.core
                         .monitor_borrow(),
                     self.key,
                 )
                 .check_value(
-                    name.to_bytes(),
+                    name.as_bytes(),
                     MonitorObservation::Session,
                     (None, None, None),
                     BString::from(value),
@@ -1034,8 +1031,8 @@ mod tests {
         fn subscription_walk_rechecks_names_after_each_callback() {
             // Given
             let mut fixture = MonitorFixture::new();
-            fixture.add(c"a", MonitorNotifyFlags::empty());
-            fixture.add(c"z", MonitorNotifyFlags::empty());
+            fixture.add("a", MonitorNotifyFlags::empty());
+            fixture.add("z", MonitorNotifyFlags::empty());
             let _entered = fixture
                 .runtime
                 .enter();
@@ -1103,9 +1100,9 @@ mod tests {
                 .with_registry_mut(|models| {
                     crate::command::test_support::insert_session(models, b"before", 0, 0)
                 });
-            fixture.add(c"a", MonitorNotifyFlags::INITIAL);
-            fixture.add(c"z", MonitorNotifyFlags::INITIAL);
-            fixture.check(c"a", b"prior");
+            fixture.add("a", MonitorNotifyFlags::INITIAL);
+            fixture.add("z", MonitorNotifyFlags::INITIAL);
+            fixture.check("a", b"prior");
             fixture
                 .reports
                 .borrow_mut()
@@ -1328,8 +1325,8 @@ mod tests {
                 .with_registry_mut(|models| {
                     crate::command::test_support::insert_session(models, b"session", 0, 0)
                 });
-            fixture.add(c"a", MonitorNotifyFlags::INITIAL);
-            fixture.add(c"z", MonitorNotifyFlags::INITIAL);
+            fixture.add("a", MonitorNotifyFlags::INITIAL);
+            fixture.add("z", MonitorNotifyFlags::INITIAL);
             let _entered = fixture
                 .runtime
                 .enter();
@@ -1389,7 +1386,7 @@ mod tests {
         #[test]
         fn value_checks_suppress_the_unrequested_initial_and_unchanged_values() {
             let mut fixture = MonitorFixture::new();
-            let item = fixture.add(c"quiet", MonitorNotifyFlags::empty());
+            let item = fixture.add("quiet", MonitorNotifyFlags::empty());
 
             fixture.check(item, b"before");
             fixture.check(item, b"before");
@@ -1422,7 +1419,7 @@ mod tests {
         #[test]
         fn initial_and_true_flags_filter_reports_but_keep_the_latest_value() {
             let mut fixture = MonitorFixture::new();
-            let item = fixture.add(c"truth", MonitorNotifyFlags::INITIAL | MonitorNotifyFlags::TRUE_ONLY);
+            let item = fixture.add("truth", MonitorNotifyFlags::INITIAL | MonitorNotifyFlags::TRUE_ONLY);
 
             fixture.check(item, b"0");
             fixture.check(item, b"1");
@@ -1450,7 +1447,7 @@ mod tests {
                 "false values are remembered even when truth filtering suppresses their reports",
             );
 
-            let initial = fixture.add(c"initial", MonitorNotifyFlags::INITIAL);
+            let initial = fixture.add("initial", MonitorNotifyFlags::INITIAL);
             fixture.check(initial, b"first");
             assert_eq!(
                 fixture
@@ -1477,7 +1474,7 @@ mod tests {
             ] {
                 // Given
                 let mut fixture = MonitorFixture::new();
-                let name = fixture.add(c"policy", flags);
+                let name = fixture.add("policy", flags);
 
                 // When
                 for value in [b"1", b"0", b"2", b"2"] {
@@ -1511,7 +1508,7 @@ mod tests {
                 .with_registry_mut(|models| {
                     crate::command::test_support::insert_session(models, b"changed", 0, 0)
                 });
-            fixture.add(c"self", MonitorNotifyFlags::INITIAL);
+            fixture.add("self", MonitorNotifyFlags::INITIAL);
             let _entered = fixture
                 .runtime
                 .enter();
@@ -1557,7 +1554,7 @@ mod tests {
                 .with_registry_mut(|models| {
                     crate::command::test_support::insert_session(models, b"changed", 0, 0)
                 });
-            fixture.add(c"self", MonitorNotifyFlags::INITIAL);
+            fixture.add("self", MonitorNotifyFlags::INITIAL);
             let _entered = fixture
                 .runtime
                 .enter();
@@ -1592,12 +1589,12 @@ mod tests {
         #[test]
         fn subscription_replacement_and_remove_reset_then_drop_subscription_state() {
             let mut fixture = MonitorFixture::new();
-            let original = fixture.add(c"replace", MonitorNotifyFlags::INITIAL);
+            let original = fixture.add("replace", MonitorNotifyFlags::INITIAL);
             fixture.check(original, b"old");
             fixture.with(|monitor| {
                 let target = monitor
                     .items_mut()
-                    .find(original.to_bytes())
+                    .find(original.as_bytes())
                     .unwrap()
                     .panes_mut()
                     .observe(key(9, 2));
@@ -1608,12 +1605,12 @@ mod tests {
                 );
             });
 
-            let replacement = fixture.add(c"replace", MonitorNotifyFlags::empty());
+            let replacement = fixture.add("replace", MonitorNotifyFlags::empty());
 
             fixture.with(|monitor| {
                 let replacement = monitor
                     .items_mut()
-                    .find(replacement.to_bytes())
+                    .find(replacement.as_bytes())
                     .unwrap();
                 assert_eq!(replacement.fire_count(), 0);
                 assert!(
@@ -1675,13 +1672,13 @@ mod tests {
             // Given
             let mut fixture = MonitorFixture::new();
             let order = fixture.with(|monitor| monitor.deadline_order());
-            fixture.add(c"timer", MonitorNotifyFlags::empty());
+            fixture.add("timer", MonitorNotifyFlags::empty());
             let revision = fixture
                 .core
                 .deadline_revision_cutoff();
 
             // When / Then
-            fixture.add(c"timer", MonitorNotifyFlags::INITIAL);
+            fixture.add("timer", MonitorNotifyFlags::INITIAL);
             assert_eq!(
                 fixture
                     .core
@@ -1699,7 +1696,7 @@ mod tests {
             )
             .remove_subscription(b"timer");
             assert!(!subscriptions_armed(&fixture), "removing the last subscription kept the timer");
-            fixture.add(c"timer", MonitorNotifyFlags::empty());
+            fixture.add("timer", MonitorNotifyFlags::empty());
             assert!(subscriptions_armed(&fixture), "readding did not arm the timer");
             assert_eq!(fixture.with(|monitor| monitor.deadline_order()), order, "readding changed the rank");
 
@@ -1712,7 +1709,7 @@ mod tests {
             let mut fixture = MonitorFixture::new();
             assert!(!subscriptions_armed(&fixture), "an empty set arms nothing");
 
-            fixture.add(c"armed", MonitorNotifyFlags::empty());
+            fixture.add("armed", MonitorNotifyFlags::empty());
             assert!(subscriptions_armed(&fixture));
 
             MonitorRef::new(
@@ -1730,8 +1727,8 @@ mod tests {
         fn removing_one_name_keeps_other_subscription_statistics_and_deadline() {
             // Given
             let mut fixture = MonitorFixture::new();
-            fixture.add(c"first", MonitorNotifyFlags::INITIAL);
-            let second = fixture.add(c"second", MonitorNotifyFlags::INITIAL);
+            fixture.add("first", MonitorNotifyFlags::INITIAL);
+            let second = fixture.add("second", MonitorNotifyFlags::INITIAL);
             fixture.check(second, b"raw-\xff");
             let monitor = MonitorRef::new(
                 fixture
@@ -1767,7 +1764,7 @@ mod tests {
         #[test]
         fn destroying_a_set_releases_its_registry_entry_and_its_deadline() {
             let mut fixture = MonitorFixture::new();
-            fixture.add(c"doomed", MonitorNotifyFlags::empty());
+            fixture.add("doomed", MonitorNotifyFlags::empty());
             assert!(subscriptions_armed(&fixture));
 
             fixture.destroy();
@@ -1792,7 +1789,7 @@ mod tests {
         #[test]
         fn a_key_outliving_its_set_is_inert_rather_than_fatal() {
             let mut fixture = MonitorFixture::new();
-            fixture.add(c"stale", MonitorNotifyFlags::INITIAL);
+            fixture.add("stale", MonitorNotifyFlags::INITIAL);
             fixture.destroy();
 
             // Owners tear their monitor down while their own teardown is still

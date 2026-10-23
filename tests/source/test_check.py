@@ -73,14 +73,14 @@ class NormalizationTests(unittest.TestCase):
         output = (
             "    2  production\n    1  test\n    3  lint-attr\n"
             "    0  comment\n    0  other\n    6  total (= rg unsafe src | wc -l)\n"
-            "--- production lines by file (top 100)\n    2  app/a.rs\n"
-            "--- test lines by file (top 100)\n    1  app/a.rs\n"
+            "--- production lines by file (top 100)\n    2  src/app/a.rs\n"
+            "--- test lines by file (top 100)\n    1  src/app/a.rs\n"
         )
         self.assertEqual(check.normalize("unsafe-allowlist", output), {
             "production\tsrc/app/a.rs\t2", "test\tsrc/app/a.rs\t1",
         })
         with self.assertRaisesRegex(ValueError, "incomplete"):
-            check.normalize("unsafe-allowlist", output.replace("    2  app/a.rs\n", ""))
+            check.normalize("unsafe-allowlist", output.replace("    2  src/app/a.rs\n", ""))
 
 
 class RatchetTests(unittest.TestCase):
@@ -129,11 +129,174 @@ class ArchitectureTests(unittest.TestCase):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")
 
+    def c_string_findings(self, path, text):
+        self.fixture(path, text)
+        return check.normalize("c-strings", check.scan_c_strings(self.root, time.monotonic() + 5))
+
+    def test_c_strings_report_types_and_literals_everywhere_once_per_kind(self):
+        text = (
+            'use std::ffi::CStr;\nfn a(x: &CStr) -> CString { c"x".into() }\n'
+            '// CStr in a comment\nconst B: &str = "CString c\\"x";\nconst C: &[u8] = b"x";\n'
+            'fn abc() { let s = br"c"; }\n#[cfg(test)]\nmod tests { const T: &CStr = cr"y"; }\n'
+        )
+        for path in ("src/a.rs", "crates/x/src/b.rs", "tests/c.rs", "benches/d.rs"):
+            with self.subTest(path=path):
+                self.assertEqual(self.c_string_findings(path, text), {
+                    f"{path}\tCStr", f"{path}\tCString", f'{path}\tc"',
+                })
+                (self.root / path).unlink()
+        self.assertEqual(self.c_string_findings("src/e.rs", "fn f(p: *const c_char) {}\n"), {"src/e.rs\tc_char"})
+
+    def test_c_strings_allow_private_representation_in_boundary_files(self):
+        private = (
+            'fn f(name: &[u8]) -> CString { CString::new(name).unwrap() }\n'
+            'pub fn g(name: &[u8]) -> i32 {\n    let c = CString::new(name);\n    open(c"/dev/null")\n}\n'
+            "pub(super) struct Image {\n    value: CString,\n    pub(super) len: usize,\n}\n"
+            "impl Image {\n    pub(super) fn ptr(&self) -> *const u8 { self.value.as_ptr().cast::<c_char>().cast() }\n}\n"
+            "struct Hidden(CString);\nenum Inner { A(CString) }\nconst LOCAL: &CStr = c\"x\";\n"
+        )
+        with mock.patch.object(check, "C_STRING_BOUNDARY_FILES", {"src/os.rs"}):
+            self.assertEqual(self.c_string_findings("src/os.rs", private), set())
+
+    def test_c_strings_report_every_visible_interface_in_boundary_files(self):
+        leaks = {
+            "pub fn h(x: &CStr) {}\n": "CStr",
+            "pub(crate) fn h(x: &CStr) {}\n": "CStr",
+            "pub fn h(\n    value: &std::ffi::CStr,\n) {}\n": "CStr",
+            "pub(super) fn h() -> CString { todo!() }\n": "CString",
+            "pub enum E {\n    A,\n    B(\n        CString,\n    ),\n}\n": "CString",
+            "pub(crate) struct S {\n    pub(crate) value: CString,\n}\n": "CString",
+            "pub struct T(pub CString);\n": "CString",
+            "pub type P = *const c_char;\n": "c_char",
+            "pub(crate) const N: &CStr = c\"x\";\n": "CStr",
+            "pub trait Q {\n    fn q(&self) -> &CStr;\n}\n": "CStr",
+            "impl From<S> for CString {\n    fn from(_: S) -> Self { todo!() }\n}\n": "CString",
+        }
+        with mock.patch.object(check, "C_STRING_BOUNDARY_FILES", {"src/os.rs"}):
+            for text, kind in leaks.items():
+                with self.subTest(text=text):
+                    self.assertEqual(self.c_string_findings("src/os.rs", text), {f"src/os.rs\tpub {kind}"})
+
     def findings(self, rule):
         scan = {"layer-deps": check.scan_layer_deps, "foreign-impl": check.scan_foreign_impl,
                 "impl-placement": check.scan_impl_placement, "doc-gap": check.scan_doc_gap,
-                "fn-complexity": check.scan_fn_complexity, "port-shape": check.scan_port_shape}[rule]
+                "fn-complexity": check.scan_fn_complexity, "port-shape": check.scan_port_shape,
+                "doc-examples": check.scan_doc_examples, "address-identity": check.scan_address_identity,
+                "slot-wrapper": check.scan_slot_wrapper}[rule]
         return check.normalize(rule, scan(self.root, time.monotonic() + 5))
+
+    def test_given_addresses_used_as_names_when_scanning_then_production_sites_are_findings(self):
+        self.fixture("src/mux/mod.rs", (
+            'fn log(client: &Client) {\n    log_debug!("client {client:p} ready");\n}\n'
+            'fn positional(job: &Job) {\n    log_debug!("job {:p}", job);\n}\n'
+            "fn tag(object: &T) -> u64 {\n    ptr::from_ref(object).addr() as u64\n}\n"
+            "fn cast(object: &T) -> usize {\n    ptr::from_ref(object) as usize\n}\n"
+            'fn keyed(key: K) {\n    log_debug!("client {key:#x} {{:p}} {:?}", key);\n}\n'
+            "// log_debug!(\"client {client:p}\");\n"
+            '#[cfg(test)]\nmod tests {\n    fn probe(x: &u8) -> usize {\n        log_debug!("{x:p}");\n'
+            "        ptr::from_ref(x).addr()\n    }\n}\n"
+        ))
+        self.assertEqual(self.findings("address-identity"), {
+            'src/mux/mod.rs\tpointer-format log_debug!("client {client:p} ready");',
+            'src/mux/mod.rs\tpointer-format log_debug!("job {:p}", job);',
+            "src/mux/mod.rs\tpointer-integer ptr::from_ref(object).addr() as u64",
+            "src/mux/mod.rs\tpointer-integer ptr::from_ref(object) as usize",
+        })
+
+    def test_given_equivalent_spellings_when_scanning_addresses_then_each_is_a_finding(self):
+        spellings = {
+            'log_debug!(r"value {value:p}");': "pointer-format",
+            'log_debug!(r#"value {value:p}"#);': "pointer-format",
+            'log_debug!("value {value:016p}");': "pointer-format",
+            'log_debug!("{{{value:p}}}");': "pointer-format",
+            "let n = (value as *const Value) as usize;": "pointer-integer",
+        }
+        for line, kind in spellings.items():
+            with self.subTest(line=line):
+                self.fixture("src/mux/mod.rs", f"fn f(value: &Value) {{\n    {line}\n}}\n")
+                self.assertEqual(self.findings("address-identity"), {f"src/mux/mod.rs\t{kind} {line}"})
+        for line in ('log_debug!("{{value:p}}");', 'log_debug!("{value:x} {value:?}");', "let n = value as usize;"):
+            with self.subTest(line=line):
+                self.fixture("src/mux/mod.rs", f"fn f(value: &Value) {{\n    {line}\n}}\n")
+                self.assertEqual(self.findings("address-identity"), set())
+
+    def test_given_slot_table_wrappers_when_scanning_then_only_pure_forwarders_are_findings(self):
+        self.fixture("src/mux/mod.rs", (
+            "pub struct Forwarder {\n    table: SlotMap<K, V>,\n}\n"
+            "impl Forwarder {\n    pub fn insert(&mut self, value: V) -> K {\n        self.table\n            .insert(value)\n    }\n"
+            "    pub fn get(&self, key: K) -> Option<&V> {\n        self.table.get(key).map(Box::as_ref)\n    }\n}\n"
+            "pub struct Counted {\n    table: SlotMap<K, V>,\n}\n"
+            "impl Counted {\n    pub fn bump(&mut self, key: K) -> Option<usize> {\n        let entry = self.table.get_mut(key)?;\n"
+            "        Some(entry.count)\n    }\n}\n"
+            "pub struct Indexed {\n    table: SlotMap<K, V>,\n    index: BTreeMap<u32, K>,\n}\n"
+            "impl Indexed {\n    pub fn get(&self, key: K) -> Option<&V> {\n        self.table.get(key)\n    }\n}\n"
+            "pub struct Borrowed {\n    table: RefCell<SlotMap<K, V>>,\n}\n"
+            "impl Borrowed {\n    pub fn get(&self) -> usize {\n        self.table.borrow().len()\n    }\n}\n"
+        ))
+        self.assertEqual(self.findings("slot-wrapper"), {"src/mux/mod.rs\tstruct Forwarder"})
+
+    def test_given_a_statement_forwarder_when_scanning_wrappers_then_the_semicolon_changes_nothing(self):
+        for body in ("self.values.register(key, value).unwrap()", "self.values.register(key, value).unwrap();"):
+            with self.subTest(body=body):
+                self.fixture("src/mux/mod.rs", (
+                    "pub struct Wrapper {\n    values: CompanionSlots<K, V>,\n}\n"
+                    f"impl Wrapper {{\n    pub fn register(&mut self, key: K, value: V) {{\n        {body}\n    }}\n}}\n"
+                ))
+                self.assertEqual(self.findings("slot-wrapper"), {"src/mux/mod.rs\tstruct Wrapper"})
+
+    def test_given_standalone_crate_api_when_scanning_then_items_without_a_code_example_are_findings(self):
+        example = "/// Adds.\n///\n/// ```\n/// assert!(true);\n/// ```\n"
+        self.fixture("crates/c/src/lib.rs", (
+            f"{example}pub fn documented() {{}}\n"
+            "/// No example.\npub fn bare() {}\n"
+            "/// Crate-private.\npub(crate) fn internal() {}\n"
+            "/// A type.\npub struct S;\n"
+            f"impl S {{\n    {example.replace(chr(10), chr(10) + '    ')}pub fn method(&self) {{}}\n"
+            "    /// No example.\n    pub const LIMIT: usize = 1;\n}\n"
+            "impl Clone for S {\n    fn clone(&self) -> Self { S }\n}\n"
+            "/// No example.\n#[macro_export]\nmacro_rules! m { () => {}; }\n"
+            "#[cfg(test)]\nmod tests {\n    pub fn helper() {}\n}\n"
+        ))
+        self.fixture("crates/c/src/test_support.rs", "pub fn fixture() {}\n")
+        # Context crates under `src/` are not this rule's subject.
+        self.fixture("src/mux/mod.rs", "pub fn context_api() {}\n")
+        self.assertEqual(self.findings("doc-examples"), {
+            "crates/c/src/lib.rs\tfn bare",
+            "crates/c/src/lib.rs\tstruct S",
+            "crates/c/src/lib.rs\tconst S::LIMIT",
+            "crates/c/src/lib.rs\tmacro m",
+        })
+
+    def test_given_doc_comment_forms_when_scanning_then_only_real_fences_count(self):
+        self.fixture("crates/c/src/lib.rs", (
+            "/**\n * Block doc.\n *\n * ```\n * assert!(true);\n * ```\n */\npub fn block_doc() {}\n"
+            "/// Tilde fence.\n///\n/// ~~~rust\n/// assert!(true);\n/// ~~~\npub fn tilde() {}\n"
+            "/// Mentions ``` in prose without a block.\npub fn prose() {}\n"
+            "/* not a doc\n ```\n */\npub fn plain_comment() {}\n"
+            "/*\n#[macro_export]\nmacro_rules! commented { () => {}; }\n*/\n"
+            "#[cfg(test)]\nmod tests {\n    #[macro_export]\n    macro_rules! test_only { () => {}; }\n}\n"
+            "/// A trait.\n///\n/// ```\n/// assert!(true);\n/// ```\npub trait T {\n"
+            "    /// No example.\n    fn bare(&self);\n"
+            "    /// Example.\n    ///\n    /// ```\n    /// assert!(true);\n    /// ```\n    fn shown(&self) {}\n}\n"
+            "/// Private trait.\ntrait Hidden {\n    fn hidden(&self);\n}\n"
+        ))
+        self.assertEqual(self.findings("doc-examples"), {
+            "crates/c/src/lib.rs\tfn prose",
+            "crates/c/src/lib.rs\tfn plain_comment",
+            "crates/c/src/lib.rs\tfn T::bare",
+        })
+
+    def test_given_doc_attributes_and_inline_code_when_scanning_then_only_real_fences_count(self):
+        self.fixture("crates/c/src/lib.rs", (
+            '#[doc = "Attribute doc.\\n\\n```rust\\nassert!(true);\\n```"]\npub fn attribute_doc() {}\n'
+            '#[doc = r#"Raw attribute doc.\n\n```\nassert!(true);\n```"#]\npub fn raw_attribute_doc() {}\n'
+            "/// ```inline``` code only, no block.\npub fn inline_code() {}\n"
+            '#[doc = "No example."]\npub fn attribute_without_example() {}\n'
+        ))
+        self.assertEqual(self.findings("doc-examples"), {
+            "crates/c/src/lib.rs\tfn inline_code",
+            "crates/c/src/lib.rs\tfn attribute_without_example",
+        })
 
     def test_given_overlapping_prefixes_when_mapping_then_longest_owner_wins(self):
         cases = {
@@ -162,7 +325,6 @@ class ArchitectureTests(unittest.TestCase):
             'src/client/file/mod.rs': "client",
             'src/client/file/files.rs': "client",
             'src/client/file/driver.rs': "client",
-            'src/runtime/endpoint.rs': "runtime",
             'src/platform/log.rs': "platform",
             'src/platform/shell.rs': "platform",
             'src/platform/signal.rs': "platform",
@@ -181,15 +343,17 @@ class ArchitectureTests(unittest.TestCase):
             "src/unit.rs": "app",
             "src/main.rs": "app",
         }
-        for context in ("command", "config", "control", "events", "format", "tmux_transport", "mux",
-                        "platform", "process", "runtime", "ui", "kernel", "tty", "emulator",
+        for context in ("command", "config", "control", "events", "format", "mux",
+                        "platform", "process", "ui", "kernel", "tty", "emulator", "deadline", "resource_probe",
                           "buffer", "server", "client", "text", "language", "parser", "queue"):
             cases[f"src/{context}/nested/item.rs"] = context
         for path, expected in cases.items():
             with self.subTest(path=path):
                 self.assertEqual(check.context_for_source(path), expected)
-        with self.assertRaisesRegex(ValueError, "ownership"):
-            check.context_for_source("src/unmapped.rs")
+        # The runtime is the standalone crate under `crates/`, not a `src/` context.
+        for path in ("src/unmapped.rs", "src/runtime/io.rs"):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "ownership"):
+                check.context_for_source(path)
         kernel_prefixes = [prefix for prefix, context in check.CONTEXT_PREFIXES if context == "kernel"]
         self.assertEqual(kernel_prefixes, ["src/kernel/"])
         nested = [prefix for prefix, _ in check.CONTEXT_PREFIXES
@@ -212,7 +376,8 @@ class ArchitectureTests(unittest.TestCase):
         self.fixture('src/mux/registry.rs', (
             'use crate::emulator::grid::Cell;\nuse crate::config::options::Options;\nuse crate::runtime::io::Io;\nuse crate::kernel::geometry::Rect;\nuse crate::mux::window::Pane;\nuse crate::ui::overlay::menu::Menu;\nfn f() { crate::app::core::CoreState::new(); }\n'
         ))
-        for path in ('src/emulator/grid/mod.rs', "src/config/options/mod.rs", "src/runtime/io.rs",
+        # `crate::runtime::…` resolves through the crate-root alias, with no `src/runtime` file behind it.
+        for path in ('src/emulator/grid/mod.rs', "src/config/options/mod.rs",
                      "src/kernel/geometry.rs", "src/mux/window/mod.rs", 'src/ui/overlay/menu.rs', "src/app/core.rs"):
             self.fixture(path)
         self.assertEqual(self.findings("layer-deps"), {
@@ -221,7 +386,8 @@ class ArchitectureTests(unittest.TestCase):
         })
 
     def test_given_the_edge_table_when_checked_then_infrastructure_and_same_layer_directions_hold(self):
-        for source, target in (("runtime", "platform"), ("tmux_transport", "runtime"),
+        for source, target in (("deadline", "runtime"), ("deadline", "kernel"), ("resource_probe", "runtime"),
+                               ("process", "resource_probe"),
                                ("client", "tmux_transport"), ("server", "tmux_transport"),
                                ("mux", "config"), ("emulator", "buffer"), ("buffer", "runtime"),
                                ("command", "server"), ("client", "tty"), ("server", "events"),
@@ -235,7 +401,8 @@ class ArchitectureTests(unittest.TestCase):
                                ("events", "client")):
             with self.subTest(source=source, target=target):
                 self.assertIn(target, check.ALLOWED_DEPS[source])
-        for source, target in (("platform", "runtime"), ("runtime", "tmux_transport"), ("tmux_transport", "process"),
+        for source, target in (("platform", "runtime"), ("kernel", "runtime"),
+                               ("resource_probe", "kernel"),
                                # Only the endpoints reach the tmux transport (docs/tmux-ipc-design.md §1).
                                ("process", "tmux_transport"), ("mux", "tmux_transport"), ("command", "tmux_transport"), ("format", "tmux_transport"),
                                ("config", "mux"), ("buffer", "emulator"), ("emulator", "mux"),
@@ -249,12 +416,27 @@ class ArchitectureTests(unittest.TestCase):
                 self.assertNotIn(target, check.ALLOWED_DEPS[source])
         for context, targets in check.ALLOWED_DEPS.items():
             self.assertNotIn("app", targets)
-            if context not in ("kernel", "text"):
+            if context not in ("kernel", "text", "resource_probe"):
                 self.assertIn("kernel", targets)
             if context != "text":
                 self.assertIn("text", targets)
         self.assertEqual(check.ALLOWED_DEPS["kernel"], {"text"})
         self.assertEqual(check.ALLOWED_DEPS["text"], set())
+        self.assertEqual(check.ALLOWED_DEPS["resource_probe"], {"runtime", "text"})
+        # docs/runtime-extraction-design.md §1: the runtime is a standalone crate, not a context, and the only Soma
+        # package it may depend on is `soma-slots`; its users are exactly the contexts the matrix grants the label.
+        self.assertNotIn("runtime", check.ALLOWED_DEPS)
+        self.assertEqual({dep for dep in check.STANDALONE_DEPS["soma-runtime"] if dep.startswith("soma-")}, {"soma-slots"})
+        self.assertEqual(check.STANDALONE_PACKAGES["soma-runtime"],
+                         {context for context, targets in check.ALLOWED_DEPS.items() if "runtime" in targets})
+        self.assertIn("app", check.STANDALONE_PACKAGES["soma-runtime"])
+        self.assertNotIn("kernel", check.STANDALONE_PACKAGES["soma-runtime"])
+        # docs/transport-extraction-design.md: the tmux transport is a standalone crate on the runtime and the protocol
+        # crate only, and exactly the protocol endpoints (docs/tmux-ipc-design.md §1) may use it.
+        self.assertNotIn("tmux_transport", check.ALLOWED_DEPS)
+        self.assertEqual({dep for dep in check.STANDALONE_DEPS["soma-tmux-transport"] if dep.startswith("soma-")},
+                         {"soma-runtime", "soma-tmux-ipc"})
+        self.assertEqual(check.STANDALONE_PACKAGES["soma-tmux-transport"], {"client", "server", "connection", "app"})
         self.assertEqual(check.ALLOWED_DEPS["parser"], {"kernel", "platform", "language", "text"})
 
     def test_given_parser_when_scanning_then_language_values_do_not_depend_on_the_machine(self):
@@ -707,6 +889,53 @@ class RunnerTests(unittest.TestCase):
         self.patch.start()
         self.addCleanup(self.patch.stop)
 
+    def test_hygiene_rules_reach_standalone_crates(self):
+        """A violation that exists only in a crate under `crates/` fails each hygiene rule (runtime-extraction R1)."""
+        real = Path(check.__file__).resolve().parent
+        for script in real.glob("*.py"):
+            (self.source / script.name).symlink_to(script)
+        violations = {
+            "cfg-test-on-mod-only": "#[cfg(test)]\nfn helper() {}\n",
+            "unsafe-allowlist": "fn f() { unsafe { g() } }\n",
+            "no-for-test-names": "fn helper_for_test() {}\n",
+            "inline-unit-tests": "#[cfg(test)]\nmod cases;\n",
+            "doc-gap": "pub fn undocumented() {}\n",
+        }
+        crate = self.root / "crates/x/src/lib.rs"
+        crate.parent.mkdir(parents=True)
+        for rule, text in violations.items():
+            with self.subTest(rule=rule):
+                crate.write_text(text, encoding="utf-8")
+                (self.source / f"known/{rule}.txt").write_text("", encoding="utf-8")
+                run = self.root / f"evidence-{rule}"
+                run.mkdir()
+                status, *_ = check.check_rule(self.root, run, rule, time.monotonic() + 60)
+                self.assertEqual(status, "FAIL", (run / f"{rule}.log").read_text())
+        crate.write_text("mod item;\nmod other;\nmod nested;\n", encoding="utf-8")
+        (crate.parent / "item.rs").write_text("/// Doc.\npub struct Item;\n", encoding="utf-8")
+        (crate.parent / "other.rs").write_text("impl Item {}\n", encoding="utf-8")
+        (crate.parent / "nested").mkdir()
+        (crate.parent / "nested/mod.rs").write_text("", encoding="utf-8")
+        for rule in ("impl-placement", "single-mod-dir"):
+            with self.subTest(rule=rule):
+                (self.source / f"known/{rule}.txt").write_text("", encoding="utf-8")
+                run = self.root / f"evidence-{rule}"
+                run.mkdir()
+                status, *_ = check.check_rule(self.root, run, rule, time.monotonic() + 60)
+                self.assertEqual(status, "FAIL", (run / f"{rule}.log").read_text())
+
+    def test_impl_placement_resolves_names_per_source_tree(self):
+        """A crate's impl of its own type is not judged against a homonym in another tree."""
+        self.fixture_file("crates/x/src/lib.rs", "/// Doc.\npub struct Item;\nimpl Item {}\n")
+        self.fixture_file("src/app/item.rs", "/// Doc.\npub struct Item;\n")
+        self.fixture_file("src/app/other.rs", "impl Item {}\n")
+        self.assertEqual(check.scan_impl_placement(self.root, time.monotonic() + 5), "src/app/other.rs:1: impl Item\n")
+
+    def fixture_file(self, path, text):
+        target = self.root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+
     def run_rule(self, output=b"", returncode=0, known="", stderr=b"", error=None):
         (self.source / "known/dead-fns.txt").write_text(known)
         run = self.root / "evidence"
@@ -1112,9 +1341,9 @@ type Allowed = Result<Array<{ ('>', ',', "Result<A, B>") }>>;
     def test_crate_manifest_accepts_a_dependency_used_only_through_its_macros(self):
         output = self.crate_manifest_scan({
             "kernel": ((), ()),
-            "tmux_transport": (("kernel",), ("soma_kernel::{fatal, log_debug}",)),
+            "resource_probe": (("kernel",), ("soma_kernel::{fatal, log_debug}",)),
             "mux": (("kernel",), ()),
-        }, allowed={"kernel": set(), "tmux_transport": {"kernel"}, "mux": {"kernel"}})
+        }, allowed={"kernel": set(), "resource_probe": {"kernel"}, "mux": {"kernel"}})
         # Declared and never used at the root is still reported.
         self.assertEqual(output, "mux\timport-mismatch\tkernel\n")
 
@@ -1188,18 +1417,33 @@ type Allowed = Result<Array<{ ('>', ',', "Result<A, B>") }>>;
                                  "soma_tmux_ipc\tmanifest-edge\tsignal_hook_registry\n"
                                  "text\tmanifest-edge\tsoma_tmux_ipc\n")
 
+    def test_crate_manifest_limits_the_slots_crate_to_kernel_and_runtime(self):
+        slots = {"name": "soma-slots", "manifest_path": str(self.root / "crates/soma-slots/Cargo.toml"),
+                 "dependencies": [{"name": "soma-kernel", "rename": None, "kind": None, "target": None}]}
+        # The standalone runtime may depend on `soma-slots` and its external crates, never on a context.
+        runtime = {"name": "soma-runtime", "manifest_path": str(self.root / "crates/soma-runtime/Cargo.toml"),
+                   "dependencies": [{"name": name, "rename": None, "kind": None, "target": None}
+                                    for name in ("soma-slots", "tokio", "soma-kernel")]}
+        output = self.crate_manifest_scan({
+            "kernel": (({"name": "soma-slots"},), ()),
+            "mux": (({"name": "soma-slots", "kind": "dev"},), ()),
+        }, allowed={"kernel": set(), "mux": set()}, extra_packages=[slots, runtime])
+        self.assertEqual(output, "mux\tmanifest-edge\tsoma_slots\nsoma_runtime\tmanifest-edge\tsoma_kernel\n"
+                                 "soma_slots\tmanifest-edge\tsoma_kernel\n")
+
     def test_crate_manifest_maps_hyphenated_packages_to_underscored_contexts(self):
         self.assertEqual(self.crate_manifest_scan({
-            "tmux_transport": (("kernel",), ("kernel",)),
+            "resource_probe": (("kernel",), ("kernel",)),
             "kernel": ((), ()),
-            "client": (("tmux_transport",), ("tmux_transport",)),
-            "mux": (("tmux_transport",), ()),
-        }, allowed={"tmux_transport": {"kernel"}, "kernel": set(), "client": {"tmux_transport"}, "mux": set()}),
-            "mux\timport-mismatch\ttmux_transport\nmux\tmanifest-edge\ttmux_transport\n")
+            "client": (("resource_probe",), ("resource_probe",)),
+            "mux": (("resource_probe",), ()),
+        }, allowed={"resource_probe": {"kernel"}, "kernel": set(), "client": {"resource_probe"}, "mux": set()}),
+            "mux\timport-mismatch\tresource_probe\nmux\tmanifest-edge\tresource_probe\n")
 
     def test_single_mod_dir_rule_is_registered_and_ratchets(self):
-        self.assertEqual(len(check.RULES), 25)
+        self.assertEqual(len(check.RULES), 29)
         self.assertIn("single-mod-dir", check.RULES)
+        self.assertIn("c-strings", check.RULES)
         (self.source / "known/single-mod-dir.txt").write_text(
             "# reviewed fixture\nsrc/client/existing\tsingle-mod\n", encoding="utf-8"
         )

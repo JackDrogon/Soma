@@ -83,7 +83,7 @@ use bstr::BString;
 /// A static builtin key and its producer, mirroring tmux's `struct format_table_entry`.
 /// Rows are copied before callbacks run so no entry borrow crosses callback effects.
 #[derive(Clone, Copy)]
-pub(in crate::format) struct BuiltinEntry {
+pub(crate) struct BuiltinEntry {
     pub key: &'static [u8],
     pub callback: BuiltinCallback,
 }
@@ -93,7 +93,7 @@ pub(in crate::format) struct BuiltinEntry {
 /// distinction the C `type` column carried is in the callback itself.
 /// Mirrors `enum format_table_type` together with its typed producer; neither variant caches results.
 #[derive(Clone, Copy)]
-pub(in crate::format) enum BuiltinCallback {
+pub(crate) enum BuiltinCallback {
     String(BuiltinStringCallback),
     Time(TimeCallback),
 }
@@ -112,7 +112,7 @@ type TimeCallback = fn(&mut FormatTree) -> Option<i64>;
 impl BuiltinCallback {
     /// Invokes the builtin on each read, spelling timestamps as decimal Unix seconds.
     /// Propagates `None` from the producer; callbacks may query the OS or populate account-name caches.
-    pub(in crate::format) fn produce(self, tree: &mut FormatTree) -> Option<BString> {
+    pub(crate) fn produce(self, tree: &mut FormatTree) -> Option<BString> {
         match self {
             Self::String(callback) => callback(tree),
             Self::Time(callback) => callback(tree).map(seconds_value),
@@ -122,7 +122,7 @@ impl BuiltinCallback {
 
 /// Appends one C `%.*f` value under the application's C numeric locale and
 /// default round-to-nearest mode.
-pub(in crate::format) fn append_fixed_float(message: &mut ByteWriter, prec: u32, value: f64) {
+pub(crate) fn append_fixed_float(message: &mut ByteWriter, prec: u32, value: f64) {
     if value.is_nan() {
         if value.is_sign_negative() {
             message.bytes(b"-");
@@ -156,7 +156,7 @@ const fn builtin(key: &'static [u8], callback: BuiltinCallback) -> BuiltinEntry 
 ///
 /// Sorted by raw key bytes, the order `strcmp` and `bsearch` gave C, and read
 /// only through [`format_table_get`] and [`FormatTree::each`].
-pub(in crate::format) static FORMAT_TABLE: [BuiltinEntry; 214] = [
+pub(crate) static FORMAT_TABLE: [BuiltinEntry; 214] = [
     builtin(b"active_window_index", BuiltinCallback::String(format_cb_active_window_index)),
     builtin(b"alternate_on", BuiltinCallback::String(format_cb_alternate_on)),
     builtin(b"alternate_saved_x", BuiltinCallback::String(format_cb_alternate_saved_x)),
@@ -375,7 +375,7 @@ pub(in crate::format) static FORMAT_TABLE: [BuiltinEntry; 214] = [
 /// The builtin row for `key`, compared by raw bytes the way `strcmp` and
 /// `bsearch` compared them.
 /// Port of `format_table_get()`; returns `None` for keys absent from the sorted builtin table.
-pub(in crate::format) fn format_table_get(key: &[u8]) -> Option<super::BuiltinEntry> {
+pub(crate) fn format_table_get(key: &[u8]) -> Option<super::BuiltinEntry> {
     FORMAT_TABLE
         .binary_search_by(|entry| {
             entry
@@ -469,11 +469,11 @@ mod tests {
         //! whether a refused reservation ends the process the way `fatal` did.
 
         use core::cell::Cell;
-        use std::ffi::CString;
 
         use crate::kernel::error::bytes::{ByteWriter, build_bytes};
-        use crate::platform::bytes::{build_c_string, c_string_bytes};
+        use crate::platform::bytes::built_bytes;
         use crate::platform::log::log_get_level;
+        use crate::text::c_string_bytes;
 
         use super::super::append_fixed_float;
         use crate::format::expander::ExpandFlags;
@@ -516,21 +516,21 @@ mod tests {
 
         #[test]
         fn raw_bytes_and_first_nul_match_c() {
-            let value = CString::new(b"caf\xe9 \xff".as_slice()).unwrap();
+            let value = b"caf\xe9 \xff";
             let native = built(|writer| {
                 writer.bytes(b"format '");
-                writer.bytes(value.as_bytes());
+                writer.bytes(value);
                 writer.bytes(b"' found: ");
-                writer.bytes(value.as_bytes());
+                writer.bytes(value);
             });
             assert_eq!(native, b"format 'caf\xe9 \xff' found: caf\xe9 \xff");
 
-            let terminated = build_c_string(|writer| {
+            let terminated = built_bytes(|writer| {
                 writer.bytes(b"head");
                 writer.narrow_char(0);
                 writer.bytes(b"tail");
             });
-            assert_eq!(terminated.as_bytes_with_nul(), b"head\0");
+            assert_eq!(terminated.as_slice(), b"head");
         }
 
         #[test]
@@ -540,8 +540,8 @@ mod tests {
             let limit = -3;
             let n: usize = 4;
             let ch = i32::from(b'H');
-            let text = CString::new("host").unwrap();
-            let spaces = CString::new("          ").unwrap();
+            let text = "host";
+            let spaces = "          ";
 
             let percent = built(|writer| write!(writer, "pane loop: %{id}"));
             assert_eq!(percent, b"pane loop: %7");
@@ -584,7 +584,7 @@ mod tests {
                 assert_eq!(native, expected, "precision {precision}");
             }
 
-            let key = CString::new("inner{key}").unwrap();
+            let key = "inner{key}";
             let precision_arg = built(|writer| {
                 writer.bytes(b"found #{}: ");
                 writer.bytes_precision(key.as_bytes(), n as i32);

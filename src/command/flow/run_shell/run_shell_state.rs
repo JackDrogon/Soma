@@ -2,14 +2,13 @@ use crate::client::ClientView;
 use crate::command::CommandBorrow;
 use crate::command::args::release_prepared;
 use crate::command::target::FindState;
+use crate::deadline::{DeadlineOwner, DeadlineState};
 use crate::kernel::model_key::{ClientKey, ClientPin, RunShellKey};
 use crate::kernel::pane_id::PaneId;
 use crate::kernel::queue_item::QueueItemId;
 use crate::mux::session::Sessions;
 use crate::process::job::JobFlags;
 use crate::queue::PreparedCommand;
-use crate::runtime::DeadlineOwner;
-use crate::runtime::deadline_state::DeadlineState;
 use bstr::BString;
 
 /// Registry-owned delayed `run-shell` request, corresponding to `cmd_run_shell_data` in `cmd-run-shell.c`.
@@ -106,7 +105,7 @@ impl RunShellState {
             .run_shells()
             .with_registry_mut(|run_shells| {
                 let state = run_shells
-                    .run_shell_mut(key)
+                    .get_mut(key)
                     .expect("run-shell is registered until removal");
                 (
                     state
@@ -126,7 +125,7 @@ impl RunShellState {
         }
         let mut owner = command
             .run_shells()
-            .with_registry_mut(|run_shells| run_shells.remove_run_shell(key))
+            .with_registry_mut(|run_shells| run_shells.remove(key))
             .expect("run-shell registry entry disappeared before removal");
         if let Some(prepared) = owner
             .prepared
@@ -140,15 +139,15 @@ impl RunShellState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::{DeadlineKind, DueDeadline, InputDeadlineOwner};
+    use crate::deadline::{DeadlineKind, DueDeadline, InputDeadlineOwner};
     use std::time::Duration;
     use tokio::time::Instant;
 
     mod registration {
         use super::*;
 
-        fn delayed_shell() -> Box<RunShellState> {
-            Box::new(RunShellState {
+        fn delayed_shell() -> RunShellState {
+            RunShellState {
                 client: None,
                 command: Some(BString::from(b"printf '\\377'")),
                 prepared: None,
@@ -157,7 +156,7 @@ mod tests {
                 target: FindState::default(),
                 pane: None,
                 flags: JobFlags::NOWAIT,
-            })
+            }
         }
 
         /// Given a delayed shell owner, when freed before starting, then its registration and timer both disappear.
@@ -175,7 +174,7 @@ mod tests {
             let state = delayed_shell();
             let key = command
                 .run_shells()
-                .with_registry_mut(|run_shells| run_shells.insert_run_shell(state));
+                .with_registry_mut(|run_shells| run_shells.insert(state));
             let order = mux
                 .deadlines()
                 .new_deadline_order();
@@ -204,7 +203,7 @@ mod tests {
                     .run_shells()
                     .with_registry_mut(|run_shells| {
                         run_shells
-                            .run_shell_mut(key)
+                            .get_mut(key)
                             .is_none()
                     })
             );
@@ -224,7 +223,7 @@ mod tests {
             let [key, other] = [delayed_shell(), delayed_shell()].map(|state| {
                 command
                     .run_shells()
-                    .with_registry_mut(|run_shells| run_shells.insert_run_shell(state))
+                    .with_registry_mut(|run_shells| run_shells.insert(state))
             });
             let owner = DeadlineOwner::RunShell(key);
             let at = Instant::now() + Duration::from_secs(1);

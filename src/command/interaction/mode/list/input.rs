@@ -12,9 +12,9 @@ use crate::kernel::key::Key;
 use crate::kernel::model_key::{ClientKey, PaneKey};
 use crate::kernel::mouse::{MouseEvent, mouse_button};
 use crate::kernel::target::ResolvedTarget;
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::command_words::template_replace;
 use crate::server::window_menu::display_menu as menu_display;
+use crate::text::c_string_bytes;
 use crate::ui::mode::descriptor::ModeKeyArgs;
 use crate::ui::mode::list::mode_tree::{TreeKeys, add_pane_offset};
 use crate::ui::mode::list::tree_help::TreeHelp;
@@ -750,15 +750,15 @@ mod tests {
     use crate::emulator::test_support::input::PaneFixture;
     use crate::kernel::key::KeyModifiers;
     use crate::ui::mode::Modes;
-    use crate::ui::mode::list::{ModePane, TreeItem, test_support};
+    use crate::ui::mode::list::{ModePane, ObjectTag, TreeItem, test_support};
     use crate::ui::prompt::options::PromptOptions;
     use crate::ui::prompt::{PromptIdentity, PromptResult, continuation::probe};
     use std::cell::Cell;
 
     fn two_rows(core: &CoreState) -> ModeTree {
         let tree = test_support::tree();
-        let first = tree.add(None, TreeItem::None, 1, b"first", None, true);
-        let second = tree.add(None, TreeItem::None, 2, b"second", None, true);
+        let first = tree.add(None, TreeItem::None, ObjectTag::Value(1), b"first", None, true);
+        let second = tree.add(None, TreeItem::None, ObjectTag::Value(2), b"second", None, true);
         tree.build_lines(core.ui_borrow(), &[first, second], 0);
         {
             let mut state = tree
@@ -794,7 +794,7 @@ mod tests {
             });
         for title in [b"short".as_slice(), b"This title must not reserve width"] {
             let tree = test_support::tree();
-            let row = tree.add(None, TreeItem::None, 1, title, None, true);
+            let row = tree.add(None, TreeItem::None, ObjectTag::Value(1), title, None, true);
             tree.build_lines(core.ui_borrow(), &[row], 0);
             tree.model()
                 .borrow_mut()
@@ -1012,8 +1012,8 @@ mod tests {
     fn disabled_rows_reject_tagging_and_eligible_rows_toggle() {
         let core = test_core();
         let tree = test_support::tree();
-        let disabled = tree.add(None, TreeItem::None, 1, b"disabled", None, true);
-        let eligible = tree.add(None, TreeItem::None, 2, b"eligible", None, true);
+        let disabled = tree.add(None, TreeItem::None, ObjectTag::Value(1), b"disabled", None, true);
+        let eligible = tree.add(None, TreeItem::None, ObjectTag::Value(2), b"eligible", None, true);
         tree.build_lines(core.ui_borrow(), &[disabled, eligible], 0);
         tree.disable_tag(disabled);
         for (key, count) in [(Key::from_char('t'), 0), (Key::from_char('t') | KeyModifiers::CTRL, 1)] {
@@ -1021,7 +1021,7 @@ mod tests {
             TreeInput::new(&tree).handle_key(core.command_borrow(), None, &mut key, None, None, None);
             assert_eq!(tree.tagged_count(), count, "key={key:?}");
         }
-        tree.set_current(2);
+        tree.set_current(ObjectTag::Value(2));
         for count in [0, 1] {
             TreeInput::new(&tree).handle_key(
                 core.command_borrow(),
@@ -1420,7 +1420,7 @@ mod tests {
                 .item(first)
                 .tagged()
         );
-        tree.set_current(1);
+        tree.set_current(ObjectTag::Value(1));
         tree.disable_tag(first);
         assert!(!TreeInput::new(&tree).handle_key(
             core.command_borrow(),
@@ -1439,10 +1439,10 @@ mod tests {
         let tree = test_support::tree();
         let mut nodes = Vec::new();
         for tag in 0..3 {
-            nodes.push(tree.add(None, TreeItem::None, tag, b"node", None, false));
+            nodes.push(tree.add(None, TreeItem::None, ObjectTag::Value(tag), b"node", None, false));
         }
         tree.build_lines(core.ui_borrow(), &nodes, 0);
-        tree.set_current(1);
+        tree.set_current(ObjectTag::Value(1));
         let mut key = Key::from_char('t');
         TreeInput::new(&tree).handle_key(core.command_borrow(), None, &mut key, None, None, None);
         assert_eq!(tree.tagged_count(), 1, "one selected row must be tagged");

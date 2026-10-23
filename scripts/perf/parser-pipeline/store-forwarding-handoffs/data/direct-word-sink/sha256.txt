@@ -1,0 +1,4 @@
+f19640097e75ad1f1ec6e7189aa08dca7149d08acbb683fa2672a351c270981a  _ref/progress/cmd-pipeline-perf/evidence/p16-stream/parser-base
+e3c02257754f9b3b5dbd8c29bd5f09f3b50498d5d295ac228cc77e049f19f815  /data/Work/JackDrogon/Code/Soma/_ref/progress/cmd-pipeline-perf/evidence/p17-wordsink/parser-wordsink
+04fc88a64195155f9c369dd320fddd3821c372d019d39db7dc6559a63ae4b6d2  /data/Work/JackDrogon/Code/Soma/_ref/progress/cmd-pipeline-perf/evidence/p17-wordsink/v1/parser-wordsink
+da5108a1dd0f61f6331aeb8255afbb6c4b67fee800544ed1861736c9686faa51  parser-main

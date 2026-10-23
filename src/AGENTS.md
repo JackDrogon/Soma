@@ -52,8 +52,8 @@
   [`value-ranges.md`](../_ref/progress/rust-idiom-migration/value-ranges.md)，均出自固定 C
   源码）。不为不可能状态加 分支、测试或“回绕”注释；真实可达的回绕在生产方显式化，保留的 `wrapping_*`
   注释写明触发它的具体场景；不用扩宽后 取模、截断等写法伪装回绕。
-- C 标量在 Rust 路径上一律改原生写法：浮点 `f64`/`f32`，字节 `u8`（`c_char` 只留在 `CStr`/C
-  调用边界），码点 `char`， 真假 `bool`，`time_t` 等系统标量用对应宽度原生整数或 `nix` typed
+- C 标量在 Rust 路径上一律改原生写法：浮点 `f64`/`f32`，字节 `u8`（C 字符串类型只在 `docs/devguide.md`
+  字节串约定列出的三处 OS 边界内作私有表示），码点 `char`， 真假 `bool`，`time_t` 等系统标量用对应宽度原生整数或 `nix` typed
   类型（`Pid`、`Mode`）。整数：下标/长度 `usize`， 坐标/尺寸 `u32`，字节 `u8`，固定宽度值
   `u16`/`u32`/`u64`；有负值语义的用 `i8`/`i16`/`i32`/`i64`/`isize`（偏移与 增量 `i32`，下标差
   `isize`，时间差 `i64`）；-1 哨兵改 `Option`，0/1 标志改 `bool`；遍历用迭代器而非
@@ -74,6 +74,7 @@
   `ALLOWED_DEPS` 内，且与 `Cargo.toml` 的 `soma-*` 依赖一致（`crate-manifest` 规则）。
 - 项只在被别的 crate 的生产代码使用时才 `pub`，其路径上的 `mod` 与重导出随之 `pub`；只被测试用的项不公开。
   宏展开要点名的项与宏生成的项一律 `pub`。cfg 孪生项（resource-probe 记录版与普通空版）可见性与签名必须一致。
+- crate 内可见性只用私有、`pub(super)` 或 `pub(crate)`，不写 `pub(in …)`（用户裁定；`just lint` 检查）。
 - 结构体字段不跨 crate：除 `tests/source/pod-structs.txt` 登记的纯值记录外字段一律私有（`pub(crate)` 也不行），
   别的 crate 经 owner 的方法读写。
 - 单元测试在 `soma-unit`（`src/unit.rs` 把整棵源码编成一个 crate），`#[cfg(test)] mod tests` 照常放在实现文件末尾；

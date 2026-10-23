@@ -1,6 +1,6 @@
+use crate::deadline::ModeInstance;
 use crate::kernel::model_key::PaneKey;
 use crate::mux::window::Pane;
-use crate::runtime::ModeInstance;
 use crate::ui::mode::ModeKind;
 use crate::ui::mode::descriptor::WindowModeDescriptor;
 use crate::ui::mode::id::ModeId;
@@ -66,7 +66,7 @@ impl WindowModeEntry {
     }
 
     /// Borrows state already installed by the initializer; accessing it before installation panics.
-    pub(in crate::ui) fn state(&self) -> &ModeState {
+    pub(crate) fn state(&self) -> &ModeState {
         self.state
             .as_ref()
             .expect("mode state is absent")

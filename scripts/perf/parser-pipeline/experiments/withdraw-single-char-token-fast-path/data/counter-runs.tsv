@@ -1,0 +1,225 @@
+file	csv_row
+stat-first-candidate-args/b1.base.csv	# started on Tue Oct  6 08:00:13 2026
+stat-first-candidate-args/b1.base.csv	
+stat-first-candidate-args/b1.base.csv	487608468,,cycles:u,199284637,100.00,,
+stat-first-candidate-args/b1.base.csv	1312528904,,instructions:u,199284637,100.00,,
+stat-first-candidate-args/b1.base.csv	50042463,,ls_bad_status2.stli_other:u,199284637,100.00,,
+stat-first-candidate-args/b1.base.csv	1376640,,branch-misses:u,199284637,100.00,,
+stat-first-candidate-args/b1.base.csv	16,,probe_parser:ctxparse_b1,199284637,100.00,,
+stat-first-candidate-args/b1.run.csv	# started on Tue Oct  6 08:00:13 2026
+stat-first-candidate-args/b1.run.csv	
+stat-first-candidate-args/b1.run.csv	14495763653,,cycles:u,4318503363,100.00,,
+stat-first-candidate-args/b1.run.csv	58046022589,,instructions:u,4318503363,100.00,,
+stat-first-candidate-args/b1.run.csv	2348983802,,ls_bad_status2.stli_other:u,4318503363,100.00,,
+stat-first-candidate-args/b1.run.csv	8243811,,branch-misses:u,4318503363,100.00,,
+stat-first-candidate-args/b1.run.csv	19659,,probe_parser:ctxparse_b1,4318503363,100.00,,
+stat-first-candidate-args/p6.base.csv	# started on Tue Oct  6 08:00:08 2026
+stat-first-candidate-args/p6.base.csv	
+stat-first-candidate-args/p6.base.csv	492123535,,cycles:u,200769529,100.00,,
+stat-first-candidate-args/p6.base.csv	1316783263,,instructions:u,200769529,100.00,,
+stat-first-candidate-args/p6.base.csv	49819492,,ls_bad_status2.stli_other:u,200769529,100.00,,
+stat-first-candidate-args/p6.base.csv	1425889,,branch-misses:u,200769529,100.00,,
+stat-first-candidate-args/p6.base.csv	16,,probe_parser:ctxparse_p6,200769529,100.00,,
+stat-first-candidate-args/p6.run.csv	# started on Tue Oct  6 08:00:08 2026
+stat-first-candidate-args/p6.run.csv	
+stat-first-candidate-args/p6.run.csv	14454292901,,cycles:u,4310608485,100.00,,
+stat-first-candidate-args/p6.run.csv	56778870239,,instructions:u,4310608485,100.00,,
+stat-first-candidate-args/p6.run.csv	2414883567,,ls_bad_status2.stli_other:u,4310608485,100.00,,
+stat-first-candidate-args/p6.run.csv	8148148,,branch-misses:u,4310608485,100.00,,
+stat-first-candidate-args/p6.run.csv	19219,,probe_parser:ctxparse_p6,4310608485,100.00,,
+stat-first-candidate-load/b1.base.csv	# started on Tue Oct  6 08:00:23 2026
+stat-first-candidate-load/b1.base.csv	
+stat-first-candidate-load/b1.base.csv	487114769,,cycles:u,197012419,100.00,,
+stat-first-candidate-load/b1.base.csv	1312526188,,instructions:u,197012419,100.00,,
+stat-first-candidate-load/b1.base.csv	50160768,,ls_bad_status2.stli_other:u,197012419,100.00,,
+stat-first-candidate-load/b1.base.csv	1382784,,branch-misses:u,197012419,100.00,,
+stat-first-candidate-load/b1.base.csv	16,,probe_parser:ctxparse_b1,197012419,100.00,,
+stat-first-candidate-load/b1.run.csv	# started on Tue Oct  6 08:00:23 2026
+stat-first-candidate-load/b1.run.csv	
+stat-first-candidate-load/b1.run.csv	14417913130,,cycles:u,4270522652,100.00,,
+stat-first-candidate-load/b1.run.csv	44036263116,,instructions:u,4270522652,100.00,,
+stat-first-candidate-load/b1.run.csv	1340643745,,ls_bad_status2.stli_other:u,4270522652,100.00,,
+stat-first-candidate-load/b1.run.csv	41553913,,branch-misses:u,4270522652,100.00,,
+stat-first-candidate-load/b1.run.csv	366,,probe_parser:ctxparse_b1,4270522652,100.00,,
+stat-first-candidate-load/p6.base.csv	# started on Tue Oct  6 08:00:18 2026
+stat-first-candidate-load/p6.base.csv	
+stat-first-candidate-load/p6.base.csv	483466933,,cycles:u,197075943,100.00,,
+stat-first-candidate-load/p6.base.csv	1316782280,,instructions:u,197075943,100.00,,
+stat-first-candidate-load/p6.base.csv	50092798,,ls_bad_status2.stli_other:u,197075943,100.00,,
+stat-first-candidate-load/p6.base.csv	1388899,,branch-misses:u,197075943,100.00,,
+stat-first-candidate-load/p6.base.csv	16,,probe_parser:ctxparse_p6,197075943,100.00,,
+stat-first-candidate-load/p6.run.csv	# started on Tue Oct  6 08:00:18 2026
+stat-first-candidate-load/p6.run.csv	
+stat-first-candidate-load/p6.run.csv	14296744817,,cycles:u,4228776210,100.00,,
+stat-first-candidate-load/p6.run.csv	44271080408,,instructions:u,4228776210,100.00,,
+stat-first-candidate-load/p6.run.csv	1350201691,,ls_bad_status2.stli_other:u,4228776210,100.00,,
+stat-first-candidate-load/p6.run.csv	41731565,,branch-misses:u,4228776210,100.00,,
+stat-first-candidate-load/p6.run.csv	365,,probe_parser:ctxparse_p6,4228776210,100.00,,
+stat-first-candidate-parse/b1.base.csv	# started on Tue Oct  6 07:59:52 2026
+stat-first-candidate-parse/b1.base.csv	
+stat-first-candidate-parse/b1.base.csv	487540817,,cycles:u,197463998,100.00,,
+stat-first-candidate-parse/b1.base.csv	1312524267,,instructions:u,197463998,100.00,,
+stat-first-candidate-parse/b1.base.csv	50015337,,ls_bad_status2.stli_other:u,197463998,100.00,,
+stat-first-candidate-parse/b1.base.csv	1378545,,branch-misses:u,197463998,100.00,,
+stat-first-candidate-parse/b1.base.csv	16,,probe_parser:ctxparse_b1,197463998,100.00,,
+stat-first-candidate-parse/b1.run.csv	# started on Tue Oct  6 07:59:52 2026
+stat-first-candidate-parse/b1.run.csv	
+stat-first-candidate-parse/b1.run.csv	14133525417,,cycles:u,4184419574,100.00,,
+stat-first-candidate-parse/b1.run.csv	45240809535,,instructions:u,4184419574,100.00,,
+stat-first-candidate-parse/b1.run.csv	878445503,,ls_bad_status2.stli_other:u,4184419574,100.00,,
+stat-first-candidate-parse/b1.run.csv	52529941,,branch-misses:u,4184419574,100.00,,
+stat-first-candidate-parse/b1.run.csv	699,,probe_parser:ctxparse_b1,4184419574,100.00,,
+stat-first-candidate-parse/p6.base.csv	# started on Tue Oct  6 07:59:47 2026
+stat-first-candidate-parse/p6.base.csv	
+stat-first-candidate-parse/p6.base.csv	484381505,,cycles:u,194102978,100.00,,
+stat-first-candidate-parse/p6.base.csv	1316782423,,instructions:u,194102978,100.00,,
+stat-first-candidate-parse/p6.base.csv	49601757,,ls_bad_status2.stli_other:u,194102978,100.00,,
+stat-first-candidate-parse/p6.base.csv	1415028,,branch-misses:u,194102978,100.00,,
+stat-first-candidate-parse/p6.base.csv	16,,probe_parser:ctxparse_p6,194102978,100.00,,
+stat-first-candidate-parse/p6.run.csv	# started on Tue Oct  6 07:59:47 2026
+stat-first-candidate-parse/p6.run.csv	
+stat-first-candidate-parse/p6.run.csv	14285783036,,cycles:u,4226084310,100.00,,
+stat-first-candidate-parse/p6.run.csv	47437531445,,instructions:u,4226084310,100.00,,
+stat-first-candidate-parse/p6.run.csv	920673127,,ls_bad_status2.stli_other:u,4226084310,100.00,,
+stat-first-candidate-parse/p6.run.csv	52851765,,branch-misses:u,4226084310,100.00,,
+stat-first-candidate-parse/p6.run.csv	722,,probe_parser:ctxparse_p6,4226084310,100.00,,
+stat-single-token-adjusted-args/b1b.base.csv	# started on Tue Oct  6 08:04:38 2026
+stat-single-token-adjusted-args/b1b.base.csv	
+stat-single-token-adjusted-args/b1b.base.csv	482403827,,cycles:u,197558165,100.00,,
+stat-single-token-adjusted-args/b1b.base.csv	1313726438,,instructions:u,197558165,100.00,,
+stat-single-token-adjusted-args/b1b.base.csv	49766480,,ls_bad_status2.stli_other:u,197558165,100.00,,
+stat-single-token-adjusted-args/b1b.base.csv	1393745,,branch-misses:u,197558165,100.00,,
+stat-single-token-adjusted-args/b1b.base.csv	16,,probe_parser:ctxparse_b1b,197558165,100.00,,
+stat-single-token-adjusted-args/b1b.run.csv	# started on Tue Oct  6 08:04:38 2026
+stat-single-token-adjusted-args/b1b.run.csv	
+stat-single-token-adjusted-args/b1b.run.csv	14267712098,,cycles:u,4238688424,100.00,,
+stat-single-token-adjusted-args/b1b.run.csv	55338226003,,instructions:u,4238688424,100.00,,
+stat-single-token-adjusted-args/b1b.run.csv	2263223461,,ls_bad_status2.stli_other:u,4238688424,100.00,,
+stat-single-token-adjusted-args/b1b.run.csv	8033282,,branch-misses:u,4238688424,100.00,,
+stat-single-token-adjusted-args/b1b.run.csv	18785,,probe_parser:ctxparse_b1b,4238688424,100.00,,
+stat-single-token-adjusted-args/p6.base.csv	# started on Tue Oct  6 08:04:33 2026
+stat-single-token-adjusted-args/p6.base.csv	
+stat-single-token-adjusted-args/p6.base.csv	487151785,,cycles:u,192539212,100.00,,
+stat-single-token-adjusted-args/p6.base.csv	1316777728,,instructions:u,192539212,100.00,,
+stat-single-token-adjusted-args/p6.base.csv	50193841,,ls_bad_status2.stli_other:u,192539212,100.00,,
+stat-single-token-adjusted-args/p6.base.csv	1411128,,branch-misses:u,192539212,100.00,,
+stat-single-token-adjusted-args/p6.base.csv	16,,probe_parser:ctxparse_p6,192539212,100.00,,
+stat-single-token-adjusted-args/p6.run.csv	# started on Tue Oct  6 08:04:33 2026
+stat-single-token-adjusted-args/p6.run.csv	
+stat-single-token-adjusted-args/p6.run.csv	14615035148,,cycles:u,4349121325,100.00,,
+stat-single-token-adjusted-args/p6.run.csv	57943022102,,instructions:u,4349121325,100.00,,
+stat-single-token-adjusted-args/p6.run.csv	2501967419,,ls_bad_status2.stli_other:u,4349121325,100.00,,
+stat-single-token-adjusted-args/p6.run.csv	8244035,,branch-misses:u,4349121325,100.00,,
+stat-single-token-adjusted-args/p6.run.csv	19621,,probe_parser:ctxparse_p6,4349121325,100.00,,
+stat-single-token-adjusted-args2/b1b.base.csv	# started on Tue Oct  6 08:05:16 2026
+stat-single-token-adjusted-args2/b1b.base.csv	
+stat-single-token-adjusted-args2/b1b.base.csv	485714800,,cycles:u,201355229,100.00,,
+stat-single-token-adjusted-args2/b1b.base.csv	1313728467,,instructions:u,201355229,100.00,,
+stat-single-token-adjusted-args2/b1b.base.csv	49048953,,ls_bad_status2.stli_other:u,201355229,100.00,,
+stat-single-token-adjusted-args2/b1b.base.csv	1399281,,branch-misses:u,201355229,100.00,,
+stat-single-token-adjusted-args2/b1b.base.csv	16,,probe_parser:ctxparse_b1b,201355229,100.00,,
+stat-single-token-adjusted-args2/b1b.run.csv	# started on Tue Oct  6 08:05:16 2026
+stat-single-token-adjusted-args2/b1b.run.csv	
+stat-single-token-adjusted-args2/b1b.run.csv	14343110851,,cycles:u,4239046834,100.00,,
+stat-single-token-adjusted-args2/b1b.run.csv	55790137446,,instructions:u,4239046834,100.00,,
+stat-single-token-adjusted-args2/b1b.run.csv	2246523380,,ls_bad_status2.stli_other:u,4239046834,100.00,,
+stat-single-token-adjusted-args2/b1b.run.csv	8058456,,branch-misses:u,4239046834,100.00,,
+stat-single-token-adjusted-args2/b1b.run.csv	18942,,probe_parser:ctxparse_b1b,4239046834,100.00,,
+stat-single-token-adjusted-args2/p6.base.csv	# started on Tue Oct  6 08:05:21 2026
+stat-single-token-adjusted-args2/p6.base.csv	
+stat-single-token-adjusted-args2/p6.base.csv	482327758,,cycles:u,196768903,100.00,,
+stat-single-token-adjusted-args2/p6.base.csv	1316784601,,instructions:u,196768903,100.00,,
+stat-single-token-adjusted-args2/p6.base.csv	50344969,,ls_bad_status2.stli_other:u,196768903,100.00,,
+stat-single-token-adjusted-args2/p6.base.csv	1387767,,branch-misses:u,196768903,100.00,,
+stat-single-token-adjusted-args2/p6.base.csv	16,,probe_parser:ctxparse_p6,196768903,100.00,,
+stat-single-token-adjusted-args2/p6.run.csv	# started on Tue Oct  6 08:05:21 2026
+stat-single-token-adjusted-args2/p6.run.csv	
+stat-single-token-adjusted-args2/p6.run.csv	14687431056,,cycles:u,4345138931,100.00,,
+stat-single-token-adjusted-args2/p6.run.csv	58338805390,,instructions:u,4345138931,100.00,,
+stat-single-token-adjusted-args2/p6.run.csv	2422812855,,ls_bad_status2.stli_other:u,4345138931,100.00,,
+stat-single-token-adjusted-args2/p6.run.csv	8447200,,branch-misses:u,4345138931,100.00,,
+stat-single-token-adjusted-args2/p6.run.csv	19758,,probe_parser:ctxparse_p6,4345138931,100.00,,
+stat-single-token-adjusted-load/b1b.base.csv	# started on Tue Oct  6 08:04:48 2026
+stat-single-token-adjusted-load/b1b.base.csv	
+stat-single-token-adjusted-load/b1b.base.csv	484765490,,cycles:u,196065224,100.00,,
+stat-single-token-adjusted-load/b1b.base.csv	1313725286,,instructions:u,196065224,100.00,,
+stat-single-token-adjusted-load/b1b.base.csv	50421925,,ls_bad_status2.stli_other:u,196065224,100.00,,
+stat-single-token-adjusted-load/b1b.base.csv	1384634,,branch-misses:u,196065224,100.00,,
+stat-single-token-adjusted-load/b1b.base.csv	16,,probe_parser:ctxparse_b1b,196065224,100.00,,
+stat-single-token-adjusted-load/b1b.run.csv	# started on Tue Oct  6 08:04:48 2026
+stat-single-token-adjusted-load/b1b.run.csv	
+stat-single-token-adjusted-load/b1b.run.csv	14350404423,,cycles:u,4226979951,100.00,,
+stat-single-token-adjusted-load/b1b.run.csv	44718835041,,instructions:u,4226979951,100.00,,
+stat-single-token-adjusted-load/b1b.run.csv	1316621553,,ls_bad_status2.stli_other:u,4226979951,100.00,,
+stat-single-token-adjusted-load/b1b.run.csv	42612268,,branch-misses:u,4226979951,100.00,,
+stat-single-token-adjusted-load/b1b.run.csv	371,,probe_parser:ctxparse_b1b,4226979951,100.00,,
+stat-single-token-adjusted-load/p6.base.csv	# started on Tue Oct  6 08:04:43 2026
+stat-single-token-adjusted-load/p6.base.csv	
+stat-single-token-adjusted-load/p6.base.csv	482896736,,cycles:u,197749596,100.00,,
+stat-single-token-adjusted-load/p6.base.csv	1316784021,,instructions:u,197749596,100.00,,
+stat-single-token-adjusted-load/p6.base.csv	50421055,,ls_bad_status2.stli_other:u,197749596,100.00,,
+stat-single-token-adjusted-load/p6.base.csv	1394337,,branch-misses:u,197749596,100.00,,
+stat-single-token-adjusted-load/p6.base.csv	16,,probe_parser:ctxparse_p6,197749596,100.00,,
+stat-single-token-adjusted-load/p6.run.csv	# started on Tue Oct  6 08:04:43 2026
+stat-single-token-adjusted-load/p6.run.csv	
+stat-single-token-adjusted-load/p6.run.csv	14373213777,,cycles:u,4218155755,100.00,,
+stat-single-token-adjusted-load/p6.run.csv	44744946776,,instructions:u,4218155755,100.00,,
+stat-single-token-adjusted-load/p6.run.csv	1360983031,,ls_bad_status2.stli_other:u,4218155755,100.00,,
+stat-single-token-adjusted-load/p6.run.csv	42075925,,branch-misses:u,4218155755,100.00,,
+stat-single-token-adjusted-load/p6.run.csv	369,,probe_parser:ctxparse_p6,4218155755,100.00,,
+stat-single-token-adjusted-parse/b1b.base.csv	# started on Tue Oct  6 08:04:18 2026
+stat-single-token-adjusted-parse/b1b.base.csv	
+stat-single-token-adjusted-parse/b1b.base.csv	483239283,,cycles:u,198122413,100.00,,
+stat-single-token-adjusted-parse/b1b.base.csv	1313723749,,instructions:u,198122413,100.00,,
+stat-single-token-adjusted-parse/b1b.base.csv	49463063,,ls_bad_status2.stli_other:u,198122413,100.00,,
+stat-single-token-adjusted-parse/b1b.base.csv	1394083,,branch-misses:u,198122413,100.00,,
+stat-single-token-adjusted-parse/b1b.base.csv	16,,probe_parser:ctxparse_b1b,198122413,100.00,,
+stat-single-token-adjusted-parse/b1b.run.csv	# started on Tue Oct  6 08:04:18 2026
+stat-single-token-adjusted-parse/b1b.run.csv	
+stat-single-token-adjusted-parse/b1b.run.csv	14300227678,,cycles:u,4214766194,100.00,,
+stat-single-token-adjusted-parse/b1b.run.csv	47092841586,,instructions:u,4214766194,100.00,,
+stat-single-token-adjusted-parse/b1b.run.csv	905669477,,ls_bad_status2.stli_other:u,4214766194,100.00,,
+stat-single-token-adjusted-parse/b1b.run.csv	54731748,,branch-misses:u,4214766194,100.00,,
+stat-single-token-adjusted-parse/b1b.run.csv	725,,probe_parser:ctxparse_b1b,4214766194,100.00,,
+stat-single-token-adjusted-parse/p6.base.csv	# started on Tue Oct  6 08:04:13 2026
+stat-single-token-adjusted-parse/p6.base.csv	
+stat-single-token-adjusted-parse/p6.base.csv	483347864,,cycles:u,200518990,100.00,,
+stat-single-token-adjusted-parse/p6.base.csv	1316781824,,instructions:u,200518990,100.00,,
+stat-single-token-adjusted-parse/p6.base.csv	50300354,,ls_bad_status2.stli_other:u,200518990,100.00,,
+stat-single-token-adjusted-parse/p6.base.csv	1384166,,branch-misses:u,200518990,100.00,,
+stat-single-token-adjusted-parse/p6.base.csv	16,,probe_parser:ctxparse_p6,200518990,100.00,,
+stat-single-token-adjusted-parse/p6.run.csv	# started on Tue Oct  6 08:04:13 2026
+stat-single-token-adjusted-parse/p6.run.csv	
+stat-single-token-adjusted-parse/p6.run.csv	14459738889,,cycles:u,4256152213,100.00,,
+stat-single-token-adjusted-parse/p6.run.csv	47176213341,,instructions:u,4256152213,100.00,,
+stat-single-token-adjusted-parse/p6.run.csv	917630206,,ls_bad_status2.stli_other:u,4256152213,100.00,,
+stat-single-token-adjusted-parse/p6.run.csv	52876302,,branch-misses:u,4256152213,100.00,,
+stat-single-token-adjusted-parse/p6.run.csv	718,,probe_parser:ctxparse_p6,4256152213,100.00,,
+stat-single-token-adjusted-parse2/b1b.base.csv	# started on Tue Oct  6 08:05:26 2026
+stat-single-token-adjusted-parse2/b1b.base.csv	
+stat-single-token-adjusted-parse2/b1b.base.csv	483807173,,cycles:u,196226971,100.00,,
+stat-single-token-adjusted-parse2/b1b.base.csv	1313600393,,instructions:u,196226971,100.00,,
+stat-single-token-adjusted-parse2/b1b.base.csv	49722435,,ls_bad_status2.stli_other:u,196226971,100.00,,
+stat-single-token-adjusted-parse2/b1b.base.csv	1383383,,branch-misses:u,196226971,100.00,,
+stat-single-token-adjusted-parse2/b1b.base.csv	16,,probe_parser:ctxparse_b1b,196226971,100.00,,
+stat-single-token-adjusted-parse2/b1b.run.csv	# started on Tue Oct  6 08:05:27 2026
+stat-single-token-adjusted-parse2/b1b.run.csv	
+stat-single-token-adjusted-parse2/b1b.run.csv	14337916022,,cycles:u,4226806710,100.00,,
+stat-single-token-adjusted-parse2/b1b.run.csv	47092818042,,instructions:u,4226806710,100.00,,
+stat-single-token-adjusted-parse2/b1b.run.csv	840610515,,ls_bad_status2.stli_other:u,4226806710,100.00,,
+stat-single-token-adjusted-parse2/b1b.run.csv	54192118,,branch-misses:u,4226806710,100.00,,
+stat-single-token-adjusted-parse2/b1b.run.csv	725,,probe_parser:ctxparse_b1b,4226806710,100.00,,
+stat-single-token-adjusted-parse2/p6.base.csv	# started on Tue Oct  6 08:05:31 2026
+stat-single-token-adjusted-parse2/p6.base.csv	
+stat-single-token-adjusted-parse2/p6.base.csv	485817554,,cycles:u,195935522,100.00,,
+stat-single-token-adjusted-parse2/p6.base.csv	1316781867,,instructions:u,195935522,100.00,,
+stat-single-token-adjusted-parse2/p6.base.csv	50971354,,ls_bad_status2.stli_other:u,195935522,100.00,,
+stat-single-token-adjusted-parse2/p6.base.csv	1426906,,branch-misses:u,195935522,100.00,,
+stat-single-token-adjusted-parse2/p6.base.csv	16,,probe_parser:ctxparse_p6,195935522,100.00,,
+stat-single-token-adjusted-parse2/p6.run.csv	# started on Tue Oct  6 08:05:31 2026
+stat-single-token-adjusted-parse2/p6.run.csv	
+stat-single-token-adjusted-parse2/p6.run.csv	14220849580,,cycles:u,4197749406,100.00,,
+stat-single-token-adjusted-parse2/p6.run.csv	46980282314,,instructions:u,4197749406,100.00,,
+stat-single-token-adjusted-parse2/p6.run.csv	900745213,,ls_bad_status2.stli_other:u,4197749406,100.00,,
+stat-single-token-adjusted-parse2/p6.run.csv	56258384,,branch-misses:u,4197749406,100.00,,
+stat-single-token-adjusted-parse2/p6.run.csv	715,,probe_parser:ctxparse_p6,4197749406,100.00,,

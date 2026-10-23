@@ -1,6 +1,5 @@
 #![allow(unsafe_code)]
 
-use std::ffi::CStr;
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream as StdUnixStream;
@@ -18,13 +17,14 @@ use tokio::io::Interest;
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, watch};
 
+use super::exec_string::ExecString;
 use super::job::{Job, JobFlags, JobInit, JobNotifications, JobOwner, JobReleased};
 use super::job_registry::JobRegistry;
 use super::job_transport::{JobControl, JobOutputSender};
 use super::prepared_exec::PreparedPath;
 use crate::kernel::environment::Environment;
 use crate::kernel::error::{Error, ProcessError, Result};
-use crate::kernel::identity::{JobId, ResourceId};
+use crate::kernel::identity::JobId;
 use crate::platform::pty::open_pty;
 use crate::platform::shell::{checkshell, shell_argv0};
 use crate::process::{
@@ -37,16 +37,17 @@ use crate::runtime::flow::{
     DataEntrySender, IoFailure, IoTaskExit, PendingWrite, ResourceEpoch, ResourceFlowProducer, TerminalCause,
     TransitBytes,
 };
+use crate::runtime::identity::ResourceId;
 use crate::runtime::{
-    IoResources, IoTaskKind, ModelLink, PollableTaskResource, QuiesceIntent, TaskMetadata, TrackTaskError,
+    IoResources, IoTaskKind, PollableTaskResource, QuiesceIntent, TaskMetadata, TrackTaskError,
     TransportTaskResource, UnregisteredResource,
 };
-use crate::runtime::{JOB_READ_QUANTUM, JobTerminalCause, terminal_from_error};
+use crate::runtime::{READ_QUANTUM, StreamTerminalCause};
 
 use crate::kernel::geometry::Size;
 use crate::kernel::model_key::SessionKey;
-use crate::platform::bytes::{build_c_string, c_string_bytes};
 use crate::platform::log::LogBytes;
+use crate::text::c_string_bytes;
 /// Keeps the registered stream or PTY resource alive until its transport takes ownership.
 /// A stream uses the Tokio transport lease; a PTY uses a pollable descriptor lease.
 enum JobEndpointLease {
@@ -111,7 +112,7 @@ impl JobLaunchFacts {
 /// matching the child-side order in `job_run()`. An unchanged variant borrows the base owner.
 fn prepare_job_environment_variant<'a>(
     environment: &'a PreparedEnvironment,
-    pwd: Option<&CStr>,
+    pwd: Option<&[u8]>,
     shell: &[u8],
     use_late_shell: bool,
 ) -> PreparedEnvironmentVariant<'a> {
@@ -196,7 +197,7 @@ pub struct JobLaunch<'a> {
 }
 
 const JOB_OUTPUT_CAPACITY: usize = 32;
-const JOB_OUTPUT_COALESCE_LIMIT: usize = JOB_READ_QUANTUM;
+const JOB_OUTPUT_COALESCE_LIMIT: usize = READ_QUANTUM;
 
 /// Transport-owned receiving end of the job's outbound byte queue.
 type JobOutputReceiver = channel::Receiver<Vec<u8>>;
@@ -372,11 +373,9 @@ impl JobTransport {
             })
             .await;
         let terminal = match cause {
-            JobTerminalCause::Eof => TerminalCause::Eof,
-            JobTerminalCause::Cancelled => TerminalCause::Cancelled,
-            JobTerminalCause::Failed(kind, raw_os_error) => {
-                TerminalCause::Failed(IoFailure::from_parts(kind, raw_os_error))
-            }
+            StreamTerminalCause::Eof => TerminalCause::Eof,
+            StreamTerminalCause::Cancelled => TerminalCause::Cancelled,
+            StreamTerminalCause::Failed(failure) => TerminalCause::Failed(failure),
         };
         IoTaskExit::new(
             self.source,
@@ -395,7 +394,7 @@ impl JobTransport {
     /// Closed outbound input half-closes only after its current write drains unless `keep_write` is set.
     /// Close returns `Cancelled`; zero read or PTY `EIO` returns EOF; other failures retain their I/O cause.
     /// These terminal paths do not wait for pending writes or the child's reap status.
-    async fn drive(&mut self) -> JobTerminalCause {
+    async fn drive(&mut self) -> StreamTerminalCause {
         loop {
             // Step 1: observe cancellation before consuming more queued writes or probing the descriptor.
             let control = *self
@@ -403,7 +402,7 @@ impl JobTransport {
                 .borrow();
             match control {
                 JobControl::Running => {}
-                JobControl::Close => return JobTerminalCause::Cancelled,
+                JobControl::Close => return StreamTerminalCause::Cancelled,
             }
             match self
                 .prepare_write_turn()
@@ -458,7 +457,7 @@ impl JobTransport {
     /// True requests another control check after successful direct progress.
     /// # Errors
     /// Reports half-close, write or progress-channel failure with its original terminal cause.
-    async fn prepare_write_turn(&mut self) -> std::result::Result<bool, JobTerminalCause> {
+    async fn prepare_write_turn(&mut self) -> std::result::Result<bool, StreamTerminalCause> {
         if self
             .current_write
             .as_ref()
@@ -478,7 +477,7 @@ impl JobTransport {
                 && !self.keep_write
             {
                 if let Err(error) = self.shutdown_write() {
-                    return Err(terminal_from_error(&error));
+                    return Err(StreamTerminalCause::from_error(&error));
                 }
                 self.write_closed = true;
             }
@@ -498,7 +497,7 @@ impl JobTransport {
                 }
                 Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {
                 }
-                Err(error) => return Err(terminal_from_error(&error)),
+                Err(error) => return Err(StreamTerminalCause::from_error(&error)),
             }
         }
         Ok(false)
@@ -507,10 +506,10 @@ impl JobTransport {
     /// Dispatches one wake without changing the selection order or dropping a backpressured read chunk.
     /// # Panics
     /// Panics if an output permit is selected without the pending bytes required by its guard.
-    async fn dispatch_wake(&mut self, wake: JobWake) -> Option<JobTerminalCause> {
+    async fn dispatch_wake(&mut self, wake: JobWake) -> Option<StreamTerminalCause> {
         match wake {
             JobWake::Control(JobControl::Running) => {}
-            JobWake::Control(JobControl::Close) => return Some(JobTerminalCause::Cancelled),
+            JobWake::Control(JobControl::Close) => return Some(StreamTerminalCause::Cancelled),
             JobWake::OutputPermit(Ok(permit)) => {
                 permit.send(JobDriverEvent::Output {
                     source: self.source,
@@ -521,7 +520,10 @@ impl JobTransport {
                 });
             }
             JobWake::OutputPermit(Err(_)) => {
-                return Some(JobTerminalCause::Failed(io::ErrorKind::BrokenPipe, None));
+                return Some(StreamTerminalCause::Failed(IoFailure::from_parts(
+                    io::ErrorKind::BrokenPipe,
+                    None,
+                )));
             }
             JobWake::Output(Some(bytes)) => self.append_output(bytes),
             JobWake::Output(None)
@@ -531,13 +533,13 @@ impl JobTransport {
                         .is_none() =>
             {
                 if let Err(error) = self.shutdown_write() {
-                    return Some(terminal_from_error(&error));
+                    return Some(StreamTerminalCause::from_error(&error));
                 }
                 self.write_closed = true;
             }
             JobWake::Output(None) => {}
             JobWake::Read(Ok(())) => return self.read_ready(),
-            JobWake::Read(Err(error)) => return Some(terminal_from_error(&error)),
+            JobWake::Read(Err(error)) => return Some(StreamTerminalCause::from_error(&error)),
             JobWake::Write(Ok(())) => match self.write_once() {
                 Ok(0) => {}
                 Ok(written) => {
@@ -548,26 +550,26 @@ impl JobTransport {
                 }
                 Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {
                 }
-                Err(error) => return Some(terminal_from_error(&error)),
+                Err(error) => return Some(StreamTerminalCause::from_error(&error)),
             },
-            JobWake::Write(Err(error)) => return Some(terminal_from_error(&error)),
+            JobWake::Write(Err(error)) => return Some(StreamTerminalCause::from_error(&error)),
         }
         None
     }
 
     /// Attempts a ready read and either publishes its counted payload or parks it until event capacity returns.
     /// Zero read and PTY EIO retain EOF semantics; transient readiness races leave the next turn eligible.
-    fn read_ready(&mut self) -> Option<JobTerminalCause> {
+    fn read_ready(&mut self) -> Option<StreamTerminalCause> {
         let bytes = match self.read_once() {
             Ok(Some(bytes)) => bytes,
-            Ok(None) => return Some(JobTerminalCause::Eof),
+            Ok(None) => return Some(StreamTerminalCause::Eof),
             Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {
                 return None;
             }
             Err(error) if error.raw_os_error() == Some(rustix::io::Errno::IO.raw_os_error()) => {
-                return Some(JobTerminalCause::Eof);
+                return Some(StreamTerminalCause::Eof);
             }
-            Err(error) => return Some(terminal_from_error(&error)),
+            Err(error) => return Some(StreamTerminalCause::from_error(&error)),
         };
         // The bytes stay counted whether delivered now or parked until capacity returns.
         match self
@@ -588,7 +590,10 @@ impl JobTransport {
                 self.pending_output = Some(bytes);
             }
             Err(mpsc::error::TrySendError::Closed(_)) => {
-                return Some(JobTerminalCause::Failed(io::ErrorKind::BrokenPipe, None));
+                return Some(StreamTerminalCause::Failed(IoFailure::from_parts(
+                    io::ErrorKind::BrokenPipe,
+                    None,
+                )));
             }
         }
         None
@@ -596,7 +601,7 @@ impl JobTransport {
 
     /// Reports physical bytes to flow accounting before notifying the job owner, on both write paths.
     /// A lost progress route terminates the transport as BrokenPipe without attempting the later send.
-    async fn report_write_progress(&mut self, written: usize) -> Option<JobTerminalCause> {
+    async fn report_write_progress(&mut self, written: usize) -> Option<StreamTerminalCause> {
         if self
             .producer
             .report_write(written)
@@ -610,7 +615,7 @@ impl JobTransport {
                 .await
                 .is_err()
         {
-            return Some(JobTerminalCause::Failed(io::ErrorKind::BrokenPipe, None));
+            return Some(StreamTerminalCause::Failed(IoFailure::from_parts(io::ErrorKind::BrokenPipe, None)));
         }
         None
     }
@@ -618,7 +623,7 @@ impl JobTransport {
     /// Attempts one nonblocking read of at most the job read quantum into owned byte storage.
     /// Zero read yields `None`; readiness, interruption and OS errors propagate for the drive loop to classify.
     fn read_once(&self) -> io::Result<Option<Vec<u8>>> {
-        let mut bytes = vec![0; JOB_READ_QUANTUM];
+        let mut bytes = vec![0; READ_QUANTUM];
         let read = match &self.endpoint {
             JobEndpoint::Stream(resource) => resource
                 .stream()
@@ -750,8 +755,8 @@ struct JobSpawnData<'a> {
     signal_state: ExecSignalState,
     sockets: Option<[BorrowedFd<'a>; 2]>,
     show_stderr: bool,
-    cwd: ChildCString<'a>,
-    home: ChildCString<'a>,
+    cwd: ChildPath<'a>,
+    home: ChildPath<'a>,
     environments: JobEnvironmentCandidates<'a>,
 }
 
@@ -762,8 +767,8 @@ impl<'a> JobSpawnData<'a> {
         signal_state: ExecSignalState,
         sockets: Option<[BorrowedFd<'a>; 2]>,
         show_stderr: bool,
-        cwd: ChildCString<'a>,
-        home: ChildCString<'a>,
+        cwd: ChildPath<'a>,
+        home: ChildPath<'a>,
         environments: JobEnvironmentCandidates<'a>,
     ) -> Self {
         Self {
@@ -777,16 +782,16 @@ impl<'a> JobSpawnData<'a> {
     }
 }
 
-/// Optional C string borrowed from parent-owned storage through child cwd selection.
+/// Optional prepared path borrowed from parent-owned storage through child cwd selection.
 /// Copying this view does not create an owner that could run Drop after fork.
 #[derive(Clone, Copy)]
-struct ChildCString<'a> {
-    value: Option<&'a CStr>,
+struct ChildPath<'a> {
+    value: Option<&'a ExecString>,
 }
 
-impl<'a> ChildCString<'a> {
+impl<'a> ChildPath<'a> {
     /// Borrows an optional parent-owned string without copying its bytes.
-    fn borrowed(value: Option<&'a CStr>) -> Self {
+    fn borrowed(value: Option<&'a ExecString>) -> Self {
         Self {
             value,
         }
@@ -894,26 +899,25 @@ impl<'launch> JobLaunch<'launch> {
             _ => b"/bin/sh",
         };
 
-        let shell_c = build_c_string(|value| value.bytes(shell));
-        let argv0_c = build_c_string(|value| value.bytes(&shell_argv0(shell, false)));
-        let command_c = build_c_string(|value| value.bytes(command));
-        let cwd_c = cwd.map(|cwd| build_c_string(|value| value.bytes(cwd)));
-        let cwd = cwd_c.as_deref();
-        let prepared_argv = PreparedArgv::from_words(&[argv0_c.as_c_str(), c"-c", command_c.as_c_str()]);
+        let argv0 = shell_argv0(shell, false);
+        let cwd_image = cwd.map(ExecString::new);
+        let cwd = cwd_image.as_ref();
+        let prepared_argv = PreparedArgv::from_words(&[&argv0, b"-c", command]);
         let argv_view = prepared_argv.child_view();
 
-        let home_c = home
+        let home_image = home
             .as_ref()
-            .map(|home| build_c_string(|value| value.bytes(home)));
-        let home_view = ChildCString::borrowed(home_c.as_deref());
+            .map(|home| ExecString::new(home));
+        let home = home_image.as_ref();
+        let home_view = ChildPath::borrowed(home);
 
         let prepared_environment = PreparedEnvironment::prepare(&environment);
         let use_late_shell = flags.contains(JobFlags::DEFAULTSHELL);
         let (preserve_env, requested_env, home_env, root_env) =
-            Self::environment_variants(&prepared_environment, cwd, home_c.as_deref(), shell, use_late_shell);
+            Self::environment_variants(&prepared_environment, cwd, home, shell, use_late_shell);
         let preserve_view = preserve_env.child_view();
-        let shell_fallback = c"/bin/sh";
-        let exec_program = shell_c.as_c_str();
+        let shell_fallback = b"/bin/sh";
+        let exec_program = shell;
         let (preserve_path, requested_path, home_path, root_path) =
             Self::path_variants(exec_program, &preserve_env, &requested_env, &home_env, &root_env);
         let preserve_exec = PreparedExec::prepare(argv_view, preserve_view, &preserve_path, shell_fallback);
@@ -963,7 +967,7 @@ impl<'launch> JobLaunch<'launch> {
         argv: ChildArgv<'a>,
         environment: Option<&'a PreparedEnvironmentVariant<'_>>,
         path: Option<&'a PreparedPath>,
-        shell: &'a CStr,
+        shell: &[u8],
     ) -> Option<PreparedExec<'a>> {
         let (Some(environment), Some(path)) = (environment, path) else {
             return None;
@@ -991,8 +995,8 @@ impl<'launch> JobLaunch<'launch> {
     /// PWD and late SHELL ordering stays in the shared variant builder; all owners remain parent-side.
     fn environment_variants<'a>(
         prepared_environment: &'a PreparedEnvironment,
-        cwd: Option<&CStr>,
-        home: Option<&CStr>,
+        cwd: Option<&ExecString>,
+        home: Option<&ExecString>,
         shell: &[u8],
         use_late_shell: bool,
     ) -> (
@@ -1001,6 +1005,8 @@ impl<'launch> JobLaunch<'launch> {
         Option<PreparedEnvironmentVariant<'a>>,
         Option<PreparedEnvironmentVariant<'a>>,
     ) {
+        let cwd = cwd.map(ExecString::as_bytes);
+        let home = home.map(ExecString::as_bytes);
         let preserve_env = prepare_job_environment_variant(prepared_environment, None, shell, use_late_shell);
         let requested_env = if cwd.is_some() {
             Some(prepare_job_environment_variant(prepared_environment, cwd, shell, use_late_shell))
@@ -1013,7 +1019,7 @@ impl<'launch> JobLaunch<'launch> {
             None
         };
         let root_env = if cwd.is_some() {
-            Some(prepare_job_environment_variant(prepared_environment, Some(c"/"), shell, use_late_shell))
+            Some(prepare_job_environment_variant(prepared_environment, Some(b"/"), shell, use_late_shell))
         } else {
             None
         };
@@ -1022,7 +1028,7 @@ impl<'launch> JobLaunch<'launch> {
 
     /// Freezes PATH candidates per reachable environment before any exec table borrows them.
     fn path_variants(
-        exec_program: &CStr,
+        exec_program: &[u8],
         preserve_env: &PreparedEnvironmentVariant<'_>,
         requested_env: &Option<PreparedEnvironmentVariant<'_>>,
         home_env: &Option<PreparedEnvironmentVariant<'_>>,
@@ -1047,19 +1053,19 @@ impl<'launch> JobLaunch<'launch> {
     fn spawn_prepared(
         command: &[u8],
         shell: &[u8],
-        cwd: Option<&CStr>,
-        home_view: ChildCString<'_>,
+        cwd: Option<&ExecString>,
+        home_view: ChildPath<'_>,
         environment_candidates: JobEnvironmentCandidates<'_>,
         flags: JobFlags,
         size: Size,
     ) -> Result<Option<(Pid, OwnedFd)>> {
         let signal_state = ExecSignalState::block_all();
         #[cfg(feature = "usdt-probes")]
-        crate::runtime::trace::spawn_start(|| crate::runtime::trace::SPAWN_JOB);
+        crate::runtime::trace::spawn_start(|| crate::process::SPAWN_JOB);
         let sockets = Self::socket_pair(flags, signal_state)?;
         let spawned = Self::fork_transport(
             signal_state,
-            ChildCString::borrowed(cwd),
+            ChildPath::borrowed(cwd),
             home_view,
             environment_candidates,
             flags,
@@ -1071,7 +1077,7 @@ impl<'launch> JobLaunch<'launch> {
             let (JobSpawnFailure::Fork(error) | JobSpawnFailure::Pty(error)) = error;
             crate::runtime::trace::spawn_parent(|| {
                 (
-                    crate::runtime::trace::SPAWN_JOB,
+                    crate::process::SPAWN_JOB,
                     -1,
                     error
                         .raw_os_error()
@@ -1081,7 +1087,7 @@ impl<'launch> JobLaunch<'launch> {
         }
         let cwd_log = match cwd {
             None => LogBytes::new(b""),
-            Some(cwd) => LogBytes::new(cwd.to_bytes()),
+            Some(cwd) => LogBytes::new(cwd.as_bytes()),
         };
         crate::log_debug!(
             "job_run: cmd={}, cwd={}, shell={}",
@@ -1103,7 +1109,7 @@ impl<'launch> JobLaunch<'launch> {
             }
         };
         #[cfg(feature = "usdt-probes")]
-        crate::runtime::trace::spawn_parent(|| (crate::runtime::trace::SPAWN_JOB, process_id.as_raw(), 0));
+        crate::runtime::trace::spawn_parent(|| (crate::process::SPAWN_JOB, process_id.as_raw(), 0));
         signal_state.restore_mask();
         Ok(Some((process_id, descriptor)))
     }
@@ -1123,7 +1129,7 @@ impl<'launch> JobLaunch<'launch> {
                     #[cfg(feature = "usdt-probes")]
                     crate::runtime::trace::spawn_parent(|| {
                         (
-                            crate::runtime::trace::SPAWN_JOB,
+                            crate::process::SPAWN_JOB,
                             -1,
                             error
                                 .raw_os_error()
@@ -1145,8 +1151,8 @@ impl<'launch> JobLaunch<'launch> {
     /// Separates PTY allocation from fork failure so the parent retains its original error mapping.
     fn fork_transport(
         signal_state: ExecSignalState,
-        cwd_view: ChildCString<'_>,
-        home_view: ChildCString<'_>,
+        cwd_view: ChildPath<'_>,
+        home_view: ChildPath<'_>,
         environment_candidates: JobEnvironmentCandidates<'_>,
         flags: JobFlags,
         size: Size,
@@ -1238,7 +1244,7 @@ impl<'launch> JobLaunch<'launch> {
             return Ok(None);
         };
         let Some((resource, source, transport, task_kind)) =
-            Self::register_endpoint(resources, id, process_id, descriptor, flags)
+            Self::register_endpoint(resources, process_id, descriptor, flags)
         else {
             return Ok(None);
         };
@@ -1299,7 +1305,6 @@ impl<'launch> JobLaunch<'launch> {
     /// Panics if a newly registered endpoint has no epoch or cannot provide its matching task lease.
     fn register_endpoint(
         resources: &mut IoResources,
-        id: JobId,
         process_id: Pid,
         descriptor: OwnedFd,
         flags: JobFlags,
@@ -1310,8 +1315,7 @@ impl<'launch> JobLaunch<'launch> {
             if let Ok(mode) = fcntl_getfl(&descriptor) {
                 let _ = fcntl_setfl(&descriptor, mode | OFlags::NONBLOCK);
             }
-            let resource = match resources.try_register(UnregisteredResource::fd(descriptor), ModelLink::Job(id))
-            {
+            let resource = match resources.try_register(UnregisteredResource::fd(descriptor)) {
                 Ok(resource) => resource,
                 Err(error) => {
                     drop(error.into_resource());
@@ -1342,8 +1346,7 @@ impl<'launch> JobLaunch<'launch> {
                     return None;
                 }
             };
-            let resource = match resources.try_register(UnregisteredResource::stream(stream), ModelLink::Job(id))
-            {
+            let resource = match resources.try_register(UnregisteredResource::stream(stream)) {
                 Ok(resource) => resource,
                 Err(error) => {
                     drop(error.into_resource());
@@ -1397,7 +1400,7 @@ fn job_child_exec(spawn: &JobSpawnData<'_>) -> ! {
                 }
                 close_child = close_child && child.as_raw_fd() != 2;
             } else {
-                let Ok(null_fd) = open(c"/dev/null", OFlags::RDWR, Mode::empty()) else {
+                let Ok(null_fd) = open("/dev/null", OFlags::RDWR, Mode::empty()) else {
                     _exit(1);
                 };
                 if dup2_stderr(&null_fd).is_err() {
@@ -1433,7 +1436,10 @@ fn job_child_environment<'a>(spawn: &JobSpawnData<'a>) -> JobEnvironment<'a> {
         .cwd
         .value
     {
-        if chdir(cwd).is_ok() {
+        if cwd
+            .chdir()
+            .is_ok()
+        {
             environment = spawn
                 .environments
                 .requested;
@@ -1441,18 +1447,21 @@ fn job_child_environment<'a>(spawn: &JobSpawnData<'a>) -> JobEnvironment<'a> {
             .home
             .value
         {
-            if chdir(home).is_ok() {
+            if home
+                .chdir()
+                .is_ok()
+            {
                 environment = spawn
                     .environments
                     .home;
-            } else if chdir(c"/").is_ok() {
+            } else if chdir("/").is_ok() {
                 environment = spawn
                     .environments
                     .root;
             } else {
                 _exit(1);
             }
-        } else if chdir(c"/").is_ok() {
+        } else if chdir("/").is_ok() {
             environment = spawn
                 .environments
                 .root;
@@ -1480,23 +1489,23 @@ mod tests {
         use tokio::time::timeout;
 
         use super::super::{
-            IoTaskExit, JOB_OUTPUT_CAPACITY, JOB_OUTPUT_COALESCE_LIMIT, JOB_READ_QUANTUM, JobControl,
-            JobDriverEvent, JobOutputSender, JobTerminalCause, JobTransport, PendingWrite, ResourceFlowProducer,
-            io, job_output_channel, read, terminal_from_error, watch, write,
+            IoTaskExit, JOB_OUTPUT_CAPACITY, JOB_OUTPUT_COALESCE_LIMIT, JobControl, JobDriverEvent,
+            JobOutputSender, JobTransport, PendingWrite, READ_QUANTUM, ResourceFlowProducer,
+            StreamTerminalCause, io, job_output_channel, read, watch, write,
         };
         use crate::platform::pty::open_pty;
         use crate::process::{JobEventReceiver, job_event_channel};
         use crate::runtime::build_current_thread;
-        use crate::runtime::flow::{DataEntryReceiver, data_entry};
-        use crate::runtime::{IoResources, ModelLink, UnregisteredResource};
+        use crate::runtime::flow::{DataEntryReceiver, IoFailure, data_entry};
+        use crate::runtime::{IoResources, UnregisteredResource};
 
         const CHILD_ENV: &str = "SOMA_WP7_JOB_TRANSPORT_CHILD";
         const TEST_TIMEOUT: Duration = Duration::from_secs(1);
 
         mod io_outcomes {
             use super::{
-                JobDriverEvent, JobTerminalCause, StdUnixStream, TEST_TIMEOUT, build_current_thread, io, pipe,
-                stream_harness, terminal_from_error, timeout, write,
+                IoFailure, JobDriverEvent, StdUnixStream, StreamTerminalCause, TEST_TIMEOUT,
+                build_current_thread, io, pipe, stream_harness, timeout, write,
             };
 
             /// Given a closed pipe reader, when a write fails, then the terminal cause keeps its kind and OS code.
@@ -1511,8 +1520,8 @@ mod tests {
                     .unwrap_err();
                 // Then
                 assert_eq!(
-                    terminal_from_error(&error),
-                    JobTerminalCause::Failed(io::ErrorKind::BrokenPipe, Some(32))
+                    StreamTerminalCause::from_error(&error),
+                    StreamTerminalCause::Failed(IoFailure::from_parts(io::ErrorKind::BrokenPipe, Some(32)))
                 );
             }
 
@@ -1559,7 +1568,7 @@ mod tests {
                                 ..
                             } => {
                                 terminals += 1;
-                                assert_eq!(cause, JobTerminalCause::Eof);
+                                assert_eq!(cause, StreamTerminalCause::Eof);
                                 assert_eq!(bytes, b"tail\0\xff");
                             }
                             JobDriverEvent::WriteProgress {
@@ -1625,7 +1634,7 @@ mod tests {
             let stream = UnixStream::from_std(stream).expect("failed to create Tokio stream");
             let mut resources = IoResources::default();
             let resource = resources
-                .try_register(UnregisteredResource::stream(stream), ModelLink::Role)
+                .try_register(UnregisteredResource::stream(stream))
                 .expect("failed to register JobTransport stream");
             let source = resources
                 .source(resource)
@@ -1658,7 +1667,7 @@ mod tests {
         fn pollable_harness(writer: std::os::fd::OwnedFd) -> TransportHarness {
             let mut resources = IoResources::default();
             let resource = resources
-                .try_register(UnregisteredResource::fd(writer), ModelLink::Role)
+                .try_register(UnregisteredResource::fd(writer))
                 .expect("failed to register JobTransport pipe");
             let source = resources
                 .source(resource)
@@ -1836,7 +1845,7 @@ mod tests {
         /// than one caught mid-syscall.
         #[cfg(soma_internal_resource_probe)]
         async fn settle_held_payload(baseline: usize) -> usize {
-            use crate::runtime::witness::live_counts;
+            use crate::runtime::test_support::live_counts;
 
             let mut previous = usize::MAX;
             for _ in 0..256 {
@@ -1858,7 +1867,7 @@ mod tests {
         #[cfg(soma_internal_resource_probe)]
         #[test]
         fn a_blocked_job_write_stays_counted_until_the_task_is_closed() {
-            use crate::runtime::witness::live_counts;
+            use crate::runtime::test_support::live_counts;
 
             let runtime = build_current_thread().expect("failed to build JobTransport test runtime");
             let local = LocalSet::new();
@@ -2001,7 +2010,7 @@ mod tests {
 
                 let mut received = Vec::with_capacity(payload.len());
                 timeout(TEST_TIMEOUT, async {
-                    let mut bytes = [0; JOB_READ_QUANTUM];
+                    let mut bytes = [0; READ_QUANTUM];
                     while received.len() < payload.len() || write_progress < payload.len() {
                         tokio::select! {
                             ready = peer.readable(), if received.len() < payload.len() => {
@@ -2152,7 +2161,7 @@ mod tests {
                                 Some(JobDriverEvent::Terminal { cause, .. }) => {
                                     terminal_count += 1;
                                     assert_eq!(terminal_count, 1, "PTY published more than one terminal event");
-                                    assert_eq!(cause, JobTerminalCause::Eof);
+                                    assert_eq!(cause, StreamTerminalCause::Eof);
                                     assert_eq!(output, tail, "PTY terminal event bypassed tail output");
                                 }
                                 Some(JobDriverEvent::WriteProgress { .. }) => {
@@ -2233,10 +2242,11 @@ mod tests {
                 }
                 let prepared = PreparedEnvironment::prepare(&environment);
                 let before = environment_entries(prepared.child_view());
+                let (requested_cwd, home_dir) = (ExecString::new(b"/requested"), ExecString::new(b"/home"));
                 let (preserved, requested, home, root) = JobLaunch::environment_variants(
                     &prepared,
-                    Some(c"/requested"),
-                    Some(c"/home"),
+                    Some(&requested_cwd),
+                    Some(&home_dir),
                     b"/bin/sh",
                     true,
                 );
@@ -2263,7 +2273,7 @@ mod tests {
                 }
 
                 let unchanged_shell =
-                    prepare_job_environment_variant(&prepared, Some(c"/requested"), b"/bin/sh", false);
+                    prepare_job_environment_variant(&prepared, Some(b"/requested"), b"/bin/sh", false);
                 let mut expected = vec![b"PWD=/requested".to_vec()];
                 expected.extend_from_slice(&before);
                 assert_eq!(environment_entries(unchanged_shell.child_view()), expected);

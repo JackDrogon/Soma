@@ -1,11 +1,11 @@
 use super::ServerBorrow;
 use crate::config::options::OptionOwner;
+use crate::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
 use crate::kernel::client_flags::ClientFlags;
 use crate::kernel::model_key::{SessionKey, WinLinkKey, WindowKey};
 use crate::kernel::option_choices::VisualAlert;
 use crate::mux::MuxEffects;
 use crate::mux::alerts::{ALERT_RULES, AlertFlags, AlertRule, Alerts};
-use crate::runtime::{DeadlineKind, DeadlineOwner, DueDeadline};
 use crate::server::mux_effects::flush;
 use crate::tty::{TtyCode, TtyOutputCommand};
 use crate::ui::status::status_message_plain;
@@ -180,12 +180,12 @@ fn set_message(server: ServerBorrow<'_>, winlink: WinLinkKey, rule: &AlertRule) 
 #[cfg(test)]
 mod tests {
     use crate::app::core::CoreState;
+    use crate::deadline::Deadlines;
     use crate::events::{Events, probe};
     use crate::kernel::geometry::Size;
     use crate::kernel::model_key::SessionKey;
     use crate::mux::window::test_support::window as test_window;
     use crate::mux::window::{WinLinkFlags, WindowFlags};
-    use crate::runtime::Deadlines;
     use std::sync::{Arc, Mutex};
 
     use super::*;
@@ -280,7 +280,7 @@ mod tests {
         let window = core
             .mux_borrow()
             .with_registry_mut(|registry| {
-                let mut window = Box::new(test_window(core, Size::default()));
+                let mut window = test_window(core, Size::default());
                 window.add_alerts(AlertFlags::all());
                 for (rule, (monitor, action)) in ALERT_RULES
                     .iter()

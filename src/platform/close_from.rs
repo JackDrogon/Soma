@@ -57,7 +57,7 @@ unsafe fn close_from_procfs(lowest: RawFd) -> bool {
     // are closed; the directory itself is excluded and its sole OwnedFd closes it on every return.
     // libc close accepts stale/invalid numbers, unlike a fabricated BorrowedFd.
     unsafe {
-        let mut directory = open(c"/proc/self/fd", OFlags::RDONLY | OFlags::DIRECTORY, Mode::empty());
+        let mut directory = open("/proc/self/fd", OFlags::RDONLY | OFlags::DIRECTORY, Mode::empty());
         if matches!(directory, Err(IoErrno::MFILE | IoErrno::NFILE | IoErrno::NOMEM)) {
             // One released descriptor may let procfs open even at the descriptor limit.
             for descriptor in lowest..RawFd::MAX {
@@ -65,7 +65,7 @@ unsafe fn close_from_procfs(lowest: RawFd) -> bool {
                     break;
                 }
             }
-            directory = open(c"/proc/self/fd", OFlags::RDONLY | OFlags::DIRECTORY, Mode::empty());
+            directory = open("/proc/self/fd", OFlags::RDONLY | OFlags::DIRECTORY, Mode::empty());
         }
         let Ok(directory) = directory else {
             return false;
@@ -154,7 +154,7 @@ mod tests {
     }
 
     fn run_probe(method: CloseMethod, lowest: RawFd) {
-        let source = open(c"/dev/null", OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty()).unwrap();
+        let source = open("/dev/null", OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty()).unwrap();
         let keep = fcntl_dupfd_cloexec(&source, 16).unwrap();
         assert!(keep.as_raw_fd() < 80, "fixture needs a preserved descriptor below the high range");
         // More entries than fit in one 1024-byte getdents64 batch.
@@ -186,7 +186,7 @@ mod tests {
                             _exit(10);
                         }
                         loop {
-                            match open(c"/dev/null", OFlags::RDONLY, Mode::empty()) {
+                            match open("/dev/null", OFlags::RDONLY, Mode::empty()) {
                                 Ok(descriptor) => {
                                     let _ = descriptor.into_raw_fd();
                                 }

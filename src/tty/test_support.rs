@@ -2,10 +2,11 @@ use crate::app::core::test_support::test_core;
 use crate::app::{CoreOwner, core::CoreState};
 use crate::client::test_support::register_test_client;
 use crate::config::options::OptionDef;
-use crate::kernel::identity::{IoEpoch, ResourceId};
+use crate::deadline::DeadlineOwner;
 use crate::kernel::model_key::ClientKey;
-use crate::runtime::flow::{ResourceEpoch, ResourceFlowProducer, TransportProgress, data_entry};
-use crate::runtime::{DeadlineOwner, IoResources, ModelLink, UnregisteredResource};
+use crate::runtime::flow::{ResourceFlowProducer, TransportProgress, data_entry};
+use crate::runtime::test_support;
+use crate::runtime::{IoResources, UnregisteredResource};
 use crate::tty::Tty;
 use crate::tty::client_tty::tty_driver::TtyTransport;
 use crate::tty::driver::{tty_event_channel, tty_output_channel};
@@ -28,8 +29,8 @@ impl Fixture {
 
         let mut tty = Box::new(Tty::new());
         tty.set_client_identity(handle, key);
-        let resource = ResourceId::new(1, 1).expect("test resource identity is nonzero");
-        let source = ResourceEpoch::new(resource, IoEpoch::INITIAL);
+        let resource = test_support::resource(1);
+        let source = test_support::resource_epoch(resource, test_support::INITIAL_EPOCH);
         let progress = Rc::new(TransportProgress::default());
         tty.native_mut()
             .register(source, Rc::clone(&progress));
@@ -106,7 +107,7 @@ pub(crate) fn tty_bytes(core: &CoreState, key: ClientKey) -> Vec<u8> {
             .expect("nonblocking TTY reader");
         let mut resources = IoResources::default();
         let resource = resources
-            .try_register(UnregisteredResource::fd(stream.into()), ModelLink::Role)
+            .try_register(UnregisteredResource::fd(stream.into()))
             .expect("register TTY output socket");
         let source = resources
             .source(resource)

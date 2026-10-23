@@ -2,21 +2,20 @@ use std::cell::{Ref, RefCell, RefMut};
 use std::os::fd::OwnedFd;
 use std::rc::Rc;
 
-use crate::runtime::ModelLink;
 use crate::runtime::NativeEndpoint;
 
 /// Owns a stable endpoint through its close barrier; `-CC` shares one owner between both directions.
 /// Mirrors the aliased `control_state::read_event`/`write_event` in `control_start()` and `control_stop()`.
 #[derive(Clone)]
-pub(in crate::control) struct ControlEndpoint {
+pub(crate) struct ControlEndpoint {
     endpoint: Rc<RefCell<NativeEndpoint>>,
 }
 
 impl ControlEndpoint {
     /// Takes `fd` into a pending native endpoint with explicit initial read/write gates.
     /// Corresponds to event creation in `control_start()`; the owning turn admits it later.
-    pub(in crate::control) fn new(fd: OwnedFd, model: ModelLink, read: bool, write: bool) -> Self {
-        let endpoint = NativeEndpoint::create(fd, model, read, write);
+    pub(crate) fn new(fd: OwnedFd, read: bool, write: bool) -> Self {
+        let endpoint = NativeEndpoint::create(fd, read, write);
         Self {
             endpoint: Rc::new(RefCell::new(endpoint)),
         }
@@ -26,7 +25,7 @@ impl ControlEndpoint {
     ///
     /// # Panics
     /// Panics if any alias currently holds an exclusive endpoint borrow.
-    pub(in crate::control) fn borrow(&self) -> Ref<'_, NativeEndpoint> {
+    pub(crate) fn borrow(&self) -> Ref<'_, NativeEndpoint> {
         self.endpoint
             .borrow()
     }
@@ -35,26 +34,26 @@ impl ControlEndpoint {
     ///
     /// # Panics
     /// Panics if any alias currently holds an endpoint borrow.
-    pub(in crate::control) fn borrow_mut(&self) -> RefMut<'_, NativeEndpoint> {
+    pub(crate) fn borrow_mut(&self) -> RefMut<'_, NativeEndpoint> {
         self.endpoint
             .borrow_mut()
     }
 
     /// Whether both directions share one endpoint allocation, so admission and close must run only once.
-    pub(in crate::control) fn shares_owner(&self, other: &Self) -> bool {
+    pub(crate) fn shares_owner(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.endpoint, &other.endpoint)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ControlEndpoint, ModelLink};
+    use super::ControlEndpoint;
     use crate::app::core::test_support::test_core;
     use crate::app::driver::{RoleDriver, run_role};
+    use crate::app::endpoint_owner::EndpointOwner;
+    use crate::app::test_support::receive_input;
     use crate::control::test_support::queued_client;
     use crate::control::transport::ControlOutput;
-    use crate::runtime::EndpointOwner;
-    use crate::runtime::test_support::receive_input;
     use std::os::unix::net::UnixStream;
 
     /// Given shared or separate control directions, when owners are visited, then each endpoint is visited once.
@@ -69,11 +68,11 @@ mod tests {
                 // Given
                 let (read_socket, mut read_peer) = UnixStream::pair().expect("control read socket");
                 let (write_socket, mut write_peer) = UnixStream::pair().expect("control write socket");
-                let read = ControlEndpoint::new(read_socket.into(), ModelLink::Control(key), true, shared);
+                let read = ControlEndpoint::new(read_socket.into(), true, shared);
                 let write = if shared {
                     read.clone()
                 } else {
-                    ControlEndpoint::new(write_socket.into(), ModelLink::Control(key), true, true)
+                    ControlEndpoint::new(write_socket.into(), true, true)
                 };
                 receive_input(&mut driver, |edit| edit(&mut read.borrow_mut()), &mut read_peer, b"read").await;
                 if !shared {

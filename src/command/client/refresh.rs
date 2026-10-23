@@ -2,10 +2,10 @@ pub use crate::client::Client;
 use crate::client::ClientView;
 use crate::client::client_state::ClientState;
 use crate::emulator::pane_screens::ScreenFlags;
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::log::LogBytes;
 use crate::server::client_terminal;
 use crate::server::terminal_viewport;
+use crate::text::c_string_bytes;
 use crate::tty::keys::tty_keys_colours;
 
 use crate::command::CommandBorrow;
@@ -27,7 +27,7 @@ use crate::mux::mux_state::MuxState;
 use crate::mux::window::{WINDOW_MAXIMUM, WINDOW_MINIMUM};
 use crate::server::window_resizes::WindowResizes;
 
-pub(in crate::command) const CMD_REFRESH_CLIENT_EXEC: CmdExec = cmd_refresh_client_exec;
+pub(crate) const CMD_REFRESH_CLIENT_EXEC: CmdExec = cmd_refresh_client_exec;
 /// Ports `cmd_refresh_client_update_subscription()` from `cmd-refresh-client.c`.
 /// Installs a parsed control subscription, or removes the named subscription when parsing fails.
 fn cmd_refresh_client_update_subscription(command: CommandBorrow<'_>, target_client: ClientKey, value: &[u8]) {

@@ -8,13 +8,13 @@ pub type CmdExec = fn(&Command, &mut CmdCtx<'_, '_>) -> CmdResult;
 
 /// What a command handler gives back to the queue. Reporting a failure (tmux `cmdq_error`) is the handler's own
 /// step; `Err` only fails the command (tmux `CMD_RETURN_ERROR`).
-pub(in crate::command) type CmdResult = Result<QueueFlow>;
+pub(crate) type CmdResult = Result<QueueFlow>;
 
 // Execution binds identities only; spelling, grammar and listing order belong to the language catalogue.
 macro_rules! command_dispatch {
     ($($id:ident => $exec:path;)*) => {
         /// Invokes the handler bound to this identity after queue target resolution.
-        pub(in crate::command) fn dispatch(id: CommandId, command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
+        pub(crate) fn dispatch(id: CommandId, command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
             // Synthetic fixture specs exist only in test builds; every production spec is in the catalogue.
             if let Some(exec) = probe::handler(command.entry()) {
                 return exec(command, ctx);

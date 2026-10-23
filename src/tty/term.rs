@@ -12,7 +12,6 @@ use crate::tty::terminfo::load;
 use crate::tty::terminfo::tparm::{Param, Variables};
 use crate::tty::tty_state::TtyState;
 use bstr::BString;
-use std::ffi::{CStr, CString};
 
 use crate::platform::log::LogBytes;
 
@@ -299,7 +298,7 @@ pub enum TermCapValue {
     /// The terminal lacks the capability, or an override removed it.
     #[default]
     Missing,
-    String(CString),
+    String(BString),
     Number(i32),
     /// A flag the description mentions; `false` when it was given as off.
     Flag(bool),
@@ -407,7 +406,6 @@ impl TermCaps {
         let vt100 = self.flag(TtyCode::TTYC_XT)
             || self
                 .string(TtyCode::TTYC_CLEAR)
-                .to_bytes()
                 .starts_with(b"\x1b[");
         if vt100 {
             self.flags
@@ -472,10 +470,7 @@ impl TermCaps {
         if features.is_empty() {
             return (false, false);
         }
-        crate::log_debug!(
-            "applying terminal features: {}",
-            LogBytes::new(tty_get_features(features).to_bytes())
-        );
+        crate::log_debug!("applying terminal features: {}", LogBytes::new(&tty_get_features(features)));
         let pending = features.difference(self.applied_features);
         if pending.is_empty() {
             return (false, false);
@@ -490,11 +485,11 @@ impl TermCaps {
             }
             let name = feature
                 .name()
-                .to_bytes();
+                .as_bytes();
             crate::log_debug!("applying terminal feature: {}", LogBytes::new(name));
             for capability in feature.capabilities() {
-                crate::log_debug!("adding capability: {}", LogBytes::new(capability.to_bytes()));
-                self.apply_capabilities(capability.to_bytes(), true, feature.flags());
+                crate::log_debug!("adding capability: {}", LogBytes::new(capability.as_bytes()));
+                self.apply_capabilities(capability.as_bytes(), true, feature.flags());
             }
             self.flags |= feature
                 .flags()
@@ -524,9 +519,9 @@ impl TermCaps {
     /// The string `code` holds, empty when it is missing. Asking a number or
     /// flag code for a string is a programming error and fatal, as in tmux.
     #[must_use]
-    pub fn string(&self, code: TtyCode) -> &CStr {
+    pub fn string(&self, code: TtyCode) -> &[u8] {
         match self.capability(code) {
-            TermCapValue::Missing => c"",
+            TermCapValue::Missing => b"",
             TermCapValue::String(value) => value,
             _ => crate::fatalx!("not a string: {}", code.index()),
         }
@@ -608,7 +603,7 @@ impl TermCaps {
             };
             match TERM_CAPABILITIES[index].kind {
                 TermCapKind::String => {
-                    *capability = TermCapValue::String(CString::new(value).expect("cut at its first NUL"));
+                    *capability = TermCapValue::String(value.into());
                 }
                 TermCapKind::Number => {
                     // An override that is not a number leaves the value as it was.
@@ -663,7 +658,6 @@ impl TermCaps {
         // odd byte at the end has no pair and is ignored.
         let acsc = if term.has(TtyCode::TTYC_ACSC) {
             term.string(TtyCode::TTYC_ACSC)
-                .to_bytes()
         } else {
             DEFAULT_ACSC
         };
@@ -695,7 +689,7 @@ impl TermCaps {
     }
 
     /// Reads the client's terminfo entry into ordered `name=value` identify payloads.
-    pub fn identify_capabilities(name: &CStr) -> Result<Vec<CString>> {
+    pub fn identify_capabilities(name: &[u8]) -> Result<Vec<BString>> {
         let database = load(name)?;
         let mut capabilities = Vec::with_capacity(TERM_CAPABILITY_COUNT);
         for definition in &TERM_CAPABILITIES {
@@ -716,16 +710,11 @@ impl TermCaps {
                     .map(|flag| vec![if flag { b'1' } else { b'0' }]),
             };
             let Some(value) = value else { continue };
-            let mut entry = Vec::with_capacity(
-                key.to_bytes()
-                    .len()
-                    + 1
-                    + value.len(),
-            );
-            entry.extend_from_slice(key.to_bytes());
+            let mut entry = Vec::with_capacity(key.len() + 1 + value.len());
+            entry.extend_from_slice(key.as_bytes());
             entry.push(b'=');
             entry.extend_from_slice(&value);
-            capabilities.push(CString::new(entry).expect("NUL-free terminfo value"));
+            capabilities.push(entry.into());
         }
         Ok(capabilities)
     }
@@ -751,15 +740,7 @@ impl TermCaps {
         params: &[Param<'_>],
         output: &mut Vec<u8>,
     ) {
-        if crate::tty::terminfo::tparm::expand_into(
-            variables,
-            self.string(code)
-                .to_bytes(),
-            params,
-            output,
-        )
-        .is_none()
-        {
+        if crate::tty::terminfo::tparm::expand_into(variables, self.string(code), params, output).is_none() {
             crate::log_debug!("could not expand {}", LogBytes::new(capability_name(code)));
         }
     }
@@ -786,7 +767,7 @@ impl TermCaps {
             TermCapValue::String(value) => {
                 description.extend_from_slice(b": (string) ");
                 let (escaped, _) = strnvis(
-                    value.to_bytes(),
+                    value,
                     DESCRIBED_STRING_SIZE,
                     VisFlags::OCTAL | VisFlags::CSTYLE | VisFlags::TAB | VisFlags::NL,
                 );
@@ -825,11 +806,11 @@ enum TermCapKind {
 /// One capability code: its terminfo name and the kind of value it holds.
 struct TermCapDefinition {
     kind: TermCapKind,
-    name: &'static CStr,
+    name: &'static str,
 }
 
 /// Declares a fixed capability-table entry whose snapshot/override value is a byte string.
-const fn string(name: &'static CStr) -> TermCapDefinition {
+const fn string(name: &'static str) -> TermCapDefinition {
     TermCapDefinition {
         kind: TermCapKind::String,
         name,
@@ -837,7 +818,7 @@ const fn string(name: &'static CStr) -> TermCapDefinition {
 }
 
 /// Declares a fixed capability-table entry whose value is a nonnegative terminal number.
-const fn number(name: &'static CStr) -> TermCapDefinition {
+const fn number(name: &'static str) -> TermCapDefinition {
     TermCapDefinition {
         kind: TermCapKind::Number,
         name,
@@ -845,7 +826,7 @@ const fn number(name: &'static CStr) -> TermCapDefinition {
 }
 
 /// Declares a fixed capability-table entry whose presence/state is queried as a terminal flag.
-const fn flag(name: &'static CStr) -> TermCapDefinition {
+const fn flag(name: &'static str) -> TermCapDefinition {
     TermCapDefinition {
         kind: TermCapKind::Flag,
         name,
@@ -857,242 +838,242 @@ pub const TERM_CAPABILITY_COUNT: usize = 236;
 
 /// Every capability code, indexed by `TtyCode`.
 static TERM_CAPABILITIES: [TermCapDefinition; TERM_CAPABILITY_COUNT] = [
-    string(c"acsc"),
-    flag(c"am"),
-    flag(c"AX"),
-    flag(c"bce"),
-    string(c"bel"),
-    string(c"Bidi"),
-    string(c"blink"),
-    string(c"bold"),
-    string(c"civis"),
-    string(c"clear"),
-    string(c"Clmg"),
-    string(c"Cmg"),
-    string(c"cnorm"),
-    number(c"colors"),
-    string(c"Cr"),
-    string(c"Cs"),
-    string(c"csr"),
-    string(c"cub"),
-    string(c"cub1"),
-    string(c"cud"),
-    string(c"cud1"),
-    string(c"cuf"),
-    string(c"cuf1"),
-    string(c"cup"),
-    string(c"cuu"),
-    string(c"cuu1"),
-    string(c"cvvis"),
-    string(c"dch"),
-    string(c"dch1"),
-    string(c"dim"),
-    string(c"dl"),
-    string(c"dl1"),
-    string(c"Dsbp"),
-    string(c"Dseks"),
-    string(c"Dsesc"),
-    string(c"Dsfcs"),
-    string(c"Dsmg"),
-    string(c"E3"),
-    string(c"ech"),
-    string(c"ed"),
-    string(c"el"),
-    string(c"el1"),
-    string(c"enacs"),
-    string(c"Enbp"),
-    string(c"Eneks"),
-    string(c"Enesc"),
-    string(c"Enfcs"),
-    string(c"Enmg"),
-    string(c"fsl"),
-    string(c"Hls"),
-    string(c"home"),
-    string(c"hpa"),
-    string(c"ich"),
-    string(c"ich1"),
-    string(c"il"),
-    string(c"il1"),
-    string(c"ind"),
-    string(c"indn"),
-    string(c"invis"),
-    string(c"kcbt"),
-    string(c"kcub1"),
-    string(c"kcud1"),
-    string(c"kcuf1"),
-    string(c"kcuu1"),
-    string(c"kDC"),
-    string(c"kDC3"),
-    string(c"kDC4"),
-    string(c"kDC5"),
-    string(c"kDC6"),
-    string(c"kDC7"),
-    string(c"kdch1"),
-    string(c"kDN"),
-    string(c"kDN3"),
-    string(c"kDN4"),
-    string(c"kDN5"),
-    string(c"kDN6"),
-    string(c"kDN7"),
-    string(c"kend"),
-    string(c"kEND"),
-    string(c"kEND3"),
-    string(c"kEND4"),
-    string(c"kEND5"),
-    string(c"kEND6"),
-    string(c"kEND7"),
-    string(c"kf1"),
-    string(c"kf10"),
-    string(c"kf11"),
-    string(c"kf12"),
-    string(c"kf13"),
-    string(c"kf14"),
-    string(c"kf15"),
-    string(c"kf16"),
-    string(c"kf17"),
-    string(c"kf18"),
-    string(c"kf19"),
-    string(c"kf2"),
-    string(c"kf20"),
-    string(c"kf21"),
-    string(c"kf22"),
-    string(c"kf23"),
-    string(c"kf24"),
-    string(c"kf25"),
-    string(c"kf26"),
-    string(c"kf27"),
-    string(c"kf28"),
-    string(c"kf29"),
-    string(c"kf3"),
-    string(c"kf30"),
-    string(c"kf31"),
-    string(c"kf32"),
-    string(c"kf33"),
-    string(c"kf34"),
-    string(c"kf35"),
-    string(c"kf36"),
-    string(c"kf37"),
-    string(c"kf38"),
-    string(c"kf39"),
-    string(c"kf4"),
-    string(c"kf40"),
-    string(c"kf41"),
-    string(c"kf42"),
-    string(c"kf43"),
-    string(c"kf44"),
-    string(c"kf45"),
-    string(c"kf46"),
-    string(c"kf47"),
-    string(c"kf48"),
-    string(c"kf49"),
-    string(c"kf5"),
-    string(c"kf50"),
-    string(c"kf51"),
-    string(c"kf52"),
-    string(c"kf53"),
-    string(c"kf54"),
-    string(c"kf55"),
-    string(c"kf56"),
-    string(c"kf57"),
-    string(c"kf58"),
-    string(c"kf59"),
-    string(c"kf6"),
-    string(c"kf60"),
-    string(c"kf61"),
-    string(c"kf62"),
-    string(c"kf63"),
-    string(c"kf7"),
-    string(c"kf8"),
-    string(c"kf9"),
-    string(c"kHOM"),
-    string(c"kHOM3"),
-    string(c"kHOM4"),
-    string(c"kHOM5"),
-    string(c"kHOM6"),
-    string(c"kHOM7"),
-    string(c"khome"),
-    string(c"kIC"),
-    string(c"kIC3"),
-    string(c"kIC4"),
-    string(c"kIC5"),
-    string(c"kIC6"),
-    string(c"kIC7"),
-    string(c"kich1"),
-    string(c"kind"),
-    string(c"kLFT"),
-    string(c"kLFT3"),
-    string(c"kLFT4"),
-    string(c"kLFT5"),
-    string(c"kLFT6"),
-    string(c"kLFT7"),
-    string(c"kmous"),
-    string(c"knp"),
-    string(c"kNXT"),
-    string(c"kNXT3"),
-    string(c"kNXT4"),
-    string(c"kNXT5"),
-    string(c"kNXT6"),
-    string(c"kNXT7"),
-    string(c"kpp"),
-    string(c"kPRV"),
-    string(c"kPRV3"),
-    string(c"kPRV4"),
-    string(c"kPRV5"),
-    string(c"kPRV6"),
-    string(c"kPRV7"),
-    string(c"kri"),
-    string(c"kRIT"),
-    string(c"kRIT3"),
-    string(c"kRIT4"),
-    string(c"kRIT5"),
-    string(c"kRIT6"),
-    string(c"kRIT7"),
-    string(c"kUP"),
-    string(c"kUP3"),
-    string(c"kUP4"),
-    string(c"kUP5"),
-    string(c"kUP6"),
-    string(c"kUP7"),
-    string(c"Ms"),
-    string(c"Nobr"),
-    string(c"ol"),
-    string(c"op"),
-    string(c"Rect"),
-    string(c"rev"),
-    flag(c"RGB"),
-    string(c"ri"),
-    string(c"rin"),
-    string(c"rmacs"),
-    string(c"rmcup"),
-    string(c"rmkx"),
-    string(c"Se"),
-    string(c"setab"),
-    string(c"setaf"),
-    string(c"setal"),
-    string(c"setrgbb"),
-    string(c"setrgbf"),
-    string(c"Setulc"),
-    string(c"Setulc1"),
-    string(c"sgr0"),
-    string(c"sitm"),
-    string(c"smacs"),
-    string(c"smcup"),
-    string(c"smkx"),
-    string(c"Smol"),
-    string(c"smso"),
-    string(c"smul"),
-    string(c"Smulx"),
-    string(c"smxx"),
-    string(c"Spb"),
-    flag(c"Sxl"),
-    string(c"Ss"),
-    string(c"Swd"),
-    string(c"Sync"),
-    flag(c"Tc"),
-    string(c"tsl"),
-    number(c"U8"),
-    string(c"vpa"),
-    flag(c"XT"),
+    string("acsc"),
+    flag("am"),
+    flag("AX"),
+    flag("bce"),
+    string("bel"),
+    string("Bidi"),
+    string("blink"),
+    string("bold"),
+    string("civis"),
+    string("clear"),
+    string("Clmg"),
+    string("Cmg"),
+    string("cnorm"),
+    number("colors"),
+    string("Cr"),
+    string("Cs"),
+    string("csr"),
+    string("cub"),
+    string("cub1"),
+    string("cud"),
+    string("cud1"),
+    string("cuf"),
+    string("cuf1"),
+    string("cup"),
+    string("cuu"),
+    string("cuu1"),
+    string("cvvis"),
+    string("dch"),
+    string("dch1"),
+    string("dim"),
+    string("dl"),
+    string("dl1"),
+    string("Dsbp"),
+    string("Dseks"),
+    string("Dsesc"),
+    string("Dsfcs"),
+    string("Dsmg"),
+    string("E3"),
+    string("ech"),
+    string("ed"),
+    string("el"),
+    string("el1"),
+    string("enacs"),
+    string("Enbp"),
+    string("Eneks"),
+    string("Enesc"),
+    string("Enfcs"),
+    string("Enmg"),
+    string("fsl"),
+    string("Hls"),
+    string("home"),
+    string("hpa"),
+    string("ich"),
+    string("ich1"),
+    string("il"),
+    string("il1"),
+    string("ind"),
+    string("indn"),
+    string("invis"),
+    string("kcbt"),
+    string("kcub1"),
+    string("kcud1"),
+    string("kcuf1"),
+    string("kcuu1"),
+    string("kDC"),
+    string("kDC3"),
+    string("kDC4"),
+    string("kDC5"),
+    string("kDC6"),
+    string("kDC7"),
+    string("kdch1"),
+    string("kDN"),
+    string("kDN3"),
+    string("kDN4"),
+    string("kDN5"),
+    string("kDN6"),
+    string("kDN7"),
+    string("kend"),
+    string("kEND"),
+    string("kEND3"),
+    string("kEND4"),
+    string("kEND5"),
+    string("kEND6"),
+    string("kEND7"),
+    string("kf1"),
+    string("kf10"),
+    string("kf11"),
+    string("kf12"),
+    string("kf13"),
+    string("kf14"),
+    string("kf15"),
+    string("kf16"),
+    string("kf17"),
+    string("kf18"),
+    string("kf19"),
+    string("kf2"),
+    string("kf20"),
+    string("kf21"),
+    string("kf22"),
+    string("kf23"),
+    string("kf24"),
+    string("kf25"),
+    string("kf26"),
+    string("kf27"),
+    string("kf28"),
+    string("kf29"),
+    string("kf3"),
+    string("kf30"),
+    string("kf31"),
+    string("kf32"),
+    string("kf33"),
+    string("kf34"),
+    string("kf35"),
+    string("kf36"),
+    string("kf37"),
+    string("kf38"),
+    string("kf39"),
+    string("kf4"),
+    string("kf40"),
+    string("kf41"),
+    string("kf42"),
+    string("kf43"),
+    string("kf44"),
+    string("kf45"),
+    string("kf46"),
+    string("kf47"),
+    string("kf48"),
+    string("kf49"),
+    string("kf5"),
+    string("kf50"),
+    string("kf51"),
+    string("kf52"),
+    string("kf53"),
+    string("kf54"),
+    string("kf55"),
+    string("kf56"),
+    string("kf57"),
+    string("kf58"),
+    string("kf59"),
+    string("kf6"),
+    string("kf60"),
+    string("kf61"),
+    string("kf62"),
+    string("kf63"),
+    string("kf7"),
+    string("kf8"),
+    string("kf9"),
+    string("kHOM"),
+    string("kHOM3"),
+    string("kHOM4"),
+    string("kHOM5"),
+    string("kHOM6"),
+    string("kHOM7"),
+    string("khome"),
+    string("kIC"),
+    string("kIC3"),
+    string("kIC4"),
+    string("kIC5"),
+    string("kIC6"),
+    string("kIC7"),
+    string("kich1"),
+    string("kind"),
+    string("kLFT"),
+    string("kLFT3"),
+    string("kLFT4"),
+    string("kLFT5"),
+    string("kLFT6"),
+    string("kLFT7"),
+    string("kmous"),
+    string("knp"),
+    string("kNXT"),
+    string("kNXT3"),
+    string("kNXT4"),
+    string("kNXT5"),
+    string("kNXT6"),
+    string("kNXT7"),
+    string("kpp"),
+    string("kPRV"),
+    string("kPRV3"),
+    string("kPRV4"),
+    string("kPRV5"),
+    string("kPRV6"),
+    string("kPRV7"),
+    string("kri"),
+    string("kRIT"),
+    string("kRIT3"),
+    string("kRIT4"),
+    string("kRIT5"),
+    string("kRIT6"),
+    string("kRIT7"),
+    string("kUP"),
+    string("kUP3"),
+    string("kUP4"),
+    string("kUP5"),
+    string("kUP6"),
+    string("kUP7"),
+    string("Ms"),
+    string("Nobr"),
+    string("ol"),
+    string("op"),
+    string("Rect"),
+    string("rev"),
+    flag("RGB"),
+    string("ri"),
+    string("rin"),
+    string("rmacs"),
+    string("rmcup"),
+    string("rmkx"),
+    string("Se"),
+    string("setab"),
+    string("setaf"),
+    string("setal"),
+    string("setrgbb"),
+    string("setrgbf"),
+    string("Setulc"),
+    string("Setulc1"),
+    string("sgr0"),
+    string("sitm"),
+    string("smacs"),
+    string("smcup"),
+    string("smkx"),
+    string("Smol"),
+    string("smso"),
+    string("smul"),
+    string("Smulx"),
+    string("smxx"),
+    string("Spb"),
+    flag("Sxl"),
+    string("Ss"),
+    string("Swd"),
+    string("Sync"),
+    flag("Tc"),
+    string("tsl"),
+    number("U8"),
+    string("vpa"),
+    flag("XT"),
 ];
 
 /// The capability code named exactly `name`.
@@ -1105,7 +1086,7 @@ fn capability_code(name: &[u8]) -> Option<TtyCode> {
 fn capability_name(code: TtyCode) -> &'static [u8] {
     TERM_CAPABILITIES[code.index()]
         .name
-        .to_bytes()
+        .as_bytes()
 }
 
 /// tmux copies a capability value or override field through an 8192-byte
@@ -1260,9 +1241,7 @@ impl TermCapDefinition {
     /// Decodes a client's snapshot value according to this capability's kind.
     fn parse_value(&self, value: &[u8]) -> TermCapValue {
         match self.kind {
-            TermCapKind::String => {
-                TermCapValue::String(CString::new(strip_padding(value)).expect("a C string holds no NUL"))
-            }
+            TermCapKind::String => TermCapValue::String(strip_padding(value).into()),
             TermCapKind::Number => match strtonum(value, 0, i64::from(i32::MAX)) {
                 Ok(number) => TermCapValue::Number(number as i32),
                 Err(error) => {
@@ -1270,7 +1249,7 @@ impl TermCapDefinition {
                         "{}: {}",
                         LogBytes::new(
                             self.name
-                                .to_bytes()
+                                .as_bytes()
                         ),
                         LogBytes::new(error.as_bytes())
                     );
@@ -1570,7 +1549,7 @@ mod tests {
                 let client = clients
                     .client(client)
                     .unwrap();
-                assert_eq!(tty_get_features(client.term_features()).to_bytes(), b"RGB,sync");
+                assert_eq!(tty_get_features(client.term_features()), b"RGB,sync");
                 assert_eq!(client.effective_features(), client.term_features());
                 assert!(
                     !client
@@ -1651,32 +1630,16 @@ mod tests {
         let mut features = TerminalFeatures::empty();
         tty_parse_features(b"appesc", b",", &mut features, None);
         assert_eq!(term.apply_features(features), (true, false));
-        assert_eq!(
-            term.string(TtyCode::TTYC_ENESC)
-                .to_bytes(),
-            b"\x1b[?7727h"
-        );
-        assert_eq!(
-            term.string(TtyCode::TTYC_DSESC)
-                .to_bytes(),
-            b"\x1b[?7727l"
-        );
+        assert_eq!(term.string(TtyCode::TTYC_ENESC), b"\x1b[?7727h");
+        assert_eq!(term.string(TtyCode::TTYC_DSESC), b"\x1b[?7727l");
         assert!(tty_feature_present(&term, ClientFlags::empty(), b"appesc"));
         assert!(
             term.flags()
                 .is_empty()
         );
         term.apply(b"Enesc=enable:Dsesc=disable", true);
-        assert_eq!(
-            term.string(TtyCode::TTYC_ENESC)
-                .to_bytes(),
-            b"enable"
-        );
-        assert_eq!(
-            term.string(TtyCode::TTYC_DSESC)
-                .to_bytes(),
-            b"disable"
-        );
+        assert_eq!(term.string(TtyCode::TTYC_ENESC), b"enable");
+        assert_eq!(term.string(TtyCode::TTYC_DSESC), b"disable");
         term.apply(b"Enesc@:Dsesc@", true);
         assert!(!term.has(TtyCode::TTYC_ENESC));
         assert!(!term.has(TtyCode::TTYC_DSESC));
@@ -1703,16 +1666,8 @@ mod tests {
             let mut term = TermCaps::new(b"cursor-style", None);
             term.apply(existing, true);
             assert_eq!(term.apply_features(features), (true, false));
-            assert_eq!(
-                term.string(TtyCode::TTYC_SS)
-                    .to_bytes(),
-                expected_ss
-            );
-            assert_eq!(
-                term.string(TtyCode::TTYC_SE)
-                    .to_bytes(),
-                expected_se
-            );
+            assert_eq!(term.string(TtyCode::TTYC_SS), expected_ss);
+            assert_eq!(term.string(TtyCode::TTYC_SE), expected_se);
             assert_eq!(
                 term.flags()
                     .bits(),
@@ -1720,16 +1675,8 @@ mod tests {
                 "replacement policy is not a terminal flag"
             );
             term.apply(b"Ss=override-style:Se=override-reset", true);
-            assert_eq!(
-                term.string(TtyCode::TTYC_SS)
-                    .to_bytes(),
-                b"override-style"
-            );
-            assert_eq!(
-                term.string(TtyCode::TTYC_SE)
-                    .to_bytes(),
-                b"override-reset"
-            );
+            assert_eq!(term.string(TtyCode::TTYC_SS), b"override-style");
+            assert_eq!(term.string(TtyCode::TTYC_SE), b"override-reset");
         }
     }
 
@@ -2106,15 +2053,15 @@ mod tests {
         /// Given an invalid raw terminal name, when identified, then the diagnostic keeps every name byte.
         #[test]
         fn missing_name_keeps_bytes() {
-            let name = CString::new(b"missing:\xff".as_slice()).unwrap();
-            let error = TermCaps::identify_capabilities(&name).unwrap_err();
+            let name = b"missing:\xff";
+            let error = TermCaps::identify_capabilities(name).unwrap_err();
             assert_eq!(error.message(), b"missing or unsuitable terminal: missing:\xff");
         }
 
         /// Given an overlong terminal name, when identified, then no name is appended to the database error.
         #[test]
         fn database_error_omits_name() {
-            let name = CString::new(vec![b'x'; 513]).unwrap();
+            let name = vec![b'x'; 513];
             let error = TermCaps::identify_capabilities(&name).unwrap_err();
             assert_eq!(error.message(), b"can't find terminfo database");
         }
@@ -2123,19 +2070,15 @@ mod tests {
         #[test]
         fn identify_list_matches_the_database_snapshot() {
             // Given
-            let database = load(c"xterm").expect("xterm database");
+            let database = load(b"xterm").expect("xterm database");
             // When
-            let result = TermCaps::identify_capabilities(c"xterm");
+            let result = TermCaps::identify_capabilities(b"xterm");
             // Then
             assert!(result.is_ok(), "usable xterm entry: {result:?}");
             let caps = result.unwrap();
             let actual: Vec<Vec<u8>> = caps
                 .iter()
-                .map(|entry| {
-                    entry
-                        .as_bytes()
-                        .to_vec()
-                })
+                .map(|entry| entry.to_vec())
                 .collect();
             let mut expected = Vec::new();
             for definition in &TERM_CAPABILITIES {
@@ -2159,7 +2102,7 @@ mod tests {
                         [
                             definition
                                 .name
-                                .to_bytes(),
+                                .as_bytes(),
                             b"=",
                             &value,
                         ]
@@ -2185,7 +2128,6 @@ mod tests {
         use crate::kernel::error::Message;
         use crate::kernel::model_key::ClientKey;
         use bstr::BString;
-        use std::ffi::{CStr, CString};
         use std::fmt::Write as _;
 
         use crate::app::core::CoreState;
@@ -2207,57 +2149,57 @@ mod tests {
         /// Set to a file path to keep the transcript for inspection.
         const TRANSCRIPT_ENV: &str = "SOMA_TTY_TERM_SNAPSHOT_TRANSCRIPT";
 
-        const FEATURE_NAMES: [&CStr; 24] = [
-            c"256",
-            c"bpaste",
-            c"ccolour",
-            c"clipboard",
-            c"hyperlinks",
-            c"cstyle",
-            c"extkeys",
-            c"focus",
-            c"ignorefkeys",
-            c"margins",
-            c"mouse",
-            c"osc7",
-            c"overline",
-            c"progressbar",
-            c"rectfill",
-            c"RGB",
-            c"sixel",
-            c"strikethrough",
-            c"sync",
-            c"title",
-            c"usstyle",
-            c"utf8",
-            c"rgb",
-            c"nonsense",
+        const FEATURE_NAMES: [&str; 24] = [
+            "256",
+            "bpaste",
+            "ccolour",
+            "clipboard",
+            "hyperlinks",
+            "cstyle",
+            "extkeys",
+            "focus",
+            "ignorefkeys",
+            "margins",
+            "mouse",
+            "osc7",
+            "overline",
+            "progressbar",
+            "rectfill",
+            "RGB",
+            "sixel",
+            "strikethrough",
+            "sync",
+            "title",
+            "usstyle",
+            "utf8",
+            "rgb",
+            "nonsense",
         ];
 
-        const OVERRIDES: [&CStr; 8] = [
-            c"snap-*:colors=88:U8=0",
-            c"snap-over*:Tc:Ms@:Cs=\\E]12;%p1%s\\007:smso=a::b:kf1@:bogus=1",
-            c"snap-over*:acsc=jxqyzz:colors=abc:am@:Rect::",
-            c"snap-over*:setrgbf=\\E[38;2;%p1%d;%p2%d;%p3%dm:setrgbb=\\E[48;2;%p1%d;%p2%d;%p3%dm",
-            c"snap-over*:Cmg=\\E[%i%p1%d;%p2%ds:Clmg=\\E[s:rmcup=bad\\",
-            c"[unterminated:colors=1",
-            c"snap-full:Ms=:Sync@",
-            c"snap-malformed:blink=\\E[5m:ich@",
+        const OVERRIDES: [&str; 8] = [
+            "snap-*:colors=88:U8=0",
+            "snap-over*:Tc:Ms@:Cs=\\E]12;%p1%s\\007:smso=a::b:kf1@:bogus=1",
+            "snap-over*:acsc=jxqyzz:colors=abc:am@:Rect::",
+            "snap-over*:setrgbf=\\E[38;2;%p1%d;%p2%d;%p3%dm:setrgbb=\\E[48;2;%p1%d;%p2%d;%p3%dm",
+            "snap-over*:Cmg=\\E[%i%p1%d;%p2%ds:Clmg=\\E[s:rmcup=bad\\",
+            "[unterminated:colors=1",
+            "snap-full:Ms=:Sync@",
+            "snap-malformed:blink=\\E[5m:ich@",
         ];
 
-        const FEATURES: [&CStr; 3] = [
-            c"snap-feat*:sync:usstyle:margins:rectfill:hyperlinks",
-            c"snap-feat*:title@:bogusfeature:mouse",
-            c"snap-feat-sixel:sixel:RGB",
+        const FEATURES: [&str; 3] = [
+            "snap-feat*:sync:usstyle:margins:rectfill:hyperlinks",
+            "snap-feat*:title@:bogusfeature:mouse",
+            "snap-feat-sixel:sixel:RGB",
         ];
 
         struct Case {
-            name: &'static CStr,
-            colorterm: Option<&'static CStr>,
+            name: &'static str,
+            colorterm: Option<&'static str>,
             capabilities: Vec<Vec<u8>>,
         }
 
-        fn case(name: &'static CStr, colorterm: Option<&'static CStr>, capabilities: &[&[u8]]) -> Case {
+        fn case(name: &'static str, colorterm: Option<&'static str>, capabilities: &[&[u8]]) -> Case {
             Case {
                 name,
                 colorterm,
@@ -2303,7 +2245,7 @@ mod tests {
             // Longer than `show-messages -T` shows of a string.
             let long_value = [b"smso=\x01".as_slice(), &[b'x'; 300]].concat();
             let mut malformed = case(
-                c"snap-malformed",
+                "snap-malformed",
                 None,
                 &[
                     b"clear=\x1b[H\x1b[J",
@@ -2329,9 +2271,9 @@ mod tests {
                 .capabilities
                 .push(long_value);
             vec![
-                case(c"xterm-256color", None, XTERM_CAPABILITIES),
+                case("xterm-256color", None, XTERM_CAPABILITIES),
                 case(
-                    c"screen",
+                    "screen",
                     None,
                     &[
                         b"am=1",
@@ -2345,16 +2287,16 @@ mod tests {
                         b"setab=\x1b[4%p1%dm",
                     ],
                 ),
-                case(c"dumb", None, &[b"am=1", b"bel=\x07", b"cud1=\n"]),
-                case(c"snap-nocup", None, &[b"clear=\x0c"]),
+                case("dumb", None, &[b"am=1", b"bel=\x07", b"cud1=\n"]),
+                case("snap-nocup", None, &[b"clear=\x0c"]),
                 case(
-                    c"snap-rgb",
-                    Some(c"truecolor"),
+                    "snap-rgb",
+                    Some("truecolor"),
                     &[b"clear=\x1b[H\x1b[2J", b"cup=\x1b[%i%p1%d;%p2%dH", b"colors=256", b"Tc=1"],
                 ),
                 case(
-                    c"snap-full",
-                    Some(c"256color"),
+                    "snap-full",
+                    Some("256color"),
                     &[
                         b"clear=\x1b[H\x1b[2J",
                         b"cup=\x1b[%i%p1%d;%p2%dH",
@@ -2398,7 +2340,7 @@ mod tests {
                 ),
                 malformed,
                 case(
-                    c"snap-overrides",
+                    "snap-overrides",
                     None,
                     &[
                         b"clear=\x1b[H\x1b[2J",
@@ -2410,11 +2352,11 @@ mod tests {
                     ],
                 ),
                 case(
-                    c"snap-feat-sixel",
+                    "snap-feat-sixel",
                     None,
                     &[b"clear=\x1b[H\x1b[2J", b"cup=\x1b[%i%p1%d;%p2%dH", b"colors=8"],
                 ),
-                case(c"rxvt-unicode-256color", None, XTERM_CAPABILITIES),
+                case("rxvt-unicode-256color", None, XTERM_CAPABILITIES),
             ]
         }
 
@@ -2468,12 +2410,10 @@ mod tests {
                 ("indn 2", TtyCode::TTYC_INDN, |vars, term, code| term.string_i(vars, code, 2)),
                 ("tsl", TtyCode::TTYC_TSL, |_, term, code| {
                     term.string(code)
-                        .to_bytes()
                         .to_vec()
                 }),
                 ("smcup", TtyCode::TTYC_SMCUP, |_, term, code| {
                     term.string(code)
-                        .to_bytes()
                         .to_vec()
                 }),
             ]
@@ -2593,14 +2533,8 @@ mod tests {
                 }
             }
             let _ = write!(out, "has_name:");
-            for name in [c"clear", c"Tc", c"kf1", c"Ms", c"nonexistent", c"KF1"] {
-                let _ = write!(
-                    out,
-                    " {}={}",
-                    name.to_str()
-                        .unwrap(),
-                    i32::from(term.has_name(name.to_bytes()))
-                );
+            for name in ["clear", "Tc", "kf1", "Ms", "nonexistent", "KF1"] {
+                let _ = write!(out, " {}={}", name, i32::from(term.has_name(name.as_bytes())));
             }
             let _ = writeln!(out);
             let _ = write!(out, "present:");
@@ -2608,13 +2542,12 @@ mod tests {
                 let _ = write!(
                     out,
                     " {}={}",
-                    name.to_str()
-                        .unwrap(),
-                    i32::from(tty_feature_present(term, client_flags, name.to_bytes()))
+                    name,
+                    i32::from(tty_feature_present(term, client_flags, name.as_bytes()))
                 );
             }
             let _ = writeln!(out);
-            let _ = writeln!(out, "client features: {}", escaped(tty_get_features(client_features).to_bytes()));
+            let _ = writeln!(out, "client features: {}", escaped(&tty_get_features(client_features)));
         }
 
         /// Builds the case's terminal, renders it, then applies a later feature
@@ -2625,13 +2558,7 @@ mod tests {
             case: &Case,
             terminal: &mut Terminal,
         ) -> Option<Box<TermCaps>> {
-            let _ = writeln!(
-                out,
-                "== {} ==",
-                case.name
-                    .to_str()
-                    .unwrap()
-            );
+            let _ = writeln!(out, "== {} ==", case.name);
             let capabilities: Vec<BString> = case
                 .capabilities
                 .iter()
@@ -2641,7 +2568,7 @@ mod tests {
                 core.server_borrow(),
                 terminal.client,
                 case.name
-                    .to_bytes(),
+                    .as_bytes(),
                 &capabilities,
             ) {
                 Ok(term) => term,
@@ -2682,17 +2609,17 @@ mod tests {
 
         fn render_default_features(core: &CoreState, out: &mut String) {
             let names = [
-                c"mintty",
-                c"tmux",
-                c"rxvt-unicode",
-                c"iTerm2",
-                c"foot",
-                c"WezTerm",
-                c"ghostty",
-                c"Rio",
-                c"XTerm",
-                c"xterm",
-                c"unknown",
+                "mintty",
+                "tmux",
+                "rxvt-unicode",
+                "iTerm2",
+                "foot",
+                "WezTerm",
+                "ghostty",
+                "Rio",
+                "XTerm",
+                "xterm",
+                "unknown",
             ];
             for name in names {
                 for version in [0, 5] {
@@ -2700,31 +2627,30 @@ mod tests {
                     let features = terminal.update_client(|client| {
                         client
                             .terminal_mut()
-                            .apply_default_features(name.to_bytes(), version);
+                            .apply_default_features(name.as_bytes(), version);
                         client.term_features()
                     });
                     let _ = writeln!(
                         out,
                         "default {} {version}: 0x{:x} {}",
-                        name.to_str()
-                            .unwrap(),
+                        name,
                         features.bits(),
-                        escaped(tty_get_features(features).to_bytes()),
+                        escaped(&tty_get_features(features)),
                     );
                 }
             }
         }
 
         fn render_parse_features(out: &mut String) {
-            let inputs: [(&CStr, &CStr, i32, Option<i32>); 8] = [
-                (c"RGB,256", c",", 0, None),
-                (c"rgb,SYNC", c",", 0, Some(0)),
-                (c"title,bogus,mouse", c",", 0, Some(0)),
-                (c"mouse@,title", c",", 0x800, Some(0)),
-                (c",,title,", c",", 0, None),
-                (c"title", c",", 0, Some(1 << 20)),
-                (c"sync:usstyle@:margins", c":", 1 << 21, Some(0)),
-                (c"@", c",", 0, Some(0)),
+            let inputs: [(&str, &str, i32, Option<i32>); 8] = [
+                ("RGB,256", ",", 0, None),
+                ("rgb,SYNC", ",", 0, Some(0)),
+                ("title,bogus,mouse", ",", 0, Some(0)),
+                ("mouse@,title", ",", 0x800, Some(0)),
+                (",,title,", ",", 0, None),
+                ("title", ",", 0, Some(1 << 20)),
+                ("sync:usstyle@:margins", ":", 1 << 21, Some(0)),
+                ("@", ",", 0, Some(0)),
             ];
             for (text, separator, enabled, disabled) in inputs {
                 let mut enabled = TerminalFeatures::from_bits_retain(enabled);
@@ -2734,7 +2660,7 @@ mod tests {
                 } else {
                     None
                 };
-                tty_parse_features(text.to_bytes(), separator.to_bytes(), &mut enabled, disabled_reference);
+                tty_parse_features(text.as_bytes(), separator.as_bytes(), &mut enabled, disabled_reference);
                 let _ = writeln!(
                     out,
                     "parse {:?} {:?}: enabled=0x{:x} disabled=0x{:x}",
@@ -2755,17 +2681,17 @@ mod tests {
                 .global_options()
                 .borrow_mut();
             for (name, values, first) in
-                [(c"terminal-overrides", &OVERRIDES[..], 1), (c"terminal-features", &FEATURES[..], 3)]
+                [("terminal-overrides", &OVERRIDES[..], 1), ("terminal-features", &FEATURES[..], 3)]
             {
-                let definition = OptionDef::find(name.to_bytes()).expect("terminal option is in the schema");
+                let definition = OptionDef::find(name.as_bytes()).expect("terminal option is in the schema");
                 let entry = global_options.set_default(definition, None);
                 for (index, value) in values
                     .iter()
                     .enumerate()
                 {
-                    let key = CString::new((first + index).to_string()).unwrap();
+                    let key = (first + index).to_string();
                     entry
-                        .array_set(key.as_bytes(), value.to_bytes(), false)
+                        .array_set(key.as_bytes(), value.as_bytes(), false)
                         .unwrap();
                 }
             }
@@ -2797,7 +2723,7 @@ mod tests {
             for case in &cases {
                 let mut terminal = Terminal::new(&core);
                 if let Some(value) = case.colorterm {
-                    let entry = [b"COLORTERM=", value.to_bytes_with_nul()].concat();
+                    let entry = [b"COLORTERM=".as_slice(), value.as_bytes(), b"\0"].concat();
                     let key = terminal.client;
                     identify_environment(&core, &mut driver, key, &entry);
                 }
@@ -2844,9 +2770,8 @@ mod tests {
 
             let terminal = Terminal::new(&core);
             let capabilities = [BString::from(b"colors"), BString::from(b"clear=x"), BString::from(b"cup=y")];
-            let term =
-                create_term(core.server_borrow(), terminal.client, c"no-equals".to_bytes(), &capabilities)
-                    .expect("terminal description");
+            let term = create_term(core.server_borrow(), terminal.client, b"no-equals", &capabilities)
+                .expect("terminal description");
             assert!(!term.has(TtyCode::TTYC_COLORS));
             assert!(term.has(TtyCode::TTYC_CLEAR));
             term.release(
@@ -2863,7 +2788,7 @@ mod tests {
     // corpora plus xorshift-generated ones), all identical. These cases pin the
     // rules that run exercised.
     mod padding_and_overrides {
-        use std::ffi::CString;
+        use bstr::BString;
 
         use crate::tty::term::{OverrideFields, TermCapValue, TermCaps, capability_code, strip_padding};
 
@@ -2923,7 +2848,7 @@ mod tests {
                 term.capability(capability_code(name).unwrap())
                     .clone()
             };
-            let string = |bytes: &[u8]| TermCapValue::String(CString::new(bytes).unwrap());
+            let string = |bytes: &[u8]| TermCapValue::String(BString::from(bytes));
             term.apply(b"colors=88:smso=a\\000b:kf1=\\q:Tc:U8=abc:bogus=1:smul=\\E[4m", true);
             assert_eq!(value(&term, b"colors"), TermCapValue::Number(88));
             // A decoded NUL ends the value, as it ended the C string.
@@ -2953,10 +2878,10 @@ mod tests {
             };
             set(&mut term, b"colors", TermCapValue::Number(-5));
             set(&mut term, b"am", TermCapValue::Flag(false));
-            let bold = c"\x1b[1m\t\\".to_owned();
+            let bold = BString::from(b"\x1b[1m\t\\");
             set(&mut term, b"bold", TermCapValue::String(bold));
             let long = [b"\x01".as_slice(), &[b'x'; 200]].concat();
-            let long = CString::new(long).unwrap();
+            let long = BString::from(long);
             set(&mut term, b"smso", TermCapValue::String(long));
             let describe = |name: &[u8]| {
                 let code = capability_code(name).unwrap();

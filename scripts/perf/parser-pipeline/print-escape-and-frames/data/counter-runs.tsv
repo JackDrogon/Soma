@@ -1,0 +1,1513 @@
+file	csv_row
+print-frames-and-classification/in-place-print-frames-deep/p6a.base.csv	# started on Tue Oct  6 09:52:28 2026
+print-frames-and-classification/in-place-print-frames-deep/p6a.base.csv	
+print-frames-and-classification/in-place-print-frames-deep/p6a.base.csv	492028609,,cycles:u,169436763,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/p6a.base.csv	1331545159,,instructions:u,168421867,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/p6a.base.csv	50810175,,ls_bad_status2.stli_other:u,169805757,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/p6a.base.csv	1447796,,branch-misses:u,170556410,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/p6a.base.csv	21760661,,de_dis_uop_queue_empty_di0:u,168634278,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/p6a.base.csv	13632942,,op_cache_hit_miss.op_cache_miss:u,168814275,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/p6a.base.csv	8,,probe_parser:ctxparse_p6a,203133870,100.00,,
+print-frames-and-classification/in-place-print-frames-deep/p6a.run.csv	# started on Tue Oct  6 09:52:28 2026
+print-frames-and-classification/in-place-print-frames-deep/p6a.run.csv	
+print-frames-and-classification/in-place-print-frames-deep/p6a.run.csv	13977102247,,cycles:u,3521927556,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/p6a.run.csv	35669738528,,instructions:u,3522521446,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/p6a.run.csv	1771103715,,ls_bad_status2.stli_other:u,3520310791,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/p6a.run.csv	2603530,,branch-misses:u,3520352481,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/p6a.run.csv	470252694,,de_dis_uop_queue_empty_di0:u,3522748096,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/p6a.run.csv	96834367,,op_cache_hit_miss.op_cache_miss:u,3522354150,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/p6a.run.csv	28708,,probe_parser:ctxparse_p6a,4226042904,100.00,,
+print-frames-and-classification/in-place-print-frames-deep/p6b.base.csv	# started on Tue Oct  6 09:52:43 2026
+print-frames-and-classification/in-place-print-frames-deep/p6b.base.csv	
+print-frames-and-classification/in-place-print-frames-deep/p6b.base.csv	491075955,,cycles:u,165326600,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/p6b.base.csv	1313667334,,instructions:u,165115885,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/p6b.base.csv	50058036,,ls_bad_status2.stli_other:u,164641271,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/p6b.base.csv	1408939,,branch-misses:u,164727615,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/p6b.base.csv	20886027,,de_dis_uop_queue_empty_di0:u,165591816,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/p6b.base.csv	12679102,,op_cache_hit_miss.op_cache_miss:u,165311898,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/p6b.base.csv	8,,probe_parser:ctxparse_p6b,198143017,100.00,,
+print-frames-and-classification/in-place-print-frames-deep/p6b.run.csv	# started on Tue Oct  6 09:52:43 2026
+print-frames-and-classification/in-place-print-frames-deep/p6b.run.csv	
+print-frames-and-classification/in-place-print-frames-deep/p6b.run.csv	13899812008,,cycles:u,3504361394,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/p6b.run.csv	35320192021,,instructions:u,3504077055,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/p6b.run.csv	1754628979,,ls_bad_status2.stli_other:u,3503419903,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/p6b.run.csv	2664635,,branch-misses:u,3504124866,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/p6b.run.csv	557487261,,de_dis_uop_queue_empty_di0:u,3503758994,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/p6b.run.csv	126356930,,op_cache_hit_miss.op_cache_miss:u,3504858613,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/p6b.run.csv	28407,,probe_parser:ctxparse_p6b,4204920165,100.00,,
+print-frames-and-classification/in-place-print-frames-deep/pra.base.csv	# started on Tue Oct  6 09:52:33 2026
+print-frames-and-classification/in-place-print-frames-deep/pra.base.csv	
+print-frames-and-classification/in-place-print-frames-deep/pra.base.csv	490686925,,cycles:u,167961104,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/pra.base.csv	1314473571,,instructions:u,167687544,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/pra.base.csv	47733603,,ls_bad_status2.stli_other:u,167715468,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/pra.base.csv	1422362,,branch-misses:u,168304338,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/pra.base.csv	21585983,,de_dis_uop_queue_empty_di0:u,167470376,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/pra.base.csv	15585483,,op_cache_hit_miss.op_cache_miss:u,167883665,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/pra.base.csv	8,,probe_parser:ctxparse_pra,201404499,100.00,,
+print-frames-and-classification/in-place-print-frames-deep/pra.run.csv	# started on Tue Oct  6 09:52:33 2026
+print-frames-and-classification/in-place-print-frames-deep/pra.run.csv	
+print-frames-and-classification/in-place-print-frames-deep/pra.run.csv	14359579317,,cycles:u,3647010305,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/pra.run.csv	43163356128,,instructions:u,3648151593,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/pra.run.csv	615289962,,ls_bad_status2.stli_other:u,3646550156,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/pra.run.csv	3467293,,branch-misses:u,3648971989,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/pra.run.csv	693251544,,de_dis_uop_queue_empty_di0:u,3648781769,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/pra.run.csv	119548711,,op_cache_hit_miss.op_cache_miss:u,3649436988,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/pra.run.csv	50444,,probe_parser:ctxparse_pra,4377780560,100.00,,
+print-frames-and-classification/in-place-print-frames-deep/prb.base.csv	# started on Tue Oct  6 09:52:38 2026
+print-frames-and-classification/in-place-print-frames-deep/prb.base.csv	
+print-frames-and-classification/in-place-print-frames-deep/prb.base.csv	532891033,,cycles:u,179056886,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/prb.base.csv	1303870433,,instructions:u,177854560,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/prb.base.csv	42491580,,ls_bad_status2.stli_other:u,178321670,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/prb.base.csv	1471596,,branch-misses:u,178240624,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/prb.base.csv	36152385,,de_dis_uop_queue_empty_di0:u,179065169,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/prb.base.csv	16634723,,op_cache_hit_miss.op_cache_miss:u,178701921,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/prb.base.csv	8,,probe_parser:ctxparse_prb,214248166,100.00,,
+print-frames-and-classification/in-place-print-frames-deep/prb.run.csv	# started on Tue Oct  6 09:52:38 2026
+print-frames-and-classification/in-place-print-frames-deep/prb.run.csv	
+print-frames-and-classification/in-place-print-frames-deep/prb.run.csv	14543938443,,cycles:u,3691820226,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/prb.run.csv	42201179812,,instructions:u,3690094819,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/prb.run.csv	593623540,,ls_bad_status2.stli_other:u,3693251487,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/prb.run.csv	3466540,,branch-misses:u,3692482065,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/prb.run.csv	793723240,,de_dis_uop_queue_empty_di0:u,3692799649,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/prb.run.csv	111222383,,op_cache_hit_miss.op_cache_miss:u,3692059154,83.00,,
+print-frames-and-classification/in-place-print-frames-deep/prb.run.csv	49278,,probe_parser:ctxparse_prb,4430501480,100.00,,
+print-frames-and-classification/in-place-print-frames-default/p6a.base.csv	# started on Tue Oct  6 09:51:48 2026
+print-frames-and-classification/in-place-print-frames-default/p6a.base.csv	
+print-frames-and-classification/in-place-print-frames-default/p6a.base.csv	496836090,,cycles:u,168080080,83.00,,
+print-frames-and-classification/in-place-print-frames-default/p6a.base.csv	1327255924,,instructions:u,168314577,83.00,,
+print-frames-and-classification/in-place-print-frames-default/p6a.base.csv	50123471,,ls_bad_status2.stli_other:u,168657561,83.00,,
+print-frames-and-classification/in-place-print-frames-default/p6a.base.csv	1438831,,branch-misses:u,168742910,83.00,,
+print-frames-and-classification/in-place-print-frames-default/p6a.base.csv	22031325,,de_dis_uop_queue_empty_di0:u,169326884,83.00,,
+print-frames-and-classification/in-place-print-frames-default/p6a.base.csv	13587449,,op_cache_hit_miss.op_cache_miss:u,168396748,83.00,,
+print-frames-and-classification/in-place-print-frames-default/p6a.base.csv	8,,probe_parser:ctxparse_p6a,202303752,100.00,,
+print-frames-and-classification/in-place-print-frames-default/p6a.run.csv	# started on Tue Oct  6 09:51:48 2026
+print-frames-and-classification/in-place-print-frames-default/p6a.run.csv	
+print-frames-and-classification/in-place-print-frames-default/p6a.run.csv	13856983486,,cycles:u,3490582914,83.00,,
+print-frames-and-classification/in-place-print-frames-default/p6a.run.csv	42613271962,,instructions:u,3492940165,83.00,,
+print-frames-and-classification/in-place-print-frames-default/p6a.run.csv	1132135371,,ls_bad_status2.stli_other:u,3492273633,83.00,,
+print-frames-and-classification/in-place-print-frames-default/p6a.run.csv	49637967,,branch-misses:u,3493451956,83.00,,
+print-frames-and-classification/in-place-print-frames-default/p6a.run.csv	501317683,,de_dis_uop_queue_empty_di0:u,3493342951,83.00,,
+print-frames-and-classification/in-place-print-frames-default/p6a.run.csv	56406845,,op_cache_hit_miss.op_cache_miss:u,3493007426,83.00,,
+print-frames-and-classification/in-place-print-frames-default/p6a.run.csv	37016,,probe_parser:ctxparse_p6a,4191119809,100.00,,
+print-frames-and-classification/in-place-print-frames-default/p6b.base.csv	# started on Tue Oct  6 09:52:02 2026
+print-frames-and-classification/in-place-print-frames-default/p6b.base.csv	
+print-frames-and-classification/in-place-print-frames-default/p6b.base.csv	492696049,,cycles:u,165544694,83.00,,
+print-frames-and-classification/in-place-print-frames-default/p6b.base.csv	1312017773,,instructions:u,165358034,83.00,,
+print-frames-and-classification/in-place-print-frames-default/p6b.base.csv	48991239,,ls_bad_status2.stli_other:u,165663426,83.00,,
+print-frames-and-classification/in-place-print-frames-default/p6b.base.csv	1414800,,branch-misses:u,165596139,83.00,,
+print-frames-and-classification/in-place-print-frames-default/p6b.base.csv	22167130,,de_dis_uop_queue_empty_di0:u,165413699,83.00,,
+print-frames-and-classification/in-place-print-frames-default/p6b.base.csv	13006360,,op_cache_hit_miss.op_cache_miss:u,165156843,83.00,,
+print-frames-and-classification/in-place-print-frames-default/p6b.base.csv	8,,probe_parser:ctxparse_p6b,198546567,100.00,,
+print-frames-and-classification/in-place-print-frames-default/p6b.run.csv	# started on Tue Oct  6 09:52:03 2026
+print-frames-and-classification/in-place-print-frames-default/p6b.run.csv	
+print-frames-and-classification/in-place-print-frames-default/p6b.run.csv	13880847079,,cycles:u,3495101570,83.00,,
+print-frames-and-classification/in-place-print-frames-default/p6b.run.csv	42874300014,,instructions:u,3495648359,83.00,,
+print-frames-and-classification/in-place-print-frames-default/p6b.run.csv	1124566611,,ls_bad_status2.stli_other:u,3494396565,83.00,,
+print-frames-and-classification/in-place-print-frames-default/p6b.run.csv	49671948,,branch-misses:u,3494568072,83.00,,
+print-frames-and-classification/in-place-print-frames-default/p6b.run.csv	512838677,,de_dis_uop_queue_empty_di0:u,3495521025,83.00,,
+print-frames-and-classification/in-place-print-frames-default/p6b.run.csv	64417702,,op_cache_hit_miss.op_cache_miss:u,3495560689,83.00,,
+print-frames-and-classification/in-place-print-frames-default/p6b.run.csv	37281,,probe_parser:ctxparse_p6b,4194159256,100.00,,
+print-frames-and-classification/in-place-print-frames-default/pra.base.csv	# started on Tue Oct  6 09:51:53 2026
+print-frames-and-classification/in-place-print-frames-default/pra.base.csv	
+print-frames-and-classification/in-place-print-frames-default/pra.base.csv	483664108,,cycles:u,165648659,83.00,,
+print-frames-and-classification/in-place-print-frames-default/pra.base.csv	1303694960,,instructions:u,164339522,82.00,,
+print-frames-and-classification/in-place-print-frames-default/pra.base.csv	48288800,,ls_bad_status2.stli_other:u,164696048,82.00,,
+print-frames-and-classification/in-place-print-frames-default/pra.base.csv	1393154,,branch-misses:u,165364607,83.00,,
+print-frames-and-classification/in-place-print-frames-default/pra.base.csv	20950151,,de_dis_uop_queue_empty_di0:u,166899199,84.00,,
+print-frames-and-classification/in-place-print-frames-default/pra.base.csv	15445689,,op_cache_hit_miss.op_cache_miss:u,166551810,83.00,,
+print-frames-and-classification/in-place-print-frames-default/pra.base.csv	8,,probe_parser:ctxparse_pra,198699969,100.00,,
+print-frames-and-classification/in-place-print-frames-default/pra.run.csv	# started on Tue Oct  6 09:51:53 2026
+print-frames-and-classification/in-place-print-frames-default/pra.run.csv	
+print-frames-and-classification/in-place-print-frames-default/pra.run.csv	13947222342,,cycles:u,3515122014,83.00,,
+print-frames-and-classification/in-place-print-frames-default/pra.run.csv	41432866723,,instructions:u,3515903725,83.00,,
+print-frames-and-classification/in-place-print-frames-default/pra.run.csv	267636577,,ls_bad_status2.stli_other:u,3515111440,83.00,,
+print-frames-and-classification/in-place-print-frames-default/pra.run.csv	59083670,,branch-misses:u,3515471274,83.00,,
+print-frames-and-classification/in-place-print-frames-default/pra.run.csv	741835142,,de_dis_uop_queue_empty_di0:u,3516239264,83.00,,
+print-frames-and-classification/in-place-print-frames-default/pra.run.csv	80293742,,op_cache_hit_miss.op_cache_miss:u,3514952868,83.00,,
+print-frames-and-classification/in-place-print-frames-default/pra.run.csv	45352,,probe_parser:ctxparse_pra,4218560117,100.00,,
+print-frames-and-classification/in-place-print-frames-default/prb.base.csv	# started on Tue Oct  6 09:51:57 2026
+print-frames-and-classification/in-place-print-frames-default/prb.base.csv	
+print-frames-and-classification/in-place-print-frames-default/prb.base.csv	485717794,,cycles:u,162447423,83.00,,
+print-frames-and-classification/in-place-print-frames-default/prb.base.csv	1308205995,,instructions:u,161679711,83.00,,
+print-frames-and-classification/in-place-print-frames-default/prb.base.csv	48079997,,ls_bad_status2.stli_other:u,162178855,83.00,,
+print-frames-and-classification/in-place-print-frames-default/prb.base.csv	1412858,,branch-misses:u,162507432,83.00,,
+print-frames-and-classification/in-place-print-frames-default/prb.base.csv	20933366,,de_dis_uop_queue_empty_di0:u,162183490,83.00,,
+print-frames-and-classification/in-place-print-frames-default/prb.base.csv	15297347,,op_cache_hit_miss.op_cache_miss:u,160710929,83.00,,
+print-frames-and-classification/in-place-print-frames-default/prb.base.csv	8,,probe_parser:ctxparse_prb,194341568,100.00,,
+print-frames-and-classification/in-place-print-frames-default/prb.run.csv	# started on Tue Oct  6 09:51:58 2026
+print-frames-and-classification/in-place-print-frames-default/prb.run.csv	
+print-frames-and-classification/in-place-print-frames-default/prb.run.csv	13926978530,,cycles:u,3513116022,83.00,,
+print-frames-and-classification/in-place-print-frames-default/prb.run.csv	40619729621,,instructions:u,3513113274,83.00,,
+print-frames-and-classification/in-place-print-frames-default/prb.run.csv	271508855,,ls_bad_status2.stli_other:u,3514038416,83.00,,
+print-frames-and-classification/in-place-print-frames-default/prb.run.csv	57592547,,branch-misses:u,3514389776,83.00,,
+print-frames-and-classification/in-place-print-frames-default/prb.run.csv	848367970,,de_dis_uop_queue_empty_di0:u,3514891004,83.00,,
+print-frames-and-classification/in-place-print-frames-default/prb.run.csv	71933013,,op_cache_hit_miss.op_cache_miss:u,3510701483,83.00,,
+print-frames-and-classification/in-place-print-frames-default/prb.run.csv	44406,,probe_parser:ctxparse_prb,4216049995,100.00,,
+print-frames-and-classification/in-place-print-frames-medium/p6a.base.csv	# started on Tue Oct  6 09:52:59 2026
+print-frames-and-classification/in-place-print-frames-medium/p6a.base.csv	
+print-frames-and-classification/in-place-print-frames-medium/p6a.base.csv	499725856,,cycles:u,172233410,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/p6a.base.csv	1352762770,,instructions:u,168901370,81.00,,
+print-frames-and-classification/in-place-print-frames-medium/p6a.base.csv	50665926,,ls_bad_status2.stli_other:u,171820343,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/p6a.base.csv	1409593,,branch-misses:u,172194269,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/p6a.base.csv	22754756,,de_dis_uop_queue_empty_di0:u,173282748,84.00,,
+print-frames-and-classification/in-place-print-frames-medium/p6a.base.csv	13104566,,op_cache_hit_miss.op_cache_miss:u,172530955,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/p6a.base.csv	8,,probe_parser:ctxparse_p6a,206192619,100.00,,
+print-frames-and-classification/in-place-print-frames-medium/p6a.run.csv	# started on Tue Oct  6 09:52:59 2026
+print-frames-and-classification/in-place-print-frames-medium/p6a.run.csv	
+print-frames-and-classification/in-place-print-frames-medium/p6a.run.csv	13661456057,,cycles:u,3566727236,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/p6a.run.csv	34545025543,,instructions:u,3567862232,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/p6a.run.csv	1591316876,,ls_bad_status2.stli_other:u,3569241130,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/p6a.run.csv	5037282,,branch-misses:u,3569805120,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/p6a.run.csv	597631823,,de_dis_uop_queue_empty_di0:u,3569897086,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/p6a.run.csv	130453803,,op_cache_hit_miss.op_cache_miss:u,3569207846,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/p6a.run.csv	125556,,probe_parser:ctxparse_p6a,4282548130,100.00,,
+print-frames-and-classification/in-place-print-frames-medium/p6b.base.csv	# started on Tue Oct  6 09:53:13 2026
+print-frames-and-classification/in-place-print-frames-medium/p6b.base.csv	
+print-frames-and-classification/in-place-print-frames-medium/p6b.base.csv	502928039,,cycles:u,168631178,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/p6b.base.csv	1319926502,,instructions:u,167507640,82.00,,
+print-frames-and-classification/in-place-print-frames-medium/p6b.base.csv	48576531,,ls_bad_status2.stli_other:u,169580799,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/p6b.base.csv	1393249,,branch-misses:u,169901505,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/p6b.base.csv	22260724,,de_dis_uop_queue_empty_di0:u,169264220,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/p6b.base.csv	13012601,,op_cache_hit_miss.op_cache_miss:u,169187373,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/p6b.base.csv	8,,probe_parser:ctxparse_p6b,202814543,100.00,,
+print-frames-and-classification/in-place-print-frames-medium/p6b.run.csv	# started on Tue Oct  6 09:53:14 2026
+print-frames-and-classification/in-place-print-frames-medium/p6b.run.csv	
+print-frames-and-classification/in-place-print-frames-medium/p6b.run.csv	13464029511,,cycles:u,3504489930,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/p6b.run.csv	35222198774,,instructions:u,3505938069,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/p6b.run.csv	1625556698,,ls_bad_status2.stli_other:u,3505391692,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/p6b.run.csv	4933631,,branch-misses:u,3506610699,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/p6b.run.csv	445869180,,de_dis_uop_queue_empty_di0:u,3505915028,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/p6b.run.csv	133777292,,op_cache_hit_miss.op_cache_miss:u,3505366192,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/p6b.run.csv	128169,,probe_parser:ctxparse_p6b,4206742322,100.00,,
+print-frames-and-classification/in-place-print-frames-medium/pra.base.csv	# started on Tue Oct  6 09:53:04 2026
+print-frames-and-classification/in-place-print-frames-medium/pra.base.csv	
+print-frames-and-classification/in-place-print-frames-medium/pra.base.csv	491172754,,cycles:u,166326760,82.00,,
+print-frames-and-classification/in-place-print-frames-medium/pra.base.csv	1308320833,,instructions:u,166750248,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/pra.base.csv	46829556,,ls_bad_status2.stli_other:u,168660093,84.00,,
+print-frames-and-classification/in-place-print-frames-medium/pra.base.csv	1379223,,branch-misses:u,167281176,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/pra.base.csv	21877981,,de_dis_uop_queue_empty_di0:u,167289094,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/pra.base.csv	15302774,,op_cache_hit_miss.op_cache_miss:u,167365819,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/pra.base.csv	8,,probe_parser:ctxparse_pra,200734638,100.00,,
+print-frames-and-classification/in-place-print-frames-medium/pra.run.csv	# started on Tue Oct  6 09:53:04 2026
+print-frames-and-classification/in-place-print-frames-medium/pra.run.csv	
+print-frames-and-classification/in-place-print-frames-medium/pra.run.csv	13101323563,,cycles:u,3501996721,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/pra.run.csv	37511884552,,instructions:u,3501358912,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/pra.run.csv	469101261,,ls_bad_status2.stli_other:u,3501331410,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/pra.run.csv	7032433,,branch-misses:u,3502767626,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/pra.run.csv	773233736,,de_dis_uop_queue_empty_di0:u,3502622719,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/pra.run.csv	175367376,,op_cache_hit_miss.op_cache_miss:u,3501336287,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/pra.run.csv	191782,,probe_parser:ctxparse_pra,4202282735,100.00,,
+print-frames-and-classification/in-place-print-frames-medium/prb.base.csv	# started on Tue Oct  6 09:53:09 2026
+print-frames-and-classification/in-place-print-frames-medium/prb.base.csv	
+print-frames-and-classification/in-place-print-frames-medium/prb.base.csv	502301120,,cycles:u,172321469,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/prb.base.csv	1288697170,,instructions:u,174094557,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/prb.base.csv	47345243,,ls_bad_status2.stli_other:u,174138602,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/prb.base.csv	1428619,,branch-misses:u,172319853,82.00,,
+print-frames-and-classification/in-place-print-frames-medium/prb.base.csv	23505931,,de_dis_uop_queue_empty_di0:u,173814377,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/prb.base.csv	15581502,,op_cache_hit_miss.op_cache_miss:u,172435352,82.00,,
+print-frames-and-classification/in-place-print-frames-medium/prb.base.csv	8,,probe_parser:ctxparse_prb,207824842,100.00,,
+print-frames-and-classification/in-place-print-frames-medium/prb.run.csv	# started on Tue Oct  6 09:53:09 2026
+print-frames-and-classification/in-place-print-frames-medium/prb.run.csv	
+print-frames-and-classification/in-place-print-frames-medium/prb.run.csv	12980585640,,cycles:u,3454077912,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/prb.run.csv	39468818538,,instructions:u,3455641965,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/prb.run.csv	484093283,,ls_bad_status2.stli_other:u,3455440263,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/prb.run.csv	7164440,,branch-misses:u,3455400237,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/prb.run.csv	514105444,,de_dis_uop_queue_empty_di0:u,3456505335,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/prb.run.csv	197264837,,op_cache_hit_miss.op_cache_miss:u,3454467953,83.00,,
+print-frames-and-classification/in-place-print-frames-medium/prb.run.csv	202362,,probe_parser:ctxparse_prb,4146306733,100.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/p6a.base.csv	# started on Tue Oct  6 09:53:25 2026
+print-frames-and-classification/in-place-print-frames-medium-r2/p6a.base.csv	
+print-frames-and-classification/in-place-print-frames-medium-r2/p6a.base.csv	496992951,,cycles:u,168505420,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/p6a.base.csv	1316100227,,instructions:u,167919454,82.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/p6a.base.csv	49100077,,ls_bad_status2.stli_other:u,168961223,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/p6a.base.csv	1395520,,branch-misses:u,168251903,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/p6a.base.csv	21640347,,de_dis_uop_queue_empty_di0:u,169484190,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/p6a.base.csv	12724092,,op_cache_hit_miss.op_cache_miss:u,169313885,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/p6a.base.csv	8,,probe_parser:ctxparse_p6a,202487215,100.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/p6a.run.csv	# started on Tue Oct  6 09:53:26 2026
+print-frames-and-classification/in-place-print-frames-medium-r2/p6a.run.csv	
+print-frames-and-classification/in-place-print-frames-medium-r2/p6a.run.csv	13549905532,,cycles:u,3522917883,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/p6a.run.csv	34643632031,,instructions:u,3523761955,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/p6a.run.csv	1602782028,,ls_bad_status2.stli_other:u,3522451612,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/p6a.run.csv	4937633,,branch-misses:u,3522677912,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/p6a.run.csv	572021419,,de_dis_uop_queue_empty_di0:u,3524106928,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/p6a.run.csv	162361349,,op_cache_hit_miss.op_cache_miss:u,3523880435,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/p6a.run.csv	125957,,probe_parser:ctxparse_p6a,4227959345,100.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/p6b.base.csv	# started on Tue Oct  6 09:53:40 2026
+print-frames-and-classification/in-place-print-frames-medium-r2/p6b.base.csv	
+print-frames-and-classification/in-place-print-frames-medium-r2/p6b.base.csv	480807331,,cycles:u,166593066,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/p6b.base.csv	1310737120,,instructions:u,166649929,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/p6b.base.csv	50471278,,ls_bad_status2.stli_other:u,166396425,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/p6b.base.csv	1380831,,branch-misses:u,167352586,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/p6b.base.csv	20025666,,de_dis_uop_queue_empty_di0:u,167151310,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/p6b.base.csv	12836358,,op_cache_hit_miss.op_cache_miss:u,166773629,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/p6b.base.csv	8,,probe_parser:ctxparse_p6b,200183389,100.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/p6b.run.csv	# started on Tue Oct  6 09:53:40 2026
+print-frames-and-classification/in-place-print-frames-medium-r2/p6b.run.csv	
+print-frames-and-classification/in-place-print-frames-medium-r2/p6b.run.csv	13772554999,,cycles:u,3580606127,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/p6b.run.csv	34614689275,,instructions:u,3582073435,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/p6b.run.csv	1592729742,,ls_bad_status2.stli_other:u,3582355066,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/p6b.run.csv	4993548,,branch-misses:u,3582351311,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/p6b.run.csv	682062879,,de_dis_uop_queue_empty_di0:u,3581079824,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/p6b.run.csv	154181672,,op_cache_hit_miss.op_cache_miss:u,3581684222,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/p6b.run.csv	125872,,probe_parser:ctxparse_p6b,4298029997,100.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/pra.base.csv	# started on Tue Oct  6 09:53:30 2026
+print-frames-and-classification/in-place-print-frames-medium-r2/pra.base.csv	
+print-frames-and-classification/in-place-print-frames-medium-r2/pra.base.csv	485158186,,cycles:u,164254929,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/pra.base.csv	1299662742,,instructions:u,164372149,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/pra.base.csv	48008748,,ls_bad_status2.stli_other:u,164284371,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/pra.base.csv	1398516,,branch-misses:u,163279557,82.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/pra.base.csv	21792480,,de_dis_uop_queue_empty_di0:u,164359109,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/pra.base.csv	15430389,,op_cache_hit_miss.op_cache_miss:u,164782250,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/pra.base.csv	8,,probe_parser:ctxparse_pra,197066473,100.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/pra.run.csv	# started on Tue Oct  6 09:53:31 2026
+print-frames-and-classification/in-place-print-frames-medium-r2/pra.run.csv	
+print-frames-and-classification/in-place-print-frames-medium-r2/pra.run.csv	13247258189,,cycles:u,3526000137,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/pra.run.csv	40532741475,,instructions:u,3528465520,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/pra.run.csv	495626411,,ls_bad_status2.stli_other:u,3526615350,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/pra.run.csv	7291275,,branch-misses:u,3526123059,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/pra.run.csv	598695122,,de_dis_uop_queue_empty_di0:u,3527655356,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/pra.run.csv	197844868,,op_cache_hit_miss.op_cache_miss:u,3528000748,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/pra.run.csv	207901,,probe_parser:ctxparse_pra,4232572034,100.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/prb.base.csv	# started on Tue Oct  6 09:53:35 2026
+print-frames-and-classification/in-place-print-frames-medium-r2/prb.base.csv	
+print-frames-and-classification/in-place-print-frames-medium-r2/prb.base.csv	495807048,,cycles:u,168972640,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/prb.base.csv	1307559129,,instructions:u,168684514,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/prb.base.csv	47833959,,ls_bad_status2.stli_other:u,169360979,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/prb.base.csv	1405331,,branch-misses:u,169894879,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/prb.base.csv	22368395,,de_dis_uop_queue_empty_di0:u,170899679,84.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/prb.base.csv	15233880,,op_cache_hit_miss.op_cache_miss:u,169024049,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/prb.base.csv	8,,probe_parser:ctxparse_prb,203367348,100.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/prb.run.csv	# started on Tue Oct  6 09:53:35 2026
+print-frames-and-classification/in-place-print-frames-medium-r2/prb.run.csv	
+print-frames-and-classification/in-place-print-frames-medium-r2/prb.run.csv	13125633966,,cycles:u,3490558713,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/prb.run.csv	39692529087,,instructions:u,3491172080,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/prb.run.csv	494151772,,ls_bad_status2.stli_other:u,3491113971,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/prb.run.csv	7150564,,branch-misses:u,3491443694,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/prb.run.csv	596048996,,de_dis_uop_queue_empty_di0:u,3492140840,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/prb.run.csv	208209387,,op_cache_hit_miss.op_cache_miss:u,3490760107,83.00,,
+print-frames-and-classification/in-place-print-frames-medium-r2/prb.run.csv	203282,,probe_parser:ctxparse_prb,4189437881,100.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/p6a.base.csv	# started on Tue Oct  6 09:51:14 2026
+print-frames-and-classification/in-place-print-frames-synthetic/p6a.base.csv	
+print-frames-and-classification/in-place-print-frames-synthetic/p6a.base.csv	499564366,,cycles:u,169450016,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/p6a.base.csv	1308561903,,instructions:u,169818073,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/p6a.base.csv	47988860,,ls_bad_status2.stli_other:u,169882511,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/p6a.base.csv	1440306,,branch-misses:u,169474598,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/p6a.base.csv	21761354,,de_dis_uop_queue_empty_di0:u,169485601,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/p6a.base.csv	13198213,,op_cache_hit_miss.op_cache_miss:u,169065611,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/p6a.base.csv	8,,probe_parser:ctxparse_p6a,203435282,100.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/p6a.run.csv	# started on Tue Oct  6 09:51:14 2026
+print-frames-and-classification/in-place-print-frames-synthetic/p6a.run.csv	
+print-frames-and-classification/in-place-print-frames-synthetic/p6a.run.csv	14057273667,,cycles:u,3502845733,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/p6a.run.csv	44245028263,,instructions:u,3504334818,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/p6a.run.csv	1176997718,,ls_bad_status2.stli_other:u,3502727788,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/p6a.run.csv	50150256,,branch-misses:u,3501790331,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/p6a.run.csv	442581405,,de_dis_uop_queue_empty_di0:u,3503020908,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/p6a.run.csv	31229795,,op_cache_hit_miss.op_cache_miss:u,3503185822,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/p6a.run.csv	1413,,probe_parser:ctxparse_p6a,4203581080,100.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/p6b.base.csv	# started on Tue Oct  6 09:51:28 2026
+print-frames-and-classification/in-place-print-frames-synthetic/p6b.base.csv	
+print-frames-and-classification/in-place-print-frames-synthetic/p6b.base.csv	488643313,,cycles:u,163971775,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/p6b.base.csv	1314224750,,instructions:u,164300837,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/p6b.base.csv	49534715,,ls_bad_status2.stli_other:u,164216754,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/p6b.base.csv	1410117,,branch-misses:u,164420394,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/p6b.base.csv	19946251,,de_dis_uop_queue_empty_di0:u,164712501,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/p6b.base.csv	12958953,,op_cache_hit_miss.op_cache_miss:u,165367599,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/p6b.base.csv	8,,probe_parser:ctxparse_p6b,197397972,100.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/p6b.run.csv	# started on Tue Oct  6 09:51:29 2026
+print-frames-and-classification/in-place-print-frames-synthetic/p6b.run.csv	
+print-frames-and-classification/in-place-print-frames-synthetic/p6b.run.csv	14053700893,,cycles:u,3500126142,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/p6b.run.csv	44220428791,,instructions:u,3500973933,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/p6b.run.csv	1173069560,,ls_bad_status2.stli_other:u,3499132521,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/p6b.run.csv	50717846,,branch-misses:u,3500709525,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/p6b.run.csv	442950339,,de_dis_uop_queue_empty_di0:u,3501645672,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/p6b.run.csv	32680333,,op_cache_hit_miss.op_cache_miss:u,3499461562,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/p6b.run.csv	1412,,probe_parser:ctxparse_p6b,4200409871,100.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/pra.base.csv	# started on Tue Oct  6 09:51:19 2026
+print-frames-and-classification/in-place-print-frames-synthetic/pra.base.csv	
+print-frames-and-classification/in-place-print-frames-synthetic/pra.base.csv	496405866,,cycles:u,164593759,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/pra.base.csv	1315513462,,instructions:u,164740697,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/pra.base.csv	48353640,,ls_bad_status2.stli_other:u,165183360,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/pra.base.csv	1441986,,branch-misses:u,165233296,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/pra.base.csv	21657909,,de_dis_uop_queue_empty_di0:u,164980064,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/pra.base.csv	15505351,,op_cache_hit_miss.op_cache_miss:u,165217089,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/pra.base.csv	8,,probe_parser:ctxparse_pra,197989653,100.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/pra.run.csv	# started on Tue Oct  6 09:51:19 2026
+print-frames-and-classification/in-place-print-frames-synthetic/pra.run.csv	
+print-frames-and-classification/in-place-print-frames-synthetic/pra.run.csv	14062621647,,cycles:u,3502867392,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/pra.run.csv	43028302206,,instructions:u,3504007274,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/pra.run.csv	241785031,,ls_bad_status2.stli_other:u,3503473982,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/pra.run.csv	63883330,,branch-misses:u,3504908705,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/pra.run.csv	644830402,,de_dis_uop_queue_empty_di0:u,3504688625,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/pra.run.csv	34410575,,op_cache_hit_miss.op_cache_miss:u,3503689877,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/pra.run.csv	1735,,probe_parser:ctxparse_pra,4204727171,100.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/prb.base.csv	# started on Tue Oct  6 09:51:24 2026
+print-frames-and-classification/in-place-print-frames-synthetic/prb.base.csv	
+print-frames-and-classification/in-place-print-frames-synthetic/prb.base.csv	485864145,,cycles:u,161252255,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/prb.base.csv	1301029412,,instructions:u,161156414,82.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/prb.base.csv	47373608,,ls_bad_status2.stli_other:u,161889199,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/prb.base.csv	1406331,,branch-misses:u,162553015,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/prb.base.csv	21343439,,de_dis_uop_queue_empty_di0:u,162298756,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/prb.base.csv	15225944,,op_cache_hit_miss.op_cache_miss:u,161953786,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/prb.base.csv	8,,probe_parser:ctxparse_prb,194220685,100.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/prb.run.csv	# started on Tue Oct  6 09:51:24 2026
+print-frames-and-classification/in-place-print-frames-synthetic/prb.run.csv	
+print-frames-and-classification/in-place-print-frames-synthetic/prb.run.csv	14218320370,,cycles:u,3543343097,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/prb.run.csv	41290865939,,instructions:u,3543016126,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/prb.run.csv	230618567,,ls_bad_status2.stli_other:u,3542656444,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/prb.run.csv	59053667,,branch-misses:u,3542567178,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/prb.run.csv	811134586,,de_dis_uop_queue_empty_di0:u,3542706376,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/prb.run.csv	47684486,,op_cache_hit_miss.op_cache_miss:u,3543683619,83.00,,
+print-frames-and-classification/in-place-print-frames-synthetic/prb.run.csv	1663,,probe_parser:ctxparse_prb,4251594568,100.00,,
+print-frames-and-classification/escape-classification-deep/p6a.base.csv	# started on Tue Oct  6 10:01:17 2026
+print-frames-and-classification/escape-classification-deep/p6a.base.csv	
+print-frames-and-classification/escape-classification-deep/p6a.base.csv	490559527,,cycles:u,164891730,83.00,,
+print-frames-and-classification/escape-classification-deep/p6a.base.csv	1306938325,,instructions:u,164621749,82.00,,
+print-frames-and-classification/escape-classification-deep/p6a.base.csv	48143633,,ls_bad_status2.stli_other:u,165409947,83.00,,
+print-frames-and-classification/escape-classification-deep/p6a.base.csv	1391464,,branch-misses:u,165451172,83.00,,
+print-frames-and-classification/escape-classification-deep/p6a.base.csv	20859408,,de_dis_uop_queue_empty_di0:u,165893332,83.00,,
+print-frames-and-classification/escape-classification-deep/p6a.base.csv	12889170,,op_cache_hit_miss.op_cache_miss:u,166240575,83.00,,
+print-frames-and-classification/escape-classification-deep/p6a.base.csv	8,,probe_parser:ctxparse_p6a,198501701,100.00,,
+print-frames-and-classification/escape-classification-deep/p6a.run.csv	# started on Tue Oct  6 10:01:17 2026
+print-frames-and-classification/escape-classification-deep/p6a.run.csv	
+print-frames-and-classification/escape-classification-deep/p6a.run.csv	14011746872,,cycles:u,3525820612,83.00,,
+print-frames-and-classification/escape-classification-deep/p6a.run.csv	34661030140,,instructions:u,3525953526,83.00,,
+print-frames-and-classification/escape-classification-deep/p6a.run.csv	1742711299,,ls_bad_status2.stli_other:u,3525532611,83.00,,
+print-frames-and-classification/escape-classification-deep/p6a.run.csv	2715689,,branch-misses:u,3525421962,83.00,,
+print-frames-and-classification/escape-classification-deep/p6a.run.csv	598661440,,de_dis_uop_queue_empty_di0:u,3525599085,83.00,,
+print-frames-and-classification/escape-classification-deep/p6a.run.csv	95555799,,op_cache_hit_miss.op_cache_miss:u,3525481314,83.00,,
+print-frames-and-classification/escape-classification-deep/p6a.run.csv	27877,,probe_parser:ctxparse_p6a,4230761822,100.00,,
+print-frames-and-classification/escape-classification-deep/p6b.base.csv	# started on Tue Oct  6 10:01:31 2026
+print-frames-and-classification/escape-classification-deep/p6b.base.csv	
+print-frames-and-classification/escape-classification-deep/p6b.base.csv	494819038,,cycles:u,167339873,83.00,,
+print-frames-and-classification/escape-classification-deep/p6b.base.csv	1305820202,,instructions:u,167714410,83.00,,
+print-frames-and-classification/escape-classification-deep/p6b.base.csv	49607026,,ls_bad_status2.stli_other:u,167427374,83.00,,
+print-frames-and-classification/escape-classification-deep/p6b.base.csv	1429280,,branch-misses:u,168164287,83.00,,
+print-frames-and-classification/escape-classification-deep/p6b.base.csv	22828202,,de_dis_uop_queue_empty_di0:u,166399653,83.00,,
+print-frames-and-classification/escape-classification-deep/p6b.base.csv	13338136,,op_cache_hit_miss.op_cache_miss:u,168821993,83.00,,
+print-frames-and-classification/escape-classification-deep/p6b.base.csv	8,,probe_parser:ctxparse_p6b,201173518,100.00,,
+print-frames-and-classification/escape-classification-deep/p6b.run.csv	# started on Tue Oct  6 10:01:32 2026
+print-frames-and-classification/escape-classification-deep/p6b.run.csv	
+print-frames-and-classification/escape-classification-deep/p6b.run.csv	14015281704,,cycles:u,3529528441,83.00,,
+print-frames-and-classification/escape-classification-deep/p6b.run.csv	35381339129,,instructions:u,3529773623,83.00,,
+print-frames-and-classification/escape-classification-deep/p6b.run.csv	1745691170,,ls_bad_status2.stli_other:u,3529189327,83.00,,
+print-frames-and-classification/escape-classification-deep/p6b.run.csv	2717698,,branch-misses:u,3529223569,83.00,,
+print-frames-and-classification/escape-classification-deep/p6b.run.csv	575797579,,de_dis_uop_queue_empty_di0:u,3530000991,83.00,,
+print-frames-and-classification/escape-classification-deep/p6b.run.csv	107536585,,op_cache_hit_miss.op_cache_miss:u,3530458854,83.00,,
+print-frames-and-classification/escape-classification-deep/p6b.run.csv	28461,,probe_parser:ctxparse_p6b,4235634961,100.00,,
+print-frames-and-classification/escape-classification-deep/pra.base.csv	# started on Tue Oct  6 10:01:22 2026
+print-frames-and-classification/escape-classification-deep/pra.base.csv	
+print-frames-and-classification/escape-classification-deep/pra.base.csv	493938845,,cycles:u,165288324,82.00,,
+print-frames-and-classification/escape-classification-deep/pra.base.csv	1286906243,,instructions:u,166279222,83.00,,
+print-frames-and-classification/escape-classification-deep/pra.base.csv	47625248,,ls_bad_status2.stli_other:u,166809875,83.00,,
+print-frames-and-classification/escape-classification-deep/pra.base.csv	1379783,,branch-misses:u,166838101,83.00,,
+print-frames-and-classification/escape-classification-deep/pra.base.csv	22738456,,de_dis_uop_queue_empty_di0:u,167892842,83.00,,
+print-frames-and-classification/escape-classification-deep/pra.base.csv	15508451,,op_cache_hit_miss.op_cache_miss:u,167751161,83.00,,
+print-frames-and-classification/escape-classification-deep/pra.base.csv	8,,probe_parser:ctxparse_pra,200171905,100.00,,
+print-frames-and-classification/escape-classification-deep/pra.run.csv	# started on Tue Oct  6 10:01:22 2026
+print-frames-and-classification/escape-classification-deep/pra.run.csv	
+print-frames-and-classification/escape-classification-deep/pra.run.csv	14130091046,,cycles:u,3584123951,83.00,,
+print-frames-and-classification/escape-classification-deep/pra.run.csv	44375693795,,instructions:u,3584742899,83.00,,
+print-frames-and-classification/escape-classification-deep/pra.run.csv	627970471,,ls_bad_status2.stli_other:u,3583872291,83.00,,
+print-frames-and-classification/escape-classification-deep/pra.run.csv	3418779,,branch-misses:u,3584553896,83.00,,
+print-frames-and-classification/escape-classification-deep/pra.run.csv	449168831,,de_dis_uop_queue_empty_di0:u,3585588345,83.00,,
+print-frames-and-classification/escape-classification-deep/pra.run.csv	99068008,,op_cache_hit_miss.op_cache_miss:u,3585530918,83.00,,
+print-frames-and-classification/escape-classification-deep/pra.run.csv	51949,,probe_parser:ctxparse_pra,4301682460,100.00,,
+print-frames-and-classification/escape-classification-deep/prb.base.csv	# started on Tue Oct  6 10:01:27 2026
+print-frames-and-classification/escape-classification-deep/prb.base.csv	
+print-frames-and-classification/escape-classification-deep/prb.base.csv	485547520,,cycles:u,165530521,83.00,,
+print-frames-and-classification/escape-classification-deep/prb.base.csv	1291809631,,instructions:u,165513547,83.00,,
+print-frames-and-classification/escape-classification-deep/prb.base.csv	47724657,,ls_bad_status2.stli_other:u,164981556,83.00,,
+print-frames-and-classification/escape-classification-deep/prb.base.csv	1372758,,branch-misses:u,165043478,83.00,,
+print-frames-and-classification/escape-classification-deep/prb.base.csv	21818674,,de_dis_uop_queue_empty_di0:u,166125183,83.00,,
+print-frames-and-classification/escape-classification-deep/prb.base.csv	16087021,,op_cache_hit_miss.op_cache_miss:u,166652445,83.00,,
+print-frames-and-classification/escape-classification-deep/prb.base.csv	8,,probe_parser:ctxparse_prb,198769346,100.00,,
+print-frames-and-classification/escape-classification-deep/prb.run.csv	# started on Tue Oct  6 10:01:27 2026
+print-frames-and-classification/escape-classification-deep/prb.run.csv	
+print-frames-and-classification/escape-classification-deep/prb.run.csv	13715367750,,cycles:u,3480122928,83.00,,
+print-frames-and-classification/escape-classification-deep/prb.run.csv	40971187815,,instructions:u,3481772476,83.00,,
+print-frames-and-classification/escape-classification-deep/prb.run.csv	564370647,,ls_bad_status2.stli_other:u,3481177075,83.00,,
+print-frames-and-classification/escape-classification-deep/prb.run.csv	3337018,,branch-misses:u,3478926673,83.00,,
+print-frames-and-classification/escape-classification-deep/prb.run.csv	639753339,,de_dis_uop_queue_empty_di0:u,3481874114,83.00,,
+print-frames-and-classification/escape-classification-deep/prb.run.csv	115691482,,op_cache_hit_miss.op_cache_miss:u,3480918264,83.00,,
+print-frames-and-classification/escape-classification-deep/prb.run.csv	47858,,probe_parser:ctxparse_prb,4176958306,100.00,,
+print-frames-and-classification/escape-classification-deep-r2/p6a.base.csv	# started on Tue Oct  6 10:02:40 2026
+print-frames-and-classification/escape-classification-deep-r2/p6a.base.csv	
+print-frames-and-classification/escape-classification-deep-r2/p6a.base.csv	488521618,,cycles:u,164557522,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/p6a.base.csv	1323820663,,instructions:u,165581893,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/p6a.base.csv	51373228,,ls_bad_status2.stli_other:u,165539885,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/p6a.base.csv	1380603,,branch-misses:u,165557276,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/p6a.base.csv	20324754,,de_dis_uop_queue_empty_di0:u,165552922,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/p6a.base.csv	12936491,,op_cache_hit_miss.op_cache_miss:u,164156017,82.00,,
+print-frames-and-classification/escape-classification-deep-r2/p6a.base.csv	8,,probe_parser:ctxparse_p6a,198189103,100.00,,
+print-frames-and-classification/escape-classification-deep-r2/p6a.run.csv	# started on Tue Oct  6 10:02:40 2026
+print-frames-and-classification/escape-classification-deep-r2/p6a.run.csv	
+print-frames-and-classification/escape-classification-deep-r2/p6a.run.csv	13799318884,,cycles:u,3471016976,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/p6a.run.csv	35321420208,,instructions:u,3471899076,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/p6a.run.csv	1783678814,,ls_bad_status2.stli_other:u,3472150495,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/p6a.run.csv	2606557,,branch-misses:u,3472910734,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/p6a.run.csv	419647789,,de_dis_uop_queue_empty_di0:u,3472758789,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/p6a.run.csv	89074237,,op_cache_hit_miss.op_cache_miss:u,3471435430,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/p6a.run.csv	28418,,probe_parser:ctxparse_p6a,4166434300,100.00,,
+print-frames-and-classification/escape-classification-deep-r2/p6b.base.csv	# started on Tue Oct  6 10:02:54 2026
+print-frames-and-classification/escape-classification-deep-r2/p6b.base.csv	
+print-frames-and-classification/escape-classification-deep-r2/p6b.base.csv	487450382,,cycles:u,168014365,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/p6b.base.csv	1324311886,,instructions:u,165275232,82.00,,
+print-frames-and-classification/escape-classification-deep-r2/p6b.base.csv	48145798,,ls_bad_status2.stli_other:u,167990208,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/p6b.base.csv	1417671,,branch-misses:u,167024493,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/p6b.base.csv	20719503,,de_dis_uop_queue_empty_di0:u,168001340,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/p6b.base.csv	12898503,,op_cache_hit_miss.op_cache_miss:u,168615797,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/p6b.base.csv	8,,probe_parser:ctxparse_p6b,200984287,100.00,,
+print-frames-and-classification/escape-classification-deep-r2/p6b.run.csv	# started on Tue Oct  6 10:02:55 2026
+print-frames-and-classification/escape-classification-deep-r2/p6b.run.csv	
+print-frames-and-classification/escape-classification-deep-r2/p6b.run.csv	13895817498,,cycles:u,3493458266,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/p6b.run.csv	36235840481,,instructions:u,3493976891,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/p6b.run.csv	1779152707,,ls_bad_status2.stli_other:u,3492984636,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/p6b.run.csv	2599359,,branch-misses:u,3494081451,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/p6b.run.csv	357257072,,de_dis_uop_queue_empty_di0:u,3494565732,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/p6b.run.csv	91402463,,op_cache_hit_miss.op_cache_miss:u,3492757864,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/p6b.run.csv	29191,,probe_parser:ctxparse_p6b,4192364968,100.00,,
+print-frames-and-classification/escape-classification-deep-r2/pra.base.csv	# started on Tue Oct  6 10:02:45 2026
+print-frames-and-classification/escape-classification-deep-r2/pra.base.csv	
+print-frames-and-classification/escape-classification-deep-r2/pra.base.csv	488504324,,cycles:u,162260641,82.00,,
+print-frames-and-classification/escape-classification-deep-r2/pra.base.csv	1296000868,,instructions:u,162979746,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/pra.base.csv	46483574,,ls_bad_status2.stli_other:u,162730963,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/pra.base.csv	1382205,,branch-misses:u,163578015,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/pra.base.csv	23046813,,de_dis_uop_queue_empty_di0:u,164332688,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/pra.base.csv	15980670,,op_cache_hit_miss.op_cache_miss:u,162789752,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/pra.base.csv	8,,probe_parser:ctxparse_pra,195734361,100.00,,
+print-frames-and-classification/escape-classification-deep-r2/pra.run.csv	# started on Tue Oct  6 10:02:45 2026
+print-frames-and-classification/escape-classification-deep-r2/pra.run.csv	
+print-frames-and-classification/escape-classification-deep-r2/pra.run.csv	13820968881,,cycles:u,3502117489,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/pra.run.csv	43940521651,,instructions:u,3502393314,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/pra.run.csv	624997814,,ls_bad_status2.stli_other:u,3502770612,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/pra.run.csv	3663836,,branch-misses:u,3502549151,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/pra.run.csv	341194283,,de_dis_uop_queue_empty_di0:u,3500337226,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/pra.run.csv	103305066,,op_cache_hit_miss.op_cache_miss:u,3501816873,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/pra.run.csv	51345,,probe_parser:ctxparse_pra,4202396933,100.00,,
+print-frames-and-classification/escape-classification-deep-r2/prb.base.csv	# started on Tue Oct  6 10:02:49 2026
+print-frames-and-classification/escape-classification-deep-r2/prb.base.csv	
+print-frames-and-classification/escape-classification-deep-r2/prb.base.csv	479618963,,cycles:u,163896599,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/prb.base.csv	1287243270,,instructions:u,163428967,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/prb.base.csv	46876377,,ls_bad_status2.stli_other:u,165337270,84.00,,
+print-frames-and-classification/escape-classification-deep-r2/prb.base.csv	1357197,,branch-misses:u,164348345,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/prb.base.csv	22601801,,de_dis_uop_queue_empty_di0:u,165110240,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/prb.base.csv	16143105,,op_cache_hit_miss.op_cache_miss:u,162321989,82.00,,
+print-frames-and-classification/escape-classification-deep-r2/prb.base.csv	8,,probe_parser:ctxparse_prb,196888682,100.00,,
+print-frames-and-classification/escape-classification-deep-r2/prb.run.csv	# started on Tue Oct  6 10:02:50 2026
+print-frames-and-classification/escape-classification-deep-r2/prb.run.csv	
+print-frames-and-classification/escape-classification-deep-r2/prb.run.csv	14157437454,,cycles:u,3590509821,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/prb.run.csv	43238900815,,instructions:u,3590015385,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/prb.run.csv	630194089,,ls_bad_status2.stli_other:u,3590699644,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/prb.run.csv	3662084,,branch-misses:u,3591293949,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/prb.run.csv	615338269,,de_dis_uop_queue_empty_di0:u,3590892429,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/prb.run.csv	108496978,,op_cache_hit_miss.op_cache_miss:u,3590946612,83.00,,
+print-frames-and-classification/escape-classification-deep-r2/prb.run.csv	50503,,probe_parser:ctxparse_prb,4308871568,100.00,,
+print-frames-and-classification/escape-classification-default/p6a.base.csv	# started on Tue Oct  6 10:00:44 2026
+print-frames-and-classification/escape-classification-default/p6a.base.csv	
+print-frames-and-classification/escape-classification-default/p6a.base.csv	494979934,,cycles:u,170773163,83.00,,
+print-frames-and-classification/escape-classification-default/p6a.base.csv	1313344900,,instructions:u,170296813,83.00,,
+print-frames-and-classification/escape-classification-default/p6a.base.csv	49156484,,ls_bad_status2.stli_other:u,170432145,83.00,,
+print-frames-and-classification/escape-classification-default/p6a.base.csv	1454060,,branch-misses:u,169086937,82.00,,
+print-frames-and-classification/escape-classification-default/p6a.base.csv	22043621,,de_dis_uop_queue_empty_di0:u,170434400,83.00,,
+print-frames-and-classification/escape-classification-default/p6a.base.csv	13121661,,op_cache_hit_miss.op_cache_miss:u,171327087,83.00,,
+print-frames-and-classification/escape-classification-default/p6a.base.csv	8,,probe_parser:ctxparse_p6a,204470109,100.00,,
+print-frames-and-classification/escape-classification-default/p6a.run.csv	# started on Tue Oct  6 10:00:44 2026
+print-frames-and-classification/escape-classification-default/p6a.run.csv	
+print-frames-and-classification/escape-classification-default/p6a.run.csv	13928161966,,cycles:u,3508471585,83.00,,
+print-frames-and-classification/escape-classification-default/p6a.run.csv	42712154055,,instructions:u,3507767696,83.00,,
+print-frames-and-classification/escape-classification-default/p6a.run.csv	1127616554,,ls_bad_status2.stli_other:u,3509797085,83.00,,
+print-frames-and-classification/escape-classification-default/p6a.run.csv	50911198,,branch-misses:u,3509159478,83.00,,
+print-frames-and-classification/escape-classification-default/p6a.run.csv	498579193,,de_dis_uop_queue_empty_di0:u,3509156730,83.00,,
+print-frames-and-classification/escape-classification-default/p6a.run.csv	59357853,,op_cache_hit_miss.op_cache_miss:u,3509243556,83.00,,
+print-frames-and-classification/escape-classification-default/p6a.run.csv	37107,,probe_parser:ctxparse_p6a,4210719226,100.00,,
+print-frames-and-classification/escape-classification-default/p6b.base.csv	# started on Tue Oct  6 10:00:58 2026
+print-frames-and-classification/escape-classification-default/p6b.base.csv	
+print-frames-and-classification/escape-classification-default/p6b.base.csv	493281980,,cycles:u,166440268,83.00,,
+print-frames-and-classification/escape-classification-default/p6b.base.csv	1315324456,,instructions:u,165610074,82.00,,
+print-frames-and-classification/escape-classification-default/p6b.base.csv	50273620,,ls_bad_status2.stli_other:u,166601959,83.00,,
+print-frames-and-classification/escape-classification-default/p6b.base.csv	1401070,,branch-misses:u,166968388,83.00,,
+print-frames-and-classification/escape-classification-default/p6b.base.csv	21262329,,de_dis_uop_queue_empty_di0:u,166747334,83.00,,
+print-frames-and-classification/escape-classification-default/p6b.base.csv	13132361,,op_cache_hit_miss.op_cache_miss:u,166282382,83.00,,
+print-frames-and-classification/escape-classification-default/p6b.base.csv	8,,probe_parser:ctxparse_p6b,199730081,100.00,,
+print-frames-and-classification/escape-classification-default/p6b.run.csv	# started on Tue Oct  6 10:00:59 2026
+print-frames-and-classification/escape-classification-default/p6b.run.csv	
+print-frames-and-classification/escape-classification-default/p6b.run.csv	13949614365,,cycles:u,3507746764,83.00,,
+print-frames-and-classification/escape-classification-default/p6b.run.csv	43093494125,,instructions:u,3507488254,83.00,,
+print-frames-and-classification/escape-classification-default/p6b.run.csv	1127827043,,ls_bad_status2.stli_other:u,3507585808,83.00,,
+print-frames-and-classification/escape-classification-default/p6b.run.csv	49868372,,branch-misses:u,3507805705,83.00,,
+print-frames-and-classification/escape-classification-default/p6b.run.csv	473789013,,de_dis_uop_queue_empty_di0:u,3509208167,83.00,,
+print-frames-and-classification/escape-classification-default/p6b.run.csv	59736410,,op_cache_hit_miss.op_cache_miss:u,3507037597,83.00,,
+print-frames-and-classification/escape-classification-default/p6b.run.csv	37464,,probe_parser:ctxparse_p6b,4209374459,100.00,,
+print-frames-and-classification/escape-classification-default/pra.base.csv	# started on Tue Oct  6 10:00:49 2026
+print-frames-and-classification/escape-classification-default/pra.base.csv	
+print-frames-and-classification/escape-classification-default/pra.base.csv	481959987,,cycles:u,164231197,83.00,,
+print-frames-and-classification/escape-classification-default/pra.base.csv	1300477122,,instructions:u,165766965,83.00,,
+print-frames-and-classification/escape-classification-default/pra.base.csv	47872361,,ls_bad_status2.stli_other:u,166115753,83.00,,
+print-frames-and-classification/escape-classification-default/pra.base.csv	1325914,,branch-misses:u,165537850,83.00,,
+print-frames-and-classification/escape-classification-default/pra.base.csv	22038871,,de_dis_uop_queue_empty_di0:u,165531002,83.00,,
+print-frames-and-classification/escape-classification-default/pra.base.csv	16205717,,op_cache_hit_miss.op_cache_miss:u,165693478,83.00,,
+print-frames-and-classification/escape-classification-default/pra.base.csv	8,,probe_parser:ctxparse_pra,198575249,100.00,,
+print-frames-and-classification/escape-classification-default/pra.run.csv	# started on Tue Oct  6 10:00:49 2026
+print-frames-and-classification/escape-classification-default/pra.run.csv	
+print-frames-and-classification/escape-classification-default/pra.run.csv	13807624608,,cycles:u,3505754421,83.00,,
+print-frames-and-classification/escape-classification-default/pra.run.csv	42174548493,,instructions:u,3507476229,83.00,,
+print-frames-and-classification/escape-classification-default/pra.run.csv	380023143,,ls_bad_status2.stli_other:u,3506540741,83.00,,
+print-frames-and-classification/escape-classification-default/pra.run.csv	39414034,,branch-misses:u,3506809378,83.00,,
+print-frames-and-classification/escape-classification-default/pra.run.csv	699659986,,de_dis_uop_queue_empty_di0:u,3506241626,83.00,,
+print-frames-and-classification/escape-classification-default/pra.run.csv	768706294,,op_cache_hit_miss.op_cache_miss:u,3505936405,83.00,,
+print-frames-and-classification/escape-classification-default/pra.run.csv	63153,,probe_parser:ctxparse_pra,4207751760,100.00,,
+print-frames-and-classification/escape-classification-default/prb.base.csv	# started on Tue Oct  6 10:00:53 2026
+print-frames-and-classification/escape-classification-default/prb.base.csv	
+print-frames-and-classification/escape-classification-default/prb.base.csv	491134914,,cycles:u,167337928,83.00,,
+print-frames-and-classification/escape-classification-default/prb.base.csv	1323185261,,instructions:u,167393576,83.00,,
+print-frames-and-classification/escape-classification-default/prb.base.csv	47828134,,ls_bad_status2.stli_other:u,166934886,83.00,,
+print-frames-and-classification/escape-classification-default/prb.base.csv	1369426,,branch-misses:u,167124200,83.00,,
+print-frames-and-classification/escape-classification-default/prb.base.csv	22748509,,de_dis_uop_queue_empty_di0:u,167488709,83.00,,
+print-frames-and-classification/escape-classification-default/prb.base.csv	15719360,,op_cache_hit_miss.op_cache_miss:u,167181336,83.00,,
+print-frames-and-classification/escape-classification-default/prb.base.csv	8,,probe_parser:ctxparse_prb,200692127,100.00,,
+print-frames-and-classification/escape-classification-default/prb.run.csv	# started on Tue Oct  6 10:00:54 2026
+print-frames-and-classification/escape-classification-default/prb.run.csv	
+print-frames-and-classification/escape-classification-default/prb.run.csv	13771366923,,cycles:u,3489583652,83.00,,
+print-frames-and-classification/escape-classification-default/prb.run.csv	41892204487,,instructions:u,3492106968,83.00,,
+print-frames-and-classification/escape-classification-default/prb.run.csv	365868985,,ls_bad_status2.stli_other:u,3491521395,83.00,,
+print-frames-and-classification/escape-classification-default/prb.run.csv	38378847,,branch-misses:u,3491599596,83.00,,
+print-frames-and-classification/escape-classification-default/prb.run.csv	669570871,,de_dis_uop_queue_empty_di0:u,3491477256,83.00,,
+print-frames-and-classification/escape-classification-default/prb.run.csv	770094368,,op_cache_hit_miss.op_cache_miss:u,3489942128,83.00,,
+print-frames-and-classification/escape-classification-default/prb.run.csv	62776,,probe_parser:ctxparse_prb,4189246199,100.00,,
+print-frames-and-classification/escape-classification-increment-default/p6a.base.csv	# started on Tue Oct  6 10:04:54 2026
+print-frames-and-classification/escape-classification-increment-default/p6a.base.csv	
+print-frames-and-classification/escape-classification-increment-default/p6a.base.csv	493162223,,cycles:u,167299809,82.00,,
+print-frames-and-classification/escape-classification-increment-default/p6a.base.csv	1289582929,,instructions:u,168090973,83.00,,
+print-frames-and-classification/escape-classification-increment-default/p6a.base.csv	46656765,,ls_bad_status2.stli_other:u,168791864,83.00,,
+print-frames-and-classification/escape-classification-increment-default/p6a.base.csv	1434010,,branch-misses:u,167860544,83.00,,
+print-frames-and-classification/escape-classification-increment-default/p6a.base.csv	21784712,,de_dis_uop_queue_empty_di0:u,168650065,83.00,,
+print-frames-and-classification/escape-classification-increment-default/p6a.base.csv	15418844,,op_cache_hit_miss.op_cache_miss:u,167848820,83.00,,
+print-frames-and-classification/escape-classification-increment-default/p6a.base.csv	8,,probe_parser:ctxparse_p6a,201708415,100.00,,
+print-frames-and-classification/escape-classification-increment-default/p6a.run.csv	# started on Tue Oct  6 10:04:55 2026
+print-frames-and-classification/escape-classification-increment-default/p6a.run.csv	
+print-frames-and-classification/escape-classification-increment-default/p6a.run.csv	13994622928,,cycles:u,3521288494,83.00,,
+print-frames-and-classification/escape-classification-increment-default/p6a.run.csv	42062602462,,instructions:u,3523120640,83.00,,
+print-frames-and-classification/escape-classification-increment-default/p6a.run.csv	232877346,,ls_bad_status2.stli_other:u,3523751364,83.00,,
+print-frames-and-classification/escape-classification-increment-default/p6a.run.csv	60090035,,branch-misses:u,3524039594,83.00,,
+print-frames-and-classification/escape-classification-increment-default/p6a.run.csv	658169779,,de_dis_uop_queue_empty_di0:u,3524346215,83.00,,
+print-frames-and-classification/escape-classification-increment-default/p6a.run.csv	71025101,,op_cache_hit_miss.op_cache_miss:u,3524114328,83.00,,
+print-frames-and-classification/escape-classification-increment-default/p6a.run.csv	46069,,probe_parser:ctxparse_p6a,4228132127,100.00,,
+print-frames-and-classification/escape-classification-increment-default/p6b.base.csv	# started on Tue Oct  6 10:05:09 2026
+print-frames-and-classification/escape-classification-increment-default/p6b.base.csv	
+print-frames-and-classification/escape-classification-increment-default/p6b.base.csv	491040918,,cycles:u,166659064,83.00,,
+print-frames-and-classification/escape-classification-increment-default/p6b.base.csv	1314894518,,instructions:u,164944165,82.00,,
+print-frames-and-classification/escape-classification-increment-default/p6b.base.csv	48435926,,ls_bad_status2.stli_other:u,165858925,83.00,,
+print-frames-and-classification/escape-classification-increment-default/p6b.base.csv	1422382,,branch-misses:u,166521658,83.00,,
+print-frames-and-classification/escape-classification-increment-default/p6b.base.csv	21990702,,de_dis_uop_queue_empty_di0:u,166336819,83.00,,
+print-frames-and-classification/escape-classification-increment-default/p6b.base.csv	15839935,,op_cache_hit_miss.op_cache_miss:u,167271134,83.00,,
+print-frames-and-classification/escape-classification-increment-default/p6b.base.csv	8,,probe_parser:ctxparse_p6b,199518353,100.00,,
+print-frames-and-classification/escape-classification-increment-default/p6b.run.csv	# started on Tue Oct  6 10:05:09 2026
+print-frames-and-classification/escape-classification-increment-default/p6b.run.csv	
+print-frames-and-classification/escape-classification-increment-default/p6b.run.csv	14002950503,,cycles:u,3521527339,83.00,,
+print-frames-and-classification/escape-classification-increment-default/p6b.run.csv	42638129456,,instructions:u,3520987074,83.00,,
+print-frames-and-classification/escape-classification-increment-default/p6b.run.csv	234657836,,ls_bad_status2.stli_other:u,3522099862,83.00,,
+print-frames-and-classification/escape-classification-increment-default/p6b.run.csv	60341609,,branch-misses:u,3521947574,83.00,,
+print-frames-and-classification/escape-classification-increment-default/p6b.run.csv	595593585,,de_dis_uop_queue_empty_di0:u,3521837413,83.00,,
+print-frames-and-classification/escape-classification-increment-default/p6b.run.csv	65355489,,op_cache_hit_miss.op_cache_miss:u,3521300643,83.00,,
+print-frames-and-classification/escape-classification-increment-default/p6b.run.csv	46737,,probe_parser:ctxparse_p6b,4225939981,100.00,,
+print-frames-and-classification/escape-classification-increment-default/pra.base.csv	# started on Tue Oct  6 10:04:59 2026
+print-frames-and-classification/escape-classification-increment-default/pra.base.csv	
+print-frames-and-classification/escape-classification-increment-default/pra.base.csv	496031745,,cycles:u,170307649,83.00,,
+print-frames-and-classification/escape-classification-increment-default/pra.base.csv	1289168025,,instructions:u,170866451,83.00,,
+print-frames-and-classification/escape-classification-increment-default/pra.base.csv	47671595,,ls_bad_status2.stli_other:u,170565365,83.00,,
+print-frames-and-classification/escape-classification-increment-default/pra.base.csv	1418303,,branch-misses:u,170096950,83.00,,
+print-frames-and-classification/escape-classification-increment-default/pra.base.csv	22145861,,de_dis_uop_queue_empty_di0:u,169902910,83.00,,
+print-frames-and-classification/escape-classification-increment-default/pra.base.csv	16333009,,op_cache_hit_miss.op_cache_miss:u,170497355,83.00,,
+print-frames-and-classification/escape-classification-increment-default/pra.base.csv	8,,probe_parser:ctxparse_pra,204447336,100.00,,
+print-frames-and-classification/escape-classification-increment-default/pra.run.csv	# started on Tue Oct  6 10:04:59 2026
+print-frames-and-classification/escape-classification-increment-default/pra.run.csv	
+print-frames-and-classification/escape-classification-increment-default/pra.run.csv	13784639656,,cycles:u,3498135511,83.00,,
+print-frames-and-classification/escape-classification-increment-default/pra.run.csv	41647254844,,instructions:u,3498833192,83.00,,
+print-frames-and-classification/escape-classification-increment-default/pra.run.csv	283493944,,ls_bad_status2.stli_other:u,3499218603,83.00,,
+print-frames-and-classification/escape-classification-increment-default/pra.run.csv	37786750,,branch-misses:u,3498692340,83.00,,
+print-frames-and-classification/escape-classification-increment-default/pra.run.csv	762519217,,de_dis_uop_queue_empty_di0:u,3499724787,83.00,,
+print-frames-and-classification/escape-classification-increment-default/pra.run.csv	752599389,,op_cache_hit_miss.op_cache_miss:u,3498418927,83.00,,
+print-frames-and-classification/escape-classification-increment-default/pra.run.csv	62435,,probe_parser:ctxparse_pra,4198604672,100.00,,
+print-frames-and-classification/escape-classification-increment-default/prb.base.csv	# started on Tue Oct  6 10:05:04 2026
+print-frames-and-classification/escape-classification-increment-default/prb.base.csv	
+print-frames-and-classification/escape-classification-increment-default/prb.base.csv	499318797,,cycles:u,171503875,83.00,,
+print-frames-and-classification/escape-classification-increment-default/prb.base.csv	1306803579,,instructions:u,170980101,83.00,,
+print-frames-and-classification/escape-classification-increment-default/prb.base.csv	48495647,,ls_bad_status2.stli_other:u,171908066,83.00,,
+print-frames-and-classification/escape-classification-increment-default/prb.base.csv	1402442,,branch-misses:u,171274608,83.00,,
+print-frames-and-classification/escape-classification-increment-default/prb.base.csv	22510170,,de_dis_uop_queue_empty_di0:u,171663368,83.00,,
+print-frames-and-classification/escape-classification-increment-default/prb.base.csv	16076770,,op_cache_hit_miss.op_cache_miss:u,170207162,83.00,,
+print-frames-and-classification/escape-classification-increment-default/prb.base.csv	8,,probe_parser:ctxparse_prb,205507436,100.00,,
+print-frames-and-classification/escape-classification-increment-default/prb.run.csv	# started on Tue Oct  6 10:05:04 2026
+print-frames-and-classification/escape-classification-increment-default/prb.run.csv	
+print-frames-and-classification/escape-classification-increment-default/prb.run.csv	13934428344,,cycles:u,3532473018,83.00,,
+print-frames-and-classification/escape-classification-increment-default/prb.run.csv	42463703958,,instructions:u,3534442641,83.00,,
+print-frames-and-classification/escape-classification-increment-default/prb.run.csv	298003674,,ls_bad_status2.stli_other:u,3534172577,83.00,,
+print-frames-and-classification/escape-classification-increment-default/prb.run.csv	38350541,,branch-misses:u,3535147956,83.00,,
+print-frames-and-classification/escape-classification-increment-default/prb.run.csv	746281598,,de_dis_uop_queue_empty_di0:u,3535433151,83.00,,
+print-frames-and-classification/escape-classification-increment-default/prb.run.csv	755400200,,op_cache_hit_miss.op_cache_miss:u,3535169942,83.00,,
+print-frames-and-classification/escape-classification-increment-default/prb.run.csv	63707,,probe_parser:ctxparse_prb,4241367857,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/p6a.base.csv	# started on Tue Oct  6 09:57:49 2026
+print-frames-and-classification/escape-classification-increment-synthetic/p6a.base.csv	
+print-frames-and-classification/escape-classification-increment-synthetic/p6a.base.csv	501555953,,cycles:u,173086316,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/p6a.base.csv	1309904312,,instructions:u,171311887,82.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/p6a.base.csv	45453751,,ls_bad_status2.stli_other:u,171916967,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/p6a.base.csv	1428212,,branch-misses:u,173197570,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/p6a.base.csv	23707932,,de_dis_uop_queue_empty_di0:u,172542385,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/p6a.base.csv	15824700,,op_cache_hit_miss.op_cache_miss:u,173240955,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/p6a.base.csv	8,,probe_parser:ctxparse_p6a,207059216,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/p6a.run.csv	# started on Tue Oct  6 09:57:49 2026
+print-frames-and-classification/escape-classification-increment-synthetic/p6a.run.csv	
+print-frames-and-classification/escape-classification-increment-synthetic/p6a.run.csv	13967560537,,cycles:u,3478179039,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/p6a.run.csv	41107772706,,instructions:u,3476415816,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/p6a.run.csv	218744411,,ls_bad_status2.stli_other:u,3477211574,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/p6a.run.csv	57091161,,branch-misses:u,3478425032,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/p6a.run.csv	711818671,,de_dis_uop_queue_empty_di0:u,3478340444,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/p6a.run.csv	51571001,,op_cache_hit_miss.op_cache_miss:u,3478410480,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/p6a.run.csv	1656,,probe_parser:ctxparse_p6a,4173396477,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/p6b.base.csv	# started on Tue Oct  6 09:58:04 2026
+print-frames-and-classification/escape-classification-increment-synthetic/p6b.base.csv	
+print-frames-and-classification/escape-classification-increment-synthetic/p6b.base.csv	764030389,,cycles:u,249992165,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/p6b.base.csv	1307096488,,instructions:u,249687881,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/p6b.base.csv	33645891,,ls_bad_status2.stli_other:u,249768142,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/p6b.base.csv	1592067,,branch-misses:u,251103261,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/p6b.base.csv	64142707,,de_dis_uop_queue_empty_di0:u,249946521,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/p6b.base.csv	21388400,,op_cache_hit_miss.op_cache_miss:u,249205735,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/p6b.base.csv	8,,probe_parser:ctxparse_p6b,299940741,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/p6b.run.csv	# started on Tue Oct  6 09:58:05 2026
+print-frames-and-classification/escape-classification-increment-synthetic/p6b.run.csv	
+print-frames-and-classification/escape-classification-increment-synthetic/p6b.run.csv	13737084515,,cycles:u,3471113533,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/p6b.run.csv	25186160160,,instructions:u,3472180955,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/p6b.run.csv	131513708,,ls_bad_status2.stli_other:u,3473262695,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/p6b.run.csv	42357360,,branch-misses:u,3471368608,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/p6b.run.csv	1291971778,,de_dis_uop_queue_empty_di0:u,3474785401,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/p6b.run.csv	90354817,,op_cache_hit_miss.op_cache_miss:u,3476360188,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/p6b.run.csv	995,,probe_parser:ctxparse_p6b,4167814276,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/pra.base.csv	# started on Tue Oct  6 09:57:54 2026
+print-frames-and-classification/escape-classification-increment-synthetic/pra.base.csv	
+print-frames-and-classification/escape-classification-increment-synthetic/pra.base.csv	487739781,,cycles:u,160328510,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/pra.base.csv	1321300266,,instructions:u,160148556,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/pra.base.csv	47306814,,ls_bad_status2.stli_other:u,160552372,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/pra.base.csv	1386253,,branch-misses:u,160471627,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/pra.base.csv	22410657,,de_dis_uop_queue_empty_di0:u,160468926,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/pra.base.csv	16333906,,op_cache_hit_miss.op_cache_miss:u,160360384,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/pra.base.csv	8,,probe_parser:ctxparse_pra,192466075,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/pra.run.csv	# started on Tue Oct  6 09:57:54 2026
+print-frames-and-classification/escape-classification-increment-synthetic/pra.run.csv	
+print-frames-and-classification/escape-classification-increment-synthetic/pra.run.csv	14090828579,,cycles:u,3511746640,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/pra.run.csv	44666324679,,instructions:u,3511837644,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/pra.run.csv	270686466,,ls_bad_status2.stli_other:u,3512236300,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/pra.run.csv	40895038,,branch-misses:u,3512247589,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/pra.run.csv	690764842,,de_dis_uop_queue_empty_di0:u,3513004590,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/pra.run.csv	754958525,,op_cache_hit_miss.op_cache_miss:u,3511192657,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/pra.run.csv	2473,,probe_parser:ctxparse_pra,4214453084,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/prb.base.csv	# started on Tue Oct  6 09:57:59 2026
+print-frames-and-classification/escape-classification-increment-synthetic/prb.base.csv	
+print-frames-and-classification/escape-classification-increment-synthetic/prb.base.csv	488880030,,cycles:u,167953979,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/prb.base.csv	1300479850,,instructions:u,167673403,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/prb.base.csv	45491815,,ls_bad_status2.stli_other:u,169288056,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/prb.base.csv	1408945,,branch-misses:u,168517150,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/prb.base.csv	22984923,,de_dis_uop_queue_empty_di0:u,167941316,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/prb.base.csv	15677618,,op_cache_hit_miss.op_cache_miss:u,168164476,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/prb.base.csv	8,,probe_parser:ctxparse_prb,201907676,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/prb.run.csv	# started on Tue Oct  6 09:57:59 2026
+print-frames-and-classification/escape-classification-increment-synthetic/prb.run.csv	
+print-frames-and-classification/escape-classification-increment-synthetic/prb.run.csv	16245220929,,cycles:u,4071477129,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/prb.run.csv	36718432628,,instructions:u,4072863158,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/prb.run.csv	229109418,,ls_bad_status2.stli_other:u,4071131914,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/prb.run.csv	36977136,,branch-misses:u,4071188552,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/prb.run.csv	1461987715,,de_dis_uop_queue_empty_di0:u,4069967708,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/prb.run.csv	677291566,,op_cache_hit_miss.op_cache_miss:u,4069683579,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic/prb.run.csv	2022,,probe_parser:ctxparse_prb,4885262408,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6a.base.csv	# started on Tue Oct  6 09:58:29 2026
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6a.base.csv	
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6a.base.csv	529380315,,cycles:u,176638597,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6a.base.csv	1310591512,,instructions:u,176133645,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6a.base.csv	42745539,,ls_bad_status2.stli_other:u,176114349,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6a.base.csv	1443535,,branch-misses:u,177119073,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6a.base.csv	34709167,,de_dis_uop_queue_empty_di0:u,177138059,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6a.base.csv	16719753,,op_cache_hit_miss.op_cache_miss:u,177517462,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6a.base.csv	8,,probe_parser:ctxparse_p6a,212132237,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6a.run.csv	# started on Tue Oct  6 09:58:29 2026
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6a.run.csv	
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6a.run.csv	14090707536,,cycles:u,3517478126,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6a.run.csv	41936971373,,instructions:u,3516269003,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6a.run.csv	245066432,,ls_bad_status2.stli_other:u,3518435944,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6a.run.csv	60623065,,branch-misses:u,3518466272,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6a.run.csv	756354186,,de_dis_uop_queue_empty_di0:u,3518100759,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6a.run.csv	46600971,,op_cache_hit_miss.op_cache_miss:u,3517980551,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6a.run.csv	1689,,probe_parser:ctxparse_p6a,4221346131,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6b.base.csv	# started on Tue Oct  6 09:58:43 2026
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6b.base.csv	
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6b.base.csv	510239950,,cycles:u,170676014,82.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6b.base.csv	1292003923,,instructions:u,171798833,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6b.base.csv	46761102,,ls_bad_status2.stli_other:u,173013973,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6b.base.csv	1430163,,branch-misses:u,172714413,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6b.base.csv	23324471,,de_dis_uop_queue_empty_di0:u,172803253,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6b.base.csv	15534935,,op_cache_hit_miss.op_cache_miss:u,172549149,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6b.base.csv	8,,probe_parser:ctxparse_p6b,206711127,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6b.run.csv	# started on Tue Oct  6 09:58:44 2026
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6b.run.csv	
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6b.run.csv	14066499197,,cycles:u,3504207311,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6b.run.csv	42434646584,,instructions:u,3503855914,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6b.run.csv	255093086,,ls_bad_status2.stli_other:u,3503623021,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6b.run.csv	59984252,,branch-misses:u,3505727961,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6b.run.csv	697232988,,de_dis_uop_queue_empty_di0:u,3504338522,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6b.run.csv	35308852,,op_cache_hit_miss.op_cache_miss:u,3504488886,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/p6b.run.csv	1710,,probe_parser:ctxparse_p6b,4205248323,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/pra.base.csv	# started on Tue Oct  6 09:58:34 2026
+print-frames-and-classification/escape-classification-increment-synthetic-r2/pra.base.csv	
+print-frames-and-classification/escape-classification-increment-synthetic-r2/pra.base.csv	649072220,,cycles:u,210046436,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/pra.base.csv	1303288963,,instructions:u,210217218,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/pra.base.csv	40217737,,ls_bad_status2.stli_other:u,210323872,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/pra.base.csv	1573995,,branch-misses:u,211419286,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/pra.base.csv	50994679,,de_dis_uop_queue_empty_di0:u,211960186,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/pra.base.csv	20441512,,op_cache_hit_miss.op_cache_miss:u,210978687,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/pra.base.csv	8,,probe_parser:ctxparse_pra,252989137,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/pra.run.csv	# started on Tue Oct  6 09:58:34 2026
+print-frames-and-classification/escape-classification-increment-synthetic-r2/pra.run.csv	
+print-frames-and-classification/escape-classification-increment-synthetic-r2/pra.run.csv	14065940574,,cycles:u,3514246183,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/pra.run.csv	44467511156,,instructions:u,3515213874,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/pra.run.csv	337851884,,ls_bad_status2.stli_other:u,3514258885,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/pra.run.csv	40426273,,branch-misses:u,3514456769,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/pra.run.csv	669996516,,de_dis_uop_queue_empty_di0:u,3514521549,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/pra.run.csv	753399725,,op_cache_hit_miss.op_cache_miss:u,3514414050,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/pra.run.csv	2462,,probe_parser:ctxparse_pra,4217422262,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/prb.base.csv	# started on Tue Oct  6 09:58:38 2026
+print-frames-and-classification/escape-classification-increment-synthetic-r2/prb.base.csv	
+print-frames-and-classification/escape-classification-increment-synthetic-r2/prb.base.csv	500400651,,cycles:u,172204054,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/prb.base.csv	1301977751,,instructions:u,172461715,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/prb.base.csv	47493067,,ls_bad_status2.stli_other:u,173601280,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/prb.base.csv	1380959,,branch-misses:u,173703753,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/prb.base.csv	25555945,,de_dis_uop_queue_empty_di0:u,173612538,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/prb.base.csv	17160141,,op_cache_hit_miss.op_cache_miss:u,170841635,82.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/prb.base.csv	8,,probe_parser:ctxparse_prb,207284995,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/prb.run.csv	# started on Tue Oct  6 09:58:39 2026
+print-frames-and-classification/escape-classification-increment-synthetic-r2/prb.run.csv	
+print-frames-and-classification/escape-classification-increment-synthetic-r2/prb.run.csv	13609696975,,cycles:u,3402943654,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/prb.run.csv	41986197303,,instructions:u,3403385171,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/prb.run.csv	313024281,,ls_bad_status2.stli_other:u,3403313436,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/prb.run.csv	38379223,,branch-misses:u,3402701899,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/prb.run.csv	715053632,,de_dis_uop_queue_empty_di0:u,3402363525,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/prb.run.csv	731609264,,op_cache_hit_miss.op_cache_miss:u,3402717240,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r2/prb.run.csv	2322,,probe_parser:ctxparse_prb,4083484985,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6a.base.csv	# started on Tue Oct  6 10:04:16 2026
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6a.base.csv	
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6a.base.csv	492363642,,cycles:u,166242316,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6a.base.csv	1328352231,,instructions:u,166746465,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6a.base.csv	47588149,,ls_bad_status2.stli_other:u,166795616,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6a.base.csv	1412362,,branch-misses:u,167153733,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6a.base.csv	21654586,,de_dis_uop_queue_empty_di0:u,167192075,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6a.base.csv	15432331,,op_cache_hit_miss.op_cache_miss:u,165804255,82.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6a.base.csv	8,,probe_parser:ctxparse_p6a,199986892,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6a.run.csv	# started on Tue Oct  6 10:04:16 2026
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6a.run.csv	
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6a.run.csv	14082164935,,cycles:u,3503442808,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6a.run.csv	41451673577,,instructions:u,3502789815,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6a.run.csv	244824247,,ls_bad_status2.stli_other:u,3502928455,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6a.run.csv	57655549,,branch-misses:u,3502647149,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6a.run.csv	862466904,,de_dis_uop_queue_empty_di0:u,3502403703,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6a.run.csv	35127607,,op_cache_hit_miss.op_cache_miss:u,3503446865,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6a.run.csv	1670,,probe_parser:ctxparse_p6a,4203531759,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6b.base.csv	# started on Tue Oct  6 10:04:30 2026
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6b.base.csv	
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6b.base.csv	492160852,,cycles:u,167771994,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6b.base.csv	1331364336,,instructions:u,166260629,82.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6b.base.csv	47395220,,ls_bad_status2.stli_other:u,167580060,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6b.base.csv	1416688,,branch-misses:u,167829062,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6b.base.csv	21721868,,de_dis_uop_queue_empty_di0:u,167872195,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6b.base.csv	15246923,,op_cache_hit_miss.op_cache_miss:u,166990125,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6b.base.csv	8,,probe_parser:ctxparse_p6b,200860813,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6b.run.csv	# started on Tue Oct  6 10:04:31 2026
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6b.run.csv	
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6b.run.csv	14292276340,,cycles:u,3557406095,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6b.run.csv	43073993450,,instructions:u,3556792105,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6b.run.csv	249051156,,ls_bad_status2.stli_other:u,3556409390,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6b.run.csv	61999174,,branch-misses:u,3557648417,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6b.run.csv	716412120,,de_dis_uop_queue_empty_di0:u,3556950284,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6b.run.csv	35533921,,op_cache_hit_miss.op_cache_miss:u,3558218369,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/p6b.run.csv	1735,,probe_parser:ctxparse_p6b,4268684932,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/pra.base.csv	# started on Tue Oct  6 10:04:21 2026
+print-frames-and-classification/escape-classification-increment-synthetic-r4/pra.base.csv	
+print-frames-and-classification/escape-classification-increment-synthetic-r4/pra.base.csv	489933058,,cycles:u,167331177,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/pra.base.csv	1304495618,,instructions:u,167282918,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/pra.base.csv	47224921,,ls_bad_status2.stli_other:u,168282882,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/pra.base.csv	1340965,,branch-misses:u,168746736,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/pra.base.csv	22584456,,de_dis_uop_queue_empty_di0:u,166741128,82.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/pra.base.csv	15932999,,op_cache_hit_miss.op_cache_miss:u,168148889,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/pra.base.csv	8,,probe_parser:ctxparse_pra,201306746,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/pra.run.csv	# started on Tue Oct  6 10:04:21 2026
+print-frames-and-classification/escape-classification-increment-synthetic-r4/pra.run.csv	
+print-frames-and-classification/escape-classification-increment-synthetic-r4/pra.run.csv	14106811469,,cycles:u,3512753058,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/pra.run.csv	44468805745,,instructions:u,3511142695,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/pra.run.csv	357399965,,ls_bad_status2.stli_other:u,3513393972,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/pra.run.csv	40281464,,branch-misses:u,3513199209,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/pra.run.csv	703580615,,de_dis_uop_queue_empty_di0:u,3513392638,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/pra.run.csv	751023602,,op_cache_hit_miss.op_cache_miss:u,3513813513,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/pra.run.csv	2462,,probe_parser:ctxparse_pra,4215539017,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/prb.base.csv	# started on Tue Oct  6 10:04:26 2026
+print-frames-and-classification/escape-classification-increment-synthetic-r4/prb.base.csv	
+print-frames-and-classification/escape-classification-increment-synthetic-r4/prb.base.csv	486039527,,cycles:u,169029408,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/prb.base.csv	1289274962,,instructions:u,168773349,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/prb.base.csv	48270162,,ls_bad_status2.stli_other:u,169696332,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/prb.base.csv	1379547,,branch-misses:u,170351159,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/prb.base.csv	21601057,,de_dis_uop_queue_empty_di0:u,170299818,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/prb.base.csv	15628448,,op_cache_hit_miss.op_cache_miss:u,168349414,82.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/prb.base.csv	8,,probe_parser:ctxparse_prb,203299896,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/prb.run.csv	# started on Tue Oct  6 10:04:26 2026
+print-frames-and-classification/escape-classification-increment-synthetic-r4/prb.run.csv	
+print-frames-and-classification/escape-classification-increment-synthetic-r4/prb.run.csv	14003879083,,cycles:u,3484531409,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/prb.run.csv	44055449804,,instructions:u,3483433803,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/prb.run.csv	335459009,,ls_bad_status2.stli_other:u,3483768714,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/prb.run.csv	40462120,,branch-misses:u,3485527773,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/prb.run.csv	710426313,,de_dis_uop_queue_empty_di0:u,3485061297,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/prb.run.csv	741958272,,op_cache_hit_miss.op_cache_miss:u,3485811249,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r4/prb.run.csv	2438,,probe_parser:ctxparse_prb,4181626849,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6a.base.csv	# started on Tue Oct  6 10:05:22 2026
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6a.base.csv	
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6a.base.csv	497896278,,cycles:u,168912773,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6a.base.csv	1299998456,,instructions:u,168107173,82.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6a.base.csv	46420374,,ls_bad_status2.stli_other:u,169248812,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6a.base.csv	1388487,,branch-misses:u,169211596,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6a.base.csv	22989513,,de_dis_uop_queue_empty_di0:u,169499162,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6a.base.csv	15253104,,op_cache_hit_miss.op_cache_miss:u,169303754,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6a.base.csv	8,,probe_parser:ctxparse_p6a,202856654,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6a.run.csv	# started on Tue Oct  6 10:05:23 2026
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6a.run.csv	
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6a.run.csv	14117898729,,cycles:u,3510682430,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6a.run.csv	43271661430,,instructions:u,3512379482,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6a.run.csv	256502897,,ls_bad_status2.stli_other:u,3512910412,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6a.run.csv	60383394,,branch-misses:u,3512873979,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6a.run.csv	636623468,,de_dis_uop_queue_empty_di0:u,3512772247,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6a.run.csv	36949834,,op_cache_hit_miss.op_cache_miss:u,3512084085,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6a.run.csv	1745,,probe_parser:ctxparse_p6a,4214740527,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6b.base.csv	# started on Tue Oct  6 10:05:37 2026
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6b.base.csv	
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6b.base.csv	492288025,,cycles:u,161065855,82.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6b.base.csv	1294207712,,instructions:u,162729886,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6b.base.csv	46607571,,ls_bad_status2.stli_other:u,163578494,84.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6b.base.csv	1374807,,branch-misses:u,163871919,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6b.base.csv	22404588,,de_dis_uop_queue_empty_di0:u,163539835,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6b.base.csv	15300586,,op_cache_hit_miss.op_cache_miss:u,162850441,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6b.base.csv	8,,probe_parser:ctxparse_p6b,195527286,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6b.run.csv	# started on Tue Oct  6 10:05:37 2026
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6b.run.csv	
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6b.run.csv	13979876705,,cycles:u,3482199302,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6b.run.csv	42998716385,,instructions:u,3480885789,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6b.run.csv	255892697,,ls_bad_status2.stli_other:u,3480913243,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6b.run.csv	59283751,,branch-misses:u,3481905661,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6b.run.csv	652614394,,de_dis_uop_queue_empty_di0:u,3481164924,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6b.run.csv	36621220,,op_cache_hit_miss.op_cache_miss:u,3481224116,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/p6b.run.csv	1733,,probe_parser:ctxparse_p6b,4177658607,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/pra.base.csv	# started on Tue Oct  6 10:05:27 2026
+print-frames-and-classification/escape-classification-increment-synthetic-r5/pra.base.csv	
+print-frames-and-classification/escape-classification-increment-synthetic-r5/pra.base.csv	488697313,,cycles:u,164935305,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/pra.base.csv	1296101394,,instructions:u,164585847,82.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/pra.base.csv	47636096,,ls_bad_status2.stli_other:u,165584697,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/pra.base.csv	1380710,,branch-misses:u,165618925,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/pra.base.csv	22121024,,de_dis_uop_queue_empty_di0:u,166123221,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/pra.base.csv	16048787,,op_cache_hit_miss.op_cache_miss:u,166137925,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/pra.base.csv	8,,probe_parser:ctxparse_pra,198597184,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/pra.run.csv	# started on Tue Oct  6 10:05:28 2026
+print-frames-and-classification/escape-classification-increment-synthetic-r5/pra.run.csv	
+print-frames-and-classification/escape-classification-increment-synthetic-r5/pra.run.csv	14041252048,,cycles:u,3494216104,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/pra.run.csv	44765961956,,instructions:u,3493064341,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/pra.run.csv	333953402,,ls_bad_status2.stli_other:u,3492829250,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/pra.run.csv	40549401,,branch-misses:u,3494706244,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/pra.run.csv	691998957,,de_dis_uop_queue_empty_di0:u,3495336888,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/pra.run.csv	756858176,,op_cache_hit_miss.op_cache_miss:u,3495070568,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/pra.run.csv	2478,,probe_parser:ctxparse_pra,4193044679,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/prb.base.csv	# started on Tue Oct  6 10:05:32 2026
+print-frames-and-classification/escape-classification-increment-synthetic-r5/prb.base.csv	
+print-frames-and-classification/escape-classification-increment-synthetic-r5/prb.base.csv	483479529,,cycles:u,161192425,82.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/prb.base.csv	1286438218,,instructions:u,161484296,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/prb.base.csv	47744675,,ls_bad_status2.stli_other:u,162339503,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/prb.base.csv	1343324,,branch-misses:u,162620412,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/prb.base.csv	21613401,,de_dis_uop_queue_empty_di0:u,162206403,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/prb.base.csv	15747706,,op_cache_hit_miss.op_cache_miss:u,161826951,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/prb.base.csv	8,,probe_parser:ctxparse_prb,194333998,100.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/prb.run.csv	# started on Tue Oct  6 10:05:32 2026
+print-frames-and-classification/escape-classification-increment-synthetic-r5/prb.run.csv	
+print-frames-and-classification/escape-classification-increment-synthetic-r5/prb.run.csv	14047697145,,cycles:u,3497260283,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/prb.run.csv	44821982833,,instructions:u,3495149557,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/prb.run.csv	337360106,,ls_bad_status2.stli_other:u,3496896186,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/prb.run.csv	40609994,,branch-misses:u,3496198320,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/prb.run.csv	664192057,,de_dis_uop_queue_empty_di0:u,3497095818,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/prb.run.csv	756835592,,op_cache_hit_miss.op_cache_miss:u,3496856666,83.00,,
+print-frames-and-classification/escape-classification-increment-synthetic-r5/prb.run.csv	2481,,probe_parser:ctxparse_prb,4195891366,100.00,,
+print-frames-and-classification/escape-classification-medium/p6a.base.csv	# started on Tue Oct  6 10:01:54 2026
+print-frames-and-classification/escape-classification-medium/p6a.base.csv	
+print-frames-and-classification/escape-classification-medium/p6a.base.csv	491578341,,cycles:u,165421936,82.00,,
+print-frames-and-classification/escape-classification-medium/p6a.base.csv	1325373768,,instructions:u,167560882,83.00,,
+print-frames-and-classification/escape-classification-medium/p6a.base.csv	50562771,,ls_bad_status2.stli_other:u,167484821,83.00,,
+print-frames-and-classification/escape-classification-medium/p6a.base.csv	1425053,,branch-misses:u,167406159,83.00,,
+print-frames-and-classification/escape-classification-medium/p6a.base.csv	21677349,,de_dis_uop_queue_empty_di0:u,167432063,83.00,,
+print-frames-and-classification/escape-classification-medium/p6a.base.csv	13269969,,op_cache_hit_miss.op_cache_miss:u,166905654,83.00,,
+print-frames-and-classification/escape-classification-medium/p6a.base.csv	8,,probe_parser:ctxparse_p6a,200442303,100.00,,
+print-frames-and-classification/escape-classification-medium/p6a.run.csv	# started on Tue Oct  6 10:01:55 2026
+print-frames-and-classification/escape-classification-medium/p6a.run.csv	
+print-frames-and-classification/escape-classification-medium/p6a.run.csv	13445492611,,cycles:u,3507565209,83.00,,
+print-frames-and-classification/escape-classification-medium/p6a.run.csv	34492543547,,instructions:u,3507156025,83.00,,
+print-frames-and-classification/escape-classification-medium/p6a.run.csv	1587198336,,ls_bad_status2.stli_other:u,3506839750,83.00,,
+print-frames-and-classification/escape-classification-medium/p6a.run.csv	4886389,,branch-misses:u,3507203048,83.00,,
+print-frames-and-classification/escape-classification-medium/p6a.run.csv	552939807,,de_dis_uop_queue_empty_di0:u,3508338582,83.00,,
+print-frames-and-classification/escape-classification-medium/p6a.run.csv	132713543,,op_cache_hit_miss.op_cache_miss:u,3506617046,83.00,,
+print-frames-and-classification/escape-classification-medium/p6a.run.csv	125465,,probe_parser:ctxparse_p6a,4208743932,100.00,,
+print-frames-and-classification/escape-classification-medium/p6b.base.csv	# started on Tue Oct  6 10:02:09 2026
+print-frames-and-classification/escape-classification-medium/p6b.base.csv	
+print-frames-and-classification/escape-classification-medium/p6b.base.csv	487235181,,cycles:u,167433195,83.00,,
+print-frames-and-classification/escape-classification-medium/p6b.base.csv	1316973862,,instructions:u,167888404,83.00,,
+print-frames-and-classification/escape-classification-medium/p6b.base.csv	49268390,,ls_bad_status2.stli_other:u,167511417,83.00,,
+print-frames-and-classification/escape-classification-medium/p6b.base.csv	1436924,,branch-misses:u,166351495,83.00,,
+print-frames-and-classification/escape-classification-medium/p6b.base.csv	21984872,,de_dis_uop_queue_empty_di0:u,167520406,83.00,,
+print-frames-and-classification/escape-classification-medium/p6b.base.csv	13570155,,op_cache_hit_miss.op_cache_miss:u,166099568,82.00,,
+print-frames-and-classification/escape-classification-medium/p6b.base.csv	8,,probe_parser:ctxparse_p6b,200560897,100.00,,
+print-frames-and-classification/escape-classification-medium/p6b.run.csv	# started on Tue Oct  6 10:02:09 2026
+print-frames-and-classification/escape-classification-medium/p6b.run.csv	
+print-frames-and-classification/escape-classification-medium/p6b.run.csv	13199181944,,cycles:u,3451327075,83.00,,
+print-frames-and-classification/escape-classification-medium/p6b.run.csv	32344165359,,instructions:u,3453001483,83.00,,
+print-frames-and-classification/escape-classification-medium/p6b.run.csv	1480844220,,ls_bad_status2.stli_other:u,3453320671,83.00,,
+print-frames-and-classification/escape-classification-medium/p6b.run.csv	4919178,,branch-misses:u,3453263560,83.00,,
+print-frames-and-classification/escape-classification-medium/p6b.run.csv	769812732,,de_dis_uop_queue_empty_di0:u,3453743252,83.00,,
+print-frames-and-classification/escape-classification-medium/p6b.run.csv	165271265,,op_cache_hit_miss.op_cache_miss:u,3452467794,83.00,,
+print-frames-and-classification/escape-classification-medium/p6b.run.csv	117311,,probe_parser:ctxparse_p6b,4143424767,100.00,,
+print-frames-and-classification/escape-classification-medium/pra.base.csv	# started on Tue Oct  6 10:01:59 2026
+print-frames-and-classification/escape-classification-medium/pra.base.csv	
+print-frames-and-classification/escape-classification-medium/pra.base.csv	489480510,,cycles:u,167513394,83.00,,
+print-frames-and-classification/escape-classification-medium/pra.base.csv	1301891812,,instructions:u,167829437,83.00,,
+print-frames-and-classification/escape-classification-medium/pra.base.csv	48011079,,ls_bad_status2.stli_other:u,166401733,82.00,,
+print-frames-and-classification/escape-classification-medium/pra.base.csv	1376066,,branch-misses:u,167379334,83.00,,
+print-frames-and-classification/escape-classification-medium/pra.base.csv	22616966,,de_dis_uop_queue_empty_di0:u,167647201,83.00,,
+print-frames-and-classification/escape-classification-medium/pra.base.csv	16148205,,op_cache_hit_miss.op_cache_miss:u,166639856,83.00,,
+print-frames-and-classification/escape-classification-medium/pra.base.csv	8,,probe_parser:ctxparse_pra,200682191,100.00,,
+print-frames-and-classification/escape-classification-medium/pra.run.csv	# started on Tue Oct  6 10:01:59 2026
+print-frames-and-classification/escape-classification-medium/pra.run.csv	
+print-frames-and-classification/escape-classification-medium/pra.run.csv	13551773990,,cycles:u,3606940732,83.00,,
+print-frames-and-classification/escape-classification-medium/pra.run.csv	39451599764,,instructions:u,3608216793,83.00,,
+print-frames-and-classification/escape-classification-medium/pra.run.csv	481634356,,ls_bad_status2.stli_other:u,3608128495,83.00,,
+print-frames-and-classification/escape-classification-medium/pra.run.csv	7338064,,branch-misses:u,3608849212,83.00,,
+print-frames-and-classification/escape-classification-medium/pra.run.csv	771145001,,de_dis_uop_queue_empty_di0:u,3608445358,83.00,,
+print-frames-and-classification/escape-classification-medium/pra.run.csv	198630949,,op_cache_hit_miss.op_cache_miss:u,3608731285,83.00,,
+print-frames-and-classification/escape-classification-medium/pra.run.csv	202380,,probe_parser:ctxparse_pra,4329862375,100.00,,
+print-frames-and-classification/escape-classification-medium/prb.base.csv	# started on Tue Oct  6 10:02:04 2026
+print-frames-and-classification/escape-classification-medium/prb.base.csv	
+print-frames-and-classification/escape-classification-medium/prb.base.csv	492219775,,cycles:u,166205263,83.00,,
+print-frames-and-classification/escape-classification-medium/prb.base.csv	1298361723,,instructions:u,166113068,83.00,,
+print-frames-and-classification/escape-classification-medium/prb.base.csv	47097031,,ls_bad_status2.stli_other:u,167221413,83.00,,
+print-frames-and-classification/escape-classification-medium/prb.base.csv	1394445,,branch-misses:u,167193422,83.00,,
+print-frames-and-classification/escape-classification-medium/prb.base.csv	22488849,,de_dis_uop_queue_empty_di0:u,166080452,83.00,,
+print-frames-and-classification/escape-classification-medium/prb.base.csv	16065648,,op_cache_hit_miss.op_cache_miss:u,167215727,83.00,,
+print-frames-and-classification/escape-classification-medium/prb.base.csv	8,,probe_parser:ctxparse_prb,200005869,100.00,,
+print-frames-and-classification/escape-classification-medium/prb.run.csv	# started on Tue Oct  6 10:02:04 2026
+print-frames-and-classification/escape-classification-medium/prb.run.csv	
+print-frames-and-classification/escape-classification-medium/prb.run.csv	13229487707,,cycles:u,3530106174,83.00,,
+print-frames-and-classification/escape-classification-medium/prb.run.csv	38933590390,,instructions:u,3529641878,83.00,,
+print-frames-and-classification/escape-classification-medium/prb.run.csv	487939571,,ls_bad_status2.stli_other:u,3530243976,83.00,,
+print-frames-and-classification/escape-classification-medium/prb.run.csv	7203587,,branch-misses:u,3530023038,83.00,,
+print-frames-and-classification/escape-classification-medium/prb.run.csv	668589982,,de_dis_uop_queue_empty_di0:u,3530354837,83.00,,
+print-frames-and-classification/escape-classification-medium/prb.run.csv	185690003,,op_cache_hit_miss.op_cache_miss:u,3529698637,83.00,,
+print-frames-and-classification/escape-classification-medium/prb.run.csv	199634,,probe_parser:ctxparse_prb,4236013708,100.00,,
+print-frames-and-classification/escape-classification-medium-r2/p6a.base.csv	# started on Tue Oct  6 10:03:19 2026
+print-frames-and-classification/escape-classification-medium-r2/p6a.base.csv	
+print-frames-and-classification/escape-classification-medium-r2/p6a.base.csv	497127200,,cycles:u,165515883,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/p6a.base.csv	1320232543,,instructions:u,165774568,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/p6a.base.csv	48666999,,ls_bad_status2.stli_other:u,165666745,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/p6a.base.csv	1466223,,branch-misses:u,165852057,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/p6a.base.csv	23193787,,de_dis_uop_queue_empty_di0:u,165748998,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/p6a.base.csv	13420549,,op_cache_hit_miss.op_cache_miss:u,165232589,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/p6a.base.csv	8,,probe_parser:ctxparse_p6a,198758168,100.00,,
+print-frames-and-classification/escape-classification-medium-r2/p6a.run.csv	# started on Tue Oct  6 10:03:20 2026
+print-frames-and-classification/escape-classification-medium-r2/p6a.run.csv	
+print-frames-and-classification/escape-classification-medium-r2/p6a.run.csv	13718031075,,cycles:u,3552683687,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/p6a.run.csv	35090969690,,instructions:u,3552567798,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/p6a.run.csv	1626667790,,ls_bad_status2.stli_other:u,3553045557,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/p6a.run.csv	5020126,,branch-misses:u,3554378210,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/p6a.run.csv	579830951,,de_dis_uop_queue_empty_di0:u,3553599048,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/p6a.run.csv	149670920,,op_cache_hit_miss.op_cache_miss:u,3553884360,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/p6a.run.csv	127595,,probe_parser:ctxparse_p6a,4264031732,100.00,,
+print-frames-and-classification/escape-classification-medium-r2/p6b.base.csv	# started on Tue Oct  6 10:03:34 2026
+print-frames-and-classification/escape-classification-medium-r2/p6b.base.csv	
+print-frames-and-classification/escape-classification-medium-r2/p6b.base.csv	490880168,,cycles:u,168454138,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/p6b.base.csv	1318871478,,instructions:u,168321691,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/p6b.base.csv	50494035,,ls_bad_status2.stli_other:u,167679172,82.00,,
+print-frames-and-classification/escape-classification-medium-r2/p6b.base.csv	1340670,,branch-misses:u,169051258,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/p6b.base.csv	20853498,,de_dis_uop_queue_empty_di0:u,169610052,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/p6b.base.csv	12814682,,op_cache_hit_miss.op_cache_miss:u,168945069,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/p6b.base.csv	8,,probe_parser:ctxparse_p6b,202412276,100.00,,
+print-frames-and-classification/escape-classification-medium-r2/p6b.run.csv	# started on Tue Oct  6 10:03:34 2026
+print-frames-and-classification/escape-classification-medium-r2/p6b.run.csv	
+print-frames-and-classification/escape-classification-medium-r2/p6b.run.csv	13460394029,,cycles:u,3519403279,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/p6b.run.csv	33440908044,,instructions:u,3520573588,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/p6b.run.csv	1547708595,,ls_bad_status2.stli_other:u,3520513553,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/p6b.run.csv	5021107,,branch-misses:u,3520815182,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/p6b.run.csv	741418121,,de_dis_uop_queue_empty_di0:u,3520758846,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/p6b.run.csv	165888158,,op_cache_hit_miss.op_cache_miss:u,3519639087,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/p6b.run.csv	121490,,probe_parser:ctxparse_p6b,4224340707,100.00,,
+print-frames-and-classification/escape-classification-medium-r2/pra.base.csv	# started on Tue Oct  6 10:03:24 2026
+print-frames-and-classification/escape-classification-medium-r2/pra.base.csv	
+print-frames-and-classification/escape-classification-medium-r2/pra.base.csv	494898373,,cycles:u,168657321,82.00,,
+print-frames-and-classification/escape-classification-medium-r2/pra.base.csv	1322467135,,instructions:u,169473756,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/pra.base.csv	48620515,,ls_bad_status2.stli_other:u,169225326,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/pra.base.csv	1412999,,branch-misses:u,170981885,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/pra.base.csv	23257849,,de_dis_uop_queue_empty_di0:u,169388443,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/pra.base.csv	16424268,,op_cache_hit_miss.op_cache_miss:u,170216949,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/pra.base.csv	8,,probe_parser:ctxparse_pra,203588736,100.00,,
+print-frames-and-classification/escape-classification-medium-r2/pra.run.csv	# started on Tue Oct  6 10:03:24 2026
+print-frames-and-classification/escape-classification-medium-r2/pra.run.csv	
+print-frames-and-classification/escape-classification-medium-r2/pra.run.csv	13196974357,,cycles:u,3492273029,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/pra.run.csv	40698588973,,instructions:u,3490884943,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/pra.run.csv	488070213,,ls_bad_status2.stli_other:u,3492496806,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/pra.run.csv	7331406,,branch-misses:u,3491520347,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/pra.run.csv	485105781,,de_dis_uop_queue_empty_di0:u,3493191721,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/pra.run.csv	186399426,,op_cache_hit_miss.op_cache_miss:u,3493710104,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/pra.run.csv	208830,,probe_parser:ctxparse_pra,4190815390,100.00,,
+print-frames-and-classification/escape-classification-medium-r2/prb.base.csv	# started on Tue Oct  6 10:03:29 2026
+print-frames-and-classification/escape-classification-medium-r2/prb.base.csv	
+print-frames-and-classification/escape-classification-medium-r2/prb.base.csv	491527711,,cycles:u,168342596,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/prb.base.csv	1323226691,,instructions:u,168475848,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/prb.base.csv	48170849,,ls_bad_status2.stli_other:u,169062134,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/prb.base.csv	1376679,,branch-misses:u,169113998,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/prb.base.csv	22081657,,de_dis_uop_queue_empty_di0:u,169702304,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/prb.base.csv	16422466,,op_cache_hit_miss.op_cache_miss:u,168779050,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/prb.base.csv	8,,probe_parser:ctxparse_prb,202695186,100.00,,
+print-frames-and-classification/escape-classification-medium-r2/prb.run.csv	# started on Tue Oct  6 10:03:29 2026
+print-frames-and-classification/escape-classification-medium-r2/prb.run.csv	
+print-frames-and-classification/escape-classification-medium-r2/prb.run.csv	13119573318,,cycles:u,3505210401,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/prb.run.csv	39446721119,,instructions:u,3506966684,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/prb.run.csv	486244199,,ls_bad_status2.stli_other:u,3505054658,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/prb.run.csv	7145648,,branch-misses:u,3505348948,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/prb.run.csv	635582742,,de_dis_uop_queue_empty_di0:u,3506071142,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/prb.run.csv	224120298,,op_cache_hit_miss.op_cache_miss:u,3505090927,83.00,,
+print-frames-and-classification/escape-classification-medium-r2/prb.run.csv	202328,,probe_parser:ctxparse_prb,4206748552,100.00,,
+print-frames-and-classification/escape-classification-medium-r3/p6a.base.csv	# started on Tue Oct  6 10:03:48 2026
+print-frames-and-classification/escape-classification-medium-r3/p6a.base.csv	
+print-frames-and-classification/escape-classification-medium-r3/p6a.base.csv	495219810,,cycles:u,165715629,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/p6a.base.csv	1319996386,,instructions:u,166072120,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/p6a.base.csv	50619157,,ls_bad_status2.stli_other:u,164820398,82.00,,
+print-frames-and-classification/escape-classification-medium-r3/p6a.base.csv	1415461,,branch-misses:u,165202778,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/p6a.base.csv	20741132,,de_dis_uop_queue_empty_di0:u,166149810,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/p6a.base.csv	12988361,,op_cache_hit_miss.op_cache_miss:u,165938670,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/p6a.base.csv	8,,probe_parser:ctxparse_p6a,198779881,100.00,,
+print-frames-and-classification/escape-classification-medium-r3/p6a.run.csv	# started on Tue Oct  6 10:03:48 2026
+print-frames-and-classification/escape-classification-medium-r3/p6a.run.csv	
+print-frames-and-classification/escape-classification-medium-r3/p6a.run.csv	13561398865,,cycles:u,3519208595,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/p6a.run.csv	34381163483,,instructions:u,3518908213,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/p6a.run.csv	1593245794,,ls_bad_status2.stli_other:u,3520533065,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/p6a.run.csv	4992911,,branch-misses:u,3520872404,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/p6a.run.csv	607469125,,de_dis_uop_queue_empty_di0:u,3520174349,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/p6a.run.csv	127356502,,op_cache_hit_miss.op_cache_miss:u,3519998629,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/p6a.run.csv	124965,,probe_parser:ctxparse_p6a,4223939051,100.00,,
+print-frames-and-classification/escape-classification-medium-r3/p6b.base.csv	# started on Tue Oct  6 10:04:03 2026
+print-frames-and-classification/escape-classification-medium-r3/p6b.base.csv	
+print-frames-and-classification/escape-classification-medium-r3/p6b.base.csv	496722636,,cycles:u,170747025,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/p6b.base.csv	1308730894,,instructions:u,170551980,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/p6b.base.csv	49928533,,ls_bad_status2.stli_other:u,169748758,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/p6b.base.csv	1347787,,branch-misses:u,170987088,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/p6b.base.csv	22261795,,de_dis_uop_queue_empty_di0:u,171829754,84.00,,
+print-frames-and-classification/escape-classification-medium-r3/p6b.base.csv	13432561,,op_cache_hit_miss.op_cache_miss:u,168901370,82.00,,
+print-frames-and-classification/escape-classification-medium-r3/p6b.base.csv	8,,probe_parser:ctxparse_p6b,204553195,100.00,,
+print-frames-and-classification/escape-classification-medium-r3/p6b.run.csv	# started on Tue Oct  6 10:04:03 2026
+print-frames-and-classification/escape-classification-medium-r3/p6b.run.csv	
+print-frames-and-classification/escape-classification-medium-r3/p6b.run.csv	13859702551,,cycles:u,3583948127,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/p6b.run.csv	34755079412,,instructions:u,3583061046,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/p6b.run.csv	1604908881,,ls_bad_status2.stli_other:u,3584023435,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/p6b.run.csv	5091510,,branch-misses:u,3584134810,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/p6b.run.csv	679641882,,de_dis_uop_queue_empty_di0:u,3584048415,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/p6b.run.csv	150243468,,op_cache_hit_miss.op_cache_miss:u,3582365337,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/p6b.run.csv	126324,,probe_parser:ctxparse_p6b,4300316234,100.00,,
+print-frames-and-classification/escape-classification-medium-r3/pra.base.csv	# started on Tue Oct  6 10:03:53 2026
+print-frames-and-classification/escape-classification-medium-r3/pra.base.csv	
+print-frames-and-classification/escape-classification-medium-r3/pra.base.csv	492592449,,cycles:u,167093316,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/pra.base.csv	1296786736,,instructions:u,166799882,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/pra.base.csv	48117716,,ls_bad_status2.stli_other:u,167645171,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/pra.base.csv	1405245,,branch-misses:u,167835342,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/pra.base.csv	21018351,,de_dis_uop_queue_empty_di0:u,167700063,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/pra.base.csv	15394864,,op_cache_hit_miss.op_cache_miss:u,167725496,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/pra.base.csv	8,,probe_parser:ctxparse_pra,200959854,100.00,,
+print-frames-and-classification/escape-classification-medium-r3/pra.run.csv	# started on Tue Oct  6 10:03:53 2026
+print-frames-and-classification/escape-classification-medium-r3/pra.run.csv	
+print-frames-and-classification/escape-classification-medium-r3/pra.run.csv	13574644095,,cycles:u,3631529814,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/pra.run.csv	39942708921,,instructions:u,3632236547,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/pra.run.csv	486456931,,ls_bad_status2.stli_other:u,3632571809,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/pra.run.csv	7400356,,branch-misses:u,3632688153,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/pra.run.csv	725020975,,de_dis_uop_queue_empty_di0:u,3632192693,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/pra.run.csv	181332280,,op_cache_hit_miss.op_cache_miss:u,3631363324,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/pra.run.csv	204970,,probe_parser:ctxparse_pra,4358516468,100.00,,
+print-frames-and-classification/escape-classification-medium-r3/prb.base.csv	# started on Tue Oct  6 10:03:58 2026
+print-frames-and-classification/escape-classification-medium-r3/prb.base.csv	
+print-frames-and-classification/escape-classification-medium-r3/prb.base.csv	490251820,,cycles:u,168954618,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/prb.base.csv	1285903195,,instructions:u,168993813,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/prb.base.csv	47472813,,ls_bad_status2.stli_other:u,168582639,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/prb.base.csv	1386345,,branch-misses:u,168511813,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/prb.base.csv	23063781,,de_dis_uop_queue_empty_di0:u,169188432,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/prb.base.csv	16329136,,op_cache_hit_miss.op_cache_miss:u,169265965,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/prb.base.csv	8,,probe_parser:ctxparse_prb,202699456,100.00,,
+print-frames-and-classification/escape-classification-medium-r3/prb.run.csv	# started on Tue Oct  6 10:03:58 2026
+print-frames-and-classification/escape-classification-medium-r3/prb.run.csv	
+print-frames-and-classification/escape-classification-medium-r3/prb.run.csv	13141182234,,cycles:u,3505781332,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/prb.run.csv	39269514891,,instructions:u,3505097338,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/prb.run.csv	457482954,,ls_bad_status2.stli_other:u,3503717134,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/prb.run.csv	7099497,,branch-misses:u,3505359842,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/prb.run.csv	488010863,,de_dis_uop_queue_empty_di0:u,3506014339,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/prb.run.csv	177370897,,op_cache_hit_miss.op_cache_miss:u,3503704480,83.00,,
+print-frames-and-classification/escape-classification-medium-r3/prb.run.csv	201521,,probe_parser:ctxparse_prb,4205934893,100.00,,
+print-frames-and-classification/escape-classification-synthetic/p6a.base.csv	# started on Tue Oct  6 10:00:12 2026
+print-frames-and-classification/escape-classification-synthetic/p6a.base.csv	
+print-frames-and-classification/escape-classification-synthetic/p6a.base.csv	491777640,,cycles:u,167329119,83.00,,
+print-frames-and-classification/escape-classification-synthetic/p6a.base.csv	1315794345,,instructions:u,167569685,83.00,,
+print-frames-and-classification/escape-classification-synthetic/p6a.base.csv	49688755,,ls_bad_status2.stli_other:u,167696647,83.00,,
+print-frames-and-classification/escape-classification-synthetic/p6a.base.csv	1422094,,branch-misses:u,166603780,83.00,,
+print-frames-and-classification/escape-classification-synthetic/p6a.base.csv	20834856,,de_dis_uop_queue_empty_di0:u,167682734,83.00,,
+print-frames-and-classification/escape-classification-synthetic/p6a.base.csv	13109168,,op_cache_hit_miss.op_cache_miss:u,166577315,83.00,,
+print-frames-and-classification/escape-classification-synthetic/p6a.base.csv	8,,probe_parser:ctxparse_p6a,200691856,100.00,,
+print-frames-and-classification/escape-classification-synthetic/p6a.run.csv	# started on Tue Oct  6 10:00:12 2026
+print-frames-and-classification/escape-classification-synthetic/p6a.run.csv	
+print-frames-and-classification/escape-classification-synthetic/p6a.run.csv	14055988057,,cycles:u,3499913362,83.00,,
+print-frames-and-classification/escape-classification-synthetic/p6a.run.csv	43793165653,,instructions:u,3498684767,83.00,,
+print-frames-and-classification/escape-classification-synthetic/p6a.run.csv	1157857021,,ls_bad_status2.stli_other:u,3500792046,83.00,,
+print-frames-and-classification/escape-classification-synthetic/p6a.run.csv	50634978,,branch-misses:u,3500836411,83.00,,
+print-frames-and-classification/escape-classification-synthetic/p6a.run.csv	468348443,,de_dis_uop_queue_empty_di0:u,3500092662,83.00,,
+print-frames-and-classification/escape-classification-synthetic/p6a.run.csv	31636626,,op_cache_hit_miss.op_cache_miss:u,3500671797,83.00,,
+print-frames-and-classification/escape-classification-synthetic/p6a.run.csv	1397,,probe_parser:ctxparse_p6a,4200198209,100.00,,
+print-frames-and-classification/escape-classification-synthetic/p6b.base.csv	# started on Tue Oct  6 10:00:26 2026
+print-frames-and-classification/escape-classification-synthetic/p6b.base.csv	
+print-frames-and-classification/escape-classification-synthetic/p6b.base.csv	496205589,,cycles:u,164647996,83.00,,
+print-frames-and-classification/escape-classification-synthetic/p6b.base.csv	1322326464,,instructions:u,164991956,83.00,,
+print-frames-and-classification/escape-classification-synthetic/p6b.base.csv	49375641,,ls_bad_status2.stli_other:u,165324347,83.00,,
+print-frames-and-classification/escape-classification-synthetic/p6b.base.csv	1410354,,branch-misses:u,165358377,83.00,,
+print-frames-and-classification/escape-classification-synthetic/p6b.base.csv	21419491,,de_dis_uop_queue_empty_di0:u,165334112,83.00,,
+print-frames-and-classification/escape-classification-synthetic/p6b.base.csv	13197716,,op_cache_hit_miss.op_cache_miss:u,166027152,84.00,,
+print-frames-and-classification/escape-classification-synthetic/p6b.base.csv	8,,probe_parser:ctxparse_p6b,198336788,100.00,,
+print-frames-and-classification/escape-classification-synthetic/p6b.run.csv	# started on Tue Oct  6 10:00:27 2026
+print-frames-and-classification/escape-classification-synthetic/p6b.run.csv	
+print-frames-and-classification/escape-classification-synthetic/p6b.run.csv	14013296196,,cycles:u,3486558948,83.00,,
+print-frames-and-classification/escape-classification-synthetic/p6b.run.csv	43622393418,,instructions:u,3486851002,83.00,,
+print-frames-and-classification/escape-classification-synthetic/p6b.run.csv	1153735930,,ls_bad_status2.stli_other:u,3487205704,83.00,,
+print-frames-and-classification/escape-classification-synthetic/p6b.run.csv	50138602,,branch-misses:u,3487812023,83.00,,
+print-frames-and-classification/escape-classification-synthetic/p6b.run.csv	487672864,,de_dis_uop_queue_empty_di0:u,3486155533,83.00,,
+print-frames-and-classification/escape-classification-synthetic/p6b.run.csv	34082470,,op_cache_hit_miss.op_cache_miss:u,3486524160,83.00,,
+print-frames-and-classification/escape-classification-synthetic/p6b.run.csv	1392,,probe_parser:ctxparse_p6b,4184221474,100.00,,
+print-frames-and-classification/escape-classification-synthetic/pra.base.csv	# started on Tue Oct  6 10:00:16 2026
+print-frames-and-classification/escape-classification-synthetic/pra.base.csv	
+print-frames-and-classification/escape-classification-synthetic/pra.base.csv	485590106,,cycles:u,166003136,83.00,,
+print-frames-and-classification/escape-classification-synthetic/pra.base.csv	1290118319,,instructions:u,165713475,83.00,,
+print-frames-and-classification/escape-classification-synthetic/pra.base.csv	47118918,,ls_bad_status2.stli_other:u,166044880,83.00,,
+print-frames-and-classification/escape-classification-synthetic/pra.base.csv	1373069,,branch-misses:u,164587421,82.00,,
+print-frames-and-classification/escape-classification-synthetic/pra.base.csv	22101521,,de_dis_uop_queue_empty_di0:u,166299702,83.00,,
+print-frames-and-classification/escape-classification-synthetic/pra.base.csv	16128189,,op_cache_hit_miss.op_cache_miss:u,166306436,83.00,,
+print-frames-and-classification/escape-classification-synthetic/pra.base.csv	8,,probe_parser:ctxparse_pra,198991010,100.00,,
+print-frames-and-classification/escape-classification-synthetic/pra.run.csv	# started on Tue Oct  6 10:00:17 2026
+print-frames-and-classification/escape-classification-synthetic/pra.run.csv	
+print-frames-and-classification/escape-classification-synthetic/pra.run.csv	14073268010,,cycles:u,3505721696,83.00,,
+print-frames-and-classification/escape-classification-synthetic/pra.run.csv	44487782378,,instructions:u,3505679573,83.00,,
+print-frames-and-classification/escape-classification-synthetic/pra.run.csv	321333235,,ls_bad_status2.stli_other:u,3505525396,83.00,,
+print-frames-and-classification/escape-classification-synthetic/pra.run.csv	40556631,,branch-misses:u,3504618108,83.00,,
+print-frames-and-classification/escape-classification-synthetic/pra.run.csv	686420979,,de_dis_uop_queue_empty_di0:u,3506554464,83.00,,
+print-frames-and-classification/escape-classification-synthetic/pra.run.csv	754346342,,op_cache_hit_miss.op_cache_miss:u,3505726788,83.00,,
+print-frames-and-classification/escape-classification-synthetic/pra.run.csv	2464,,probe_parser:ctxparse_pra,4206765205,100.00,,
+print-frames-and-classification/escape-classification-synthetic/prb.base.csv	# started on Tue Oct  6 10:00:21 2026
+print-frames-and-classification/escape-classification-synthetic/prb.base.csv	
+print-frames-and-classification/escape-classification-synthetic/prb.base.csv	491084270,,cycles:u,166977669,83.00,,
+print-frames-and-classification/escape-classification-synthetic/prb.base.csv	1312052048,,instructions:u,167226906,83.00,,
+print-frames-and-classification/escape-classification-synthetic/prb.base.csv	48293211,,ls_bad_status2.stli_other:u,166543239,83.00,,
+print-frames-and-classification/escape-classification-synthetic/prb.base.csv	1393498,,branch-misses:u,167421806,83.00,,
+print-frames-and-classification/escape-classification-synthetic/prb.base.csv	23010970,,de_dis_uop_queue_empty_di0:u,167237445,83.00,,
+print-frames-and-classification/escape-classification-synthetic/prb.base.csv	16439766,,op_cache_hit_miss.op_cache_miss:u,165681070,83.00,,
+print-frames-and-classification/escape-classification-synthetic/prb.base.csv	8,,probe_parser:ctxparse_prb,200217627,100.00,,
+print-frames-and-classification/escape-classification-synthetic/prb.run.csv	# started on Tue Oct  6 10:00:22 2026
+print-frames-and-classification/escape-classification-synthetic/prb.run.csv	
+print-frames-and-classification/escape-classification-synthetic/prb.run.csv	14059191745,,cycles:u,3499561601,83.00,,
+print-frames-and-classification/escape-classification-synthetic/prb.run.csv	45020184334,,instructions:u,3499568586,83.00,,
+print-frames-and-classification/escape-classification-synthetic/prb.run.csv	322837465,,ls_bad_status2.stli_other:u,3499375891,83.00,,
+print-frames-and-classification/escape-classification-synthetic/prb.run.csv	40827628,,branch-misses:u,3498940750,83.00,,
+print-frames-and-classification/escape-classification-synthetic/prb.run.csv	651077300,,de_dis_uop_queue_empty_di0:u,3499493177,83.00,,
+print-frames-and-classification/escape-classification-synthetic/prb.run.csv	761533028,,op_cache_hit_miss.op_cache_miss:u,3499491840,83.00,,
+print-frames-and-classification/escape-classification-synthetic/prb.run.csv	2492,,probe_parser:ctxparse_prb,4199286369,100.00,,
+print-frames-and-classification/final-printer-deep-r2/p6a.base.csv	# started on Tue Oct  6 10:20:51 2026
+print-frames-and-classification/final-printer-deep-r2/p6a.base.csv	
+print-frames-and-classification/final-printer-deep-r2/p6a.base.csv	487597560,,cycles:u,167226424,82.00,,
+print-frames-and-classification/final-printer-deep-r2/p6a.base.csv	1305723691,,instructions:u,168048720,83.00,,
+print-frames-and-classification/final-printer-deep-r2/p6a.base.csv	50878026,,ls_bad_status2.stli_other:u,169382956,83.00,,
+print-frames-and-classification/final-printer-deep-r2/p6a.base.csv	1399509,,branch-misses:u,168980509,83.00,,
+print-frames-and-classification/final-printer-deep-r2/p6a.base.csv	21816804,,de_dis_uop_queue_empty_di0:u,169174342,83.00,,
+print-frames-and-classification/final-printer-deep-r2/p6a.base.csv	13044666,,op_cache_hit_miss.op_cache_miss:u,168997709,83.00,,
+print-frames-and-classification/final-printer-deep-r2/p6a.base.csv	8,,probe_parser:ctxparse_p6a,202362132,100.00,,
+print-frames-and-classification/final-printer-deep-r2/p6a.run.csv	# started on Tue Oct  6 10:20:52 2026
+print-frames-and-classification/final-printer-deep-r2/p6a.run.csv	
+print-frames-and-classification/final-printer-deep-r2/p6a.run.csv	13856529582,,cycles:u,3478066538,83.00,,
+print-frames-and-classification/final-printer-deep-r2/p6a.run.csv	35893274733,,instructions:u,3478122421,83.00,,
+print-frames-and-classification/final-printer-deep-r2/p6a.run.csv	1799672720,,ls_bad_status2.stli_other:u,3477064673,83.00,,
+print-frames-and-classification/final-printer-deep-r2/p6a.run.csv	2593007,,branch-misses:u,3476663633,83.00,,
+print-frames-and-classification/final-printer-deep-r2/p6a.run.csv	352678696,,de_dis_uop_queue_empty_di0:u,3477781342,83.00,,
+print-frames-and-classification/final-printer-deep-r2/p6a.run.csv	84809189,,op_cache_hit_miss.op_cache_miss:u,3477834448,83.00,,
+print-frames-and-classification/final-printer-deep-r2/p6a.run.csv	28879,,probe_parser:ctxparse_p6a,4173106611,100.00,,
+print-frames-and-classification/final-printer-deep-r2/p6b.base.csv	# started on Tue Oct  6 10:21:06 2026
+print-frames-and-classification/final-printer-deep-r2/p6b.base.csv	
+print-frames-and-classification/final-printer-deep-r2/p6b.base.csv	484235495,,cycles:u,167833861,83.00,,
+print-frames-and-classification/final-printer-deep-r2/p6b.base.csv	1298990967,,instructions:u,167632868,83.00,,
+print-frames-and-classification/final-printer-deep-r2/p6b.base.csv	48285567,,ls_bad_status2.stli_other:u,167367877,83.00,,
+print-frames-and-classification/final-printer-deep-r2/p6b.base.csv	1374992,,branch-misses:u,167422655,83.00,,
+print-frames-and-classification/final-printer-deep-r2/p6b.base.csv	20113080,,de_dis_uop_queue_empty_di0:u,167986310,83.00,,
+print-frames-and-classification/final-printer-deep-r2/p6b.base.csv	13029948,,op_cache_hit_miss.op_cache_miss:u,168171644,83.00,,
+print-frames-and-classification/final-printer-deep-r2/p6b.base.csv	8,,probe_parser:ctxparse_p6b,201283043,100.00,,
+print-frames-and-classification/final-printer-deep-r2/p6b.run.csv	# started on Tue Oct  6 10:21:06 2026
+print-frames-and-classification/final-printer-deep-r2/p6b.run.csv	
+print-frames-and-classification/final-printer-deep-r2/p6b.run.csv	13924215684,,cycles:u,3489072775,83.00,,
+print-frames-and-classification/final-printer-deep-r2/p6b.run.csv	35681545105,,instructions:u,3488548210,83.00,,
+print-frames-and-classification/final-printer-deep-r2/p6b.run.csv	1756923185,,ls_bad_status2.stli_other:u,3489361198,83.00,,
+print-frames-and-classification/final-printer-deep-r2/p6b.run.csv	2650065,,branch-misses:u,3490296405,83.00,,
+print-frames-and-classification/final-printer-deep-r2/p6b.run.csv	474654098,,de_dis_uop_queue_empty_di0:u,3489334872,83.00,,
+print-frames-and-classification/final-printer-deep-r2/p6b.run.csv	122410559,,op_cache_hit_miss.op_cache_miss:u,3489913240,83.00,,
+print-frames-and-classification/final-printer-deep-r2/p6b.run.csv	28709,,probe_parser:ctxparse_p6b,4187305340,100.00,,
+print-frames-and-classification/final-printer-deep-r2/pra.base.csv	# started on Tue Oct  6 10:20:56 2026
+print-frames-and-classification/final-printer-deep-r2/pra.base.csv	
+print-frames-and-classification/final-printer-deep-r2/pra.base.csv	489406087,,cycles:u,166949189,82.00,,
+print-frames-and-classification/final-printer-deep-r2/pra.base.csv	1298158295,,instructions:u,168510349,83.00,,
+print-frames-and-classification/final-printer-deep-r2/pra.base.csv	46222245,,ls_bad_status2.stli_other:u,169619106,83.00,,
+print-frames-and-classification/final-printer-deep-r2/pra.base.csv	1405423,,branch-misses:u,168762422,83.00,,
+print-frames-and-classification/final-printer-deep-r2/pra.base.csv	21897459,,de_dis_uop_queue_empty_di0:u,169105801,83.00,,
+print-frames-and-classification/final-printer-deep-r2/pra.base.csv	15520384,,op_cache_hit_miss.op_cache_miss:u,168741363,83.00,,
+print-frames-and-classification/final-printer-deep-r2/pra.base.csv	8,,probe_parser:ctxparse_pra,202337646,100.00,,
+print-frames-and-classification/final-printer-deep-r2/pra.run.csv	# started on Tue Oct  6 10:20:56 2026
+print-frames-and-classification/final-printer-deep-r2/pra.run.csv	
+print-frames-and-classification/final-printer-deep-r2/pra.run.csv	14457384892,,cycles:u,3671751239,83.00,,
+print-frames-and-classification/final-printer-deep-r2/pra.run.csv	43764838851,,instructions:u,3672232154,83.00,,
+print-frames-and-classification/final-printer-deep-r2/pra.run.csv	645506613,,ls_bad_status2.stli_other:u,3670921954,83.00,,
+print-frames-and-classification/final-printer-deep-r2/pra.run.csv	3602796,,branch-misses:u,3669872516,83.00,,
+print-frames-and-classification/final-printer-deep-r2/pra.run.csv	667548986,,de_dis_uop_queue_empty_di0:u,3671633536,83.00,,
+print-frames-and-classification/final-printer-deep-r2/pra.run.csv	117940363,,op_cache_hit_miss.op_cache_miss:u,3671703296,83.00,,
+print-frames-and-classification/final-printer-deep-r2/pra.run.csv	51113,,probe_parser:ctxparse_pra,4405622939,100.00,,
+print-frames-and-classification/final-printer-deep-r2/prb.base.csv	# started on Tue Oct  6 10:21:01 2026
+print-frames-and-classification/final-printer-deep-r2/prb.base.csv	
+print-frames-and-classification/final-printer-deep-r2/prb.base.csv	479554991,,cycles:u,164970099,83.00,,
+print-frames-and-classification/final-printer-deep-r2/prb.base.csv	1303988497,,instructions:u,165043366,83.00,,
+print-frames-and-classification/final-printer-deep-r2/prb.base.csv	47456086,,ls_bad_status2.stli_other:u,163920427,83.00,,
+print-frames-and-classification/final-printer-deep-r2/prb.base.csv	1386760,,branch-misses:u,164443165,83.00,,
+print-frames-and-classification/final-printer-deep-r2/prb.base.csv	22503190,,de_dis_uop_queue_empty_di0:u,164279760,83.00,,
+print-frames-and-classification/final-printer-deep-r2/prb.base.csv	15722874,,op_cache_hit_miss.op_cache_miss:u,163473483,82.00,,
+print-frames-and-classification/final-printer-deep-r2/prb.base.csv	8,,probe_parser:ctxparse_prb,197226060,100.00,,
+print-frames-and-classification/final-printer-deep-r2/prb.run.csv	# started on Tue Oct  6 10:21:02 2026
+print-frames-and-classification/final-printer-deep-r2/prb.run.csv	
+print-frames-and-classification/final-printer-deep-r2/prb.run.csv	13214562753,,cycles:u,3338725111,83.00,,
+print-frames-and-classification/final-printer-deep-r2/prb.run.csv	41146052870,,instructions:u,3338431120,83.00,,
+print-frames-and-classification/final-printer-deep-r2/prb.run.csv	624498856,,ls_bad_status2.stli_other:u,3338008364,83.00,,
+print-frames-and-classification/final-printer-deep-r2/prb.run.csv	3439796,,branch-misses:u,3339059645,83.00,,
+print-frames-and-classification/final-printer-deep-r2/prb.run.csv	440246083,,de_dis_uop_queue_empty_di0:u,3339458281,83.00,,
+print-frames-and-classification/final-printer-deep-r2/prb.run.csv	97573062,,op_cache_hit_miss.op_cache_miss:u,3338081304,83.00,,
+print-frames-and-classification/final-printer-deep-r2/prb.run.csv	48015,,probe_parser:ctxparse_prb,4006352765,100.00,,
+print-frames-and-classification/final-printer-default/p6a.base.csv	# started on Tue Oct  6 10:19:03 2026
+print-frames-and-classification/final-printer-default/p6a.base.csv	
+print-frames-and-classification/final-printer-default/p6a.base.csv	497686628,,cycles:u,168569498,83.00,,
+print-frames-and-classification/final-printer-default/p6a.base.csv	1305438980,,instructions:u,169374306,83.00,,
+print-frames-and-classification/final-printer-default/p6a.base.csv	48792300,,ls_bad_status2.stli_other:u,168876497,83.00,,
+print-frames-and-classification/final-printer-default/p6a.base.csv	1427973,,branch-misses:u,168747731,83.00,,
+print-frames-and-classification/final-printer-default/p6a.base.csv	20514979,,de_dis_uop_queue_empty_di0:u,169648757,83.00,,
+print-frames-and-classification/final-printer-default/p6a.base.csv	12779122,,op_cache_hit_miss.op_cache_miss:u,170048876,83.00,,
+print-frames-and-classification/final-printer-default/p6a.base.csv	8,,probe_parser:ctxparse_p6a,203053133,100.00,,
+print-frames-and-classification/final-printer-default/p6a.run.csv	# started on Tue Oct  6 10:19:04 2026
+print-frames-and-classification/final-printer-default/p6a.run.csv	
+print-frames-and-classification/final-printer-default/p6a.run.csv	14239812775,,cycles:u,3575096170,83.00,,
+print-frames-and-classification/final-printer-default/p6a.run.csv	43262882640,,instructions:u,3577540144,83.00,,
+print-frames-and-classification/final-printer-default/p6a.run.csv	1136660832,,ls_bad_status2.stli_other:u,3577682743,83.00,,
+print-frames-and-classification/final-printer-default/p6a.run.csv	50972618,,branch-misses:u,3577946117,83.00,,
+print-frames-and-classification/final-printer-default/p6a.run.csv	528575401,,de_dis_uop_queue_empty_di0:u,3577745339,83.00,,
+print-frames-and-classification/final-printer-default/p6a.run.csv	61554018,,op_cache_hit_miss.op_cache_miss:u,3576086492,83.00,,
+print-frames-and-classification/final-printer-default/p6a.run.csv	37609,,probe_parser:ctxparse_p6a,4292419401,100.00,,
+print-frames-and-classification/final-printer-default/p6b.base.csv	# started on Tue Oct  6 10:19:18 2026
+print-frames-and-classification/final-printer-default/p6b.base.csv	
+print-frames-and-classification/final-printer-default/p6b.base.csv	483641852,,cycles:u,161071471,83.00,,
+print-frames-and-classification/final-printer-default/p6b.base.csv	1330611464,,instructions:u,161419865,83.00,,
+print-frames-and-classification/final-printer-default/p6b.base.csv	50198235,,ls_bad_status2.stli_other:u,160965438,83.00,,
+print-frames-and-classification/final-printer-default/p6b.base.csv	1408946,,branch-misses:u,161322605,83.00,,
+print-frames-and-classification/final-printer-default/p6b.base.csv	21397064,,de_dis_uop_queue_empty_di0:u,161330552,83.00,,
+print-frames-and-classification/final-printer-default/p6b.base.csv	13369714,,op_cache_hit_miss.op_cache_miss:u,160496819,83.00,,
+print-frames-and-classification/final-printer-default/p6b.base.csv	8,,probe_parser:ctxparse_p6b,193321350,100.00,,
+print-frames-and-classification/final-printer-default/p6b.run.csv	# started on Tue Oct  6 10:19:19 2026
+print-frames-and-classification/final-printer-default/p6b.run.csv	
+print-frames-and-classification/final-printer-default/p6b.run.csv	13566101482,,cycles:u,3422733487,83.00,,
+print-frames-and-classification/final-printer-default/p6b.run.csv	40631396293,,instructions:u,3423869597,83.00,,
+print-frames-and-classification/final-printer-default/p6b.run.csv	1065072214,,ls_bad_status2.stli_other:u,3423464639,83.00,,
+print-frames-and-classification/final-printer-default/p6b.run.csv	48901909,,branch-misses:u,3420535861,83.00,,
+print-frames-and-classification/final-printer-default/p6b.run.csv	522347704,,de_dis_uop_queue_empty_di0:u,3422686976,83.00,,
+print-frames-and-classification/final-printer-default/p6b.run.csv	60279437,,op_cache_hit_miss.op_cache_miss:u,3423486405,83.00,,
+print-frames-and-classification/final-printer-default/p6b.run.csv	35248,,probe_parser:ctxparse_p6b,4107355393,100.00,,
+print-frames-and-classification/final-printer-default/pra.base.csv	# started on Tue Oct  6 10:19:08 2026
+print-frames-and-classification/final-printer-default/pra.base.csv	
+print-frames-and-classification/final-printer-default/pra.base.csv	480594776,,cycles:u,163159627,83.00,,
+print-frames-and-classification/final-printer-default/pra.base.csv	1307084563,,instructions:u,162309689,82.00,,
+print-frames-and-classification/final-printer-default/pra.base.csv	47254556,,ls_bad_status2.stli_other:u,163696714,83.00,,
+print-frames-and-classification/final-printer-default/pra.base.csv	1354609,,branch-misses:u,164062429,83.00,,
+print-frames-and-classification/final-printer-default/pra.base.csv	22247924,,de_dis_uop_queue_empty_di0:u,163867331,83.00,,
+print-frames-and-classification/final-printer-default/pra.base.csv	16547079,,op_cache_hit_miss.op_cache_miss:u,164401670,83.00,,
+print-frames-and-classification/final-printer-default/pra.base.csv	8,,probe_parser:ctxparse_pra,196299492,100.00,,
+print-frames-and-classification/final-printer-default/pra.run.csv	# started on Tue Oct  6 10:19:09 2026
+print-frames-and-classification/final-printer-default/pra.run.csv	
+print-frames-and-classification/final-printer-default/pra.run.csv	13961503570,,cycles:u,3535032590,83.00,,
+print-frames-and-classification/final-printer-default/pra.run.csv	42485281852,,instructions:u,3536355476,83.00,,
+print-frames-and-classification/final-printer-default/pra.run.csv	360490893,,ls_bad_status2.stli_other:u,3534534967,83.00,,
+print-frames-and-classification/final-printer-default/pra.run.csv	39410403,,branch-misses:u,3534973901,83.00,,
+print-frames-and-classification/final-printer-default/pra.run.csv	741416652,,de_dis_uop_queue_empty_di0:u,3535119718,83.00,,
+print-frames-and-classification/final-printer-default/pra.run.csv	975415806,,op_cache_hit_miss.op_cache_miss:u,3535376548,83.00,,
+print-frames-and-classification/final-printer-default/pra.run.csv	63647,,probe_parser:ctxparse_pra,4242278640,100.00,,
+print-frames-and-classification/final-printer-default/prb.base.csv	# started on Tue Oct  6 10:19:13 2026
+print-frames-and-classification/final-printer-default/prb.base.csv	
+print-frames-and-classification/final-printer-default/prb.base.csv	489337933,,cycles:u,164180238,82.00,,
+print-frames-and-classification/final-printer-default/prb.base.csv	1288012532,,instructions:u,165584364,83.00,,
+print-frames-and-classification/final-printer-default/prb.base.csv	45529191,,ls_bad_status2.stli_other:u,164959351,83.00,,
+print-frames-and-classification/final-printer-default/prb.base.csv	1412325,,branch-misses:u,165719053,83.00,,
+print-frames-and-classification/final-printer-default/prb.base.csv	23458124,,de_dis_uop_queue_empty_di0:u,163991058,83.00,,
+print-frames-and-classification/final-printer-default/prb.base.csv	16772534,,op_cache_hit_miss.op_cache_miss:u,165564456,83.00,,
+print-frames-and-classification/final-printer-default/prb.base.csv	8,,probe_parser:ctxparse_prb,197999704,100.00,,
+print-frames-and-classification/final-printer-default/prb.run.csv	# started on Tue Oct  6 10:19:14 2026
+print-frames-and-classification/final-printer-default/prb.run.csv	
+print-frames-and-classification/final-printer-default/prb.run.csv	14115743219,,cycles:u,3575806058,83.00,,
+print-frames-and-classification/final-printer-default/prb.run.csv	42571416097,,instructions:u,3575314661,83.00,,
+print-frames-and-classification/final-printer-default/prb.run.csv	358500406,,ls_bad_status2.stli_other:u,3575204600,83.00,,
+print-frames-and-classification/final-printer-default/prb.run.csv	40252678,,branch-misses:u,3575794714,83.00,,
+print-frames-and-classification/final-printer-default/prb.run.csv	738761431,,de_dis_uop_queue_empty_di0:u,3576054416,83.00,,
+print-frames-and-classification/final-printer-default/prb.run.csv	959823413,,op_cache_hit_miss.op_cache_miss:u,3575508491,83.00,,
+print-frames-and-classification/final-printer-default/prb.run.csv	63821,,probe_parser:ctxparse_prb,4290736588,100.00,,
+print-frames-and-classification/final-printer-medium-r2/p6a.base.csv	# started on Tue Oct  6 10:24:35 2026
+print-frames-and-classification/final-printer-medium-r2/p6a.base.csv	
+print-frames-and-classification/final-printer-medium-r2/p6a.base.csv	483038688,,cycles:u,166576815,83.00,,
+print-frames-and-classification/final-printer-medium-r2/p6a.base.csv	1326325828,,instructions:u,167591747,83.00,,
+print-frames-and-classification/final-printer-medium-r2/p6a.base.csv	51396042,,ls_bad_status2.stli_other:u,167536327,83.00,,
+print-frames-and-classification/final-printer-medium-r2/p6a.base.csv	1392976,,branch-misses:u,166071558,82.00,,
+print-frames-and-classification/final-printer-medium-r2/p6a.base.csv	20579357,,de_dis_uop_queue_empty_di0:u,166813259,83.00,,
+print-frames-and-classification/final-printer-medium-r2/p6a.base.csv	12968919,,op_cache_hit_miss.op_cache_miss:u,167497309,83.00,,
+print-frames-and-classification/final-printer-medium-r2/p6a.base.csv	8,,probe_parser:ctxparse_p6a,200417403,100.00,,
+print-frames-and-classification/final-printer-medium-r2/p6a.run.csv	# started on Tue Oct  6 10:24:35 2026
+print-frames-and-classification/final-printer-medium-r2/p6a.run.csv	
+print-frames-and-classification/final-printer-medium-r2/p6a.run.csv	13518152975,,cycles:u,3514266883,83.00,,
+print-frames-and-classification/final-printer-medium-r2/p6a.run.csv	34797728146,,instructions:u,3514136379,83.00,,
+print-frames-and-classification/final-printer-medium-r2/p6a.run.csv	1613258135,,ls_bad_status2.stli_other:u,3513141456,83.00,,
+print-frames-and-classification/final-printer-medium-r2/p6a.run.csv	4877389,,branch-misses:u,3513171506,83.00,,
+print-frames-and-classification/final-printer-medium-r2/p6a.run.csv	453019742,,de_dis_uop_queue_empty_di0:u,3515783316,83.00,,
+print-frames-and-classification/final-printer-medium-r2/p6a.run.csv	129525672,,op_cache_hit_miss.op_cache_miss:u,3512225580,83.00,,
+print-frames-and-classification/final-printer-medium-r2/p6a.run.csv	126618,,probe_parser:ctxparse_p6a,4216545024,100.00,,
+print-frames-and-classification/final-printer-medium-r2/p6b.base.csv	# started on Tue Oct  6 10:24:49 2026
+print-frames-and-classification/final-printer-medium-r2/p6b.base.csv	
+print-frames-and-classification/final-printer-medium-r2/p6b.base.csv	491873581,,cycles:u,166155136,83.00,,
+print-frames-and-classification/final-printer-medium-r2/p6b.base.csv	1342314740,,instructions:u,165477612,83.00,,
+print-frames-and-classification/final-printer-medium-r2/p6b.base.csv	50070601,,ls_bad_status2.stli_other:u,166845813,83.00,,
+print-frames-and-classification/final-printer-medium-r2/p6b.base.csv	1439151,,branch-misses:u,166024303,83.00,,
+print-frames-and-classification/final-printer-medium-r2/p6b.base.csv	21944584,,de_dis_uop_queue_empty_di0:u,166771697,83.00,,
+print-frames-and-classification/final-printer-medium-r2/p6b.base.csv	13474360,,op_cache_hit_miss.op_cache_miss:u,165950254,83.00,,
+print-frames-and-classification/final-printer-medium-r2/p6b.base.csv	8,,probe_parser:ctxparse_p6b,199444963,100.00,,
+print-frames-and-classification/final-printer-medium-r2/p6b.run.csv	# started on Tue Oct  6 10:24:50 2026
+print-frames-and-classification/final-printer-medium-r2/p6b.run.csv	
+print-frames-and-classification/final-printer-medium-r2/p6b.run.csv	13488039584,,cycles:u,3446815776,83.00,,
+print-frames-and-classification/final-printer-medium-r2/p6b.run.csv	35088229924,,instructions:u,3446786583,83.00,,
+print-frames-and-classification/final-printer-medium-r2/p6b.run.csv	1616189357,,ls_bad_status2.stli_other:u,3446979321,83.00,,
+print-frames-and-classification/final-printer-medium-r2/p6b.run.csv	4951090,,branch-misses:u,3447476589,83.00,,
+print-frames-and-classification/final-printer-medium-r2/p6b.run.csv	441041071,,de_dis_uop_queue_empty_di0:u,3447380576,83.00,,
+print-frames-and-classification/final-printer-medium-r2/p6b.run.csv	134241976,,op_cache_hit_miss.op_cache_miss:u,3446266305,83.00,,
+print-frames-and-classification/final-printer-medium-r2/p6b.run.csv	127635,,probe_parser:ctxparse_p6b,4136341030,100.00,,
+print-frames-and-classification/final-printer-medium-r2/pra.base.csv	# started on Tue Oct  6 10:24:39 2026
+print-frames-and-classification/final-printer-medium-r2/pra.base.csv	
+print-frames-and-classification/final-printer-medium-r2/pra.base.csv	531908189,,cycles:u,176830872,83.00,,
+print-frames-and-classification/final-printer-medium-r2/pra.base.csv	1296456353,,instructions:u,177928384,83.00,,
+print-frames-and-classification/final-printer-medium-r2/pra.base.csv	42711917,,ls_bad_status2.stli_other:u,177935817,83.00,,
+print-frames-and-classification/final-printer-medium-r2/pra.base.csv	1384341,,branch-misses:u,177930468,83.00,,
+print-frames-and-classification/final-printer-medium-r2/pra.base.csv	19264829,,de_dis_uop_queue_empty_di0:u,177564965,83.00,,
+print-frames-and-classification/final-printer-medium-r2/pra.base.csv	16132298,,op_cache_hit_miss.op_cache_miss:u,176455379,82.00,,
+print-frames-and-classification/final-printer-medium-r2/pra.base.csv	8,,probe_parser:ctxparse_pra,212929177,100.00,,
+print-frames-and-classification/final-printer-medium-r2/pra.run.csv	# started on Tue Oct  6 10:24:40 2026
+print-frames-and-classification/final-printer-medium-r2/pra.run.csv	
+print-frames-and-classification/final-printer-medium-r2/pra.run.csv	12616476010,,cycles:u,3386087214,83.00,,
+print-frames-and-classification/final-printer-medium-r2/pra.run.csv	35031890553,,instructions:u,3385870460,83.00,,
+print-frames-and-classification/final-printer-medium-r2/pra.run.csv	451481540,,ls_bad_status2.stli_other:u,3385366953,83.00,,
+print-frames-and-classification/final-printer-medium-r2/pra.run.csv	6596167,,branch-misses:u,3384031474,83.00,,
+print-frames-and-classification/final-printer-medium-r2/pra.run.csv	870983040,,de_dis_uop_queue_empty_di0:u,3385773361,83.00,,
+print-frames-and-classification/final-printer-medium-r2/pra.run.csv	190587593,,op_cache_hit_miss.op_cache_miss:u,3386430948,83.00,,
+print-frames-and-classification/final-printer-medium-r2/pra.run.csv	179009,,probe_parser:ctxparse_pra,4062712082,100.00,,
+print-frames-and-classification/final-printer-medium-r2/prb.base.csv	# started on Tue Oct  6 10:24:44 2026
+print-frames-and-classification/final-printer-medium-r2/prb.base.csv	
+print-frames-and-classification/final-printer-medium-r2/prb.base.csv	503578625,,cycles:u,170527033,83.00,,
+print-frames-and-classification/final-printer-medium-r2/prb.base.csv	1283926305,,instructions:u,170350023,83.00,,
+print-frames-and-classification/final-printer-medium-r2/prb.base.csv	47740692,,ls_bad_status2.stli_other:u,169634732,83.00,,
+print-frames-and-classification/final-printer-medium-r2/prb.base.csv	1385708,,branch-misses:u,169983755,83.00,,
+print-frames-and-classification/final-printer-medium-r2/prb.base.csv	22496698,,de_dis_uop_queue_empty_di0:u,170230725,83.00,,
+print-frames-and-classification/final-printer-medium-r2/prb.base.csv	16681302,,op_cache_hit_miss.op_cache_miss:u,170882307,83.00,,
+print-frames-and-classification/final-printer-medium-r2/prb.base.csv	8,,probe_parser:ctxparse_prb,204321715,100.00,,
+print-frames-and-classification/final-printer-medium-r2/prb.run.csv	# started on Tue Oct  6 10:24:45 2026
+print-frames-and-classification/final-printer-medium-r2/prb.run.csv	
+print-frames-and-classification/final-printer-medium-r2/prb.run.csv	13467843806,,cycles:u,3576960104,83.00,,
+print-frames-and-classification/final-printer-medium-r2/prb.run.csv	38796144681,,instructions:u,3576372921,83.00,,
+print-frames-and-classification/final-printer-medium-r2/prb.run.csv	492724175,,ls_bad_status2.stli_other:u,3578025176,83.00,,
+print-frames-and-classification/final-printer-medium-r2/prb.run.csv	7168541,,branch-misses:u,3577253860,83.00,,
+print-frames-and-classification/final-printer-medium-r2/prb.run.csv	816010257,,de_dis_uop_queue_empty_di0:u,3576545388,83.00,,
+print-frames-and-classification/final-printer-medium-r2/prb.run.csv	196375565,,op_cache_hit_miss.op_cache_miss:u,3576962361,83.00,,
+print-frames-and-classification/final-printer-medium-r2/prb.run.csv	198842,,probe_parser:ctxparse_prb,4292423962,100.00,,
+print-frames-and-classification/final-printer-synthetic/p6a.base.csv	# started on Tue Oct  6 10:18:35 2026
+print-frames-and-classification/final-printer-synthetic/p6a.base.csv	
+print-frames-and-classification/final-printer-synthetic/p6a.base.csv	488436866,,cycles:u,166750272,83.00,,
+print-frames-and-classification/final-printer-synthetic/p6a.base.csv	1329731193,,instructions:u,166120739,83.00,,
+print-frames-and-classification/final-printer-synthetic/p6a.base.csv	51288756,,ls_bad_status2.stli_other:u,165831818,83.00,,
+print-frames-and-classification/final-printer-synthetic/p6a.base.csv	1395434,,branch-misses:u,166092176,83.00,,
+print-frames-and-classification/final-printer-synthetic/p6a.base.csv	20186710,,de_dis_uop_queue_empty_di0:u,166584635,83.00,,
+print-frames-and-classification/final-printer-synthetic/p6a.base.csv	13087730,,op_cache_hit_miss.op_cache_miss:u,167065930,83.00,,
+print-frames-and-classification/final-printer-synthetic/p6a.base.csv	8,,probe_parser:ctxparse_p6a,199689114,100.00,,
+print-frames-and-classification/final-printer-synthetic/p6a.run.csv	# started on Tue Oct  6 10:18:36 2026
+print-frames-and-classification/final-printer-synthetic/p6a.run.csv	
+print-frames-and-classification/final-printer-synthetic/p6a.run.csv	14012759846,,cycles:u,3491076766,83.00,,
+print-frames-and-classification/final-printer-synthetic/p6a.run.csv	44063241539,,instructions:u,3492576130,83.00,,
+print-frames-and-classification/final-printer-synthetic/p6a.run.csv	1169225560,,ls_bad_status2.stli_other:u,3492468768,83.00,,
+print-frames-and-classification/final-printer-synthetic/p6a.run.csv	50327034,,branch-misses:u,3491248977,83.00,,
+print-frames-and-classification/final-printer-synthetic/p6a.run.csv	452180595,,de_dis_uop_queue_empty_di0:u,3492722123,83.00,,
+print-frames-and-classification/final-printer-synthetic/p6a.run.csv	31319371,,op_cache_hit_miss.op_cache_miss:u,3492931531,83.00,,
+print-frames-and-classification/final-printer-synthetic/p6a.run.csv	1407,,probe_parser:ctxparse_p6a,4190604859,100.00,,
+print-frames-and-classification/final-printer-synthetic/p6b.base.csv	# started on Tue Oct  6 10:18:50 2026
+print-frames-and-classification/final-printer-synthetic/p6b.base.csv	
+print-frames-and-classification/final-printer-synthetic/p6b.base.csv	489502172,,cycles:u,167013310,83.00,,
+print-frames-and-classification/final-printer-synthetic/p6b.base.csv	1327642355,,instructions:u,166362800,83.00,,
+print-frames-and-classification/final-printer-synthetic/p6b.base.csv	50803710,,ls_bad_status2.stli_other:u,166155949,83.00,,
+print-frames-and-classification/final-printer-synthetic/p6b.base.csv	1389244,,branch-misses:u,165694222,83.00,,
+print-frames-and-classification/final-printer-synthetic/p6b.base.csv	21123835,,de_dis_uop_queue_empty_di0:u,166221552,83.00,,
+print-frames-and-classification/final-printer-synthetic/p6b.base.csv	13271493,,op_cache_hit_miss.op_cache_miss:u,166280022,83.00,,
+print-frames-and-classification/final-printer-synthetic/p6b.base.csv	8,,probe_parser:ctxparse_p6b,199545571,100.00,,
+print-frames-and-classification/final-printer-synthetic/p6b.run.csv	# started on Tue Oct  6 10:18:50 2026
+print-frames-and-classification/final-printer-synthetic/p6b.run.csv	
+print-frames-and-classification/final-printer-synthetic/p6b.run.csv	14103917386,,cycles:u,3511573915,83.00,,
+print-frames-and-classification/final-printer-synthetic/p6b.run.csv	44448062013,,instructions:u,3509593224,83.00,,
+print-frames-and-classification/final-printer-synthetic/p6b.run.csv	1179402857,,ls_bad_status2.stli_other:u,3509576315,83.00,,
+print-frames-and-classification/final-printer-synthetic/p6b.run.csv	51351872,,branch-misses:u,3510233295,83.00,,
+print-frames-and-classification/final-printer-synthetic/p6b.run.csv	450327030,,de_dis_uop_queue_empty_di0:u,3511140153,83.00,,
+print-frames-and-classification/final-printer-synthetic/p6b.run.csv	31786724,,op_cache_hit_miss.op_cache_miss:u,3509974473,83.00,,
+print-frames-and-classification/final-printer-synthetic/p6b.run.csv	1419,,probe_parser:ctxparse_p6b,4212418275,100.00,,
+print-frames-and-classification/final-printer-synthetic/pra.base.csv	# started on Tue Oct  6 10:18:40 2026
+print-frames-and-classification/final-printer-synthetic/pra.base.csv	
+print-frames-and-classification/final-printer-synthetic/pra.base.csv	493501585,,cycles:u,168641233,83.00,,
+print-frames-and-classification/final-printer-synthetic/pra.base.csv	1305371554,,instructions:u,167412641,82.00,,
+print-frames-and-classification/final-printer-synthetic/pra.base.csv	48424543,,ls_bad_status2.stli_other:u,169773821,83.00,,
+print-frames-and-classification/final-printer-synthetic/pra.base.csv	1351322,,branch-misses:u,169454245,83.00,,
+print-frames-and-classification/final-printer-synthetic/pra.base.csv	23262024,,de_dis_uop_queue_empty_di0:u,169148102,83.00,,
+print-frames-and-classification/final-printer-synthetic/pra.base.csv	15725819,,op_cache_hit_miss.op_cache_miss:u,168748218,83.00,,
+print-frames-and-classification/final-printer-synthetic/pra.base.csv	8,,probe_parser:ctxparse_pra,202635652,100.00,,
+print-frames-and-classification/final-printer-synthetic/pra.run.csv	# started on Tue Oct  6 10:18:41 2026
+print-frames-and-classification/final-printer-synthetic/pra.run.csv	
+print-frames-and-classification/final-printer-synthetic/pra.run.csv	14069710840,,cycles:u,3503121746,83.00,,
+print-frames-and-classification/final-printer-synthetic/pra.run.csv	44297589881,,instructions:u,3504711384,83.00,,
+print-frames-and-classification/final-printer-synthetic/pra.run.csv	286242241,,ls_bad_status2.stli_other:u,3505605771,83.00,,
+print-frames-and-classification/final-printer-synthetic/pra.run.csv	42858157,,branch-misses:u,3505523698,83.00,,
+print-frames-and-classification/final-printer-synthetic/pra.run.csv	671679511,,de_dis_uop_queue_empty_di0:u,3506719450,83.00,,
+print-frames-and-classification/final-printer-synthetic/pra.run.csv	957716224,,op_cache_hit_miss.op_cache_miss:u,3505518396,83.00,,
+print-frames-and-classification/final-printer-synthetic/pra.run.csv	2453,,probe_parser:ctxparse_pra,4206240089,100.00,,
+print-frames-and-classification/final-printer-synthetic/prb.base.csv	# started on Tue Oct  6 10:18:45 2026
+print-frames-and-classification/final-printer-synthetic/prb.base.csv	
+print-frames-and-classification/final-printer-synthetic/prb.base.csv	486539033,,cycles:u,164766643,83.00,,
+print-frames-and-classification/final-printer-synthetic/prb.base.csv	1300522221,,instructions:u,163611202,82.00,,
+print-frames-and-classification/final-printer-synthetic/prb.base.csv	47916124,,ls_bad_status2.stli_other:u,164161540,83.00,,
+print-frames-and-classification/final-printer-synthetic/prb.base.csv	1339929,,branch-misses:u,164435068,83.00,,
+print-frames-and-classification/final-printer-synthetic/prb.base.csv	22261856,,de_dis_uop_queue_empty_di0:u,164929725,83.00,,
+print-frames-and-classification/final-printer-synthetic/prb.base.csv	17063691,,op_cache_hit_miss.op_cache_miss:u,165197147,83.00,,
+print-frames-and-classification/final-printer-synthetic/prb.base.csv	8,,probe_parser:ctxparse_prb,197420265,100.00,,
+print-frames-and-classification/final-printer-synthetic/prb.run.csv	# started on Tue Oct  6 10:18:46 2026
+print-frames-and-classification/final-printer-synthetic/prb.run.csv	
+print-frames-and-classification/final-printer-synthetic/prb.run.csv	14028230110,,cycles:u,3494635127,83.00,,
+print-frames-and-classification/final-printer-synthetic/prb.run.csv	44359352358,,instructions:u,3496121011,83.00,,
+print-frames-and-classification/final-printer-synthetic/prb.run.csv	291381178,,ls_bad_status2.stli_other:u,3495840379,83.00,,
+print-frames-and-classification/final-printer-synthetic/prb.run.csv	41510641,,branch-misses:u,3495824502,83.00,,
+print-frames-and-classification/final-printer-synthetic/prb.run.csv	664780038,,de_dis_uop_queue_empty_di0:u,3496415307,83.00,,
+print-frames-and-classification/final-printer-synthetic/prb.run.csv	945744525,,op_cache_hit_miss.op_cache_miss:u,3495403994,83.00,,
+print-frames-and-classification/final-printer-synthetic/prb.run.csv	2456,,probe_parser:ctxparse_prb,4194848064,100.00,,

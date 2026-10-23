@@ -1,0 +1,4 @@
+load-real/default-bindings308	base	325.74 µs
+load-real/synthetic10k	base	8.6644 ms
+load-real/default-bindings308	g	336.99 µs
+load-real/synthetic10k	g	8.6817 ms

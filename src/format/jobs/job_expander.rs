@@ -8,7 +8,7 @@ use crate::process::JobRequest;
 use bstr::BString;
 
 /// Expands job commands before scheduling their existing cache entry.
-pub(in crate::format) struct JobExpander<'e, 'tree, 'core> {
+pub(crate) struct JobExpander<'e, 'tree, 'core> {
     expander: &'e mut Expander<'tree, 'core>,
 }
 
@@ -21,7 +21,7 @@ enum RequestAction {
 
 impl<'e, 'tree, 'core> JobExpander<'e, 'tree, 'core> {
     /// Borrows the engine so recursive job expansion keeps the parent limits.
-    pub(in crate::format) fn new(expander: &'e mut Expander<'tree, 'core>) -> Self {
+    pub(crate) fn new(expander: &'e mut Expander<'tree, 'core>) -> Self {
         Self {
             expander,
         }
@@ -34,7 +34,7 @@ impl<'e, 'tree, 'core> JobExpander<'e, 'tree, 'core> {
     /// process before requeuing, and slow or failed starts expose cached diagnostic text.
     /// # Panics
     /// Requires a jobs-enabled tree; panics if the synchronous cache admission invariants are broken.
-    pub(in crate::format) fn output(&mut self, command_bytes: &[u8]) -> BString {
+    pub(crate) fn output(&mut self, command_bytes: &[u8]) -> BString {
         // Step 1: expand the command without nested jobs, time formatting or animation effects.
         let mut next = self
             .expander
@@ -113,13 +113,13 @@ impl<'e, 'tree, 'core> JobExpander<'e, 'tree, 'core> {
                     scope,
                     tree.tag(),
                     command_key,
-                    Box::new(FormatJob::new(
+                    FormatJob::new(
                         client,
                         command,
                         pending_expanded
                             .take()
                             .expect("new format job missing expansion"),
-                    )),
+                    ),
                 )
             });
             let key = match inserted {

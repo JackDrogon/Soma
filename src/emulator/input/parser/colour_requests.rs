@@ -8,14 +8,14 @@ use crate::platform::x11_colour::X11ColourExt;
 use crate::text::is_c_space;
 
 /// Palette and default-colour operations, borrowing the parser's reply destination.
-pub(in crate::emulator::input) struct ColourRequests<'a> {
+pub(crate) struct ColourRequests<'a> {
     input: InputBorrow<'a>,
     parser: &'a mut InputParser,
 }
 
 impl<'a> ColourRequests<'a> {
     /// Borrows parser reply state for one synchronous colour operation on its started writer.
-    pub(in crate::emulator::input) fn new(input: InputBorrow<'a>, parser: &'a mut InputParser) -> Self {
+    pub(crate) fn new(input: InputBorrow<'a>, parser: &'a mut InputParser) -> Self {
         Self {
             input,
             parser,
@@ -24,7 +24,7 @@ impl<'a> ColourRequests<'a> {
 
     /// OSC 4: sets or queries palette entries. A query the palette cannot
     /// answer is passed to the outer terminal.
-    pub(in crate::emulator::input) fn osc_4(&mut self, writer: &mut ScreenWriter<'_>, payload: &[u8]) {
+    pub(crate) fn osc_4(&mut self, writer: &mut ScreenWriter<'_>, payload: &[u8]) {
         let list = parse_osc_4(payload);
         let mut redraw = false;
         for &(index, spec) in &list.items {
@@ -71,7 +71,7 @@ impl<'a> ColourRequests<'a> {
     }
 
     /// OSC 10: sets or queries the pane's default foreground.
-    pub(in crate::emulator::input) fn osc_10(&mut self, writer: &mut ScreenWriter<'_>, payload: &[u8]) {
+    pub(crate) fn osc_10(&mut self, writer: &mut ScreenWriter<'_>, payload: &[u8]) {
         if payload == b"?" {
             let Some(pane_key) = self
                 .parser
@@ -124,14 +124,14 @@ impl<'a> ColourRequests<'a> {
     }
 
     /// OSC 110: resets the pane's default foreground.
-    pub(in crate::emulator::input) fn osc_110(&mut self, writer: &mut ScreenWriter<'_>, payload: &[u8]) {
+    pub(crate) fn osc_110(&mut self, writer: &mut ScreenWriter<'_>, payload: &[u8]) {
         if payload.is_empty() {
             self.set_default_colour(writer, |palette| palette.set_foreground(Colour::Default), false);
         }
     }
 
     /// OSC 11: sets or queries the pane's default background.
-    pub(in crate::emulator::input) fn osc_11(&mut self, writer: &mut ScreenWriter<'_>, payload: &[u8]) {
+    pub(crate) fn osc_11(&mut self, writer: &mut ScreenWriter<'_>, payload: &[u8]) {
         if payload == b"?" {
             let Some(pane) = self
                 .parser
@@ -164,7 +164,7 @@ impl<'a> ColourRequests<'a> {
     }
 
     /// OSC 111: resets the pane's default background.
-    pub(in crate::emulator::input) fn osc_111(&mut self, writer: &mut ScreenWriter<'_>, payload: &[u8]) {
+    pub(crate) fn osc_111(&mut self, writer: &mut ScreenWriter<'_>, payload: &[u8]) {
         if payload.is_empty() {
             self.set_default_colour(writer, |palette| palette.set_background(Colour::Default), true);
         }
@@ -172,7 +172,7 @@ impl<'a> ColourRequests<'a> {
 
     /// Changes a default colour in the palette, marks style (and optionally theme)
     /// changed and redraws. Nothing happens without a palette.
-    pub(in crate::emulator::input) fn set_default_colour(
+    pub(crate) fn set_default_colour(
         &mut self,
         writer: &mut ScreenWriter<'_>,
         change: impl FnOnce(&mut ColourPalette),
@@ -201,7 +201,7 @@ impl<'a> ColourRequests<'a> {
     }
 
     /// OSC 12: sets or queries the cursor colour.
-    pub(in crate::emulator::input) fn osc_12(&mut self, writer: &mut ScreenWriter<'_>, payload: &[u8]) {
+    pub(crate) fn osc_12(&mut self, writer: &mut ScreenWriter<'_>, payload: &[u8]) {
         let screen = writer.screen_mut();
         if payload == b"?" {
             if self
@@ -228,7 +228,7 @@ impl<'a> ColourRequests<'a> {
     }
 
     /// OSC 104: resets the palette entries listed, or all of them.
-    pub(in crate::emulator::input) fn osc_104(&mut self, writer: &mut ScreenWriter<'_>, payload: &[u8]) {
+    pub(crate) fn osc_104(&mut self, writer: &mut ScreenWriter<'_>, payload: &[u8]) {
         if payload.is_empty() {
             self.parser
                 .with_palette(self.input, |palette| {
@@ -261,7 +261,7 @@ impl<'a> ColourRequests<'a> {
 
 /// Items read from an OSC 4 or 104 list, up to the first malformed one.
 #[derive(Debug, PartialEq, Eq)]
-pub(in crate::emulator::input) struct PaletteList<Item> {
+pub(crate) struct PaletteList<Item> {
     pub items: Vec<Item>,
     pub malformed: bool,
 }
@@ -270,7 +270,7 @@ pub(in crate::emulator::input) struct PaletteList<Item> {
 /// as a palette index, none when it is negative or past 255 (overflow
 /// included), and the bytes after it. Without digits `strtol` consumes
 /// nothing, giving 0 and all of `bytes`.
-pub(in crate::emulator::input) fn parse_palette_index(bytes: &[u8]) -> (Option<u8>, &[u8]) {
+pub(crate) fn parse_palette_index(bytes: &[u8]) -> (Option<u8>, &[u8]) {
     let start = bytes
         .iter()
         .position(|&byte| !is_c_space(byte))
@@ -308,7 +308,7 @@ pub(in crate::emulator::input) fn parse_palette_index(bytes: &[u8]) -> (Option<u
 /// The `index;spec` pairs of an OSC 4 payload; a spec is `?` for a query or
 /// a colour. The list stops at an index that is missing its `;` or out of
 /// range.
-pub(in crate::emulator::input) fn parse_osc_4(payload: &[u8]) -> PaletteList<(u8, &[u8])> {
+pub(crate) fn parse_osc_4(payload: &[u8]) -> PaletteList<(u8, &[u8])> {
     let mut items = Vec::new();
     let mut rest = payload;
     while !rest.is_empty() {
@@ -336,7 +336,7 @@ pub(in crate::emulator::input) fn parse_osc_4(payload: &[u8]) -> PaletteList<(u8
 }
 
 /// OSC 112: resets the cursor colour.
-pub(in crate::emulator::input) fn reset_cursor_colour(writer: &mut ScreenWriter<'_>, payload: &[u8]) {
+pub(crate) fn reset_cursor_colour(writer: &mut ScreenWriter<'_>, payload: &[u8]) {
     if payload.is_empty() {
         writer
             .screen_mut()
@@ -346,7 +346,7 @@ pub(in crate::emulator::input) fn reset_cursor_colour(writer: &mut ScreenWriter<
 
 /// The palette indexes of an OSC 104 list (`index[;index...]`), stopping at
 /// one out of range or followed by anything but `;`.
-pub(in crate::emulator::input) fn parse_osc_104(payload: &[u8]) -> PaletteList<u8> {
+pub(crate) fn parse_osc_104(payload: &[u8]) -> PaletteList<u8> {
     let mut items = Vec::new();
     let mut rest = payload;
     while !rest.is_empty() {

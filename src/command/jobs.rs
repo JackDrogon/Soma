@@ -120,11 +120,11 @@ mod tests {
     use crate::app::driver::{RoleDriver, run_role};
     use crate::command::queue::cmdq_next;
     use crate::command::test_support::{initialize_options, parse_command};
+    use crate::deadline::{DeadlineKind, DeadlineOwner};
     use crate::language::ArgValue;
     use crate::language::CmdList;
     use crate::process::{JobCommand, JobNotifications, JobSpec, job_kill_all};
     use crate::queue::cmdq_get_command;
-    use crate::runtime::{DeadlineKind, DeadlineOwner};
 
     /// C job.c:234–238 returns launch failure without complete; job.c:276–277 releases owner state explicitly.
     #[test]
@@ -138,12 +138,12 @@ mod tests {
             initialize_options(&core);
             let command = parse_command(
                 &mut [
-                    ArgValue::from(c"run-shell"),
-                    ArgValue::from(c"-d"),
-                    ArgValue::from(c"60"),
-                    ArgValue::from(c"-c"),
-                    ArgValue::from(c"/"),
-                    ArgValue::from(c":"),
+                    ArgValue::from("run-shell"),
+                    ArgValue::from("-d"),
+                    ArgValue::from("60"),
+                    ArgValue::from("-c"),
+                    ArgValue::from("/"),
+                    ArgValue::from(":"),
                 ],
                 None,
                 0,
@@ -200,7 +200,7 @@ mod tests {
                     .run_shells()
                     .with_registry_mut(|shells| {
                         shells
-                            .run_shell_mut(key)
+                            .get_mut(key)
                             .is_some()
                     })
             );
@@ -220,7 +220,7 @@ mod tests {
                     .run_shells()
                     .with_registry_mut(|shells| {
                         shells
-                            .run_shell_mut(key)
+                            .get_mut(key)
                             .is_none()
                     })
             );

@@ -13,6 +13,7 @@ use crate::client::{ClientBorrow, ClientRegistry};
 use crate::config::ConfigState;
 use crate::config::config_globals::ConfigGlobals;
 use crate::config::options::OptionOwner;
+use crate::deadline::DeadlineState;
 use crate::emulator::screen::Screen;
 use crate::emulator::style_links::StyleHyperlinkStore;
 use crate::emulator::{PaneScreenStore, PaneScreens};
@@ -25,7 +26,6 @@ use crate::platform::text_diagnostics::LoggedCharacterTable;
 use crate::process::process_state::ProcessState;
 use crate::process::{PaneProcessRecord, PaneProcessRegistry};
 use crate::queue::QueueStore;
-use crate::runtime::deadline_state::DeadlineState;
 use crate::runtime::pending_work::PendingWork;
 use crate::text::width::WidthTable;
 

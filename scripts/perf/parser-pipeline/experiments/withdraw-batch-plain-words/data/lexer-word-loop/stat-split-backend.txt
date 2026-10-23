@@ -1,0 +1,31 @@
+TRACE perf-stat probe label=p6a symbol='<parser::command::parser::Context>::parse' address=0x000000000050ec20
+TRACE perf-stat start label=p6a kind=base filter=^nomatch$
+TRACE perf-stat start label=p6a kind=run filter=^lex-grammar-ast/synthetic10k/descent$
+TRACE perf-stat probe label=w1a symbol='<parser::command::parser::Context>::parse' address=0x000000000050f030
+TRACE perf-stat start label=w1a kind=base filter=^nomatch$
+TRACE perf-stat start label=w1a kind=run filter=^lex-grammar-ast/synthetic10k/descent$
+TRACE perf-stat probe label=w2a symbol='<parser::command::parser::Context>::parse' address=0x000000000050f190
+TRACE perf-stat start label=w2a kind=base filter=^nomatch$
+TRACE perf-stat start label=w2a kind=run filter=^lex-grammar-ast/synthetic10k/descent$
+TRACE perf-stat probe label=w3a symbol='<parser::command::parser::Context>::parse' address=0x000000000050f170
+TRACE perf-stat start label=w3a kind=base filter=^nomatch$
+TRACE perf-stat start label=w3a kind=run filter=^lex-grammar-ast/synthetic10k/descent$
+TRACE perf-stat probe label=w3b symbol='<parser::command::parser::Context>::parse' address=0x000000000050f170
+TRACE perf-stat start label=w3b kind=base filter=^nomatch$
+TRACE perf-stat start label=w3b kind=run filter=^lex-grammar-ast/synthetic10k/descent$
+TRACE perf-stat probe label=w2b symbol='<parser::command::parser::Context>::parse' address=0x000000000050f190
+TRACE perf-stat start label=w2b kind=base filter=^nomatch$
+TRACE perf-stat start label=w2b kind=run filter=^lex-grammar-ast/synthetic10k/descent$
+TRACE perf-stat probe label=w1b symbol='<parser::command::parser::Context>::parse' address=0x000000000050f030
+TRACE perf-stat start label=w1b kind=base filter=^nomatch$
+TRACE perf-stat start label=w1b kind=run filter=^lex-grammar-ast/synthetic10k/descent$
+TRACE perf-stat probe label=p6b symbol='<parser::command::parser::Context>::parse' address=0x000000000050ec20
+TRACE perf-stat start label=p6b kind=base filter=^nomatch$
+TRACE perf-stat start label=p6b kind=run filter=^lex-grammar-ast/synthetic10k/descent$
+per iteration                        p6a           w1a           w2a           w3a           w3b           w2b           w1b           p6b
+iterations                           709           701           695           707           709           698           710           713
+cycles:u                      1.9402e+07    1.9485e+07    1.9856e+07    1.9366e+07    1.9425e+07    1.9826e+07    1.9456e+07    1.9445e+07
+instructions:u                6.5328e+07    6.5552e+07    6.6246e+07    6.5135e+07    6.5135e+07    6.6246e+07    6.5552e+07    6.5328e+07
+ls_bad_status2.stli_other:u    1.2009e+06    1.0279e+06    9.5048e+05    9.1819e+05    1.0142e+06    9.5466e+05    1.0232e+06    1.1875e+06
+branch-misses:u                    74456         72520         72837         73323         73375         72576         73086         74086
+cpu55 busy=0%

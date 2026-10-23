@@ -1,0 +1,38 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 32K of event 'cycles:u'
+# Event count (approx.): 27768245941
+#
+# Overhead       Samples  Symbol                                                                                                                                                         IPC   [IPC Coverage]
+# ........  ............  .............................................................................................................................................................  ....................
+#
+    19.86%          6460  [.] <parser::command::parser::grammar::Parser<parser::command::parser::lexer::BufferInput>>::fill_lookahead                                                    -      -            
+    10.12%          3293  [.] <parser::command::parser::Context>::parse                                                                                                                  -      -            
+     8.46%          2750  [.] <parser::command::parser::Context>::build                                                                                                                  -      -            
+     5.17%          1682  [.] <parser::command::arguments::ArgumentParseSpec>::parse_into                                                                                                -      -            
+     4.52%          1468  [.] <parser::command::arguments::Args>::set                                                                                                                    -      -            
+     4.37%          1420  [.] <parser::command::parser::lexer::Lexer<parser::command::parser::lexer::BufferInput>>::read_word                                                            -      -            
+     4.20%          1369  [.] <parser::command::cmd::CmdList>::drain_commands                                                                                                            -      -            
+     3.35%          1090  [.] <parser::command::cmd::CmdList>::parse_append                                                                                                              -      -            
+     3.07%           998  [.] <parser::command::parser::lexer::BlockCache>::run_length_across::<parser::command::parser::lexer::BufferInput>                                             -      -            
+     2.84%           923  [.] parser::command::cmd::cmd_find                                                                                                                             -      -            
+     2.73%           889  [.] <parser::command::arg_string::ArgString>::from_window                                                                                                      -      -            
+     2.25%           731  [.] <parser::command::parser::tree::Builder>::enter_list                                                                                                       -      -            
+     2.19%           713  [.] <parser::command::arguments::Args>::parse_flag_argument                                                                                                    -      -            
+     2.17%           716  [.] _int_malloc                                                                                                                                                -      -            
+     2.15%           709  [.] __memmove_avx_unaligned_erms                                                                                                                               -      -            
+     1.91%           622  [.] <alloc::vec::Vec<parser::command::parser::tree::ParseArgument>>::extend_trusted::<alloc::vec::drain::Drain<parser::command::parser::tree::ParseArgument>>  -      -            
+     1.72%           559  [.] core::ptr::drop_glue::<[parser::command::arguments::ArgValue]>                                                                                             -      -            
+     1.61%           524  [.] _int_free_merge_chunk                                                                                                                                      -      -            
+     1.58%           517  [.] __memcmp_avx2_movbe                                                                                                                                        -      -            
+     1.31%           427  [.] <parser::command::parser::grammar::Parser<parser::command::parser::lexer::BufferInput>>::shift                                                             -      -            
+     1.15%           375  [.] core::ptr::drop_glue::<parser::command::cmd::CmdList>                                                                                                      -      -            
+     1.04%           338  [.] _int_free_chunk                                                                                                                                            -      -            
+
+
+#
+# (Cannot load tips.txt file, please install perf!)
+#

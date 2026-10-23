@@ -70,7 +70,6 @@ impl ResolvedTarget {
 mod tests {
     use super::ResolvedTarget;
     use crate::kernel::model_key::PaneKey;
-    use crate::kernel::slots::GenerationalKey;
     use std::mem::needs_drop;
 
     #[test]

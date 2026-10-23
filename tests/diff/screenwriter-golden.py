@@ -91,8 +91,12 @@ def replay(binary, directory, case):
         subprocess.run(command + ["new-session", "-d", "-s", "golden", "-x", "20", "-y", "5",
                                   "-c", str(directory), shell], check=True, timeout=5,
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        subprocess.run(command + ["set", "-g", "status", "off"], check=True, timeout=5,
-                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        # The first pane output after `exec cat` renames the window, and the rename's empty status/border redraw
+        # lands inside or after the capture depending on host load (tmux checks names at most every 500 ms and
+        # redraws on the next loop), so automatic renaming is off along with the status line.
+        for option in (["status", "off"], ["automatic-rename", "off"]):
+            subprocess.run(command + ["set", "-g", *option], check=True, timeout=5,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         for setup in case.get("setup", []):
             trace("setup", f"{directory} command={setup}")
             subprocess.run(command + setup, check=True, timeout=5,

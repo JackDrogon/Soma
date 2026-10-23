@@ -125,8 +125,8 @@ def sentinel_findings(lines):
 
 
 def main():
-    root = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "src")
-    for path in sorted(root.rglob("*.rs")):
+    roots = [pathlib.Path(argument) for argument in sys.argv[1:]] or [pathlib.Path("src")]
+    for path in sorted(path for root in roots for path in root.rglob("*.rs")):
         lines = production_lines(path)
         findings = sorted([*declaration_findings(lines), *return_findings(lines), *sentinel_findings(lines)])
         ordinals = collections.Counter()

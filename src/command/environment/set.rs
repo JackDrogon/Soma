@@ -7,7 +7,7 @@ use crate::kernel::queue_item::QueueFlow;
 use crate::language::Command;
 use bstr::{BString, ByteSlice};
 
-pub(in crate::command) const CMD_SET_ENVIRONMENT_EXEC: CmdExec = cmd_set_environment_exec;
+pub(crate) const CMD_SET_ENVIRONMENT_EXEC: CmdExec = cmd_set_environment_exec;
 /// Executes `set-environment`, port of `cmd_set_environment_exec()` in `cmd-set-environment.c`.
 /// Updates the global (`-g`) or resolved `-t` session environment: `-F` expands, `-h` hides, `-u`
 /// removes, and `-r` marks a variable unset. Reports invalid names/value combinations or missing sessions.

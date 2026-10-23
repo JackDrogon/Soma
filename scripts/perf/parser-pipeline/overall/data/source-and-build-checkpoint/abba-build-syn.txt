@@ -1,0 +1,8 @@
+per iteration                        p8a           p9a           p9b           p8b
+iterations                           342           403           405           342
+cycles:u                      4.0059e+07    3.3984e+07     3.379e+07    3.9841e+07
+instructions:u                1.2306e+08    1.0931e+08    1.0931e+08    1.2306e+08
+ls_bad_status2.stli_other:u    3.8884e+06     2.355e+06    2.3612e+06     3.894e+06
+branch-misses:u               1.1665e+05    1.1457e+05    1.1305e+05    1.1582e+05
+de_dis_uop_queue_empty_di0:u    1.6072e+06    1.7939e+06    1.7732e+06    1.5337e+06
+== build-syn rc=0 cpu55=10permille (20/1953)

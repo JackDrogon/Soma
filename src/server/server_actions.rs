@@ -1,6 +1,7 @@
 use super::ServerBorrow;
 use crate::client::DetachMode;
 use crate::config::options::OptionOwner;
+use crate::deadline::{DeadlineKind, DeadlineOwner};
 use crate::emulator::screen::ScreenMode;
 use crate::emulator::screen_write::ScreenWriter;
 use crate::events::{Notification, NotificationData};
@@ -18,7 +19,6 @@ use crate::platform::get_timer;
 use crate::platform::log::LogBytes;
 use crate::platform::sig2name;
 use crate::process::PaneIo;
-use crate::runtime::{DeadlineKind, DeadlineOwner};
 use crate::server::client_terminal;
 use crate::server::window_resizes::WindowResizes;
 use crate::server::{ServerSessions, layout_fix, server_client_lost, session_links, set_client_session};
@@ -316,7 +316,7 @@ impl<'a> ServerActions<'a> {
                 pane_id.get(),
                 if reads_blocked { "off" } else { "on" },
             );
-            crate::runtime::probe::observe_pane_maintenance(
+            crate::resource_probe::observe_pane_maintenance(
                 pane_id.get(),
                 attached_clients,
                 reads_blocked,
@@ -1597,7 +1597,7 @@ mod tests {
                 .mux_borrow()
                 .with_registry_mut(|registry| {
                     [0, 1].map(|_| {
-                        let key = registry.insert_window(Box::new(window_empty()));
+                        let key = registry.insert_window(window_empty());
                         registry
                             .window_mut(key)
                             .unwrap()
@@ -1736,7 +1736,7 @@ mod tests {
             let link = core
                 .mux_borrow()
                 .with_registry_mut(|registry| {
-                    let window = registry.insert_window(Box::new(window_empty()));
+                    let window = registry.insert_window(window_empty());
                     registry
                         .window_mut(window)
                         .unwrap()

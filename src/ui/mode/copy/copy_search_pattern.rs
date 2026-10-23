@@ -31,7 +31,7 @@ impl<'a> CopySearchPattern<'a> {
             });
         }
         let pattern = GridText::new(grid).stringify(0, 0..grid.width());
-        let regex = PosixRegex::new(pattern.to_bytes(), case_insensitive)?;
+        let regex = PosixRegex::new(&pattern, case_insensitive)?;
         Some(Self {
             grid,
             case_insensitive,

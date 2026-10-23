@@ -12,7 +12,7 @@ use crate::server::ServerSessions;
 use crate::server::session_links;
 
 use bstr::BStr;
-pub(in crate::command) const CMD_KILL_SESSION_EXEC: CmdExec = cmd_kill_session_exec;
+pub(crate) const CMD_KILL_SESSION_EXEC: CmdExec = cmd_kill_session_exec;
 /// Executes `kill-session`, port of `cmd_kill_session_exec()` in `cmd-kill-session.c`.
 /// Clears `-t` alerts (`-C`), kills its group (`-g`), or kills the target/other sessions (`-a`, optional
 /// `-f` filter). Invalid filter combinations fail; clients move before each session is destroyed.

@@ -34,7 +34,7 @@ impl<'a> ArgsCopyFrame<'a> {
             words
                 .iter()
                 .map(|word| word.as_slice()),
-            c"args_copy",
+            "args_copy",
         );
         copy.values_mut()
             .reserve(

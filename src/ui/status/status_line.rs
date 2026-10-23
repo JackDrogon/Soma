@@ -1,12 +1,12 @@
 use crate::client::Client;
+use crate::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
 use crate::emulator::screen::Screen;
 use crate::kernel::cell::Cell;
 use crate::kernel::client_flags::ClientFlags;
 use crate::kernel::error::bytes::ByteWriter;
 use crate::kernel::model_key::ClientKey;
-use crate::platform::bytes::build_c_string;
+use crate::platform::bytes::built_bytes;
 use crate::platform::log::LogBytes;
-use crate::runtime::{DeadlineKind, DeadlineOwner, DueDeadline};
 use crate::tty::TtyFlags;
 use crate::ui::UiBorrow;
 use crate::ui::client_view::ClientViewState;
@@ -65,7 +65,7 @@ impl StatusLine {
     }
 
     /// The column committed by the last prompt drawing.
-    pub(in crate::ui) fn prompt_column(&self) -> u32 {
+    pub(crate) fn prompt_column(&self) -> u32 {
         self.prompt_cx
     }
 
@@ -186,7 +186,7 @@ pub fn status_message_set(
     no_freeze: bool,
     build: impl FnOnce(&mut ByteWriter),
 ) {
-    let text = BString::from(build_c_string(build).into_bytes());
+    let text = built_bytes(build);
     crate::log_debug!("status_message_set: {}", LogBytes::new(&text));
     let Some(client_key) = client_key else {
         log_status_message(ui, None, &text);
@@ -703,8 +703,6 @@ mod tests {
         //! read `display-time` from nor a running event loop to arm a deadline. The
         //! expiry path is not directly asserted by these tests or the existing PTY evidence.
 
-        use std::ffi::CStr;
-
         use crate::app::core::CoreState;
         use crate::app::role::server::tests::message::MessageFixture;
         use crate::app::test_support::connect_client;
@@ -718,8 +716,8 @@ mod tests {
         use super::super::*;
 
         /// Gives one option its table default in an already-created set.
-        fn default_option(set: &mut OptionStore, name: &CStr) {
-            let definition = OptionDef::find(name.to_bytes()).unwrap_or_else(|| panic!("{name:?} is not known"));
+        fn default_option(set: &mut OptionStore, name: &str) {
+            let definition = OptionDef::find(name.as_bytes()).unwrap_or_else(|| panic!("{name:?} is not known"));
             set.set_default(definition, None);
         }
 
@@ -739,13 +737,13 @@ mod tests {
                     let mut options = globals
                         .global_session_options()
                         .borrow_mut();
-                    default_option(&mut options, c"status");
+                    default_option(&mut options, "status");
                 }
                 {
                     let mut options = globals
                         .global_options()
                         .borrow_mut();
-                    default_option(&mut options, c"extended-keys");
+                    default_option(&mut options, "extended-keys");
                 }
                 Self
             }

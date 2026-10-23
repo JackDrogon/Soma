@@ -1,0 +1,19 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+# symbol: __memmove_avx_unaligned_erms
+#
+# Total Lost Samples: 375
+#
+# Samples: 65K of event 'cpu/cpu-cycles,period=100003/u'
+# Event count (approx.): 6582797478
+#
+# Overhead  Command          Shared Object
+# ........  ...............  .............
+#
+     9.93%  parser-criterio  libc.so.6    
+     0.00%  gnuplot          libc.so.6    
+
+
+#
+# (Cannot load tips.txt file, please install perf!)
+#

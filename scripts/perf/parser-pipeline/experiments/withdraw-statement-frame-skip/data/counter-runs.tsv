@@ -1,0 +1,1537 @@
+file	csv_row
+grammar-candidates/statement-frame-skip-abba-synthetic/basea.base.csv	# started on Tue Oct  6 14:55:26 2026
+grammar-candidates/statement-frame-skip-abba-synthetic/basea.base.csv	
+grammar-candidates/statement-frame-skip-abba-synthetic/basea.base.csv	466834009,,cycles:u,191617749,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/basea.base.csv	1238272888,,instructions:u,191617749,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/basea.base.csv	44391694,,ls_bad_status2.stli_other:u,191617749,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/basea.base.csv	1380068,,branch-misses:u,191617749,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/basea.base.csv	22182453,,de_dis_uop_queue_empty_di0:u,191617749,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/basea.base.csv	16,,probe_parser:ctxparse_basea,191617749,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/basea.run.csv	# started on Tue Oct  6 14:55:26 2026
+grammar-candidates/statement-frame-skip-abba-synthetic/basea.run.csv	
+grammar-candidates/statement-frame-skip-abba-synthetic/basea.run.csv	14340592695,,cycles:u,4248257462,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/basea.run.csv	46481821539,,instructions:u,4248257462,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/basea.run.csv	921308618,,ls_bad_status2.stli_other:u,4248257462,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/basea.run.csv	59421947,,branch-misses:u,4248257462,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/basea.run.csv	871840306,,de_dis_uop_queue_empty_di0:u,4248257462,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/basea.run.csv	827,,probe_parser:ctxparse_basea,4248257462,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/baseb.base.csv	# started on Tue Oct  6 14:55:40 2026
+grammar-candidates/statement-frame-skip-abba-synthetic/baseb.base.csv	
+grammar-candidates/statement-frame-skip-abba-synthetic/baseb.base.csv	468230365,,cycles:u,192238597,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/baseb.base.csv	1238269993,,instructions:u,192238597,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/baseb.base.csv	44865973,,ls_bad_status2.stli_other:u,192238597,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/baseb.base.csv	1391384,,branch-misses:u,192238597,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/baseb.base.csv	21222808,,de_dis_uop_queue_empty_di0:u,192238597,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/baseb.base.csv	16,,probe_parser:ctxparse_baseb,192238597,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/baseb.run.csv	# started on Tue Oct  6 14:55:41 2026
+grammar-candidates/statement-frame-skip-abba-synthetic/baseb.run.csv	
+grammar-candidates/statement-frame-skip-abba-synthetic/baseb.run.csv	14252221683,,cycles:u,4222372623,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/baseb.run.csv	46481865318,,instructions:u,4222372623,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/baseb.run.csv	925843408,,ls_bad_status2.stli_other:u,4222372623,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/baseb.run.csv	59210109,,branch-misses:u,4222372623,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/baseb.run.csv	837299934,,de_dis_uop_queue_empty_di0:u,4222372623,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/baseb.run.csv	827,,probe_parser:ctxparse_baseb,4222372623,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/ga.base.csv	# started on Tue Oct  6 14:55:31 2026
+grammar-candidates/statement-frame-skip-abba-synthetic/ga.base.csv	
+grammar-candidates/statement-frame-skip-abba-synthetic/ga.base.csv	478408693,,cycles:u,196037222,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/ga.base.csv	1248722529,,instructions:u,196037222,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/ga.base.csv	47692286,,ls_bad_status2.stli_other:u,196037222,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/ga.base.csv	1386821,,branch-misses:u,196037222,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/ga.base.csv	23134536,,de_dis_uop_queue_empty_di0:u,196037222,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/ga.base.csv	16,,probe_parser:ctxparse_ga,196037222,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/ga.run.csv	# started on Tue Oct  6 14:55:31 2026
+grammar-candidates/statement-frame-skip-abba-synthetic/ga.run.csv	
+grammar-candidates/statement-frame-skip-abba-synthetic/ga.run.csv	14194019474,,cycles:u,4202349921,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/ga.run.csv	41048381490,,instructions:u,4202349921,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/ga.run.csv	1336747695,,ls_bad_status2.stli_other:u,4202349921,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/ga.run.csv	48929764,,branch-misses:u,4202349921,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/ga.run.csv	780133015,,de_dis_uop_queue_empty_di0:u,4202349921,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/ga.run.csv	706,,probe_parser:ctxparse_ga,4202349921,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/gb.base.csv	# started on Tue Oct  6 14:55:35 2026
+grammar-candidates/statement-frame-skip-abba-synthetic/gb.base.csv	
+grammar-candidates/statement-frame-skip-abba-synthetic/gb.base.csv	482638786,,cycles:u,197706436,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/gb.base.csv	1248723931,,instructions:u,197706436,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/gb.base.csv	47650560,,ls_bad_status2.stli_other:u,197706436,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/gb.base.csv	1372038,,branch-misses:u,197706436,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/gb.base.csv	22482019,,de_dis_uop_queue_empty_di0:u,197706436,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/gb.base.csv	16,,probe_parser:ctxparse_gb,197706436,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/gb.run.csv	# started on Tue Oct  6 14:55:36 2026
+grammar-candidates/statement-frame-skip-abba-synthetic/gb.run.csv	
+grammar-candidates/statement-frame-skip-abba-synthetic/gb.run.csv	14179521894,,cycles:u,4197897597,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/gb.run.csv	40644628113,,instructions:u,4197897597,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/gb.run.csv	1323109442,,ls_bad_status2.stli_other:u,4197897597,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/gb.run.csv	49393760,,branch-misses:u,4197897597,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/gb.run.csv	780629269,,de_dis_uop_queue_empty_di0:u,4197897597,100.00,,
+grammar-candidates/statement-frame-skip-abba-synthetic/gb.run.csv	699,,probe_parser:ctxparse_gb,4197897597,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/basea.base.csv	# started on Tue Oct  6 14:56:40 2026
+grammar-candidates/statement-frame-skip-abba2-default/basea.base.csv	
+grammar-candidates/statement-frame-skip-abba2-default/basea.base.csv	474709715,,cycles:u,196936307,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/basea.base.csv	1238267400,,instructions:u,196936307,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/basea.base.csv	44801244,,ls_bad_status2.stli_other:u,196936307,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/basea.base.csv	1388752,,branch-misses:u,196936307,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/basea.base.csv	22033819,,de_dis_uop_queue_empty_di0:u,196936307,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/basea.base.csv	16,,probe_parser:ctxparse_basea,196936307,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/basea.run.csv	# started on Tue Oct  6 14:56:40 2026
+grammar-candidates/statement-frame-skip-abba2-default/basea.run.csv	
+grammar-candidates/statement-frame-skip-abba2-default/basea.run.csv	14248232543,,cycles:u,4246352883,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/basea.run.csv	46017435842,,instructions:u,4246352883,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/basea.run.csv	894484816,,ls_bad_status2.stli_other:u,4246352883,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/basea.run.csv	54435993,,branch-misses:u,4246352883,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/basea.run.csv	946041599,,de_dis_uop_queue_empty_di0:u,4246352883,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/basea.run.csv	23476,,probe_parser:ctxparse_basea,4246352883,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/baseb.base.csv	# started on Tue Oct  6 14:56:55 2026
+grammar-candidates/statement-frame-skip-abba2-default/baseb.base.csv	
+grammar-candidates/statement-frame-skip-abba2-default/baseb.base.csv	650955343,,cycles:u,261313173,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/baseb.base.csv	1238270101,,instructions:u,261313173,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/baseb.base.csv	33648871,,ls_bad_status2.stli_other:u,261313173,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/baseb.base.csv	1491116,,branch-misses:u,261313173,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/baseb.base.csv	62864046,,de_dis_uop_queue_empty_di0:u,261313173,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/baseb.base.csv	16,,probe_parser:ctxparse_baseb,261313173,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/baseb.run.csv	# started on Tue Oct  6 14:56:55 2026
+grammar-candidates/statement-frame-skip-abba2-default/baseb.run.csv	
+grammar-candidates/statement-frame-skip-abba2-default/baseb.run.csv	13674559863,,cycles:u,4075962690,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/baseb.run.csv	39287141322,,instructions:u,4075962690,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/baseb.run.csv	759569699,,ls_bad_status2.stli_other:u,4075962690,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/baseb.run.csv	49564599,,branch-misses:u,4075962690,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/baseb.run.csv	1148864583,,de_dis_uop_queue_empty_di0:u,4075962690,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/baseb.run.csv	19950,,probe_parser:ctxparse_baseb,4075962690,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/ga.base.csv	# started on Tue Oct  6 14:56:45 2026
+grammar-candidates/statement-frame-skip-abba2-default/ga.base.csv	
+grammar-candidates/statement-frame-skip-abba2-default/ga.base.csv	500301427,,cycles:u,203878269,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/ga.base.csv	1248720481,,instructions:u,203878269,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/ga.base.csv	45991050,,ls_bad_status2.stli_other:u,203878269,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/ga.base.csv	1375012,,branch-misses:u,203878269,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/ga.base.csv	26934695,,de_dis_uop_queue_empty_di0:u,203878269,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/ga.base.csv	16,,probe_parser:ctxparse_ga,203878269,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/ga.run.csv	# started on Tue Oct  6 14:56:45 2026
+grammar-candidates/statement-frame-skip-abba2-default/ga.run.csv	
+grammar-candidates/statement-frame-skip-abba2-default/ga.run.csv	14127983597,,cycles:u,4204988010,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/ga.run.csv	40750641907,,instructions:u,4204988010,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/ga.run.csv	1361836082,,ls_bad_status2.stli_other:u,4204988010,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/ga.run.csv	44242933,,branch-misses:u,4204988010,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/ga.run.csv	768829491,,de_dis_uop_queue_empty_di0:u,4204988010,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/ga.run.csv	19974,,probe_parser:ctxparse_ga,4204988010,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/gb.base.csv	# started on Tue Oct  6 14:56:50 2026
+grammar-candidates/statement-frame-skip-abba2-default/gb.base.csv	
+grammar-candidates/statement-frame-skip-abba2-default/gb.base.csv	509043117,,cycles:u,206825252,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/gb.base.csv	1248722718,,instructions:u,206825252,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/gb.base.csv	46236713,,ls_bad_status2.stli_other:u,206825252,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/gb.base.csv	1408690,,branch-misses:u,206825252,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/gb.base.csv	27305207,,de_dis_uop_queue_empty_di0:u,206825252,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/gb.base.csv	16,,probe_parser:ctxparse_gb,206825252,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/gb.run.csv	# started on Tue Oct  6 14:56:50 2026
+grammar-candidates/statement-frame-skip-abba2-default/gb.run.csv	
+grammar-candidates/statement-frame-skip-abba2-default/gb.run.csv	15428489045,,cycles:u,4589096214,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/gb.run.csv	41009980784,,instructions:u,4589096214,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/gb.run.csv	1308280956,,ls_bad_status2.stli_other:u,4589096214,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/gb.run.csv	45607272,,branch-misses:u,4589096214,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/gb.run.csv	1113392556,,de_dis_uop_queue_empty_di0:u,4589096214,100.00,,
+grammar-candidates/statement-frame-skip-abba2-default/gb.run.csv	20105,,probe_parser:ctxparse_gb,4589096214,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/basea.base.csv	# started on Tue Oct  6 14:57:54 2026
+grammar-candidates/statement-frame-skip-abba3-long/basea.base.csv	
+grammar-candidates/statement-frame-skip-abba3-long/basea.base.csv	472199900,,cycles:u,190599314,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/basea.base.csv	1238243119,,instructions:u,190599314,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/basea.base.csv	44079135,,ls_bad_status2.stli_other:u,190599314,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/basea.base.csv	1395555,,branch-misses:u,190599314,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/basea.base.csv	23444767,,de_dis_uop_queue_empty_di0:u,190599314,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/basea.base.csv	16,,probe_parser:ctxparse_basea,190599314,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/basea.run.csv	# started on Tue Oct  6 14:57:54 2026
+grammar-candidates/statement-frame-skip-abba3-long/basea.run.csv	
+grammar-candidates/statement-frame-skip-abba3-long/basea.run.csv	16121024329,,cycles:u,4806244444,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/basea.run.csv	57061605635,,instructions:u,4806244444,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/basea.run.csv	2680049156,,ls_bad_status2.stli_other:u,4806244444,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/basea.run.csv	9319418,,branch-misses:u,4806244444,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/basea.run.csv	262269296,,de_dis_uop_queue_empty_di0:u,4806244444,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/basea.run.csv	22281,,probe_parser:ctxparse_basea,4806244444,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/baseb.base.csv	# started on Tue Oct  6 14:58:09 2026
+grammar-candidates/statement-frame-skip-abba3-long/baseb.base.csv	
+grammar-candidates/statement-frame-skip-abba3-long/baseb.base.csv	474622431,,cycles:u,194366261,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/baseb.base.csv	1238240350,,instructions:u,194366261,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/baseb.base.csv	44046703,,ls_bad_status2.stli_other:u,194366261,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/baseb.base.csv	1392308,,branch-misses:u,194366261,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/baseb.base.csv	23507410,,de_dis_uop_queue_empty_di0:u,194366261,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/baseb.base.csv	16,,probe_parser:ctxparse_baseb,194366261,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/baseb.run.csv	# started on Tue Oct  6 14:58:09 2026
+grammar-candidates/statement-frame-skip-abba3-long/baseb.run.csv	
+grammar-candidates/statement-frame-skip-abba3-long/baseb.run.csv	15237451611,,cycles:u,4548281237,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/baseb.run.csv	55893410437,,instructions:u,4548281237,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/baseb.run.csv	2756999658,,ls_bad_status2.stli_other:u,4548281237,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/baseb.run.csv	9041856,,branch-misses:u,4548281237,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/baseb.run.csv	162248891,,de_dis_uop_queue_empty_di0:u,4548281237,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/baseb.run.csv	21815,,probe_parser:ctxparse_baseb,4548281237,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/ga.base.csv	# started on Tue Oct  6 14:57:59 2026
+grammar-candidates/statement-frame-skip-abba3-long/ga.base.csv	
+grammar-candidates/statement-frame-skip-abba3-long/ga.base.csv	481284207,,cycles:u,192488162,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/ga.base.csv	1248722728,,instructions:u,192488162,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/ga.base.csv	47296762,,ls_bad_status2.stli_other:u,192488162,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/ga.base.csv	1369382,,branch-misses:u,192488162,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/ga.base.csv	23299888,,de_dis_uop_queue_empty_di0:u,192488162,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/ga.base.csv	16,,probe_parser:ctxparse_ga,192488162,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/ga.run.csv	# started on Tue Oct  6 14:58:00 2026
+grammar-candidates/statement-frame-skip-abba3-long/ga.run.csv	
+grammar-candidates/statement-frame-skip-abba3-long/ga.run.csv	13137575522,,cycles:u,3942550369,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/ga.run.csv	48619994993,,instructions:u,3942550369,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/ga.run.csv	1982482332,,ls_bad_status2.stli_other:u,3942550369,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/ga.run.csv	8466902,,branch-misses:u,3942550369,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/ga.run.csv	211091085,,de_dis_uop_queue_empty_di0:u,3942550369,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/ga.run.csv	19532,,probe_parser:ctxparse_ga,3942550369,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/gb.base.csv	# started on Tue Oct  6 14:58:04 2026
+grammar-candidates/statement-frame-skip-abba3-long/gb.base.csv	
+grammar-candidates/statement-frame-skip-abba3-long/gb.base.csv	492161643,,cycles:u,200047839,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/gb.base.csv	1248726069,,instructions:u,200047839,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/gb.base.csv	47174973,,ls_bad_status2.stli_other:u,200047839,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/gb.base.csv	1416035,,branch-misses:u,200047839,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/gb.base.csv	26968462,,de_dis_uop_queue_empty_di0:u,200047839,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/gb.base.csv	16,,probe_parser:ctxparse_gb,200047839,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/gb.run.csv	# started on Tue Oct  6 14:58:04 2026
+grammar-candidates/statement-frame-skip-abba3-long/gb.run.csv	
+grammar-candidates/statement-frame-skip-abba3-long/gb.run.csv	13079084142,,cycles:u,3932193252,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/gb.run.csv	47763074104,,instructions:u,3932193252,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/gb.run.csv	1929887747,,ls_bad_status2.stli_other:u,3932193252,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/gb.run.csv	8391213,,branch-misses:u,3932193252,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/gb.run.csv	239924982,,de_dis_uop_queue_empty_di0:u,3932193252,100.00,,
+grammar-candidates/statement-frame-skip-abba3-long/gb.run.csv	19179,,probe_parser:ctxparse_gb,3932193252,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/basea.base.csv	# started on Tue Oct  6 14:58:33 2026
+grammar-candidates/statement-frame-skip-abba4-blocks/basea.base.csv	
+grammar-candidates/statement-frame-skip-abba4-blocks/basea.base.csv	479365829,,cycles:u,196408391,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/basea.base.csv	1238243083,,instructions:u,196408391,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/basea.base.csv	43101509,,ls_bad_status2.stli_other:u,196408391,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/basea.base.csv	1401319,,branch-misses:u,196408391,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/basea.base.csv	24039531,,de_dis_uop_queue_empty_di0:u,196408391,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/basea.base.csv	16,,probe_parser:ctxparse_basea,196408391,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/basea.run.csv	# started on Tue Oct  6 14:58:34 2026
+grammar-candidates/statement-frame-skip-abba4-blocks/basea.run.csv	
+grammar-candidates/statement-frame-skip-abba4-blocks/basea.run.csv	14352167146,,cycles:u,4269327291,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/basea.run.csv	53811890482,,instructions:u,4269327291,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/basea.run.csv	1278965572,,ls_bad_status2.stli_other:u,4269327291,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/basea.run.csv	10903488,,branch-misses:u,4269327291,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/basea.run.csv	287973878,,de_dis_uop_queue_empty_di0:u,4269327291,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/basea.run.csv	15049,,probe_parser:ctxparse_basea,4269327291,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/baseb.base.csv	# started on Tue Oct  6 14:58:48 2026
+grammar-candidates/statement-frame-skip-abba4-blocks/baseb.base.csv	
+grammar-candidates/statement-frame-skip-abba4-blocks/baseb.base.csv	482688362,,cycles:u,201304931,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/baseb.base.csv	1238245062,,instructions:u,201304931,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/baseb.base.csv	42305971,,ls_bad_status2.stli_other:u,201304931,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/baseb.base.csv	1375623,,branch-misses:u,201304931,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/baseb.base.csv	25200709,,de_dis_uop_queue_empty_di0:u,201304931,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/baseb.base.csv	16,,probe_parser:ctxparse_baseb,201304931,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/baseb.run.csv	# started on Tue Oct  6 14:58:48 2026
+grammar-candidates/statement-frame-skip-abba4-blocks/baseb.run.csv	
+grammar-candidates/statement-frame-skip-abba4-blocks/baseb.run.csv	14229464941,,cycles:u,4241752552,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/baseb.run.csv	52056329746,,instructions:u,4241752552,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/baseb.run.csv	1194621718,,ls_bad_status2.stli_other:u,4241752552,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/baseb.run.csv	10590576,,branch-misses:u,4241752552,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/baseb.run.csv	372989942,,de_dis_uop_queue_empty_di0:u,4241752552,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/baseb.run.csv	14547,,probe_parser:ctxparse_baseb,4241752552,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/ga.base.csv	# started on Tue Oct  6 14:58:38 2026
+grammar-candidates/statement-frame-skip-abba4-blocks/ga.base.csv	
+grammar-candidates/statement-frame-skip-abba4-blocks/ga.base.csv	487141173,,cycles:u,199713523,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/ga.base.csv	1248718332,,instructions:u,199713523,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/ga.base.csv	47113299,,ls_bad_status2.stli_other:u,199713523,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/ga.base.csv	1368222,,branch-misses:u,199713523,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/ga.base.csv	23988511,,de_dis_uop_queue_empty_di0:u,199713523,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/ga.base.csv	16,,probe_parser:ctxparse_ga,199713523,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/ga.run.csv	# started on Tue Oct  6 14:58:39 2026
+grammar-candidates/statement-frame-skip-abba4-blocks/ga.run.csv	
+grammar-candidates/statement-frame-skip-abba4-blocks/ga.run.csv	14338425289,,cycles:u,4262459681,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/ga.run.csv	38320886173,,instructions:u,4262459681,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/ga.run.csv	2141673514,,ls_bad_status2.stli_other:u,4262459681,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/ga.run.csv	7437083,,branch-misses:u,4262459681,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/ga.run.csv	255793947,,de_dis_uop_queue_empty_di0:u,4262459681,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/ga.run.csv	9541,,probe_parser:ctxparse_ga,4262459681,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/gb.base.csv	# started on Tue Oct  6 14:58:43 2026
+grammar-candidates/statement-frame-skip-abba4-blocks/gb.base.csv	
+grammar-candidates/statement-frame-skip-abba4-blocks/gb.base.csv	510565074,,cycles:u,205702847,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/gb.base.csv	1248723554,,instructions:u,205702847,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/gb.base.csv	47086501,,ls_bad_status2.stli_other:u,205702847,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/gb.base.csv	1377230,,branch-misses:u,205702847,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/gb.base.csv	27146638,,de_dis_uop_queue_empty_di0:u,205702847,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/gb.base.csv	16,,probe_parser:ctxparse_gb,205702847,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/gb.run.csv	# started on Tue Oct  6 14:58:44 2026
+grammar-candidates/statement-frame-skip-abba4-blocks/gb.run.csv	
+grammar-candidates/statement-frame-skip-abba4-blocks/gb.run.csv	14180620107,,cycles:u,4219647527,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/gb.run.csv	37484216035,,instructions:u,4219647527,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/gb.run.csv	2068590742,,ls_bad_status2.stli_other:u,4219647527,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/gb.run.csv	7307459,,branch-misses:u,4219647527,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/gb.run.csv	248138149,,de_dis_uop_queue_empty_di0:u,4219647527,100.00,,
+grammar-candidates/statement-frame-skip-abba4-blocks/gb.run.csv	9326,,probe_parser:ctxparse_gb,4219647527,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/basea.base.csv	# started on Tue Oct  6 15:00:13 2026
+grammar-candidates/statement-frame-skip-abba5-load/basea.base.csv	
+grammar-candidates/statement-frame-skip-abba5-load/basea.base.csv	472555737,,cycles:u,194209933,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/basea.base.csv	1238243894,,instructions:u,194209933,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/basea.base.csv	44397494,,ls_bad_status2.stli_other:u,194209933,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/basea.base.csv	1366647,,branch-misses:u,194209933,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/basea.base.csv	21924662,,de_dis_uop_queue_empty_di0:u,194209933,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/basea.base.csv	16,,probe_parser:ctxparse_basea,194209933,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/basea.run.csv	# started on Tue Oct  6 15:00:13 2026
+grammar-candidates/statement-frame-skip-abba5-load/basea.run.csv	
+grammar-candidates/statement-frame-skip-abba5-load/basea.run.csv	15559823861,,cycles:u,4610202142,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/basea.run.csv	44182904519,,instructions:u,4610202142,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/basea.run.csv	915142762,,ls_bad_status2.stli_other:u,4610202142,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/basea.run.csv	47562790,,branch-misses:u,4610202142,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/basea.run.csv	905717853,,de_dis_uop_queue_empty_di0:u,4610202142,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/basea.run.csv	409,,probe_parser:ctxparse_basea,4610202142,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/baseb.base.csv	# started on Tue Oct  6 15:00:28 2026
+grammar-candidates/statement-frame-skip-abba5-load/baseb.base.csv	
+grammar-candidates/statement-frame-skip-abba5-load/baseb.base.csv	460783729,,cycles:u,190498782,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/baseb.base.csv	1238243309,,instructions:u,190498782,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/baseb.base.csv	44101599,,ls_bad_status2.stli_other:u,190498782,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/baseb.base.csv	1391876,,branch-misses:u,190498782,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/baseb.base.csv	20834669,,de_dis_uop_queue_empty_di0:u,190498782,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/baseb.base.csv	16,,probe_parser:ctxparse_baseb,190498782,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/baseb.run.csv	# started on Tue Oct  6 15:00:28 2026
+grammar-candidates/statement-frame-skip-abba5-load/baseb.run.csv	
+grammar-candidates/statement-frame-skip-abba5-load/baseb.run.csv	14120006431,,cycles:u,4186433513,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/baseb.run.csv	44947929199,,instructions:u,4186433513,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/baseb.run.csv	969017395,,ls_bad_status2.stli_other:u,4186433513,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/baseb.run.csv	46950043,,branch-misses:u,4186433513,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/baseb.run.csv	677212306,,de_dis_uop_queue_empty_di0:u,4186433513,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/baseb.run.csv	416,,probe_parser:ctxparse_baseb,4186433513,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/ga.base.csv	# started on Tue Oct  6 15:00:18 2026
+grammar-candidates/statement-frame-skip-abba5-load/ga.base.csv	
+grammar-candidates/statement-frame-skip-abba5-load/ga.base.csv	752982547,,cycles:u,294079427,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/ga.base.csv	1248728372,,instructions:u,294079427,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/ga.base.csv	31784554,,ls_bad_status2.stli_other:u,294079427,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/ga.base.csv	1477813,,branch-misses:u,294079427,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/ga.base.csv	78209570,,de_dis_uop_queue_empty_di0:u,294079427,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/ga.base.csv	16,,probe_parser:ctxparse_ga,294079427,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/ga.run.csv	# started on Tue Oct  6 15:00:19 2026
+grammar-candidates/statement-frame-skip-abba5-load/ga.run.csv	
+grammar-candidates/statement-frame-skip-abba5-load/ga.run.csv	12141533840,,cycles:u,3634065998,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/ga.run.csv	28821172041,,instructions:u,3634065998,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/ga.run.csv	763720680,,ls_bad_status2.stli_other:u,3634065998,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/ga.run.csv	31029231,,branch-misses:u,3634065998,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/ga.run.csv	758434450,,de_dis_uop_queue_empty_di0:u,3634065998,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/ga.run.csv	264,,probe_parser:ctxparse_ga,3634065998,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/gb.base.csv	# started on Tue Oct  6 15:00:23 2026
+grammar-candidates/statement-frame-skip-abba5-load/gb.base.csv	
+grammar-candidates/statement-frame-skip-abba5-load/gb.base.csv	489728610,,cycles:u,199441083,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/gb.base.csv	1248723152,,instructions:u,199441083,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/gb.base.csv	47527072,,ls_bad_status2.stli_other:u,199441083,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/gb.base.csv	1371179,,branch-misses:u,199441083,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/gb.base.csv	23104871,,de_dis_uop_queue_empty_di0:u,199441083,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/gb.base.csv	16,,probe_parser:ctxparse_gb,199441083,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/gb.run.csv	# started on Tue Oct  6 15:00:23 2026
+grammar-candidates/statement-frame-skip-abba5-load/gb.run.csv	
+grammar-candidates/statement-frame-skip-abba5-load/gb.run.csv	14133182351,,cycles:u,4189482931,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/gb.run.csv	42046789435,,instructions:u,4189482931,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/gb.run.csv	1175619356,,ls_bad_status2.stli_other:u,4189482931,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/gb.run.csv	41971318,,branch-misses:u,4189482931,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/gb.run.csv	707998074,,de_dis_uop_queue_empty_di0:u,4189482931,100.00,,
+grammar-candidates/statement-frame-skip-abba5-load/gb.run.csv	383,,probe_parser:ctxparse_gb,4189482931,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/basea.base.csv	# started on Tue Oct  6 14:59:43 2026
+grammar-candidates/statement-frame-skip-abba5-multi/basea.base.csv	
+grammar-candidates/statement-frame-skip-abba5-multi/basea.base.csv	472025821,,cycles:u,196068578,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/basea.base.csv	1238242593,,instructions:u,196068578,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/basea.base.csv	44208191,,ls_bad_status2.stli_other:u,196068578,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/basea.base.csv	1404395,,branch-misses:u,196068578,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/basea.base.csv	22334421,,de_dis_uop_queue_empty_di0:u,196068578,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/basea.base.csv	16,,probe_parser:ctxparse_basea,196068578,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/basea.run.csv	# started on Tue Oct  6 14:59:44 2026
+grammar-candidates/statement-frame-skip-abba5-multi/basea.run.csv	
+grammar-candidates/statement-frame-skip-abba5-multi/basea.run.csv	14083584576,,cycles:u,4175529527,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/basea.run.csv	40095255170,,instructions:u,4175529527,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/basea.run.csv	891603522,,ls_bad_status2.stli_other:u,4175529527,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/basea.run.csv	3917589,,branch-misses:u,4175529527,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/basea.run.csv	297581258,,de_dis_uop_queue_empty_di0:u,4175529527,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/basea.run.csv	2296,,probe_parser:ctxparse_basea,4175529527,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/baseb.base.csv	# started on Tue Oct  6 14:59:58 2026
+grammar-candidates/statement-frame-skip-abba5-multi/baseb.base.csv	
+grammar-candidates/statement-frame-skip-abba5-multi/baseb.base.csv	471366176,,cycles:u,194755941,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/baseb.base.csv	1238241440,,instructions:u,194755941,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/baseb.base.csv	44313082,,ls_bad_status2.stli_other:u,194755941,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/baseb.base.csv	1382821,,branch-misses:u,194755941,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/baseb.base.csv	22284789,,de_dis_uop_queue_empty_di0:u,194755941,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/baseb.base.csv	16,,probe_parser:ctxparse_baseb,194755941,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/baseb.run.csv	# started on Tue Oct  6 14:59:58 2026
+grammar-candidates/statement-frame-skip-abba5-multi/baseb.run.csv	
+grammar-candidates/statement-frame-skip-abba5-multi/baseb.run.csv	14115871690,,cycles:u,4187132518,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/baseb.run.csv	39976025441,,instructions:u,4187132518,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/baseb.run.csv	890888596,,ls_bad_status2.stli_other:u,4187132518,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/baseb.run.csv	3895641,,branch-misses:u,4187132518,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/baseb.run.csv	300129027,,de_dis_uop_queue_empty_di0:u,4187132518,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/baseb.run.csv	2289,,probe_parser:ctxparse_baseb,4187132518,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/ga.base.csv	# started on Tue Oct  6 14:59:48 2026
+grammar-candidates/statement-frame-skip-abba5-multi/ga.base.csv	
+grammar-candidates/statement-frame-skip-abba5-multi/ga.base.csv	486646149,,cycles:u,198724064,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/ga.base.csv	1248723250,,instructions:u,198724064,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/ga.base.csv	47218099,,ls_bad_status2.stli_other:u,198724064,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/ga.base.csv	1356037,,branch-misses:u,198724064,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/ga.base.csv	22749738,,de_dis_uop_queue_empty_di0:u,198724064,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/ga.base.csv	16,,probe_parser:ctxparse_ga,198724064,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/ga.run.csv	# started on Tue Oct  6 14:59:49 2026
+grammar-candidates/statement-frame-skip-abba5-multi/ga.run.csv	
+grammar-candidates/statement-frame-skip-abba5-multi/ga.run.csv	14200526826,,cycles:u,4208958530,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/ga.run.csv	40137223193,,instructions:u,4208958530,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/ga.run.csv	1004018897,,ls_bad_status2.stli_other:u,4208958530,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/ga.run.csv	3864953,,branch-misses:u,4208958530,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/ga.run.csv	252490439,,de_dis_uop_queue_empty_di0:u,4208958530,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/ga.run.csv	2274,,probe_parser:ctxparse_ga,4208958530,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/gb.base.csv	# started on Tue Oct  6 14:59:53 2026
+grammar-candidates/statement-frame-skip-abba5-multi/gb.base.csv	
+grammar-candidates/statement-frame-skip-abba5-multi/gb.base.csv	488327522,,cycles:u,201256737,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/gb.base.csv	1248722731,,instructions:u,201256737,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/gb.base.csv	47677627,,ls_bad_status2.stli_other:u,201256737,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/gb.base.csv	1373799,,branch-misses:u,201256737,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/gb.base.csv	23387886,,de_dis_uop_queue_empty_di0:u,201256737,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/gb.base.csv	16,,probe_parser:ctxparse_gb,201256737,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/gb.run.csv	# started on Tue Oct  6 14:59:54 2026
+grammar-candidates/statement-frame-skip-abba5-multi/gb.run.csv	
+grammar-candidates/statement-frame-skip-abba5-multi/gb.run.csv	14131340239,,cycles:u,4189220070,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/gb.run.csv	40188879923,,instructions:u,4189220070,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/gb.run.csv	998997798,,ls_bad_status2.stli_other:u,4189220070,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/gb.run.csv	3860208,,branch-misses:u,4189220070,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/gb.run.csv	248879747,,de_dis_uop_queue_empty_di0:u,4189220070,100.00,,
+grammar-candidates/statement-frame-skip-abba5-multi/gb.run.csv	2277,,probe_parser:ctxparse_gb,4189220070,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/basea.base.csv	# started on Tue Oct  6 15:02:53 2026
+grammar-candidates/statement-frame-skip-abba6-blocks/basea.base.csv	
+grammar-candidates/statement-frame-skip-abba6-blocks/basea.base.csv	461616735,,cycles:u,188657072,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/basea.base.csv	1238241875,,instructions:u,188657072,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/basea.base.csv	43665774,,ls_bad_status2.stli_other:u,188657072,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/basea.base.csv	1379839,,branch-misses:u,188657072,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/basea.base.csv	21161481,,de_dis_uop_queue_empty_di0:u,188657072,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/basea.base.csv	16,,probe_parser:ctxparse_basea,188657072,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/basea.run.csv	# started on Tue Oct  6 15:02:53 2026
+grammar-candidates/statement-frame-skip-abba6-blocks/basea.run.csv	
+grammar-candidates/statement-frame-skip-abba6-blocks/basea.run.csv	14299079924,,cycles:u,4260796937,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/basea.run.csv	53343289741,,instructions:u,4260796937,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/basea.run.csv	1247110442,,ls_bad_status2.stli_other:u,4260796937,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/basea.run.csv	10819665,,branch-misses:u,4260796937,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/basea.run.csv	324294209,,de_dis_uop_queue_empty_di0:u,4260796937,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/basea.run.csv	14915,,probe_parser:ctxparse_basea,4260796937,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/baseb.base.csv	# started on Tue Oct  6 15:03:07 2026
+grammar-candidates/statement-frame-skip-abba6-blocks/baseb.base.csv	
+grammar-candidates/statement-frame-skip-abba6-blocks/baseb.base.csv	468420144,,cycles:u,194964499,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/baseb.base.csv	1238246382,,instructions:u,194964499,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/baseb.base.csv	44298557,,ls_bad_status2.stli_other:u,194964499,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/baseb.base.csv	1385604,,branch-misses:u,194964499,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/baseb.base.csv	21737587,,de_dis_uop_queue_empty_di0:u,194964499,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/baseb.base.csv	16,,probe_parser:ctxparse_baseb,194964499,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/baseb.run.csv	# started on Tue Oct  6 15:03:08 2026
+grammar-candidates/statement-frame-skip-abba6-blocks/baseb.run.csv	
+grammar-candidates/statement-frame-skip-abba6-blocks/baseb.run.csv	14333386819,,cycles:u,4268161776,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/baseb.run.csv	53682569351,,instructions:u,4268161776,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/baseb.run.csv	1258587779,,ls_bad_status2.stli_other:u,4268161776,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/baseb.run.csv	10882007,,branch-misses:u,4268161776,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/baseb.run.csv	325234215,,de_dis_uop_queue_empty_di0:u,4268161776,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/baseb.run.csv	15012,,probe_parser:ctxparse_baseb,4268161776,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/ga.base.csv	# started on Tue Oct  6 15:02:58 2026
+grammar-candidates/statement-frame-skip-abba6-blocks/ga.base.csv	
+grammar-candidates/statement-frame-skip-abba6-blocks/ga.base.csv	482317213,,cycles:u,197571963,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/ga.base.csv	1248723175,,instructions:u,197571963,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/ga.base.csv	47541359,,ls_bad_status2.stli_other:u,197571963,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/ga.base.csv	1353296,,branch-misses:u,197571963,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/ga.base.csv	23143368,,de_dis_uop_queue_empty_di0:u,197571963,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/ga.base.csv	16,,probe_parser:ctxparse_ga,197571963,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/ga.run.csv	# started on Tue Oct  6 15:02:58 2026
+grammar-candidates/statement-frame-skip-abba6-blocks/ga.run.csv	
+grammar-candidates/statement-frame-skip-abba6-blocks/ga.run.csv	14213258049,,cycles:u,4227185379,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/ga.run.csv	38285875103,,instructions:u,4227185379,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/ga.run.csv	2156227435,,ls_bad_status2.stli_other:u,4227185379,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/ga.run.csv	7413754,,branch-misses:u,4227185379,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/ga.run.csv	214977957,,de_dis_uop_queue_empty_di0:u,4227185379,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/ga.run.csv	9532,,probe_parser:ctxparse_ga,4227185379,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/gb.base.csv	# started on Tue Oct  6 15:03:03 2026
+grammar-candidates/statement-frame-skip-abba6-blocks/gb.base.csv	
+grammar-candidates/statement-frame-skip-abba6-blocks/gb.base.csv	485358301,,cycles:u,197301292,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/gb.base.csv	1248721010,,instructions:u,197301292,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/gb.base.csv	47448508,,ls_bad_status2.stli_other:u,197301292,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/gb.base.csv	1373828,,branch-misses:u,197301292,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/gb.base.csv	23795691,,de_dis_uop_queue_empty_di0:u,197301292,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/gb.base.csv	16,,probe_parser:ctxparse_gb,197301292,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/gb.run.csv	# started on Tue Oct  6 15:03:03 2026
+grammar-candidates/statement-frame-skip-abba6-blocks/gb.run.csv	
+grammar-candidates/statement-frame-skip-abba6-blocks/gb.run.csv	14229030155,,cycles:u,4228276092,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/gb.run.csv	38309265222,,instructions:u,4228276092,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/gb.run.csv	2160415543,,ls_bad_status2.stli_other:u,4228276092,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/gb.run.csv	7462322,,branch-misses:u,4228276092,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/gb.run.csv	223757808,,de_dis_uop_queue_empty_di0:u,4228276092,100.00,,
+grammar-candidates/statement-frame-skip-abba6-blocks/gb.run.csv	9538,,probe_parser:ctxparse_gb,4228276092,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/basea.base.csv	# started on Tue Oct  6 15:02:13 2026
+grammar-candidates/statement-frame-skip-abba6-default/basea.base.csv	
+grammar-candidates/statement-frame-skip-abba6-default/basea.base.csv	466522146,,cycles:u,191057208,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/basea.base.csv	1238270086,,instructions:u,191057208,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/basea.base.csv	44404743,,ls_bad_status2.stli_other:u,191057208,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/basea.base.csv	1376419,,branch-misses:u,191057208,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/basea.base.csv	20851587,,de_dis_uop_queue_empty_di0:u,191057208,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/basea.base.csv	16,,probe_parser:ctxparse_basea,191057208,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/basea.run.csv	# started on Tue Oct  6 15:02:14 2026
+grammar-candidates/statement-frame-skip-abba6-default/basea.run.csv	
+grammar-candidates/statement-frame-skip-abba6-default/basea.run.csv	14206705769,,cycles:u,4232848320,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/basea.run.csv	47292352967,,instructions:u,4232848320,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/basea.run.csv	959630202,,ls_bad_status2.stli_other:u,4232848320,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/basea.run.csv	57406705,,branch-misses:u,4232848320,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/basea.run.csv	778236164,,de_dis_uop_queue_empty_di0:u,4232848320,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/basea.run.csv	24144,,probe_parser:ctxparse_basea,4232848320,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/baseb.base.csv	# started on Tue Oct  6 15:02:28 2026
+grammar-candidates/statement-frame-skip-abba6-default/baseb.base.csv	
+grammar-candidates/statement-frame-skip-abba6-default/baseb.base.csv	714972642,,cycles:u,284811456,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/baseb.base.csv	1238268000,,instructions:u,284811456,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/baseb.base.csv	29731258,,ls_bad_status2.stli_other:u,284811456,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/baseb.base.csv	1525069,,branch-misses:u,284811456,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/baseb.base.csv	75343772,,de_dis_uop_queue_empty_di0:u,284811456,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/baseb.base.csv	16,,probe_parser:ctxparse_baseb,284811456,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/baseb.run.csv	# started on Tue Oct  6 15:02:28 2026
+grammar-candidates/statement-frame-skip-abba6-default/baseb.run.csv	
+grammar-candidates/statement-frame-skip-abba6-default/baseb.run.csv	13120360182,,cycles:u,3920239624,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/baseb.run.csv	41428734046,,instructions:u,3920239624,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/baseb.run.csv	833530379,,ls_bad_status2.stli_other:u,3920239624,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/baseb.run.csv	50149615,,branch-misses:u,3920239624,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/baseb.run.csv	837014352,,de_dis_uop_queue_empty_di0:u,3920239624,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/baseb.run.csv	21072,,probe_parser:ctxparse_baseb,3920239624,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/ga.base.csv	# started on Tue Oct  6 15:02:18 2026
+grammar-candidates/statement-frame-skip-abba6-default/ga.base.csv	
+grammar-candidates/statement-frame-skip-abba6-default/ga.base.csv	487668523,,cycles:u,199190283,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/ga.base.csv	1248722554,,instructions:u,199190283,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/ga.base.csv	47775206,,ls_bad_status2.stli_other:u,199190283,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/ga.base.csv	1376644,,branch-misses:u,199190283,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/ga.base.csv	24224827,,de_dis_uop_queue_empty_di0:u,199190283,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/ga.base.csv	16,,probe_parser:ctxparse_ga,199190283,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/ga.run.csv	# started on Tue Oct  6 15:02:19 2026
+grammar-candidates/statement-frame-skip-abba6-default/ga.run.csv	
+grammar-candidates/statement-frame-skip-abba6-default/ga.run.csv	14155333647,,cycles:u,4209889801,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/ga.run.csv	41354273976,,instructions:u,4209889801,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/ga.run.csv	1403867734,,ls_bad_status2.stli_other:u,4209889801,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/ga.run.csv	43524305,,branch-misses:u,4209889801,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/ga.run.csv	714017122,,de_dis_uop_queue_empty_di0:u,4209889801,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/ga.run.csv	20279,,probe_parser:ctxparse_ga,4209889801,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/gb.base.csv	# started on Tue Oct  6 15:02:23 2026
+grammar-candidates/statement-frame-skip-abba6-default/gb.base.csv	
+grammar-candidates/statement-frame-skip-abba6-default/gb.base.csv	711086319,,cycles:u,280397175,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/gb.base.csv	1248720803,,instructions:u,280397175,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/gb.base.csv	31028997,,ls_bad_status2.stli_other:u,280397175,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/gb.base.csv	1507581,,branch-misses:u,280397175,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/gb.base.csv	78297359,,de_dis_uop_queue_empty_di0:u,280397175,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/gb.base.csv	16,,probe_parser:ctxparse_gb,280397175,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/gb.run.csv	# started on Tue Oct  6 15:02:24 2026
+grammar-candidates/statement-frame-skip-abba6-default/gb.run.csv	
+grammar-candidates/statement-frame-skip-abba6-default/gb.run.csv	13917539078,,cycles:u,4160121618,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/gb.run.csv	27357145183,,instructions:u,4160121618,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/gb.run.csv	697205808,,ls_bad_status2.stli_other:u,4160121618,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/gb.run.csv	35870508,,branch-misses:u,4160121618,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/gb.run.csv	1708130318,,de_dis_uop_queue_empty_di0:u,4160121618,100.00,,
+grammar-candidates/statement-frame-skip-abba6-default/gb.run.csv	13207,,probe_parser:ctxparse_gb,4160121618,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/basea.base.csv	# started on Tue Oct  6 15:03:12 2026
+grammar-candidates/statement-frame-skip-abba6-load/basea.base.csv	
+grammar-candidates/statement-frame-skip-abba6-load/basea.base.csv	469964376,,cycles:u,190624931,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/basea.base.csv	1238242560,,instructions:u,190624931,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/basea.base.csv	44354891,,ls_bad_status2.stli_other:u,190624931,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/basea.base.csv	1368984,,branch-misses:u,190624931,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/basea.base.csv	21244638,,de_dis_uop_queue_empty_di0:u,190624931,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/basea.base.csv	16,,probe_parser:ctxparse_basea,190624931,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/basea.run.csv	# started on Tue Oct  6 15:03:13 2026
+grammar-candidates/statement-frame-skip-abba6-load/basea.run.csv	
+grammar-candidates/statement-frame-skip-abba6-load/basea.run.csv	13897110653,,cycles:u,4116097383,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/basea.run.csv	43964435590,,instructions:u,4116097383,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/basea.run.csv	931267413,,ls_bad_status2.stli_other:u,4116097383,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/basea.run.csv	46155756,,branch-misses:u,4116097383,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/basea.run.csv	668597146,,de_dis_uop_queue_empty_di0:u,4116097383,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/basea.run.csv	407,,probe_parser:ctxparse_basea,4116097383,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/baseb.base.csv	# started on Tue Oct  6 15:03:27 2026
+grammar-candidates/statement-frame-skip-abba6-load/baseb.base.csv	
+grammar-candidates/statement-frame-skip-abba6-load/baseb.base.csv	463690336,,cycles:u,191220854,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/baseb.base.csv	1238242001,,instructions:u,191220854,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/baseb.base.csv	44169225,,ls_bad_status2.stli_other:u,191220854,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/baseb.base.csv	1386919,,branch-misses:u,191220854,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/baseb.base.csv	20995144,,de_dis_uop_queue_empty_di0:u,191220854,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/baseb.base.csv	16,,probe_parser:ctxparse_baseb,191220854,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/baseb.run.csv	# started on Tue Oct  6 15:03:27 2026
+grammar-candidates/statement-frame-skip-abba6-load/baseb.run.csv	
+grammar-candidates/statement-frame-skip-abba6-load/baseb.run.csv	14164980918,,cycles:u,4189613732,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/baseb.run.csv	45494347771,,instructions:u,4189613732,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/baseb.run.csv	965529924,,ls_bad_status2.stli_other:u,4189613732,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/baseb.run.csv	47554842,,branch-misses:u,4189613732,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/baseb.run.csv	672306677,,de_dis_uop_queue_empty_di0:u,4189613732,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/baseb.run.csv	421,,probe_parser:ctxparse_baseb,4189613732,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/ga.base.csv	# started on Tue Oct  6 15:03:17 2026
+grammar-candidates/statement-frame-skip-abba6-load/ga.base.csv	
+grammar-candidates/statement-frame-skip-abba6-load/ga.base.csv	491258833,,cycles:u,200738468,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/ga.base.csv	1248721148,,instructions:u,200738468,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/ga.base.csv	47186397,,ls_bad_status2.stli_other:u,200738468,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/ga.base.csv	1366272,,branch-misses:u,200738468,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/ga.base.csv	27536864,,de_dis_uop_queue_empty_di0:u,200738468,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/ga.base.csv	16,,probe_parser:ctxparse_ga,200738468,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/ga.run.csv	# started on Tue Oct  6 15:03:18 2026
+grammar-candidates/statement-frame-skip-abba6-load/ga.run.csv	
+grammar-candidates/statement-frame-skip-abba6-load/ga.run.csv	14074801343,,cycles:u,4174959821,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/ga.run.csv	41268703073,,instructions:u,4174959821,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/ga.run.csv	1157112040,,ls_bad_status2.stli_other:u,4174959821,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/ga.run.csv	41571623,,branch-misses:u,4174959821,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/ga.run.csv	744362802,,de_dis_uop_queue_empty_di0:u,4174959821,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/ga.run.csv	376,,probe_parser:ctxparse_ga,4174959821,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/gb.base.csv	# started on Tue Oct  6 15:03:22 2026
+grammar-candidates/statement-frame-skip-abba6-load/gb.base.csv	
+grammar-candidates/statement-frame-skip-abba6-load/gb.base.csv	481451378,,cycles:u,195093980,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/gb.base.csv	1248720081,,instructions:u,195093980,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/gb.base.csv	46889951,,ls_bad_status2.stli_other:u,195093980,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/gb.base.csv	1376490,,branch-misses:u,195093980,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/gb.base.csv	23506961,,de_dis_uop_queue_empty_di0:u,195093980,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/gb.base.csv	16,,probe_parser:ctxparse_gb,195093980,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/gb.run.csv	# started on Tue Oct  6 15:03:23 2026
+grammar-candidates/statement-frame-skip-abba6-load/gb.run.csv	
+grammar-candidates/statement-frame-skip-abba6-load/gb.run.csv	14156757706,,cycles:u,4191006263,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/gb.run.csv	42491480419,,instructions:u,4191006263,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/gb.run.csv	1192153733,,ls_bad_status2.stli_other:u,4191006263,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/gb.run.csv	42223157,,branch-misses:u,4191006263,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/gb.run.csv	677024198,,de_dis_uop_queue_empty_di0:u,4191006263,100.00,,
+grammar-candidates/statement-frame-skip-abba6-load/gb.run.csv	387,,probe_parser:ctxparse_gb,4191006263,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/basea.base.csv	# started on Tue Oct  6 15:02:33 2026
+grammar-candidates/statement-frame-skip-abba6-long/basea.base.csv	
+grammar-candidates/statement-frame-skip-abba6-long/basea.base.csv	464459216,,cycles:u,190162036,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/basea.base.csv	1238241647,,instructions:u,190162036,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/basea.base.csv	43621093,,ls_bad_status2.stli_other:u,190162036,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/basea.base.csv	1389227,,branch-misses:u,190162036,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/basea.base.csv	21865318,,de_dis_uop_queue_empty_di0:u,190162036,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/basea.base.csv	16,,probe_parser:ctxparse_basea,190162036,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/basea.run.csv	# started on Tue Oct  6 15:02:33 2026
+grammar-candidates/statement-frame-skip-abba6-long/basea.run.csv	
+grammar-candidates/statement-frame-skip-abba6-long/basea.run.csv	15215073188,,cycles:u,4534694325,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/basea.run.csv	55895785392,,instructions:u,4534694325,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/basea.run.csv	2715438764,,ls_bad_status2.stli_other:u,4534694325,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/basea.run.csv	9054706,,branch-misses:u,4534694325,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/basea.run.csv	171448022,,de_dis_uop_queue_empty_di0:u,4534694325,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/basea.run.csv	21816,,probe_parser:ctxparse_basea,4534694325,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/baseb.base.csv	# started on Tue Oct  6 15:02:47 2026
+grammar-candidates/statement-frame-skip-abba6-long/baseb.base.csv	
+grammar-candidates/statement-frame-skip-abba6-long/baseb.base.csv	459629018,,cycles:u,190188956,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/baseb.base.csv	1238241064,,instructions:u,190188956,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/baseb.base.csv	43968989,,ls_bad_status2.stli_other:u,190188956,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/baseb.base.csv	1389441,,branch-misses:u,190188956,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/baseb.base.csv	20630554,,de_dis_uop_queue_empty_di0:u,190188956,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/baseb.base.csv	16,,probe_parser:ctxparse_baseb,190188956,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/baseb.run.csv	# started on Tue Oct  6 15:02:48 2026
+grammar-candidates/statement-frame-skip-abba6-long/baseb.run.csv	
+grammar-candidates/statement-frame-skip-abba6-long/baseb.run.csv	15486345872,,cycles:u,4613023971,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/baseb.run.csv	57061573177,,instructions:u,4613023971,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/baseb.run.csv	2842604992,,ls_bad_status2.stli_other:u,4613023971,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/baseb.run.csv	9194360,,branch-misses:u,4613023971,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/baseb.run.csv	160197804,,de_dis_uop_queue_empty_di0:u,4613023971,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/baseb.run.csv	22281,,probe_parser:ctxparse_baseb,4613023971,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/ga.base.csv	# started on Tue Oct  6 15:02:38 2026
+grammar-candidates/statement-frame-skip-abba6-long/ga.base.csv	
+grammar-candidates/statement-frame-skip-abba6-long/ga.base.csv	478608248,,cycles:u,190710683,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/ga.base.csv	1248720518,,instructions:u,190710683,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/ga.base.csv	47573758,,ls_bad_status2.stli_other:u,190710683,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/ga.base.csv	1375877,,branch-misses:u,190710683,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/ga.base.csv	22865852,,de_dis_uop_queue_empty_di0:u,190710683,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/ga.base.csv	16,,probe_parser:ctxparse_ga,190710683,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/ga.run.csv	# started on Tue Oct  6 15:02:38 2026
+grammar-candidates/statement-frame-skip-abba6-long/ga.run.csv	
+grammar-candidates/statement-frame-skip-abba6-long/ga.run.csv	13015207742,,cycles:u,3892869285,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/ga.run.csv	50831218201,,instructions:u,3892869285,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/ga.run.csv	2027192453,,ls_bad_status2.stli_other:u,3892869285,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/ga.run.csv	8523148,,branch-misses:u,3892869285,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/ga.run.csv	129211556,,de_dis_uop_queue_empty_di0:u,3892869285,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/ga.run.csv	20443,,probe_parser:ctxparse_ga,3892869285,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/gb.base.csv	# started on Tue Oct  6 15:02:43 2026
+grammar-candidates/statement-frame-skip-abba6-long/gb.base.csv	
+grammar-candidates/statement-frame-skip-abba6-long/gb.base.csv	475729724,,cycles:u,190121307,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/gb.base.csv	1248721866,,instructions:u,190121307,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/gb.base.csv	46866064,,ls_bad_status2.stli_other:u,190121307,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/gb.base.csv	1386699,,branch-misses:u,190121307,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/gb.base.csv	23005818,,de_dis_uop_queue_empty_di0:u,190121307,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/gb.base.csv	16,,probe_parser:ctxparse_gb,190121307,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/gb.run.csv	# started on Tue Oct  6 15:02:43 2026
+grammar-candidates/statement-frame-skip-abba6-long/gb.run.csv	
+grammar-candidates/statement-frame-skip-abba6-long/gb.run.csv	13003004223,,cycles:u,3886916678,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/gb.run.csv	50772778427,,instructions:u,3886916678,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/gb.run.csv	2135796849,,ls_bad_status2.stli_other:u,3886916678,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/gb.run.csv	8586838,,branch-misses:u,3886916678,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/gb.run.csv	108455506,,de_dis_uop_queue_empty_di0:u,3886916678,100.00,,
+grammar-candidates/statement-frame-skip-abba6-long/gb.run.csv	20419,,probe_parser:ctxparse_gb,3886916678,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/basea.base.csv	# started on Tue Oct  6 15:04:42 2026
+grammar-candidates/statement-frame-skip-abba7-default/basea.base.csv	
+grammar-candidates/statement-frame-skip-abba7-default/basea.base.csv	455895053,,cycles:u,186879470,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/basea.base.csv	1238267747,,instructions:u,186879470,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/basea.base.csv	44400959,,ls_bad_status2.stli_other:u,186879470,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/basea.base.csv	1376645,,branch-misses:u,186879470,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/basea.base.csv	20673133,,de_dis_uop_queue_empty_di0:u,186879470,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/basea.base.csv	16,,probe_parser:ctxparse_basea,186879470,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/basea.run.csv	# started on Tue Oct  6 15:04:42 2026
+grammar-candidates/statement-frame-skip-abba7-default/basea.run.csv	
+grammar-candidates/statement-frame-skip-abba7-default/basea.run.csv	14034951323,,cycles:u,4180441407,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/basea.run.csv	46964066238,,instructions:u,4180441407,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/basea.run.csv	957678967,,ls_bad_status2.stli_other:u,4180441407,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/basea.run.csv	55372395,,branch-misses:u,4180441407,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/basea.run.csv	735750161,,de_dis_uop_queue_empty_di0:u,4180441407,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/basea.run.csv	23972,,probe_parser:ctxparse_basea,4180441407,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/baseb.base.csv	# started on Tue Oct  6 15:04:57 2026
+grammar-candidates/statement-frame-skip-abba7-default/baseb.base.csv	
+grammar-candidates/statement-frame-skip-abba7-default/baseb.base.csv	503923855,,cycles:u,209574386,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/baseb.base.csv	1238269378,,instructions:u,209574386,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/baseb.base.csv	42647997,,ls_bad_status2.stli_other:u,209574386,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/baseb.base.csv	1405413,,branch-misses:u,209574386,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/baseb.base.csv	28872149,,de_dis_uop_queue_empty_di0:u,209574386,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/baseb.base.csv	16,,probe_parser:ctxparse_baseb,209574386,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/baseb.run.csv	# started on Tue Oct  6 15:04:57 2026
+grammar-candidates/statement-frame-skip-abba7-default/baseb.run.csv	
+grammar-candidates/statement-frame-skip-abba7-default/baseb.run.csv	14289270331,,cycles:u,4255269440,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/baseb.run.csv	47450938547,,instructions:u,4255269440,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/baseb.run.csv	959081272,,ls_bad_status2.stli_other:u,4255269440,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/baseb.run.csv	56313264,,branch-misses:u,4255269440,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/baseb.run.csv	789731127,,de_dis_uop_queue_empty_di0:u,4255269440,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/baseb.run.csv	24227,,probe_parser:ctxparse_baseb,4255269440,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/ga.base.csv	# started on Tue Oct  6 15:04:47 2026
+grammar-candidates/statement-frame-skip-abba7-default/ga.base.csv	
+grammar-candidates/statement-frame-skip-abba7-default/ga.base.csv	492479193,,cycles:u,199682261,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/ga.base.csv	1248724834,,instructions:u,199682261,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/ga.base.csv	48641271,,ls_bad_status2.stli_other:u,199682261,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/ga.base.csv	1366672,,branch-misses:u,199682261,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/ga.base.csv	23742898,,de_dis_uop_queue_empty_di0:u,199682261,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/ga.base.csv	16,,probe_parser:ctxparse_ga,199682261,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/ga.run.csv	# started on Tue Oct  6 15:04:47 2026
+grammar-candidates/statement-frame-skip-abba7-default/ga.run.csv	
+grammar-candidates/statement-frame-skip-abba7-default/ga.run.csv	14439597870,,cycles:u,4313779552,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/ga.run.csv	33872793895,,instructions:u,4313779552,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/ga.run.csv	942339578,,ls_bad_status2.stli_other:u,4313779552,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/ga.run.csv	39925463,,branch-misses:u,4313779552,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/ga.run.csv	1338998372,,de_dis_uop_queue_empty_di0:u,4313779552,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/ga.run.csv	16499,,probe_parser:ctxparse_ga,4313779552,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/gb.base.csv	# started on Tue Oct  6 15:04:52 2026
+grammar-candidates/statement-frame-skip-abba7-default/gb.base.csv	
+grammar-candidates/statement-frame-skip-abba7-default/gb.base.csv	583614175,,cycles:u,231419855,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/gb.base.csv	1248720400,,instructions:u,231419855,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/gb.base.csv	45737367,,ls_bad_status2.stli_other:u,231419855,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/gb.base.csv	1427250,,branch-misses:u,231419855,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/gb.base.csv	36376868,,de_dis_uop_queue_empty_di0:u,231419855,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/gb.base.csv	16,,probe_parser:ctxparse_gb,231419855,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/gb.run.csv	# started on Tue Oct  6 15:04:52 2026
+grammar-candidates/statement-frame-skip-abba7-default/gb.run.csv	
+grammar-candidates/statement-frame-skip-abba7-default/gb.run.csv	14393689103,,cycles:u,4291925735,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/gb.run.csv	39966962623,,instructions:u,4291925735,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/gb.run.csv	1318703241,,ls_bad_status2.stli_other:u,4291925735,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/gb.run.csv	43673411,,branch-misses:u,4291925735,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/gb.run.csv	873137646,,de_dis_uop_queue_empty_di0:u,4291925735,100.00,,
+grammar-candidates/statement-frame-skip-abba7-default/gb.run.csv	19578,,probe_parser:ctxparse_gb,4291925735,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/basea.base.csv	# started on Tue Oct  6 15:14:16 2026
+grammar-candidates/statement-frame-skip-abba8-default/basea.base.csv	
+grammar-candidates/statement-frame-skip-abba8-default/basea.base.csv	470716991,,cycles:u,189264961,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/basea.base.csv	1238268272,,instructions:u,189264961,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/basea.base.csv	44057878,,ls_bad_status2.stli_other:u,189264961,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/basea.base.csv	1379376,,branch-misses:u,189264961,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/basea.base.csv	22478559,,de_dis_uop_queue_empty_di0:u,189264961,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/basea.base.csv	16,,probe_parser:ctxparse_basea,189264961,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/basea.run.csv	# started on Tue Oct  6 15:14:16 2026
+grammar-candidates/statement-frame-skip-abba8-default/basea.run.csv	
+grammar-candidates/statement-frame-skip-abba8-default/basea.run.csv	14130456448,,cycles:u,4208648316,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/basea.run.csv	47418365503,,instructions:u,4208648316,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/basea.run.csv	991176555,,ls_bad_status2.stli_other:u,4208648316,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/basea.run.csv	56398754,,branch-misses:u,4208648316,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/basea.run.csv	735831189,,de_dis_uop_queue_empty_di0:u,4208648316,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/basea.run.csv	24210,,probe_parser:ctxparse_basea,4208648316,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/baseb.base.csv	# started on Tue Oct  6 15:14:30 2026
+grammar-candidates/statement-frame-skip-abba8-default/baseb.base.csv	
+grammar-candidates/statement-frame-skip-abba8-default/baseb.base.csv	461960389,,cycles:u,189166929,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/baseb.base.csv	1238267506,,instructions:u,189166929,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/baseb.base.csv	44213699,,ls_bad_status2.stli_other:u,189166929,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/baseb.base.csv	1396187,,branch-misses:u,189166929,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/baseb.base.csv	20898796,,de_dis_uop_queue_empty_di0:u,189166929,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/baseb.base.csv	16,,probe_parser:ctxparse_baseb,189166929,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/baseb.run.csv	# started on Tue Oct  6 15:14:31 2026
+grammar-candidates/statement-frame-skip-abba8-default/baseb.run.csv	
+grammar-candidates/statement-frame-skip-abba8-default/baseb.run.csv	14065193596,,cycles:u,4188759106,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/baseb.run.csv	46523238124,,instructions:u,4188759106,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/baseb.run.csv	960095946,,ls_bad_status2.stli_other:u,4188759106,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/baseb.run.csv	56109451,,branch-misses:u,4188759106,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/baseb.run.csv	756369059,,de_dis_uop_queue_empty_di0:u,4188759106,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/baseb.run.csv	23741,,probe_parser:ctxparse_baseb,4188759106,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/ga.base.csv	# started on Tue Oct  6 15:14:21 2026
+grammar-candidates/statement-frame-skip-abba8-default/ga.base.csv	
+grammar-candidates/statement-frame-skip-abba8-default/ga.base.csv	475198740,,cycles:u,193685468,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/ga.base.csv	1248720688,,instructions:u,193685468,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/ga.base.csv	47472420,,ls_bad_status2.stli_other:u,193685468,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/ga.base.csv	1362876,,branch-misses:u,193685468,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/ga.base.csv	22390203,,de_dis_uop_queue_empty_di0:u,193685468,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/ga.base.csv	16,,probe_parser:ctxparse_ga,193685468,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/ga.run.csv	# started on Tue Oct  6 15:14:21 2026
+grammar-candidates/statement-frame-skip-abba8-default/ga.run.csv	
+grammar-candidates/statement-frame-skip-abba8-default/ga.run.csv	13962185596,,cycles:u,4156333340,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/ga.run.csv	39883693417,,instructions:u,4156333340,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/ga.run.csv	1367775764,,ls_bad_status2.stli_other:u,4156333340,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/ga.run.csv	41377645,,branch-misses:u,4156333340,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/ga.run.csv	814648722,,de_dis_uop_queue_empty_di0:u,4156333340,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/ga.run.csv	19536,,probe_parser:ctxparse_ga,4156333340,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/gb.base.csv	# started on Tue Oct  6 15:14:26 2026
+grammar-candidates/statement-frame-skip-abba8-default/gb.base.csv	
+grammar-candidates/statement-frame-skip-abba8-default/gb.base.csv	490666776,,cycles:u,200951238,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/gb.base.csv	1248720593,,instructions:u,200951238,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/gb.base.csv	47595843,,ls_bad_status2.stli_other:u,200951238,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/gb.base.csv	1379519,,branch-misses:u,200951238,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/gb.base.csv	23785093,,de_dis_uop_queue_empty_di0:u,200951238,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/gb.base.csv	16,,probe_parser:ctxparse_gb,200951238,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/gb.run.csv	# started on Tue Oct  6 15:14:26 2026
+grammar-candidates/statement-frame-skip-abba8-default/gb.run.csv	
+grammar-candidates/statement-frame-skip-abba8-default/gb.run.csv	14104960026,,cycles:u,4202654575,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/gb.run.csv	40709123529,,instructions:u,4202654575,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/gb.run.csv	1372346963,,ls_bad_status2.stli_other:u,4202654575,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/gb.run.csv	42578806,,branch-misses:u,4202654575,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/gb.run.csv	802265480,,de_dis_uop_queue_empty_di0:u,4202654575,100.00,,
+grammar-candidates/statement-frame-skip-abba8-default/gb.run.csv	19953,,probe_parser:ctxparse_gb,4202654575,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/basea.base.csv	# started on Tue Oct  6 15:15:01 2026
+grammar-candidates/statement-frame-skip-abba8-long/basea.base.csv	
+grammar-candidates/statement-frame-skip-abba8-long/basea.base.csv	472131513,,cycles:u,193688934,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/basea.base.csv	1238244104,,instructions:u,193688934,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/basea.base.csv	43875260,,ls_bad_status2.stli_other:u,193688934,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/basea.base.csv	1387641,,branch-misses:u,193688934,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/basea.base.csv	23029022,,de_dis_uop_queue_empty_di0:u,193688934,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/basea.base.csv	16,,probe_parser:ctxparse_basea,193688934,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/basea.run.csv	# started on Tue Oct  6 15:15:01 2026
+grammar-candidates/statement-frame-skip-abba8-long/basea.run.csv	
+grammar-candidates/statement-frame-skip-abba8-long/basea.run.csv	15440536970,,cycles:u,4601146999,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/basea.run.csv	57041624257,,instructions:u,4601146999,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/basea.run.csv	2799303541,,ls_bad_status2.stli_other:u,4601146999,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/basea.run.csv	9195762,,branch-misses:u,4601146999,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/basea.run.csv	160632697,,de_dis_uop_queue_empty_di0:u,4601146999,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/basea.run.csv	22273,,probe_parser:ctxparse_basea,4601146999,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/baseb.base.csv	# started on Tue Oct  6 15:15:15 2026
+grammar-candidates/statement-frame-skip-abba8-long/baseb.base.csv	
+grammar-candidates/statement-frame-skip-abba8-long/baseb.base.csv	455664110,,cycles:u,186779537,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/baseb.base.csv	1238242708,,instructions:u,186779537,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/baseb.base.csv	44180296,,ls_bad_status2.stli_other:u,186779537,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/baseb.base.csv	1380746,,branch-misses:u,186779537,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/baseb.base.csv	20446418,,de_dis_uop_queue_empty_di0:u,186779537,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/baseb.base.csv	16,,probe_parser:ctxparse_baseb,186779537,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/baseb.run.csv	# started on Tue Oct  6 15:15:15 2026
+grammar-candidates/statement-frame-skip-abba8-long/baseb.run.csv	
+grammar-candidates/statement-frame-skip-abba8-long/baseb.run.csv	15449191295,,cycles:u,4608151778,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/baseb.run.csv	57244753941,,instructions:u,4608151778,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/baseb.run.csv	2827151518,,ls_bad_status2.stli_other:u,4608151778,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/baseb.run.csv	9217323,,branch-misses:u,4608151778,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/baseb.run.csv	150374801,,de_dis_uop_queue_empty_di0:u,4608151778,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/baseb.run.csv	22354,,probe_parser:ctxparse_baseb,4608151778,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/ga.base.csv	# started on Tue Oct  6 15:15:06 2026
+grammar-candidates/statement-frame-skip-abba8-long/ga.base.csv	
+grammar-candidates/statement-frame-skip-abba8-long/ga.base.csv	481924368,,cycles:u,191383754,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/ga.base.csv	1248717993,,instructions:u,191383754,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/ga.base.csv	47379697,,ls_bad_status2.stli_other:u,191383754,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/ga.base.csv	1373604,,branch-misses:u,191383754,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/ga.base.csv	23020279,,de_dis_uop_queue_empty_di0:u,191383754,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/ga.base.csv	16,,probe_parser:ctxparse_ga,191383754,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/ga.run.csv	# started on Tue Oct  6 15:15:06 2026
+grammar-candidates/statement-frame-skip-abba8-long/ga.run.csv	
+grammar-candidates/statement-frame-skip-abba8-long/ga.run.csv	12973840983,,cycles:u,3876836145,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/ga.run.csv	50620007991,,instructions:u,3876836145,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/ga.run.csv	2066578413,,ls_bad_status2.stli_other:u,3876836145,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/ga.run.csv	8491743,,branch-misses:u,3876836145,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/ga.run.csv	124045403,,de_dis_uop_queue_empty_di0:u,3876836145,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/ga.run.csv	20356,,probe_parser:ctxparse_ga,3876836145,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/gb.base.csv	# started on Tue Oct  6 15:15:10 2026
+grammar-candidates/statement-frame-skip-abba8-long/gb.base.csv	
+grammar-candidates/statement-frame-skip-abba8-long/gb.base.csv	478980687,,cycles:u,195913218,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/gb.base.csv	1248722111,,instructions:u,195913218,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/gb.base.csv	47697302,,ls_bad_status2.stli_other:u,195913218,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/gb.base.csv	1359281,,branch-misses:u,195913218,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/gb.base.csv	23081293,,de_dis_uop_queue_empty_di0:u,195913218,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/gb.base.csv	16,,probe_parser:ctxparse_gb,195913218,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/gb.run.csv	# started on Tue Oct  6 15:15:11 2026
+grammar-candidates/statement-frame-skip-abba8-long/gb.run.csv	
+grammar-candidates/statement-frame-skip-abba8-long/gb.run.csv	12983390514,,cycles:u,3878307445,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/gb.run.csv	50658909853,,instructions:u,3878307445,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/gb.run.csv	2092933743,,ls_bad_status2.stli_other:u,3878307445,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/gb.run.csv	8515322,,branch-misses:u,3878307445,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/gb.run.csv	121988923,,de_dis_uop_queue_empty_di0:u,3878307445,100.00,,
+grammar-candidates/statement-frame-skip-abba8-long/gb.run.csv	20372,,probe_parser:ctxparse_gb,3878307445,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/basea.base.csv	# started on Tue Oct  6 15:07:53 2026
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/basea.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/basea.base.csv	459563368,,cycles:u,188260097,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/basea.base.csv	1238349545,,instructions:u,188260097,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/basea.base.csv	44309445,,ls_bad_status2.stli_other:u,188260097,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/basea.base.csv	1377249,,branch-misses:u,188260097,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/basea.base.csv	20636341,,de_dis_uop_queue_empty_di0:u,188260097,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/basea.base.csv	16,,probe_parser:ctxparse_basea,188260097,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/basea.run.csv	# started on Tue Oct  6 15:07:53 2026
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/basea.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/basea.run.csv	14213133311,,cycles:u,4210061051,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/basea.run.csv	46314730761,,instructions:u,4210061051,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/basea.run.csv	964294965,,ls_bad_status2.stli_other:u,4210061051,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/basea.run.csv	61051063,,branch-misses:u,4210061051,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/basea.run.csv	831082467,,de_dis_uop_queue_empty_di0:u,4210061051,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/basea.run.csv	824,,probe_parser:ctxparse_basea,4210061051,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/baseb.base.csv	# started on Tue Oct  6 15:08:07 2026
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/baseb.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/baseb.base.csv	480980143,,cycles:u,190818192,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/baseb.base.csv	1238345850,,instructions:u,190818192,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/baseb.base.csv	43288635,,ls_bad_status2.stli_other:u,190818192,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/baseb.base.csv	1390233,,branch-misses:u,190818192,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/baseb.base.csv	24283330,,de_dis_uop_queue_empty_di0:u,190818192,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/baseb.base.csv	16,,probe_parser:ctxparse_baseb,190818192,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/baseb.run.csv	# started on Tue Oct  6 15:08:08 2026
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/baseb.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/baseb.run.csv	14248065397,,cycles:u,4223851854,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/baseb.run.csv	46649438836,,instructions:u,4223851854,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/baseb.run.csv	983698150,,ls_bad_status2.stli_other:u,4223851854,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/baseb.run.csv	60063916,,branch-misses:u,4223851854,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/baseb.run.csv	810161077,,de_dis_uop_queue_empty_di0:u,4223851854,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/baseb.run.csv	830,,probe_parser:ctxparse_baseb,4223851854,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/ga.base.csv	# started on Tue Oct  6 15:07:58 2026
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/ga.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/ga.base.csv	495223195,,cycles:u,207364026,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/ga.base.csv	1247801198,,instructions:u,207364026,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/ga.base.csv	44439437,,ls_bad_status2.stli_other:u,207364026,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/ga.base.csv	1368995,,branch-misses:u,207364026,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/ga.base.csv	26417279,,de_dis_uop_queue_empty_di0:u,207364026,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/ga.base.csv	16,,probe_parser:ctxparse_ga,207364026,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/ga.run.csv	# started on Tue Oct  6 15:07:58 2026
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/ga.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/ga.run.csv	13758070745,,cycles:u,4073286783,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/ga.run.csv	41012492847,,instructions:u,4073286783,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/ga.run.csv	1211166276,,ls_bad_status2.stli_other:u,4073286783,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/ga.run.csv	50453781,,branch-misses:u,4073286783,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/ga.run.csv	711510791,,de_dis_uop_queue_empty_di0:u,4073286783,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/ga.run.csv	708,,probe_parser:ctxparse_ga,4073286783,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/gb.base.csv	# started on Tue Oct  6 15:08:03 2026
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/gb.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/gb.base.csv	468838242,,cycles:u,189459828,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/gb.base.csv	1247798416,,instructions:u,189459828,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/gb.base.csv	46058278,,ls_bad_status2.stli_other:u,189459828,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/gb.base.csv	1368508,,branch-misses:u,189459828,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/gb.base.csv	22345331,,de_dis_uop_queue_empty_di0:u,189459828,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/gb.base.csv	16,,probe_parser:ctxparse_gb,189459828,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/gb.run.csv	# started on Tue Oct  6 15:08:03 2026
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/gb.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/gb.run.csv	13927395363,,cycles:u,4127145333,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/gb.run.csv	41472165208,,instructions:u,4127145333,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/gb.run.csv	1219185776,,ls_bad_status2.stli_other:u,4127145333,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/gb.run.csv	50807455,,branch-misses:u,4127145333,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/gb.run.csv	728460181,,de_dis_uop_queue_empty_di0:u,4127145333,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba-synthetic/gb.run.csv	716,,probe_parser:ctxparse_gb,4127145333,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/basea.base.csv	# started on Tue Oct  6 15:08:32 2026
+grammar-candidates/statement-frame-skip-adjust-abba2-default/basea.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba2-default/basea.base.csv	465566304,,cycles:u,191148930,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/basea.base.csv	1238282304,,instructions:u,191148930,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/basea.base.csv	44133975,,ls_bad_status2.stli_other:u,191148930,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/basea.base.csv	1386676,,branch-misses:u,191148930,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/basea.base.csv	21419589,,de_dis_uop_queue_empty_di0:u,191148930,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/basea.base.csv	16,,probe_parser:ctxparse_basea,191148930,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/basea.run.csv	# started on Tue Oct  6 15:08:32 2026
+grammar-candidates/statement-frame-skip-adjust-abba2-default/basea.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba2-default/basea.run.csv	14168917623,,cycles:u,4221146569,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/basea.run.csv	47569910926,,instructions:u,4221146569,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/basea.run.csv	1021835824,,ls_bad_status2.stli_other:u,4221146569,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/basea.run.csv	56589771,,branch-misses:u,4221146569,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/basea.run.csv	727264683,,de_dis_uop_queue_empty_di0:u,4221146569,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/basea.run.csv	24305,,probe_parser:ctxparse_basea,4221146569,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/baseb.base.csv	# started on Tue Oct  6 15:08:46 2026
+grammar-candidates/statement-frame-skip-adjust-abba2-default/baseb.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba2-default/baseb.base.csv	462666675,,cycles:u,190399468,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/baseb.base.csv	1238281917,,instructions:u,190399468,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/baseb.base.csv	44281379,,ls_bad_status2.stli_other:u,190399468,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/baseb.base.csv	1396556,,branch-misses:u,190399468,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/baseb.base.csv	21116195,,de_dis_uop_queue_empty_di0:u,190399468,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/baseb.base.csv	16,,probe_parser:ctxparse_baseb,190399468,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/baseb.run.csv	# started on Tue Oct  6 15:08:47 2026
+grammar-candidates/statement-frame-skip-adjust-abba2-default/baseb.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba2-default/baseb.run.csv	14176445648,,cycles:u,4219987755,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/baseb.run.csv	47670952588,,instructions:u,4219987755,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/baseb.run.csv	1032615555,,ls_bad_status2.stli_other:u,4219987755,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/baseb.run.csv	56723729,,branch-misses:u,4219987755,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/baseb.run.csv	732041285,,de_dis_uop_queue_empty_di0:u,4219987755,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/baseb.run.csv	24358,,probe_parser:ctxparse_baseb,4219987755,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/ga.base.csv	# started on Tue Oct  6 15:08:37 2026
+grammar-candidates/statement-frame-skip-adjust-abba2-default/ga.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba2-default/ga.base.csv	475035699,,cycles:u,193602013,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/ga.base.csv	1247799816,,instructions:u,193602013,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/ga.base.csv	46753452,,ls_bad_status2.stli_other:u,193602013,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/ga.base.csv	1364868,,branch-misses:u,193602013,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/ga.base.csv	22409859,,de_dis_uop_queue_empty_di0:u,193602013,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/ga.base.csv	16,,probe_parser:ctxparse_ga,193602013,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/ga.run.csv	# started on Tue Oct  6 15:08:37 2026
+grammar-candidates/statement-frame-skip-adjust-abba2-default/ga.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba2-default/ga.run.csv	13732553417,,cycles:u,4088305770,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/ga.run.csv	41777721802,,instructions:u,4088305770,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/ga.run.csv	1260692952,,ls_bad_status2.stli_other:u,4088305770,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/ga.run.csv	46086765,,branch-misses:u,4088305770,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/ga.run.csv	646710542,,de_dis_uop_queue_empty_di0:u,4088305770,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/ga.run.csv	20576,,probe_parser:ctxparse_ga,4088305770,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/gb.base.csv	# started on Tue Oct  6 15:08:42 2026
+grammar-candidates/statement-frame-skip-adjust-abba2-default/gb.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba2-default/gb.base.csv	482953166,,cycles:u,200067515,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/gb.base.csv	1247795432,,instructions:u,200067515,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/gb.base.csv	46122384,,ls_bad_status2.stli_other:u,200067515,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/gb.base.csv	1373395,,branch-misses:u,200067515,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/gb.base.csv	23831907,,de_dis_uop_queue_empty_di0:u,200067515,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/gb.base.csv	16,,probe_parser:ctxparse_gb,200067515,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/gb.run.csv	# started on Tue Oct  6 15:08:42 2026
+grammar-candidates/statement-frame-skip-adjust-abba2-default/gb.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba2-default/gb.run.csv	13615601746,,cycles:u,4052723832,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/gb.run.csv	41276997816,,instructions:u,4052723832,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/gb.run.csv	1240771393,,ls_bad_status2.stli_other:u,4052723832,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/gb.run.csv	45335458,,branch-misses:u,4052723832,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/gb.run.csv	673554525,,de_dis_uop_queue_empty_di0:u,4052723832,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba2-default/gb.run.csv	20322,,probe_parser:ctxparse_gb,4052723832,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/basea.base.csv	# started on Tue Oct  6 15:10:11 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/basea.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/basea.base.csv	468004936,,cycles:u,194256286,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/basea.base.csv	1238282548,,instructions:u,194256286,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/basea.base.csv	44194547,,ls_bad_status2.stli_other:u,194256286,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/basea.base.csv	1393390,,branch-misses:u,194256286,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/basea.base.csv	21837746,,de_dis_uop_queue_empty_di0:u,194256286,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/basea.base.csv	16,,probe_parser:ctxparse_basea,194256286,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/basea.run.csv	# started on Tue Oct  6 15:10:11 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/basea.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/basea.run.csv	14342759440,,cycles:u,4268514694,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/basea.run.csv	53560054949,,instructions:u,4268514694,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/basea.run.csv	1295415080,,ls_bad_status2.stli_other:u,4268514694,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/basea.run.csv	10873419,,branch-misses:u,4268514694,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/basea.run.csv	297706826,,de_dis_uop_queue_empty_di0:u,4268514694,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/basea.run.csv	14978,,probe_parser:ctxparse_basea,4268514694,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/baseb.base.csv	# started on Tue Oct  6 15:10:25 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/baseb.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/baseb.base.csv	462434049,,cycles:u,191574462,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/baseb.base.csv	1238283781,,instructions:u,191574462,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/baseb.base.csv	44284127,,ls_bad_status2.stli_other:u,191574462,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/baseb.base.csv	1383906,,branch-misses:u,191574462,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/baseb.base.csv	21751052,,de_dis_uop_queue_empty_di0:u,191574462,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/baseb.base.csv	16,,probe_parser:ctxparse_baseb,191574462,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/baseb.run.csv	# started on Tue Oct  6 15:10:26 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/baseb.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/baseb.run.csv	14272536591,,cycles:u,4246235416,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/baseb.run.csv	53661473337,,instructions:u,4246235416,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/baseb.run.csv	1164354601,,ls_bad_status2.stli_other:u,4246235416,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/baseb.run.csv	10904141,,branch-misses:u,4246235416,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/baseb.run.csv	283228573,,de_dis_uop_queue_empty_di0:u,4246235416,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/baseb.run.csv	15007,,probe_parser:ctxparse_baseb,4246235416,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/ga.base.csv	# started on Tue Oct  6 15:10:16 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/ga.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/ga.base.csv	475776739,,cycles:u,194399914,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/ga.base.csv	1247785800,,instructions:u,194399914,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/ga.base.csv	46393030,,ls_bad_status2.stli_other:u,194399914,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/ga.base.csv	1370560,,branch-misses:u,194399914,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/ga.base.csv	23002760,,de_dis_uop_queue_empty_di0:u,194399914,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/ga.base.csv	16,,probe_parser:ctxparse_ga,194399914,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/ga.run.csv	# started on Tue Oct  6 15:10:16 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/ga.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/ga.run.csv	13640967639,,cycles:u,4057780363,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/ga.run.csv	41734269482,,instructions:u,4057780363,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/ga.run.csv	1888689597,,ls_bad_status2.stli_other:u,4057780363,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/ga.run.csv	8000363,,branch-misses:u,4057780363,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/ga.run.csv	235957572,,de_dis_uop_queue_empty_di0:u,4057780363,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/ga.run.csv	10472,,probe_parser:ctxparse_ga,4057780363,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/gb.base.csv	# started on Tue Oct  6 15:10:20 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/gb.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/gb.base.csv	480118499,,cycles:u,196925658,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/gb.base.csv	1247783350,,instructions:u,196925658,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/gb.base.csv	46201610,,ls_bad_status2.stli_other:u,196925658,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/gb.base.csv	1383619,,branch-misses:u,196925658,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/gb.base.csv	24091625,,de_dis_uop_queue_empty_di0:u,196925658,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/gb.base.csv	16,,probe_parser:ctxparse_gb,196925658,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/gb.run.csv	# started on Tue Oct  6 15:10:21 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/gb.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/gb.run.csv	13616504513,,cycles:u,4051008971,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/gb.run.csv	41645274726,,instructions:u,4051008971,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/gb.run.csv	1883066011,,ls_bad_status2.stli_other:u,4051008971,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/gb.run.csv	8001255,,branch-misses:u,4051008971,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/gb.run.csv	259996108,,de_dis_uop_queue_empty_di0:u,4051008971,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-blocks/gb.run.csv	10449,,probe_parser:ctxparse_gb,4051008971,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/basea.base.csv	# started on Tue Oct  6 15:11:00 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-load/basea.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-load/basea.base.csv	456510713,,cycles:u,187510007,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/basea.base.csv	1238283753,,instructions:u,187510007,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/basea.base.csv	44173358,,ls_bad_status2.stli_other:u,187510007,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/basea.base.csv	1373801,,branch-misses:u,187510007,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/basea.base.csv	20926083,,de_dis_uop_queue_empty_di0:u,187510007,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/basea.base.csv	16,,probe_parser:ctxparse_basea,187510007,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/basea.run.csv	# started on Tue Oct  6 15:11:00 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-load/basea.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-load/basea.run.csv	14170891606,,cycles:u,4189310369,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/basea.run.csv	45941917405,,instructions:u,4189310369,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/basea.run.csv	979927555,,ls_bad_status2.stli_other:u,4189310369,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/basea.run.csv	47600432,,branch-misses:u,4189310369,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/basea.run.csv	667201930,,de_dis_uop_queue_empty_di0:u,4189310369,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/basea.run.csv	425,,probe_parser:ctxparse_basea,4189310369,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/baseb.base.csv	# started on Tue Oct  6 15:11:14 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-load/baseb.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-load/baseb.base.csv	467048984,,cycles:u,192511635,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/baseb.base.csv	1238280525,,instructions:u,192511635,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/baseb.base.csv	44589136,,ls_bad_status2.stli_other:u,192511635,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/baseb.base.csv	1389935,,branch-misses:u,192511635,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/baseb.base.csv	20673018,,de_dis_uop_queue_empty_di0:u,192511635,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/baseb.base.csv	16,,probe_parser:ctxparse_baseb,192511635,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/baseb.run.csv	# started on Tue Oct  6 15:11:15 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-load/baseb.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-load/baseb.run.csv	13603587349,,cycles:u,4040739673,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/baseb.run.csv	43100157557,,instructions:u,4040739673,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/baseb.run.csv	912099156,,ls_bad_status2.stli_other:u,4040739673,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/baseb.run.csv	45819768,,branch-misses:u,4040739673,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/baseb.run.csv	704206765,,de_dis_uop_queue_empty_di0:u,4040739673,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/baseb.run.csv	399,,probe_parser:ctxparse_baseb,4040739673,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/ga.base.csv	# started on Tue Oct  6 15:11:05 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-load/ga.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-load/ga.base.csv	469915824,,cycles:u,190170454,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/ga.base.csv	1247785874,,instructions:u,190170454,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/ga.base.csv	46482140,,ls_bad_status2.stli_other:u,190170454,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/ga.base.csv	1363865,,branch-misses:u,190170454,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/ga.base.csv	22335913,,de_dis_uop_queue_empty_di0:u,190170454,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/ga.base.csv	16,,probe_parser:ctxparse_ga,190170454,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/ga.run.csv	# started on Tue Oct  6 15:11:05 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-load/ga.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-load/ga.run.csv	14190779728,,cycles:u,4196186879,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/ga.run.csv	43529351736,,instructions:u,4196186879,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/ga.run.csv	1127243909,,ls_bad_status2.stli_other:u,4196186879,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/ga.run.csv	43391047,,branch-misses:u,4196186879,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/ga.run.csv	665176092,,de_dis_uop_queue_empty_di0:u,4196186879,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/ga.run.csv	397,,probe_parser:ctxparse_ga,4196186879,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/gb.base.csv	# started on Tue Oct  6 15:11:09 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-load/gb.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-load/gb.base.csv	468620487,,cycles:u,190454481,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/gb.base.csv	1247783708,,instructions:u,190454481,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/gb.base.csv	46462602,,ls_bad_status2.stli_other:u,190454481,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/gb.base.csv	1367553,,branch-misses:u,190454481,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/gb.base.csv	22069401,,de_dis_uop_queue_empty_di0:u,190454481,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/gb.base.csv	16,,probe_parser:ctxparse_gb,190454481,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/gb.run.csv	# started on Tue Oct  6 15:11:10 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-load/gb.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-load/gb.run.csv	13927298811,,cycles:u,4137059446,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/gb.run.csv	42197915543,,instructions:u,4137059446,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/gb.run.csv	1089849426,,ls_bad_status2.stli_other:u,4137059446,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/gb.run.csv	42668709,,branch-misses:u,4137059446,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/gb.run.csv	685319307,,de_dis_uop_queue_empty_di0:u,4137059446,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-load/gb.run.csv	385,,probe_parser:ctxparse_gb,4137059446,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/basea.base.csv	# started on Tue Oct  6 15:09:42 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-long/basea.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-long/basea.base.csv	460822157,,cycles:u,190091546,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/basea.base.csv	1238282956,,instructions:u,190091546,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/basea.base.csv	44450884,,ls_bad_status2.stli_other:u,190091546,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/basea.base.csv	1382545,,branch-misses:u,190091546,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/basea.base.csv	20906357,,de_dis_uop_queue_empty_di0:u,190091546,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/basea.base.csv	16,,probe_parser:ctxparse_basea,190091546,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/basea.run.csv	# started on Tue Oct  6 15:09:42 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-long/basea.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-long/basea.run.csv	15544549966,,cycles:u,4638808225,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/basea.run.csv	57507986371,,instructions:u,4638808225,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/basea.run.csv	2859475088,,ls_bad_status2.stli_other:u,4638808225,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/basea.run.csv	9261374,,branch-misses:u,4638808225,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/basea.run.csv	129971976,,de_dis_uop_queue_empty_di0:u,4638808225,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/basea.run.csv	22459,,probe_parser:ctxparse_basea,4638808225,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/baseb.base.csv	# started on Tue Oct  6 15:09:58 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-long/baseb.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-long/baseb.base.csv	457398419,,cycles:u,192120918,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/baseb.base.csv	1238281002,,instructions:u,192120918,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/baseb.base.csv	44179692,,ls_bad_status2.stli_other:u,192120918,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/baseb.base.csv	1380186,,branch-misses:u,192120918,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/baseb.base.csv	20219807,,de_dis_uop_queue_empty_di0:u,192120918,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/baseb.base.csv	16,,probe_parser:ctxparse_baseb,192120918,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/baseb.run.csv	# started on Tue Oct  6 15:09:58 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-long/baseb.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-long/baseb.run.csv	15527944113,,cycles:u,4629581435,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/baseb.run.csv	57490443989,,instructions:u,4629581435,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/baseb.run.csv	2811000189,,ls_bad_status2.stli_other:u,4629581435,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/baseb.run.csv	9270231,,branch-misses:u,4629581435,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/baseb.run.csv	152101358,,de_dis_uop_queue_empty_di0:u,4629581435,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/baseb.run.csv	22452,,probe_parser:ctxparse_baseb,4629581435,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/ga.base.csv	# started on Tue Oct  6 15:09:47 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-long/ga.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-long/ga.base.csv	477844128,,cycles:u,197404530,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/ga.base.csv	1247786543,,instructions:u,197404530,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/ga.base.csv	45943647,,ls_bad_status2.stli_other:u,197404530,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/ga.base.csv	1392930,,branch-misses:u,197404530,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/ga.base.csv	24290234,,de_dis_uop_queue_empty_di0:u,197404530,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/ga.base.csv	16,,probe_parser:ctxparse_ga,197404530,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/ga.run.csv	# started on Tue Oct  6 15:09:47 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-long/ga.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-long/ga.run.csv	15411807062,,cycles:u,4602812104,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/ga.run.csv	56029337562,,instructions:u,4602812104,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/ga.run.csv	2486802285,,ls_bad_status2.stli_other:u,4602812104,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/ga.run.csv	9335155,,branch-misses:u,4602812104,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/ga.run.csv	174570135,,de_dis_uop_queue_empty_di0:u,4602812104,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/ga.run.csv	22585,,probe_parser:ctxparse_ga,4602812104,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/gb.base.csv	# started on Tue Oct  6 15:09:52 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-long/gb.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-long/gb.base.csv	476792413,,cycles:u,198110809,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/gb.base.csv	1247786118,,instructions:u,198110809,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/gb.base.csv	45924556,,ls_bad_status2.stli_other:u,198110809,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/gb.base.csv	1395492,,branch-misses:u,198110809,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/gb.base.csv	24092311,,de_dis_uop_queue_empty_di0:u,198110809,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/gb.base.csv	16,,probe_parser:ctxparse_gb,198110809,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/gb.run.csv	# started on Tue Oct  6 15:09:53 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-long/gb.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-long/gb.run.csv	15320124508,,cycles:u,4570642245,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/gb.run.csv	55432218503,,instructions:u,4570642245,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/gb.run.csv	2356659886,,ls_bad_status2.stli_other:u,4570642245,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/gb.run.csv	9335889,,branch-misses:u,4570642245,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/gb.run.csv	144310973,,de_dis_uop_queue_empty_di0:u,4570642245,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-long/gb.run.csv	22339,,probe_parser:ctxparse_gb,4570642245,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/basea.base.csv	# started on Tue Oct  6 15:10:35 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/basea.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/basea.base.csv	464930573,,cycles:u,190293085,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/basea.base.csv	1238283369,,instructions:u,190293085,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/basea.base.csv	44286804,,ls_bad_status2.stli_other:u,190293085,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/basea.base.csv	1391826,,branch-misses:u,190293085,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/basea.base.csv	20886987,,de_dis_uop_queue_empty_di0:u,190293085,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/basea.base.csv	16,,probe_parser:ctxparse_basea,190293085,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/basea.run.csv	# started on Tue Oct  6 15:10:35 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/basea.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/basea.run.csv	14067336046,,cycles:u,4169307948,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/basea.run.csv	39924339503,,instructions:u,4169307948,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/basea.run.csv	873069348,,ls_bad_status2.stli_other:u,4169307948,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/basea.run.csv	3875170,,branch-misses:u,4169307948,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/basea.run.csv	297229408,,de_dis_uop_queue_empty_di0:u,4169307948,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/basea.run.csv	2286,,probe_parser:ctxparse_basea,4169307948,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/baseb.base.csv	# started on Tue Oct  6 15:10:49 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/baseb.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/baseb.base.csv	466257207,,cycles:u,193162208,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/baseb.base.csv	1238280311,,instructions:u,193162208,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/baseb.base.csv	44090853,,ls_bad_status2.stli_other:u,193162208,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/baseb.base.csv	1396203,,branch-misses:u,193162208,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/baseb.base.csv	22450372,,de_dis_uop_queue_empty_di0:u,193162208,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/baseb.base.csv	16,,probe_parser:ctxparse_baseb,193162208,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/baseb.run.csv	# started on Tue Oct  6 15:10:50 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/baseb.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/baseb.run.csv	14056281293,,cycles:u,4167041516,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/baseb.run.csv	39941429461,,instructions:u,4167041516,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/baseb.run.csv	880579066,,ls_bad_status2.stli_other:u,4167041516,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/baseb.run.csv	3848255,,branch-misses:u,4167041516,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/baseb.run.csv	270629526,,de_dis_uop_queue_empty_di0:u,4167041516,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/baseb.run.csv	2287,,probe_parser:ctxparse_baseb,4167041516,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/ga.base.csv	# started on Tue Oct  6 15:10:40 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/ga.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/ga.base.csv	476239395,,cycles:u,195175407,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/ga.base.csv	1247784067,,instructions:u,195175407,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/ga.base.csv	46524490,,ls_bad_status2.stli_other:u,195175407,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/ga.base.csv	1378172,,branch-misses:u,195175407,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/ga.base.csv	22882913,,de_dis_uop_queue_empty_di0:u,195175407,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/ga.base.csv	16,,probe_parser:ctxparse_ga,195175407,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/ga.run.csv	# started on Tue Oct  6 15:10:40 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/ga.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/ga.run.csv	14073361101,,cycles:u,4173109760,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/ga.run.csv	40285832999,,instructions:u,4173109760,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/ga.run.csv	1025359784,,ls_bad_status2.stli_other:u,4173109760,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/ga.run.csv	3858603,,branch-misses:u,4173109760,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/ga.run.csv	146146257,,de_dis_uop_queue_empty_di0:u,4173109760,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/ga.run.csv	2284,,probe_parser:ctxparse_ga,4173109760,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/gb.base.csv	# started on Tue Oct  6 15:10:45 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/gb.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/gb.base.csv	475661405,,cycles:u,196621590,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/gb.base.csv	1247784558,,instructions:u,196621590,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/gb.base.csv	46141774,,ls_bad_status2.stli_other:u,196621590,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/gb.base.csv	1368493,,branch-misses:u,196621590,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/gb.base.csv	22740423,,de_dis_uop_queue_empty_di0:u,196621590,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/gb.base.csv	16,,probe_parser:ctxparse_gb,196621590,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/gb.run.csv	# started on Tue Oct  6 15:10:45 2026
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/gb.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/gb.run.csv	14145356379,,cycles:u,4192909931,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/gb.run.csv	40612847843,,instructions:u,4192909931,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/gb.run.csv	1040500618,,ls_bad_status2.stli_other:u,4192909931,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/gb.run.csv	3878978,,branch-misses:u,4192909931,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/gb.run.csv	169596512,,de_dis_uop_queue_empty_di0:u,4192909931,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba3-multi/gb.run.csv	2303,,probe_parser:ctxparse_gb,4192909931,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/basea.base.csv	# started on Tue Oct  6 15:17:54 2026
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/basea.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/basea.base.csv	462720207,,cycles:u,191250979,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/basea.base.csv	1238284292,,instructions:u,191250979,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/basea.base.csv	44586844,,ls_bad_status2.stli_other:u,191250979,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/basea.base.csv	1368465,,branch-misses:u,191250979,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/basea.base.csv	20502567,,de_dis_uop_queue_empty_di0:u,191250979,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/basea.base.csv	16,,probe_parser:ctxparse_basea,191250979,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/basea.run.csv	# started on Tue Oct  6 15:17:54 2026
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/basea.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/basea.run.csv	14266152159,,cycles:u,4249791454,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/basea.run.csv	53556672864,,instructions:u,4249791454,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/basea.run.csv	1160666247,,ls_bad_status2.stli_other:u,4249791454,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/basea.run.csv	10857390,,branch-misses:u,4249791454,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/basea.run.csv	278677290,,de_dis_uop_queue_empty_di0:u,4249791454,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/basea.run.csv	14977,,probe_parser:ctxparse_basea,4249791454,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/baseb.base.csv	# started on Tue Oct  6 15:18:08 2026
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/baseb.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/baseb.base.csv	456548078,,cycles:u,188762298,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/baseb.base.csv	1238283455,,instructions:u,188762298,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/baseb.base.csv	44196656,,ls_bad_status2.stli_other:u,188762298,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/baseb.base.csv	1383697,,branch-misses:u,188762298,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/baseb.base.csv	21013665,,de_dis_uop_queue_empty_di0:u,188762298,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/baseb.base.csv	16,,probe_parser:ctxparse_baseb,188762298,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/baseb.run.csv	# started on Tue Oct  6 15:18:09 2026
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/baseb.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/baseb.run.csv	14404587611,,cycles:u,4289745006,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/baseb.run.csv	53829382674,,instructions:u,4289745006,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/baseb.run.csv	1165139858,,ls_bad_status2.stli_other:u,4289745006,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/baseb.run.csv	10939552,,branch-misses:u,4289745006,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/baseb.run.csv	316782827,,de_dis_uop_queue_empty_di0:u,4289745006,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/baseb.run.csv	15055,,probe_parser:ctxparse_baseb,4289745006,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/ga.base.csv	# started on Tue Oct  6 15:17:59 2026
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/ga.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/ga.base.csv	479701141,,cycles:u,196612558,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/ga.base.csv	1247785603,,instructions:u,196612558,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/ga.base.csv	46402073,,ls_bad_status2.stli_other:u,196612558,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/ga.base.csv	1370314,,branch-misses:u,196612558,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/ga.base.csv	23998473,,de_dis_uop_queue_empty_di0:u,196612558,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/ga.base.csv	16,,probe_parser:ctxparse_ga,196612558,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/ga.run.csv	# started on Tue Oct  6 15:17:59 2026
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/ga.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/ga.run.csv	13629674157,,cycles:u,4057044998,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/ga.run.csv	41145795636,,instructions:u,4057044998,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/ga.run.csv	1867053828,,ls_bad_status2.stli_other:u,4057044998,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/ga.run.csv	7882584,,branch-misses:u,4057044998,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/ga.run.csv	283574397,,de_dis_uop_queue_empty_di0:u,4057044998,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/ga.run.csv	10320,,probe_parser:ctxparse_ga,4057044998,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/gb.base.csv	# started on Tue Oct  6 15:18:03 2026
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/gb.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/gb.base.csv	469931614,,cycles:u,192771885,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/gb.base.csv	1247782271,,instructions:u,192771885,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/gb.base.csv	46024853,,ls_bad_status2.stli_other:u,192771885,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/gb.base.csv	1371112,,branch-misses:u,192771885,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/gb.base.csv	22496615,,de_dis_uop_queue_empty_di0:u,192771885,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/gb.base.csv	16,,probe_parser:ctxparse_gb,192771885,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/gb.run.csv	# started on Tue Oct  6 15:18:04 2026
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/gb.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/gb.run.csv	13645481769,,cycles:u,4057957535,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/gb.run.csv	41498126769,,instructions:u,4057957535,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/gb.run.csv	1885440272,,ls_bad_status2.stli_other:u,4057957535,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/gb.run.csv	7948394,,branch-misses:u,4057957535,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/gb.run.csv	271287948,,de_dis_uop_queue_empty_di0:u,4057957535,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-blocks/gb.run.csv	10411,,probe_parser:ctxparse_gb,4057957535,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/basea.base.csv	# started on Tue Oct  6 15:18:20 2026
+grammar-candidates/statement-frame-skip-adjust-abba4-load/basea.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba4-load/basea.base.csv	465716908,,cycles:u,193800269,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/basea.base.csv	1238282166,,instructions:u,193800269,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/basea.base.csv	44558155,,ls_bad_status2.stli_other:u,193800269,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/basea.base.csv	1398316,,branch-misses:u,193800269,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/basea.base.csv	22207636,,de_dis_uop_queue_empty_di0:u,193800269,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/basea.base.csv	16,,probe_parser:ctxparse_basea,193800269,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/basea.run.csv	# started on Tue Oct  6 15:18:21 2026
+grammar-candidates/statement-frame-skip-adjust-abba4-load/basea.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba4-load/basea.run.csv	14226169770,,cycles:u,4219257430,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/basea.run.csv	45286092961,,instructions:u,4219257430,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/basea.run.csv	959638231,,ls_bad_status2.stli_other:u,4219257430,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/basea.run.csv	47266152,,branch-misses:u,4219257430,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/basea.run.csv	713493122,,de_dis_uop_queue_empty_di0:u,4219257430,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/basea.run.csv	419,,probe_parser:ctxparse_basea,4219257430,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/baseb.base.csv	# started on Tue Oct  6 15:18:35 2026
+grammar-candidates/statement-frame-skip-adjust-abba4-load/baseb.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba4-load/baseb.base.csv	463892247,,cycles:u,191938464,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/baseb.base.csv	1238306943,,instructions:u,191938464,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/baseb.base.csv	44504860,,ls_bad_status2.stli_other:u,191938464,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/baseb.base.csv	1376141,,branch-misses:u,191938464,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/baseb.base.csv	20779997,,de_dis_uop_queue_empty_di0:u,191938464,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/baseb.base.csv	16,,probe_parser:ctxparse_baseb,191938464,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/baseb.run.csv	# started on Tue Oct  6 15:18:35 2026
+grammar-candidates/statement-frame-skip-adjust-abba4-load/baseb.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba4-load/baseb.run.csv	14196446625,,cycles:u,4204784557,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/baseb.run.csv	45067502146,,instructions:u,4204784557,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/baseb.run.csv	957330193,,ls_bad_status2.stli_other:u,4204784557,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/baseb.run.csv	46774791,,branch-misses:u,4204784557,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/baseb.run.csv	695212307,,de_dis_uop_queue_empty_di0:u,4204784557,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/baseb.run.csv	417,,probe_parser:ctxparse_baseb,4204784557,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/ga.base.csv	# started on Tue Oct  6 15:18:25 2026
+grammar-candidates/statement-frame-skip-adjust-abba4-load/ga.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba4-load/ga.base.csv	489985875,,cycles:u,201558511,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/ga.base.csv	1247787608,,instructions:u,201558511,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/ga.base.csv	46231184,,ls_bad_status2.stli_other:u,201558511,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/ga.base.csv	1376229,,branch-misses:u,201558511,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/ga.base.csv	24627184,,de_dis_uop_queue_empty_di0:u,201558511,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/ga.base.csv	16,,probe_parser:ctxparse_ga,201558511,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/ga.run.csv	# started on Tue Oct  6 15:18:25 2026
+grammar-candidates/statement-frame-skip-adjust-abba4-load/ga.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba4-load/ga.run.csv	14054782218,,cycles:u,4165999400,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/ga.run.csv	42530773394,,instructions:u,4165999400,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/ga.run.csv	1106663721,,ls_bad_status2.stli_other:u,4165999400,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/ga.run.csv	42786542,,branch-misses:u,4165999400,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/ga.run.csv	663289489,,de_dis_uop_queue_empty_di0:u,4165999400,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/ga.run.csv	388,,probe_parser:ctxparse_ga,4165999400,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/gb.base.csv	# started on Tue Oct  6 15:18:30 2026
+grammar-candidates/statement-frame-skip-adjust-abba4-load/gb.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba4-load/gb.base.csv	479150073,,cycles:u,197568617,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/gb.base.csv	1247783912,,instructions:u,197568617,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/gb.base.csv	46610353,,ls_bad_status2.stli_other:u,197568617,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/gb.base.csv	1370104,,branch-misses:u,197568617,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/gb.base.csv	22756584,,de_dis_uop_queue_empty_di0:u,197568617,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/gb.base.csv	16,,probe_parser:ctxparse_gb,197568617,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/gb.run.csv	# started on Tue Oct  6 15:18:30 2026
+grammar-candidates/statement-frame-skip-adjust-abba4-load/gb.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba4-load/gb.run.csv	14265727362,,cycles:u,4222086455,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/gb.run.csv	42530789972,,instructions:u,4222086455,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/gb.run.csv	1103654336,,ls_bad_status2.stli_other:u,4222086455,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/gb.run.csv	43038675,,branch-misses:u,4222086455,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/gb.run.csv	731901686,,de_dis_uop_queue_empty_di0:u,4222086455,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-load/gb.run.csv	388,,probe_parser:ctxparse_gb,4222086455,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/basea.base.csv	# started on Tue Oct  6 15:17:29 2026
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/basea.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/basea.base.csv	489521359,,cycles:u,203817025,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/basea.base.csv	1238347448,,instructions:u,203817025,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/basea.base.csv	44221349,,ls_bad_status2.stli_other:u,203817025,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/basea.base.csv	1392946,,branch-misses:u,203817025,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/basea.base.csv	24539072,,de_dis_uop_queue_empty_di0:u,203817025,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/basea.base.csv	16,,probe_parser:ctxparse_basea,203817025,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/basea.run.csv	# started on Tue Oct  6 15:17:30 2026
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/basea.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/basea.run.csv	14006389240,,cycles:u,4150400093,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/basea.run.csv	45310060071,,instructions:u,4150400093,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/basea.run.csv	962918900,,ls_bad_status2.stli_other:u,4150400093,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/basea.run.csv	59197446,,branch-misses:u,4150400093,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/basea.run.csv	805140853,,de_dis_uop_queue_empty_di0:u,4150400093,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/basea.run.csv	806,,probe_parser:ctxparse_basea,4150400093,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/baseb.base.csv	# started on Tue Oct  6 15:17:44 2026
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/baseb.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/baseb.base.csv	454950702,,cycles:u,188936459,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/baseb.base.csv	1238349533,,instructions:u,188936459,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/baseb.base.csv	44366612,,ls_bad_status2.stli_other:u,188936459,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/baseb.base.csv	1380688,,branch-misses:u,188936459,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/baseb.base.csv	20447832,,de_dis_uop_queue_empty_di0:u,188936459,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/baseb.base.csv	16,,probe_parser:ctxparse_baseb,188936459,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/baseb.run.csv	# started on Tue Oct  6 15:17:44 2026
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/baseb.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/baseb.run.csv	14382723858,,cycles:u,4260754731,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/baseb.run.csv	46369994638,,instructions:u,4260754731,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/baseb.run.csv	979545350,,ls_bad_status2.stli_other:u,4260754731,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/baseb.run.csv	60823679,,branch-misses:u,4260754731,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/baseb.run.csv	855485966,,de_dis_uop_queue_empty_di0:u,4260754731,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/baseb.run.csv	825,,probe_parser:ctxparse_baseb,4260754731,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/ga.base.csv	# started on Tue Oct  6 15:17:34 2026
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/ga.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/ga.base.csv	485567226,,cycles:u,198643253,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/ga.base.csv	1247798286,,instructions:u,198643253,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/ga.base.csv	46053195,,ls_bad_status2.stli_other:u,198643253,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/ga.base.csv	1369447,,branch-misses:u,198643253,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/ga.base.csv	23926154,,de_dis_uop_queue_empty_di0:u,198643253,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/ga.base.csv	16,,probe_parser:ctxparse_ga,198643253,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/ga.run.csv	# started on Tue Oct  6 15:17:35 2026
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/ga.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/ga.run.csv	13697795970,,cycles:u,4061343150,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/ga.run.csv	40725147044,,instructions:u,4061343150,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/ga.run.csv	1198181077,,ls_bad_status2.stli_other:u,4061343150,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/ga.run.csv	48482230,,branch-misses:u,4061343150,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/ga.run.csv	719382769,,de_dis_uop_queue_empty_di0:u,4061343150,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/ga.run.csv	703,,probe_parser:ctxparse_ga,4061343150,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/gb.base.csv	# started on Tue Oct  6 15:17:39 2026
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/gb.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/gb.base.csv	468920931,,cycles:u,190737845,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/gb.base.csv	1247793483,,instructions:u,190737845,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/gb.base.csv	46237471,,ls_bad_status2.stli_other:u,190737845,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/gb.base.csv	1368148,,branch-misses:u,190737845,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/gb.base.csv	22332662,,de_dis_uop_queue_empty_di0:u,190737845,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/gb.base.csv	16,,probe_parser:ctxparse_gb,190737845,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/gb.run.csv	# started on Tue Oct  6 15:17:39 2026
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/gb.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/gb.run.csv	13898544386,,cycles:u,4114629289,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/gb.run.csv	41414720965,,instructions:u,4114629289,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/gb.run.csv	1216430065,,ls_bad_status2.stli_other:u,4114629289,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/gb.run.csv	49203981,,branch-misses:u,4114629289,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/gb.run.csv	742445020,,de_dis_uop_queue_empty_di0:u,4114629289,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba4-synthetic/gb.run.csv	715,,probe_parser:ctxparse_gb,4114629289,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/basea.base.csv	# started on Tue Oct  6 15:32:15 2026
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/basea.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/basea.base.csv	456959422,,cycles:u,191679630,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/basea.base.csv	1238286414,,instructions:u,191679630,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/basea.base.csv	44300769,,ls_bad_status2.stli_other:u,191679630,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/basea.base.csv	1372453,,branch-misses:u,191679630,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/basea.base.csv	20816804,,de_dis_uop_queue_empty_di0:u,191679630,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/basea.base.csv	16,,probe_parser:ctxparse_basea,191679630,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/basea.run.csv	# started on Tue Oct  6 15:32:16 2026
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/basea.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/basea.run.csv	14678187233,,cycles:u,4368750634,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/basea.run.csv	53822472610,,instructions:u,4368750634,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/basea.run.csv	1242096617,,ls_bad_status2.stli_other:u,4368750634,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/basea.run.csv	10966594,,branch-misses:u,4368750634,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/basea.run.csv	405177937,,de_dis_uop_queue_empty_di0:u,4368750634,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/basea.run.csv	15053,,probe_parser:ctxparse_basea,4368750634,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/baseb.base.csv	# started on Tue Oct  6 15:32:30 2026
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/baseb.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/baseb.base.csv	459612090,,cycles:u,189685183,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/baseb.base.csv	1238285143,,instructions:u,189685183,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/baseb.base.csv	44403505,,ls_bad_status2.stli_other:u,189685183,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/baseb.base.csv	1384883,,branch-misses:u,189685183,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/baseb.base.csv	21406579,,de_dis_uop_queue_empty_di0:u,189685183,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/baseb.base.csv	16,,probe_parser:ctxparse_baseb,189685183,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/baseb.run.csv	# started on Tue Oct  6 15:32:30 2026
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/baseb.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/baseb.run.csv	14320936317,,cycles:u,4267196604,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/baseb.run.csv	53500633917,,instructions:u,4267196604,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/baseb.run.csv	1240134279,,ls_bad_status2.stli_other:u,4267196604,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/baseb.run.csv	10891999,,branch-misses:u,4267196604,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/baseb.run.csv	320719051,,de_dis_uop_queue_empty_di0:u,4267196604,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/baseb.run.csv	14961,,probe_parser:ctxparse_baseb,4267196604,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/ga.base.csv	# started on Tue Oct  6 15:32:20 2026
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/ga.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/ga.base.csv	558951561,,cycles:u,218912544,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/ga.base.csv	1247783068,,instructions:u,218912544,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/ga.base.csv	37394359,,ls_bad_status2.stli_other:u,218912544,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/ga.base.csv	1424547,,branch-misses:u,218912544,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/ga.base.csv	48804263,,de_dis_uop_queue_empty_di0:u,218912544,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/ga.base.csv	16,,probe_parser:ctxparse_ga,218912544,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/ga.run.csv	# started on Tue Oct  6 15:32:21 2026
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/ga.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/ga.run.csv	13122256054,,cycles:u,3907151921,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/ga.run.csv	38787549994,,instructions:u,3907151921,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/ga.run.csv	1722557063,,ls_bad_status2.stli_other:u,3907151921,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/ga.run.csv	7570809,,branch-misses:u,3907151921,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/ga.run.csv	307788257,,de_dis_uop_queue_empty_di0:u,3907151921,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/ga.run.csv	9711,,probe_parser:ctxparse_ga,3907151921,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/gb.base.csv	# started on Tue Oct  6 15:32:25 2026
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/gb.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/gb.base.csv	468889916,,cycles:u,192246769,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/gb.base.csv	1247785332,,instructions:u,192246769,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/gb.base.csv	46248242,,ls_bad_status2.stli_other:u,192246769,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/gb.base.csv	1364369,,branch-misses:u,192246769,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/gb.base.csv	21910673,,de_dis_uop_queue_empty_di0:u,192246769,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/gb.base.csv	16,,probe_parser:ctxparse_gb,192246769,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/gb.run.csv	# started on Tue Oct  6 15:32:25 2026
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/gb.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/gb.run.csv	13623214910,,cycles:u,4060164699,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/gb.run.csv	41641414916,,instructions:u,4060164699,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/gb.run.csv	1892709253,,ls_bad_status2.stli_other:u,4060164699,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/gb.run.csv	7975341,,branch-misses:u,4060164699,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/gb.run.csv	262145501,,de_dis_uop_queue_empty_di0:u,4060164699,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba5-blocks/gb.run.csv	10448,,probe_parser:ctxparse_gb,4060164699,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/basea.base.csv	# started on Tue Oct  6 16:04:30 2026
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/basea.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/basea.base.csv	461474714,,cycles:u,192316500,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/basea.base.csv	1238284931,,instructions:u,192316500,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/basea.base.csv	44725089,,ls_bad_status2.stli_other:u,192316500,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/basea.base.csv	1387268,,branch-misses:u,192316500,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/basea.base.csv	20559454,,de_dis_uop_queue_empty_di0:u,192316500,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/basea.base.csv	16,,probe_parser:ctxparse_basea,192316500,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/basea.run.csv	# started on Tue Oct  6 16:04:30 2026
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/basea.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/basea.run.csv	14294187632,,cycles:u,4258075923,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/basea.run.csv	53644125095,,instructions:u,4258075923,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/basea.run.csv	1264043177,,ls_bad_status2.stli_other:u,4258075923,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/basea.run.csv	10876083,,branch-misses:u,4258075923,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/basea.run.csv	280666320,,de_dis_uop_queue_empty_di0:u,4258075923,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/basea.run.csv	15002,,probe_parser:ctxparse_basea,4258075923,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/baseb.base.csv	# started on Tue Oct  6 16:04:44 2026
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/baseb.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/baseb.base.csv	459258529,,cycles:u,188964834,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/baseb.base.csv	1238281737,,instructions:u,188964834,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/baseb.base.csv	44091920,,ls_bad_status2.stli_other:u,188964834,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/baseb.base.csv	1410697,,branch-misses:u,188964834,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/baseb.base.csv	21511827,,de_dis_uop_queue_empty_di0:u,188964834,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/baseb.base.csv	16,,probe_parser:ctxparse_baseb,188964834,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/baseb.run.csv	# started on Tue Oct  6 16:04:44 2026
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/baseb.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/baseb.run.csv	14293520891,,cycles:u,4255540360,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/baseb.run.csv	53986791241,,instructions:u,4255540360,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/baseb.run.csv	1263468551,,ls_bad_status2.stli_other:u,4255540360,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/baseb.run.csv	10924123,,branch-misses:u,4255540360,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/baseb.run.csv	272279906,,de_dis_uop_queue_empty_di0:u,4255540360,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/baseb.run.csv	15100,,probe_parser:ctxparse_baseb,4255540360,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/ga.base.csv	# started on Tue Oct  6 16:04:35 2026
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/ga.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/ga.base.csv	470644879,,cycles:u,192589848,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/ga.base.csv	1247787812,,instructions:u,192589848,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/ga.base.csv	46630872,,ls_bad_status2.stli_other:u,192589848,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/ga.base.csv	1367483,,branch-misses:u,192589848,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/ga.base.csv	22029785,,de_dis_uop_queue_empty_di0:u,192589848,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/ga.base.csv	16,,probe_parser:ctxparse_ga,192589848,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/ga.run.csv	# started on Tue Oct  6 16:04:35 2026
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/ga.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/ga.run.csv	13609492555,,cycles:u,4050764768,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/ga.run.csv	41145796221,,instructions:u,4050764768,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/ga.run.csv	1879258292,,ls_bad_status2.stli_other:u,4050764768,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/ga.run.csv	7885748,,branch-misses:u,4050764768,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/ga.run.csv	267817810,,de_dis_uop_queue_empty_di0:u,4050764768,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/ga.run.csv	10320,,probe_parser:ctxparse_ga,4050764768,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/gb.base.csv	# started on Tue Oct  6 16:04:39 2026
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/gb.base.csv	
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/gb.base.csv	470103164,,cycles:u,191493805,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/gb.base.csv	1247785483,,instructions:u,191493805,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/gb.base.csv	46472587,,ls_bad_status2.stli_other:u,191493805,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/gb.base.csv	1366704,,branch-misses:u,191493805,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/gb.base.csv	22758391,,de_dis_uop_queue_empty_di0:u,191493805,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/gb.base.csv	16,,probe_parser:ctxparse_gb,191493805,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/gb.run.csv	# started on Tue Oct  6 16:04:40 2026
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/gb.run.csv	
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/gb.run.csv	13618377038,,cycles:u,4049323140,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/gb.run.csv	41730309531,,instructions:u,4049323140,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/gb.run.csv	1895658491,,ls_bad_status2.stli_other:u,4049323140,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/gb.run.csv	7977789,,branch-misses:u,4049323140,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/gb.run.csv	245734524,,de_dis_uop_queue_empty_di0:u,4049323140,100.00,,
+grammar-candidates/statement-frame-skip-adjust-abba6-blocks/gb.run.csv	10471,,probe_parser:ctxparse_gb,4049323140,100.00,,

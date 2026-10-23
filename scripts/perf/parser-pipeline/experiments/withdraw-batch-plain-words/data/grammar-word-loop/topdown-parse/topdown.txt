@@ -1,0 +1,22 @@
+metric                                p6           c1d           c2d
+cycles                         1.973e+07     2.334e+07     2.101e+07
+IPC                                3.311         2.707          3.11
+UPC (ops/cycle)                    3.126         2.549         2.935
+retiring %                         52.11         42.49         48.92
+frontend %                         5.521         9.585         9.248
+bad-spec % (est.)                  5.669         4.769          5.52
+backend % (rest)                    36.7         43.16         36.32
+STLI / kcycle                      57.37         47.69         46.85
+retire-token stall %              0.3244        0.3201        0.1746
+load-queue stall %                0.2656        0.3844        0.1183
+store-queue stall %               0.7644         1.039         0.726
+int-regfile stall %           -1.623e-05     2.862e-05    -1.173e-05
+taken-branch buf stall %       0.0008327      0.002322      0.001945
+AGSQ stall %                      0.4234        0.5067        0.3953
+int-sched misc stall %           0.01976       0.01967        0.0155
+ic fetch stall %                   23.07          20.2         23.12
+op-cache miss %                    6.098          7.72         8.921
+ic miss / kinstr                  0.8365         1.424         0.925
+mispredicts / iter             7.458e+04     7.421e+04      7.73e+04
+STLI / iter                    1.132e+06     1.113e+06     9.842e+05
+L1D miss / iter                2.004e+05     2.018e+05     2.022e+05

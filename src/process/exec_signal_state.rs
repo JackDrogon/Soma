@@ -41,3 +41,45 @@ impl ExecSignalState {
         let _ = nix::sys::signal::sigprocmask(SigmaskHow::SIG_SETMASK, Some(&self.old_mask), None);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::BootstrapSignals;
+    use nix::sys::signal::Signal;
+
+    /// Empty, selectively blocked and fully blocked inherited thread masks.
+    fn inherited_masks() -> [SigSet; 3] {
+        let mut selective = SigSet::empty();
+        selective.add(Signal::SIGUSR1);
+        selective.add(Signal::SIGTERM);
+        [SigSet::empty(), selective, SigSet::all()]
+    }
+
+    /// Given a blocked bootstrap, when its saved mask is handed to exec, then exec restores the inherited mask.
+    #[test]
+    fn exec_receives_the_mask_from_before_bootstrap() {
+        std::thread::spawn(|| {
+            for inherited in inherited_masks() {
+                // Given
+                inherited
+                    .thread_set_mask()
+                    .unwrap();
+                let expected = SigSet::thread_get_mask().unwrap();
+                let bootstrap = BootstrapSignals::block().unwrap();
+
+                // When
+                let signals = ExecSignalState::prepare(bootstrap.original());
+                signals.restore_mask();
+
+                // Then
+                assert_eq!(SigSet::thread_get_mask().unwrap(), expected, "exec received the blocked mask");
+                bootstrap
+                    .restore()
+                    .unwrap();
+            }
+        })
+        .join()
+        .unwrap();
+    }
+}

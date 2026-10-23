@@ -1,0 +1,126 @@
+kcycles/iter          p8
+TOTAL rounds  p8=61465
+FUNCTIONS
+TOTAL            61464.5
+                     2.3  drop<ParseValue, alloc::alloc::Global>
+                     1.5  <FormatTree>::defaults
+                    -0.8  unlikely
+                     1.5  insert
+                   315.6  index<u8>
+                     3.9  choose
+                    -3.9  <RawVec<Slot<WindowEntry<Pane>>>>::grow_one
+                     0.0  <RawVecInner<_>>::reserve::do_reserve_and_handle::<Global>
+                     2.3  add<ArgValue>
+                    -6.2  <[parser::command::arguments::ArgValue]>
+                    -3.9  read_word
+                   237.7  last_mut<Frame>
+                    -2.3  triple_mut<[parser::command::arguments::ArgEntry; 2]>
+                     0.8  contains_zero_byte
+                    -0.8  as_slice<BuildFrame, alloc::alloc::Global>
+                  1940.6  <Lexer>::read_word
+                   215.3  eq<ParseArgument>
+                     0.8  contains<u8>
+                    -0.8  next<ParseValue>
+                     8.5  libc.so.6:clock_gettime@@GLIBC_2.17
+                     4.6  split_first<u8>
+                   831.8  <BlockCache>::run_length_across
+                   424.4  read_input
+                     6.9  filter<u8, parser::command::parser::lexer::{impl#6}::read_va
+                     0.8  push_mut<ParseValue, alloc::alloc::Global>
+                     3.1  lock
+                     1.5  triple<[u8; 64]>
+                    -1.5  libLLVM.so.23.1:llvm::DenseMapBase<llvm::DenseMap<llvm::StringRef, llvm::cl::Option*, llvm::DenseMapInfo<llvm::StringRef, void>, llvm::detail::DenseMapPair<llvm::StringRef, llvm::cl::Option*> >, llvm::StringRef, llvm::cl::Option*, llvm::DenseMapInfo<llvm::StringRef, void>, llvm::detail::DenseMapPair<llvm::StringRef, llvm::cl::Option*> >::moveFrom(llvm::DenseMap<llvm::StringRef, llvm::cl::Option*, llvm::DenseMapInfo<llvm::StringRef, void>, llvm::detail::DenseMapPair<llvm::StringRef, llvm::cl::Option*> >&)
+                     0.0  <CommandPrinter>::finish
+                    -0.8  <FindState>::fill_from_nothing
+                     2.3  into_argument
+                   204.5  push<[parser::command::parser::grammar::Frame; 8]>
+                     9.3  <ReplacementExpander>::replace
+                    -0.8  push<[bool; 16]>
+                    -3.9  finish
+                    -3.1  eq<ParseValue>
+                     0.8  non_null<Global, parser::command::parser::benchmark::Node>
+                    -0.8  <Command>
+                    13.1  count_is_zero
+                     0.8  is_full<ParseArgument, alloc::alloc::Global>
+                    -0.8  __rust_no_alloc_shim_is_unstable_v2
+                     0.8  spec_next<usize>
+                     1.5  iter<BString, parser::mux::model::SessionKey, alloc::alloc::
+                     1.5  <Parser>::assign
+                     1.5  or_else<SessionKey, parser::format::tree::{impl#4}::defaults
+                     0.0  unwrap_or_else<Command, xerror::Error<Code>, parser::support
+                    -3.9  read_character
+                     9.3  libc.so.6:__memcmp_avx2_movbe
+                     3.9  branch<NonNull<[u8]>, core::alloc::AllocError>
+                     0.8  branch<NonNull<[u8]>, alloc::collections::TryReserveError>
+                    -0.8  next<Map<IterMut<ArgEntry>, parser::command::arguments::{imp
+                     0.8  lowest_set_bit
+                    63.3  needs_to_grow<Global>
+                     3.1  push<[u8; 64]>
+                     7.7  new
+                    11.6  write<Cell<usize>>
+                     0.8  runtime
+                     0.8  <Vec<ArgValue>>
+                     0.8  triple<[parser::command::arguments::ArgEntry; 2]>
+                   219.9  <Parser>::expect
+LINES
+TOTAL            61464.5
+                     0.8  benches/../src/command/cmd_display_menu.rs:69  [cmd_display_menu_args_parse]
+                     0.8  benches/parser/fixtures/cmd_parse_table.rs:803  [parse_tokens]
+                    30.1  benches/../src/command/parser/grammar.rs:612  [step]
+                     5.4  src/rust/library/core/src/option.rs:?  [filter<u8, parser::command::parser::lexer::{impl#6}::read_va]
+                     1.5  benches/../src/command/arguments.rs:55  [text]
+                    24.7  src/rust/library/alloc/src/raw_vec/mod.rs:635  [non_null<Global, u8>]
+                    -1.5  src/rust/library/alloc/src/raw_vec/mod.rs:480  [try_allocate_in<Global>]
+                     0.8  src/rust/library/core/src/slice/iter/macros.rs:?  [next_token]
+                    -2.3  registry/src/mirrors.tuna.tsinghua.edu.cn-4dc01642fd091eda/smallvec-1.16.2/src/lib.rs:2311  [from_iter<[parser::cmd_parse_table::ParseValue; 8], alloc::v]
+                     0.8  library/core/src/result.rs:965  [<Result<NonNull<[u8]>, core::alloc::AllocError>>::map_err::<]
+                     0.8  src/rust/library/core/src/result.rs:965  [map_err<NonNull<[u8]>, core::alloc::AllocError, alloc::colle]
+                   348.8  registry/src/mirrors.tuna.tsinghua.edu.cn-4dc01642fd091eda/smallvec-1.16.2/src/lib.rs:1082  [spilled<[parser::command::parser::grammar::Frame; 8]>]
+                    -0.8  src/rust/library/core/src/slice/index.rs:245  [index_mut<CommandBuilder>]
+                    69.4  src/rust/library/alloc/src/vec/mod.rs:3070  [drain<ParseCommand, alloc::alloc::Global, core::ops::range::]
+                    -0.8  src/rust/library/alloc/src/vec/mod.rs:1037  [push_mut<i8, alloc::alloc::Global>]
+                     0.0  library/core/src/result.rs:2176  [<Result<NonNull<[u8]>, alloc::collections::TryReserveError> ]
+                     1.5  src/rust/library/core/src/mem/mod.rs:978  [replace<isize>]
+                     0.8  benches/../src/command/arguments.rs:338  [{closure#0}]
+                     0.8  registry/src/mirrors.tuna.tsinghua.edu.cn-4dc01642fd091eda/smallvec-1.16.2/src/lib.rs:1052  [triple<[parser::command::arguments::ArgValue; 2]>]
+                    -0.8  src/rust/library/core/src/alloc/global.rs:405  [realloc<System>]
+                   103.4  benches/../src/command/parser/lexer.rs:?  [next_token]
+                   295.5  src/rust/library/core/src/ptr/mod.rs:1966  [write<ParseCommand>]
+                     0.8  src/rust/library/core/src/slice/mod.rs:307  [last_mut<PrintFrame>]
+                    -0.8  benches/../src/command/cmd.rs:297  [<CmdList>::drain_commands]
+                     0.0  registry/src/mirrors.tuna.tsinghua.edu.cn-4dc01642fd091eda/smallvec-1.16.2/src/lib.rs:?  [push<[parser::command::arguments::ArgValue; 1]>]
+                     3.1  benches/../src/command/cmd_find.rs:59  [clear]
+                    -0.8  benches/../src/command/arguments.rs:788  [finish]
+                   138.1  benches/../src/command/parser/lexer.rs:414  [<BlockCache>::run_length_across]
+                    -0.8  benches/parser/fixtures/cmd_parse_table.rs:836  [parse_tokens]
+                     0.8  benches/../src/command/arguments.rs:1012  [args_escape_into]
+                     0.0  src/rust/library/core/src/slice/iter/macros.rs:?  [args_escape_into]
+                     0.0  library/alloc/src/raw_vec/mod.rs:199  [<RawVec<u8>>::grow_one]
+                     0.8  src/rust/library/core/src/cmp.rs:413  [eq]
+                    -2.3  src/rust/library/alloc/src/vec/mod.rs:2893  [pop<PrintFrame, alloc::alloc::Global>]
+                   128.1  src/rust/library/core/src/option.rs:767  [as_mut<Token>]
+                     0.8  registry/src/mirrors.tuna.tsinghua.edu.cn-4dc01642fd091eda/smallvec-1.16.2/src/lib.rs:2087  [deref_mut<[parser::command::arguments::ArgEntry; 2]>]
+                     4.6  benches/../src/format/replace.rs:?  [replacement_value]
+                     1.5  registry/src/mirrors.tuna.tsinghua.edu.cn-4dc01642fd091eda/smallvec-1.16.2/src/lib.rs:2310  [from_iter<[parser::cmd_parse_table::ParseValue; 8], alloc::v]
+                    -0.8  benches/parser/fixtures/cmd_parse_table.rs:1472  [{closure#0}]
+                   119.6  src/rust/library/core/src/iter/traits/iterator.rs:?  [fold<Drain<ParseArgument, alloc::alloc::Global>, (), core::i]
+                     0.8  src/rust/library/alloc/src/collections/vec_deque/mod.rs:3093  [make_contiguous<ParseArgument, alloc::alloc::Global>]
+                     1.5  src/rust/library/core/src/ptr/mod.rs:848  [<Drain<ParseValue>>]
+                    37.0  benches/../src/command/parser/grammar.rs:526  [end_statement]
+                     3.9  src/rust/library/alloc/src/io/buffered/bufreader/buffer.rs:?  [consume]
+                    71.8  src/rust/library/core/src/slice/index.rs:?  [plain_position]
+                     0.0  src/rust/library/core/src/mem/mod.rs:977  [replace<ParseArgument>]
+                    51.7  benches/../src/command/parser/lexer.rs:386  [<BlockCache>::run_length_across]
+                    -2.3  benches/../src/command/cmd.rs:850  [cmd_find]
+                    61.0  src/rust/library/core/src/slice/index.rs:90  [get_offset_len_noubcheck<u8>]
+                     8.5  libc.so.6:clock_gettime@@GLIBC_2.17
+                     1.5  benches/../src/command/parser/lexer.rs:?  [read_keyword]
+                     1.5  src/rust/library/core/src/option.rs:1165  [map<(&bstr::bstring::BString, &parser::environment::Environm]
+                    28.5  src/rust/library/core/src/ptr/non_null.rs:?  [position<u8, parser::command::parser::lexer::is_assignment::]
+                    -0.8  benches/../src/command/arguments.rs:?  [drain_command_lists]
+                    -0.8  library/alloc/src/raw_vec/mod.rs:804  [<RawVecInner>::set_ptr_and_cap]
+                    -0.8  src/rust/library/alloc/src/raw_vec/mod.rs:?  [to_vec<u8, alloc::alloc::Global>]
+                    10.0  src/rust/library/core/src/result.rs:2176  [branch<Step, parser::command::parser::grammar::ParseAbort>]
+                     2.3  src/rust/library/core/src/ptr/mut_ptr.rs:971  [add<ArgValue>]
+                     0.8  src/raw.rs:1202  [{closure#0}<(&[u8], &parser::command::cmd::CommandEntry), al]
+                     0.0  benches/../src/command/cmd_display_menu.rs:86  [cmd_display_menu_args_parse]

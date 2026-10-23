@@ -1,0 +1,35 @@
+[package]
+name = "soma-runtime"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Soma's Tokio event and resource runtime: resource table, native endpoints, flow control, timers, signals"
+readme = "README.md"
+publish = false
+
+# Its own unit tests run here (`cargo test -p soma-runtime`); tests that need the role driver, a TTY or a process
+# fixture live with that fixture in its context (docs/runtime-extraction-design.md §3.6).
+[lib]
+path = "src/lib.rs"
+bench = false
+
+[features]
+usdt-probes = ["dep:usdt"]
+# Fixtures for other crates' unit tests; `soma-unit` enables it in `[dev-dependencies]` only, so ordinary builds never
+# compile them.
+test-support = ["soma-slots/test-support"]
+
+[dependencies]
+soma-slots.workspace = true
+nix.workspace = true
+rustix.workspace = true
+signal-hook-registry.workspace = true
+tokio.workspace = true
+usdt = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+soma-slots = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

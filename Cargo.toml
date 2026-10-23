@@ -7,9 +7,10 @@ members = [
     "src/text",
     "src/kernel",
     "src/platform",
-    "src/runtime",
+    "crates/soma-runtime",
+    "src/resource_probe",
+    "src/deadline",
     "src/buffer",
-    "src/tmux_transport",
     "src/language",
     "src/config",
     "src/parser",
@@ -28,7 +29,9 @@ members = [
     "src/connection",
     "src/app",
     "tests/unit",
+    "crates/soma-slots",
     "crates/soma-tmux-ipc",
+    "crates/soma-tmux-transport",
 ]
 resolver = "3"
 
@@ -41,9 +44,11 @@ authors = ["JackDrogon"]
 soma-text = { path = "src/text" }
 soma-kernel = { path = "src/kernel" }
 soma-platform = { path = "src/platform" }
-soma-runtime = { path = "src/runtime" }
+soma-runtime = { path = "crates/soma-runtime" }
+soma-resource-probe = { path = "src/resource_probe" }
+soma-deadline = { path = "src/deadline" }
 soma-buffer = { path = "src/buffer" }
-soma-tmux-transport = { path = "src/tmux_transport" }
+soma-tmux-transport = { path = "crates/soma-tmux-transport" }
 soma-language = { path = "src/language" }
 soma-config = { path = "src/config" }
 soma-parser = { path = "src/parser" }
@@ -61,6 +66,7 @@ soma-server = { path = "src/server" }
 soma-command = { path = "src/command" }
 soma-connection = { path = "src/connection" }
 soma-app = { path = "src/app" }
+soma-slots = { path = "crates/soma-slots" }
 soma-tmux-ipc = { path = "crates/soma-tmux-ipc" }
 nix = { version = "0.31.3", default-features = false, features = ["process", "signal"] }
 signal-hook-registry = "1.4.8"
@@ -68,6 +74,8 @@ rustix = { version = "1.1.5", default-features = false, features = ["std", "even
 terminfokit = { version = "0.1.0", default-features = false }
 tokio = { version = "1.53.1", default-features = false, features = ["rt", "net", "time", "sync", "macros"] }
 usdt = { version = "0.6.0", default-features = false }
+# Logging facade for the standalone crates; platform's logger implements it (docs/transport-extraction-design.md §3.4).
+log = { version = "0.4.34", default-features = false }
 bstr = { version = "1.13.1", default-features = false, features = ["std"] }
 smallvec = { version = "1.16.2", default-features = false, features = ["union"] }
 bitflags = { version = "2.13.2", default-features = false }
@@ -133,11 +141,18 @@ usdt-probes = ["dep:usdt", "soma-app/usdt-probes"]
 
 [dependencies]
 soma-app.workspace = true
+soma-slots.workspace = true
 usdt = { workspace = true, optional = true }
 
 # The parser bench compiles every context's sources itself, so it needs every external crate those sources use.
 [dev-dependencies]
+# The runtime is a standalone crate; the bench links it instead of compiling its sources. The bench also compiles
+# every context's test modules, which reach runtime fixtures; a dev-dependency feature never reaches the binary.
+soma-runtime = { workspace = true, features = ["test-support"] }
+soma-slots = { workspace = true, features = ["test-support"] }
+soma-tmux-transport = { workspace = true, features = ["test-support"] }
 nix.workspace = true
+log.workspace = true
 signal-hook-registry.workspace = true
 rustix.workspace = true
 terminfokit.workspace = true

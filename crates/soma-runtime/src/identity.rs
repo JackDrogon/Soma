@@ -1,0 +1,120 @@
+use std::num::NonZeroU64;
+
+soma_slots::key_type! {
+    /// Process-local resource identity: a nonzero slot and generation, not an owned resource.
+    /// Reusing a slot changes its generation so retired identities cannot name the new value.
+    pub struct ResourceId;
+}
+
+/// Nonzero I/O incarnation used to distinguish successive lifetimes of a resource.
+/// Advancing an epoch must never wrap back to an earlier incarnation.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct IoEpoch(NonZeroU64);
+
+impl IoEpoch {
+    pub(crate) const INITIAL: Self = Self(NonZeroU64::MIN);
+
+    /// Rejects zero; callers remain responsible for assigning epochs to resource incarnations.
+    pub(crate) const fn new(value: u64) -> Option<Self> {
+        match NonZeroU64::new(value) {
+            Some(value) => Some(Self(value)),
+            None => None,
+        }
+    }
+
+    /// Nonzero incarnation number, independent of the resource's slot generation.
+    pub const fn get(self) -> u64 {
+        self.0
+            .get()
+    }
+
+    /// Advances one incarnation, or yields `None` when the epoch space is exhausted.
+    pub(crate) const fn checked_next(self) -> Option<Self> {
+        match self
+            .get()
+            .checked_add(1)
+        {
+            Some(value) => Self::new(value),
+            None => None,
+        }
+    }
+}
+
+macro_rules! byte_offset {
+    ($name:ident) => {
+        /// Monotonic byte position in a physical I/O stream; zero precedes all transferred bytes.
+        #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+        pub struct $name(u64);
+
+        impl $name {
+            /// Initial stream position before any bytes have been physically transferred.
+            pub const ZERO: Self = Self(0);
+
+            /// Bytes transferred since the start of this physical stream; zero precedes its first byte.
+            pub const fn get(self) -> u64 {
+                self.0
+            }
+
+            /// Advances by transferred bytes, rejecting conversion or addition overflow without wrapping.
+            pub fn checked_advance(self, bytes: usize) -> Option<Self> {
+                let bytes = u64::try_from(bytes).ok()?;
+                self.get().checked_add(bytes).map(Self)
+            }
+        }
+    };
+}
+
+byte_offset!(PhysicalOffset);
+
+#[cfg(test)]
+mod tests {
+    use soma_slots::Key;
+
+    use super::{IoEpoch, PhysicalOffset, ResourceId};
+
+    #[test]
+    fn resource_id_rejects_zero_parts() {
+        assert_eq!(ResourceId::from_parts(0, 1), None);
+        assert_eq!(ResourceId::from_parts(1, 0), None);
+
+        let id = ResourceId::from_parts(7, 11).expect("nonzero resource identity was rejected");
+        assert_eq!(
+            id.data()
+                .slot(),
+            7
+        );
+        assert_eq!(
+            id.data()
+                .generation(),
+            11
+        );
+    }
+
+    #[test]
+    fn io_epoch_is_nonzero_and_advances_independently() {
+        assert_eq!(IoEpoch::new(0), None);
+        assert_eq!(IoEpoch::INITIAL.get(), 1);
+        assert_eq!(
+            IoEpoch::INITIAL
+                .checked_next()
+                .map(IoEpoch::get),
+            Some(2)
+        );
+
+        let exhausted = IoEpoch::new(u64::MAX).expect("maximum epoch is nonzero");
+        assert_eq!(exhausted.checked_next(), None);
+    }
+
+    #[test]
+    fn physical_offset_starts_at_zero_and_advances() {
+        let physical = PhysicalOffset::ZERO
+            .checked_advance(4)
+            .unwrap();
+        assert_eq!(physical.get(), 4);
+    }
+
+    #[test]
+    fn physical_offset_rejects_overflow() {
+        assert_eq!(PhysicalOffset(u64::MAX).checked_advance(1), None);
+    }
+}

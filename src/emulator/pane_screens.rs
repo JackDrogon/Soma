@@ -3,13 +3,14 @@
 //! colour palette, synchronized-output dirty rows and deadline order, and the input parser handle.
 //! Parser registration and lifecycle remain with `InputContexts`; this component owns only its handle.
 
+use crate::deadline::InputDeadlineOwner;
 use crate::emulator::input::InputParserHandle;
 use crate::emulator::pane_settings::PaneSettings;
 use crate::emulator::screen::Screen;
 use crate::emulator::screen_write::DirtyRows;
 use crate::kernel::cell::Cell;
 use crate::kernel::colour::{Colour, ColourPalette};
-use crate::runtime::{DeadlineDispatchOrder, InputDeadlineOwner};
+use crate::runtime::DeadlineDispatchOrder;
 
 bitflags::bitflags! {
     /// Live output suppression and presentation invalidation owned by the pane's screens.

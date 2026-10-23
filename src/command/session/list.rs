@@ -9,7 +9,7 @@ use crate::mux::sort::sort_get_sessions;
 use crate::ui::sort::sort_order_from_string;
 
 pub const LIST_SESSIONS_TEMPLATE: &[u8] = b"#{session_name}: #{session_windows} windows (created #{t:session_created})#{?session_grouped, (group ,}#{session_group}#{?session_grouped,),}#{?session_attached, (attached),}";
-pub(in crate::command) const CMD_LIST_SESSIONS_EXEC: CmdExec = cmd_list_sessions_exec;
+pub(crate) const CMD_LIST_SESSIONS_EXEC: CmdExec = cmd_list_sessions_exec;
 /// Executes `list-sessions`, port of `cmd_list_sessions_exec()` in `cmd-list-sessions.c`.
 /// Prints live sessions using `-F`/`-f` and `-O`/`-r` order, reporting invalid explicit sort orders.
 /// Registry borrows end before format expansion and output; no target is required.

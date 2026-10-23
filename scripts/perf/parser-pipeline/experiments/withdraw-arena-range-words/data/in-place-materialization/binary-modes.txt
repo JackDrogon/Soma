@@ -1,0 +1,3 @@
+-r-xr-xr-x 555 parser-a3b
+-r-xr-xr-x 555 ../p14-a3/parser-base
+-r-xr-xr-x 555 ../p14-a3/parser-a3

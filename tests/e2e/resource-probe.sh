@@ -9,21 +9,14 @@ source "$SCRIPT_DIR/../lib/sandbox.sh"
 usage() {
     cat >&2 <<'EOF'
 usage: tests/e2e/resource-probe.sh [--binary PATH] [--run-root PATH]
-                                  [--build-manifest PATH] [--proof-manifest PATH]
 
 Runs the cfg-gated internal resource diagnostic against one owned bwrap server.
 The binary must have been built with --cfg soma_internal_resource_probe.
-
-Both manifests are optional: without them this is a standalone diagnostic that
-records no identity. WP9 resource acceptance requires both, because a report
-with no provenance cannot be told apart from a run of some other build.
 EOF
 }
 
 binary="$SOMA_TEST_ROOT/target/debug/tmux"
 run_root=
-build_manifest=
-proof_manifest=
 original_argv=("$0" "$@")
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -35,16 +28,6 @@ while [[ $# -gt 0 ]]; do
         --run-root)
             [[ $# -ge 2 ]] || { usage; exit 2; }
             run_root=$2
-            shift 2
-            ;;
-        --build-manifest)
-            [[ $# -ge 2 ]] || { usage; exit 2; }
-            build_manifest=$(readlink -f "$2")
-            shift 2
-            ;;
-        --proof-manifest)
-            [[ $# -ge 2 ]] || { usage; exit 2; }
-            proof_manifest=$(readlink -f "$2")
             shift 2
             ;;
         -h | --help)
@@ -68,17 +51,6 @@ sandbox_bind_binary "$binary" "$SANDBOX_RUN_ROOT" /tmp/work/bin/tmux \
     >"$SANDBOX_RUN_ROOT/evidence/binary.sha256"
 chmod 0555 "$SANDBOX_RUN_ROOT/bin"
 
-provenance_argv=()
-if [[ -n $build_manifest ]]; then
-    [[ -f $build_manifest ]] || { printf 'missing build manifest: %s\n' "$build_manifest" >&2; exit 2; }
-    provenance_argv+=(--build-manifest "$build_manifest" --source-root "$SOMA_TEST_ROOT")
-fi
-if [[ -n $proof_manifest ]]; then
-    [[ -n $build_manifest ]] || { printf 'a proof manifest needs its build manifest\n' >&2; exit 2; }
-    [[ -f $proof_manifest ]] || { printf 'missing proof manifest: %s\n' "$proof_manifest" >&2; exit 2; }
-    provenance_argv+=(--proof-manifest "$proof_manifest")
-fi
-
 sandbox_build_bwrap "$SANDBOX_RUN_ROOT" ""
 set +e
 PYTHONDONTWRITEBYTECODE=1 /usr/bin/timeout --foreground -k 3s 150s \
@@ -91,7 +63,6 @@ PYTHONDONTWRITEBYTECODE=1 /usr/bin/timeout --foreground -k 3s 150s \
         --binary /tmp/work/bin/tmux \
         --socket /tmp/work/sockets/resource-probe \
         --evidence /tmp/work/evidence \
-        "${provenance_argv[@]}" \
     >"$SANDBOX_RUN_ROOT/runner.stdout" 2>"$SANDBOX_RUN_ROOT/runner.stderr"
 status=$?
 set -e
@@ -107,8 +78,7 @@ import json, pathlib, sys
 report = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
 binary_hash = pathlib.Path(sys.argv[2]).read_text(encoding="ascii").split()[0]
 exit_status = int(pathlib.Path(sys.argv[3]).read_text(encoding="ascii").strip())
-wanted_identity = sys.argv[4] == "identity"
-assert report.get("schema") == 6, report.get("schema")
+assert report.get("schema") == 7, report.get("schema")
 assert report.get("status") == "PASS", report.get("status")
 assert report.get("cleanup_ok") is True, report.get("cleanup_ok")
 assert report.get("binary_sha256") == binary_hash, report.get("binary_sha256")
@@ -116,11 +86,7 @@ assert report.get("driver_exit_status") == exit_status, report.get("driver_exit_
 assert [record["phase"] for record in report.get("shutdown") or []] == [
     "before", "joined", "after"
 ], report.get("shutdown")
-if wanted_identity:
-    assert report.get("identity"), "the run was given a build manifest but recorded no identity"
-    assert report["identity"]["artifact_sha256"] == binary_hash, report["identity"]
 ' "$SANDBOX_RUN_ROOT/evidence/report.json" \
     "$SANDBOX_RUN_ROOT/evidence/binary.sha256" \
-    "$SANDBOX_RUN_ROOT/exit-code.txt" \
-    "$([[ -n $build_manifest ]] && printf identity || printf standalone)"
+    "$SANDBOX_RUN_ROOT/exit-code.txt"
 printf 'PASS: Tokio resource evidence written to %s\n' "$SANDBOX_RUN_ROOT"

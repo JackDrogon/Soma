@@ -1,0 +1,7 @@
+# /data/Work/JackDrogon/Code/Soma/_ref/progress/cmd-pipeline-perf/evidence/p17-wordsink/stat-long: 1 blocks, 0 excluded (sibling limit 50.0 permille)
+metric                                         n    change                95% CI  block sd  A1/A2 sd
+branch-misses:u                                1    -1.22%                   n/a      nan%     0.11%
+cycles:u                                       1    +4.63%                   n/a      nan%     0.01%
+de_dis_uop_queue_empty_di0:u                   1   +11.21%                   n/a      nan%    11.39%
+instructions:u                                 1    +7.56%                   n/a      nan%     0.00%
+ls_bad_status2.stli_other:u                    1   -55.06%                   n/a      nan%     1.97%

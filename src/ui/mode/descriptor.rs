@@ -1,5 +1,3 @@
-use std::ffi::CStr;
-
 use crate::kernel::key::Key;
 use crate::kernel::model_key::{ClientKey, SessionKey, WinLinkKey};
 use crate::kernel::mouse::MouseEvent;
@@ -39,7 +37,7 @@ pub struct ModeCommandArgs<'a> {
 
 /// Immutable presentation metadata for a typed mode kind, with no callback slots.
 pub struct WindowModeDescriptor {
-    name: &'static CStr,
+    name: &'static str,
     flags: WindowPanesFlags,
     kind: ModeKind,
 }
@@ -47,7 +45,7 @@ pub struct WindowModeDescriptor {
 impl WindowModeDescriptor {
     /// Defines data for a production kind; behaviour is selected separately at dispatch time.
     /// List-mode default templates are format constants (`format::pane_presentation_access`), not descriptor data.
-    pub(crate) const fn new(kind: ModeKind, name: &'static CStr, flags: WindowPanesFlags) -> Self {
+    pub(crate) const fn new(kind: ModeKind, name: &'static str, flags: WindowPanesFlags) -> Self {
         Self {
             name,
             flags,
@@ -61,7 +59,7 @@ impl WindowModeDescriptor {
     }
 
     /// Returns the static display name independently of the descriptor borrow.
-    pub fn name(&self) -> &'static CStr {
+    pub fn name(&self) -> &'static str {
         self.name
     }
 
@@ -78,7 +76,6 @@ pub(crate) mod probe {
     use crate::kernel::model_key::PaneKey;
     use crate::ui::mode::{ModeCtx, ModeFreed};
     use crate::ui::pane_ui_state::PaneUiState;
-    use std::ffi::CStr;
 
     /// Uninhabited outside tests: production modes cannot carry fixture callbacks.
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -110,7 +107,7 @@ pub(crate) mod probe {
     }
 
     /// Eliminates the unreachable fixture key table.
-    pub(crate) fn key_table(probe: ModeProbe, _: &mut ModeCtx<'_>) -> Option<&'static CStr> {
+    pub(crate) fn key_table(probe: ModeProbe, _: &mut ModeCtx<'_>) -> Option<&'static str> {
         match probe {}
     }
 
@@ -122,7 +119,6 @@ pub(crate) mod probe {
 
 #[cfg(test)]
 pub(crate) mod probe {
-    use std::ffi::CStr;
     use std::{fmt, ptr};
 
     use super::WindowModeDescriptor;
@@ -214,7 +210,7 @@ pub(crate) mod probe {
         update: Option<ModeCallback<()>>,
         style_changed: Option<ModeCallback<()>>,
         key: Option<ModeKeyCallback>,
-        key_table: Option<ModeCallback<(), &'static CStr>>,
+        key_table: Option<ModeCallback<(), &'static str>>,
         formats: Option<ModeFormatsCallback>,
     }
 
@@ -222,7 +218,7 @@ pub(crate) mod probe {
         /// Binds callbacks to a self-referencing static fixture, keeping its identity stable.
         pub(crate) const fn new(
             this: &'static ModeFixture,
-            name: &'static CStr,
+            name: &'static str,
             flags: WindowPanesFlags,
             free: ModeCallback<()>,
         ) -> Self {
@@ -318,7 +314,7 @@ pub(crate) mod probe {
         }
     }
 
-    pub(crate) fn key_table(probe: ModeProbe, context: &mut ModeCtx<'_>) -> Option<&'static CStr> {
+    pub(crate) fn key_table(probe: ModeProbe, context: &mut ModeCtx<'_>) -> Option<&'static str> {
         probe
             .fixture()
             .key_table
@@ -349,15 +345,15 @@ mod tests {
         fn names_and_static_identities_match_the_window_modes() {
             // Given
             let modes = [
-                (&WINDOW_TREE_MODE, c"tree-mode"),
-                (&WINDOW_SWITCH_MODE, c"switch-mode"),
-                (&WINDOW_PANES_MODE, c"panes-mode"),
-                (&WINDOW_CLOCK_MODE, c"clock-mode"),
-                (&WINDOW_CLIENT_MODE, c"client-mode"),
-                (&WINDOW_BUFFER_MODE, c"buffer-mode"),
-                (&WINDOW_CUSTOMIZE_MODE, c"options-mode"),
-                (&WINDOW_COPY_MODE, c"copy-mode"),
-                (&WINDOW_VIEW_MODE, c"view-mode"),
+                (&WINDOW_TREE_MODE, "tree-mode"),
+                (&WINDOW_SWITCH_MODE, "switch-mode"),
+                (&WINDOW_PANES_MODE, "panes-mode"),
+                (&WINDOW_CLOCK_MODE, "clock-mode"),
+                (&WINDOW_CLIENT_MODE, "client-mode"),
+                (&WINDOW_BUFFER_MODE, "buffer-mode"),
+                (&WINDOW_CUSTOMIZE_MODE, "options-mode"),
+                (&WINDOW_COPY_MODE, "copy-mode"),
+                (&WINDOW_VIEW_MODE, "view-mode"),
             ];
 
             // When / Then
@@ -393,7 +389,7 @@ mod tests {
             use crate::ui::mode::panes::WindowPanesFlags;
 
             static COPY_ALIAS: WindowModeDescriptor =
-                WindowModeDescriptor::new(ModeKind::Copy, c"copy-mode", WindowPanesFlags::empty());
+                WindowModeDescriptor::new(ModeKind::Copy, "copy-mode", WindowPanesFlags::empty());
 
             assert!(!std::ptr::eq(&COPY_ALIAS, &WINDOW_COPY_MODE));
             assert!(

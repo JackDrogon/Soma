@@ -395,7 +395,6 @@ mod tests {
     use crate::client::test_support::register_test_client;
     use crate::emulator::test_support::input::PaneFixture;
     use crate::kernel::geometry::Size;
-    use crate::kernel::slots::GenerationalKey;
     use crate::mux::window::test_support;
 
     #[test]

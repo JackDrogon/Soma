@@ -52,24 +52,25 @@ def classify(path):
 
 
 def main():
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    root = args[0] if args else "src"
+    args = [a for a in sys.argv[1:] if not a.startswith("--") and not a.isdigit()]
+    roots = args or ["src"]
     top = int(sys.argv[sys.argv.index("--files") + 1]) if "--files" in sys.argv else 0
     totals = collections.Counter()
     by_file = {"production": collections.Counter(), "test": collections.Counter()}
-    for directory, _, names in os.walk(root):
-        for name in sorted(names):
-            if not name.endswith(".rs"):
-                continue
-            path = os.path.join(directory, name)
-            relative = os.path.relpath(path, root)
-            for category, _ in classify(path):
-                totals[category] += 1
-                if category in by_file:
-                    by_file[category][relative] += 1
+    for root in roots:
+        for directory, _, names in os.walk(root):
+            for name in sorted(names):
+                if not name.endswith(".rs"):
+                    continue
+                # Paths stay relative to the working directory (`src/…`, `crates/…`) so several trees never collide.
+                path = os.path.join(directory, name)
+                for category, _ in classify(path):
+                    totals[category] += 1
+                    if category in by_file:
+                        by_file[category][os.path.normpath(path)] += 1
     for category in ("production", "test", "lint-attr", "comment", "other"):
         print(f"{totals[category]:5d}  {category}")
-    print(f"{sum(totals.values()):5d}  total (= rg unsafe {root} | wc -l)")
+    print(f"{sum(totals.values()):5d}  total (= rg unsafe {' '.join(roots)} | wc -l)")
     for category, counter in by_file.items():
         if top:
             print(f"--- {category} lines by file (top {top})")

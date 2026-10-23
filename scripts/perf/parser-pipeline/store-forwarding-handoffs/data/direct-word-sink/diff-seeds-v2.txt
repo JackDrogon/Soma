@@ -1,0 +1,31 @@
+TRACE parser-diff preflight snapshot=wordsink slice=pipe-diff-wordsink cases=25000 deep=40 out=/data/Work/JackDrogon/Code/Soma/_ref/progress/cmd-pipeline-perf/evidence/p17-wordsink/diff-v2
+drwxrwxr-x 1 c c     846 10月 6日 23:23 /data/Work/JackDrogon/Code/Soma/_ref/progress/cmd-pipeline-perf/evidence
+drwxrwxr-x 1 c c 4274554 10月 6日 23:14 /data/Work/JackDrogon/Code/Soma/_ref/tmp
+TRACE parser-diff refresh pin=/data/Work/JackDrogon/Code/Soma/_ref/tmp/pin/pipe-diff-wordsink
+TRACE pin-tree build tree=/data/Work/JackDrogon/Code/Soma/_ref/tmp/pin/pipe-diff-wordsink snapshot=/data/Work/JackDrogon/Code/Soma/_ref/tmp/snapshots/wordsink
+/data/Work/JackDrogon/Code/Soma/_ref/tmp/pin/pipe-diff-wordsink
+TRACE parser-diff wire harness=/data/Work/JackDrogon/Code/Soma/_ref/progress/cmd-pipeline-perf/script/parser_diff.rs fixture=benches/parser/fixtures/cmd_parse_table.rs
+patching file src/command/mod.rs
+Hunk #1 succeeded at 73 (offset 1 line).
+TRACE parser-diff identity build=/data/Work/JackDrogon/Code/Soma/_ref/progress/cmd-pipeline-perf/evidence/p17-wordsink/diff-v2/build.EMlT62
+TRACE parser-diff build offline libtest opt-level=2 target=/data/Work/JackDrogon/Code/Soma/_ref/tmp/target/pipe-diff-wordsink log=/data/Work/JackDrogon/Code/Soma/_ref/progress/cmd-pipeline-perf/evidence/p17-wordsink/diff-v2/build.EMlT62/cargo.log
+TRACE parser-diff built binary=/data/Work/JackDrogon/Code/Soma/_ref/tmp/target/pipe-diff-wordsink/debug/build/soma/0c3e531a0ce3ecc5/out/soma-0c3e531a0ce3ecc5
+TRACE parser-diff seed start seed=1 timeout=230s log=/data/Work/JackDrogon/Code/Soma/_ref/progress/cmd-pipeline-perf/evidence/p17-wordsink/diff-v2/seed-1/run.log
+TRACE parser-diff seed done seed 1 cases 25000 deep 40 compared 59415 mismatches 0 seconds 6.1 status=0
+TRACE parser-diff seed start seed=2 timeout=230s log=/data/Work/JackDrogon/Code/Soma/_ref/progress/cmd-pipeline-perf/evidence/p17-wordsink/diff-v2/seed-2/run.log
+TRACE parser-diff seed done seed 2 cases 25000 deep 40 compared 59415 mismatches 0 seconds 11.5 status=0
+TRACE parser-diff seed start seed=3 timeout=230s log=/data/Work/JackDrogon/Code/Soma/_ref/progress/cmd-pipeline-perf/evidence/p17-wordsink/diff-v2/seed-3/run.log
+TRACE parser-diff seed done seed 3 cases 25000 deep 40 compared 59415 mismatches 0 seconds 10.6 status=0
+TRACE parser-diff seed start seed=4 timeout=230s log=/data/Work/JackDrogon/Code/Soma/_ref/progress/cmd-pipeline-perf/evidence/p17-wordsink/diff-v2/seed-4/run.log
+TRACE parser-diff seed done seed 4 cases 25000 deep 40 compared 59415 mismatches 0 seconds 6.9 status=0
+TRACE parser-diff seed start seed=5 timeout=230s log=/data/Work/JackDrogon/Code/Soma/_ref/progress/cmd-pipeline-perf/evidence/p17-wordsink/diff-v2/seed-5/run.log
+TRACE parser-diff seed done seed 5 cases 25000 deep 40 compared 59415 mismatches 0 seconds 7.9 status=0
+TRACE parser-diff seed start seed=6 timeout=230s log=/data/Work/JackDrogon/Code/Soma/_ref/progress/cmd-pipeline-perf/evidence/p17-wordsink/diff-v2/seed-6/run.log
+TRACE parser-diff seed done seed 6 cases 25000 deep 40 compared 59415 mismatches 0 seconds 7.5 status=0
+TRACE parser-diff seed start seed=7 timeout=230s log=/data/Work/JackDrogon/Code/Soma/_ref/progress/cmd-pipeline-perf/evidence/p17-wordsink/diff-v2/seed-7/run.log
+TRACE parser-diff seed done seed 7 cases 25000 deep 40 compared 59415 mismatches 0 seconds 6.1 status=0
+TRACE parser-diff seed start seed=8 timeout=230s log=/data/Work/JackDrogon/Code/Soma/_ref/progress/cmd-pipeline-perf/evidence/p17-wordsink/diff-v2/seed-8/run.log
+TRACE parser-diff seed done seed 8 cases 25000 deep 40 compared 59415 mismatches 0 seconds 8.3 status=0
+TRACE parser-diff aggregate summaries=/data/Work/JackDrogon/Code/Soma/_ref/progress/cmd-pipeline-perf/evidence/p17-wordsink/diff-v2/seed-*/summary.txt
+TOTAL seeds=8 compared=475320 mismatches=0
+TRACE parser-diff complete; cleanup: just pin-tree-clean pipe-diff-wordsink && just agent-target-clean pipe-diff-wordsink

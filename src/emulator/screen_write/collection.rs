@@ -5,7 +5,7 @@ use crate::kernel::colour::Colour;
 /// Mirrors `struct screen_write_citem`; text uses the line's byte storage and a shared cell style.
 /// A wrapped continuation belongs to the run's first column, not a suffix created by trimming.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(in crate::emulator) struct CollectItem {
+pub(crate) struct CollectItem {
     pub x: u32,
     pub used: u32,
     pub wrapped: bool,
@@ -17,7 +17,7 @@ pub(in crate::emulator) struct CollectItem {
 /// Mirrors the `TEXT`/`CLEAR` discriminator and clear background in `struct screen_write_citem`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
-pub(in crate::emulator) enum CollectKind {
+pub(crate) enum CollectKind {
     #[default]
     Text,
     Clear {

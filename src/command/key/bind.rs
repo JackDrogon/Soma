@@ -10,7 +10,7 @@ use bstr::BString;
 use std::rc::Rc;
 
 pub use crate::kernel::key::Key;
-pub(in crate::command) const CMD_BIND_KEY_EXEC: CmdExec = cmd_bind_key_exec;
+pub(crate) const CMD_BIND_KEY_EXEC: CmdExec = cmd_bind_key_exec;
 
 /// Compiles built-in scripts in override order, then queues the post-execution defaults snapshot.
 /// Invalid built-in scripts retain the startup fatal diagnostic.
@@ -21,11 +21,11 @@ pub fn key_bindings_init(command: CommandBorrow<'_>) {
     let queues = CommandQueues::new(command);
     // Step 1: compile and queue each script before admitting the next one.
     for binding in crate::config::key_bindings::DEFAULT_BINDINGS {
-        let list = match crate::command::parser::parse(command, binding.to_bytes(), None) {
+        let list = match crate::command::parser::parse(command, binding.as_bytes(), None) {
             Ok(list) => list,
             Err(error) => {
                 crate::log_debug!("{}", LogBytes::new(&error.message()));
-                crate::fatalx!("bad default key: {}", LogBytes::new(binding.to_bytes()));
+                crate::fatalx!("bad default key: {}", LogBytes::new(binding.as_bytes()));
             }
         };
         queues.queue_default_binding(list);

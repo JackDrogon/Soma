@@ -143,7 +143,7 @@ pub(super) mod tests {
     #[test]
     fn focus_reports_are_queued_before_notices_and_flags_commit_afterwards() {
         use crate::emulator::screen::ScreenMode;
-        use crate::runtime::{EndpointReadyQueue, IoResources, ModelLink, NativeEndpoint, begin_close_set};
+        use crate::runtime::{EndpointReadyQueue, IoResources, NativeEndpoint};
         use std::future::poll_fn;
         use std::io::Read;
         use std::os::unix::net::UnixStream;
@@ -161,7 +161,7 @@ pub(super) mod tests {
         mux.with_pane_process_mut(pane, |record| {
             record
                 .io_mut()
-                .install_endpoint(NativeEndpoint::create(stream.into(), ModelLink::Role, false, true));
+                .install_endpoint(NativeEndpoint::create(stream.into(), false, true));
         })
         .unwrap();
         mux.screens()
@@ -258,7 +258,7 @@ pub(super) mod tests {
             })
             .await
             .unwrap();
-            begin_close_set(&mut resources, &mut [endpoint]).unwrap();
+            NativeEndpoint::begin_close_set(&mut resources, &mut [endpoint]).unwrap();
         });
         let mut received = Vec::new();
         peer.read_to_end(&mut received)

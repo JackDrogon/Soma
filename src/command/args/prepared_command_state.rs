@@ -7,10 +7,10 @@ use crate::kernel::error::Result;
 use crate::kernel::queue_item::QueueItemId;
 use crate::language::ArgValue;
 use crate::language::{CmdList, Command};
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::command_words::template_replace;
 use crate::platform::log::{LogBytes, log_argv_bytes};
 use crate::queue::PreparedCommand;
+use crate::text::c_string_bytes;
 use bstr::{BStr, BString};
 use std::rc::Rc;
 
@@ -99,7 +99,7 @@ pub(crate) fn command_name(prepared: &PreparedCommand) -> &[u8] {
             Some(command) => command
                 .entry()
                 .name
-                .to_bytes(),
+                .as_bytes(),
             None => b"",
         },
         None => {
@@ -147,7 +147,7 @@ pub(crate) fn commands(
         words
             .iter()
             .map(|word| word.as_slice()),
-        c"args_make_commands",
+        "args_make_commands",
     );
     let mut text = prepared
         .command()
@@ -232,16 +232,16 @@ pub(crate) mod tests {
 
         static PREPARE_TRACE_ENTRY: CommandSpec = CommandSpec {
             id: CommandId::AttachSession,
-            name: c"prepare-trace",
-            description: c"",
+            name: "prepare-trace",
+            description: "",
             alias: None,
             args: ArgumentParseSpec {
-                template: c"",
+                template: "",
                 lower: 0,
                 upper: 3,
                 cb: None,
             },
-            usage: c"",
+            usage: "",
             source: CommandTargetSpec::NONE,
             target: CommandTargetSpec::NONE,
             flags: CmdEntryFlags::empty(),

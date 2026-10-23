@@ -2,7 +2,7 @@ use crate::command::CommandBorrow;
 use crate::command::queue::queues::CommandQueues;
 use crate::config::options::OptionOwner;
 use crate::kernel::model_key::ClientKey;
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 use crate::ui::mode::ModeCtx;
 use crate::ui::mode::list::{ModeTree, TreePromptSpec};
 use crate::ui::pane::prompt::prompt_option_scope;

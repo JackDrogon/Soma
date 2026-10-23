@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use bstr::BString;
 
 use crate::kernel::error::{FormatError, Result};
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 
 use super::node::NodeValue;
 use super::{Node, PARSE_DEPTH_MAX};

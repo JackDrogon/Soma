@@ -10,10 +10,10 @@ use crate::kernel::target::ResolvedTarget;
 use crate::mux::SessionChoice;
 use crate::mux::window::Windows;
 use crate::mux::window::{WINDOW_MAXIMUM, WINDOW_MINIMUM};
-use crate::platform::bytes::c_string_bytes;
 use crate::server::ServerActions;
 use crate::server::ServerBorrow;
 use crate::server::{layout_fix, terminal_viewport};
+use crate::text::c_string_bytes;
 use crate::text::is_c_space;
 use crate::text::number::scan_unsigned_prefix;
 use smallvec::SmallVec;
@@ -815,7 +815,6 @@ mod tests {
 
     mod client_sizes {
         use super::super::{ClientFlags, ClientKey, ClientSize, ClientSizes, WindowSize, WindowSizePolicy};
-        use crate::kernel::slots::GenerationalKey;
 
         fn client(slot: u32, width: u32, height: u32) -> ClientSize {
             ClientSize {
@@ -1580,13 +1579,13 @@ mod tests {
             let key = core
                 .mux_borrow()
                 .with_registry_mut(|registry| {
-                    let mut window = Box::new(crate::mux::window::test_support::window(
+                    let mut window = crate::mux::window::test_support::window(
                         &core,
                         Size {
                             width: 80,
                             height: 24,
                         },
-                    ));
+                    );
                     window.request_resize(
                         Size {
                             width: 120,

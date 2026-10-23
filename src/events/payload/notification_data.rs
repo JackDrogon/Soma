@@ -11,7 +11,7 @@ use crate::kernel::target::ResolvedTarget;
 use crate::mux::SessionChoice;
 use crate::mux::window::WinLink;
 use crate::mux::{ModelRegistry, MuxBorrow};
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 use bstr::{BStr, BString, ByteSlice};
 use std::borrow::Cow;
 
@@ -335,7 +335,7 @@ impl NotificationData {
     }
 
     /// Reserves capacity for at least `count` additional named items.
-    pub(in crate::events) fn reserve_items(&mut self, count: usize) {
+    pub(crate) fn reserve_items(&mut self, count: usize) {
         self.items
             .reserve(count);
     }
@@ -509,7 +509,7 @@ impl NotificationData {
     }
 
     /// Records a non-owning hook registration generation in an item excluded from public payload walks.
-    pub(in crate::events) fn set_hook_monitor(&mut self, key: HookMonitorKey) {
+    pub(crate) fn set_hook_monitor(&mut self, key: HookMonitorKey) {
         self.set_value(b"_hooks_monitor", PayloadValue::HookMonitor(key));
     }
 
@@ -528,7 +528,7 @@ impl NotificationData {
     }
 
     /// Reads the internal hook registration marker, returning `None` for an absent or differently typed item.
-    pub(in crate::events) fn hook_monitor(&self) -> Option<HookMonitorKey> {
+    pub(crate) fn hook_monitor(&self) -> Option<HookMonitorKey> {
         match self.value(b"_hooks_monitor") {
             Some(PayloadValue::HookMonitor(key)) => Some(*key),
             _ => None,
@@ -1447,7 +1447,7 @@ mod tests {
             let mut window = crate::mux::window::test_support::window(&core, Size::default());
             window.rename(BString::from(b"window-\xfe"));
             let window = mux.with_registry_mut(|registry| {
-                crate::mux::window::WindowRegistryMut::new(registry).create_window(Box::new(window))
+                crate::mux::window::WindowRegistryMut::new(registry).create_window(window)
             });
             let pane = test_pane(&core, 17);
             let mut data = NotificationData::new();
@@ -1696,8 +1696,8 @@ mod tests {
         let mut ep = NotificationData::new();
         let payload = &mut *ep;
 
-        for (index, name) in (0_i32..).zip([c"\x7f", c"\xff", c"\x01", c"name", c"name_long"]) {
-            payload.set_int(name.to_bytes(), index);
+        for (index, name) in (0_i32..).zip([b"\x7f".as_slice(), b"\xff", b"\x01", b"name", b"name_long"]) {
+            payload.set_int(name, index);
         }
 
         let names: Vec<BString> = visited(&core, payload)

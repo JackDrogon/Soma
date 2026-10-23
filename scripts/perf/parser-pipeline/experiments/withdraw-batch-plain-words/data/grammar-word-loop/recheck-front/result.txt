@@ -1,0 +1,8 @@
+per iteration                        p6a          c2da          c1da          c1db          c2db           p6b
+iterations                           655           645           678           680           658           700
+cycles:u                      2.1888e+07     2.078e+07    1.9991e+07    2.0063e+07    2.0608e+07    1.9458e+07
+instructions:u                6.5239e+07    6.5284e+07    6.3252e+07    6.3275e+07    6.5297e+07    6.5328e+07
+de_dis_uop_queue_empty_di0:u    1.6726e+06    1.8914e+06    1.3849e+06    1.4085e+06    1.8442e+06    1.0175e+06
+op_cache_hit_miss.op_cache_miss:u    8.8305e+05    1.1772e+06    1.0138e+06    1.0118e+06    1.1735e+06    8.0284e+05
+op_cache_hit_miss.all_op_cache_accesses:u    1.2915e+07    1.2974e+07    1.3255e+07    1.3285e+07    1.3099e+07    1.3108e+07
+ic_tag_hit_miss.instruction_cache_miss:u         85789         58729         86525         88223         61170         62539

@@ -23,7 +23,7 @@ struct CustomizeEditorInput {
 /// Business half of `window_customize_edit_close_cb()`, after the UI has cleared the editor latch.
 /// An expired weak mode or empty output is ignored; one trailing newline and any NUL suffix are removed.
 /// Failed parsing or owner/binding validation stops the commit; successful completion rebuilds and redraws.
-pub(in crate::command) fn window_customize_edit_close_cb(
+pub(crate) fn window_customize_edit_close_cb(
     command: CommandBorrow<'_>,
     mut value: Vec<u8>,
     edit: CustomizeEditState,
@@ -44,7 +44,7 @@ pub(in crate::command) fn window_customize_edit_close_cb(
     if value.last() == Some(&b'\n') {
         value.pop();
     }
-    let value = crate::platform::bytes::c_string_bytes(&value);
+    let value = crate::text::c_string_bytes(&value);
     match edit.edit_type {
         CustomizeEditKind::Option => {
             if window_customize_option_editable(command, &snapshot, &item) != 0

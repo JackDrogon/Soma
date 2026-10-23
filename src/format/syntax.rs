@@ -1,5 +1,5 @@
 use super::Expander;
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 
 /// Port of `format_skip()`: finds a delimiter outside nested formats and hash escapes.
 /// Starts at a byte offset; returns `None` when no delimiter is found or the optional expander's

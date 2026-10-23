@@ -1,0 +1,330 @@
+ Percent |	Source code & Disassembly of parser-p6 for ls_bad_status2.stli_other:u (1670 samples, percent: local period)
+----------------------------------------------------------------------------------------------------------------------------
+         :
+         :
+         :
+         : 3      Disassembly of section .text:
+         :
+         : 5      00000000004ec910 <<parser::command::cmd::Command>::parse>:
+    0.00 :   4ec910: push   %rbp
+    1.62 :   4ec911: mov    %rsp,%rbp
+    1.98 :   4ec914: push   %r15
+    0.42 :   4ec916: push   %r14
+    0.00 :   4ec918: push   %r13
+    0.00 :   4ec91a: push   %r12
+    0.00 :   4ec91c: push   %rbx
+    0.00 :   4ec91d: sub    $0x1c8,%rsp
+    0.90 :   4ec924: mov    %r8,%r14
+    1.50 :   4ec927: mov    %rcx,-0x30(%rbp)
+    0.54 :   4ec92b: mov    %rdi,%r15
+    0.00 :   4ec92e: test   %rdx,%rdx
+    0.00 :   4ec931: je     4ec95c <<parser::command::cmd::Command>::parse+0x4c>
+    0.00 :   4ec933: mov    %rdx,%rbx
+    0.00 :   4ec936: movsbq 0x17(%rsi),%rdx
+    0.24 :   4ec93b: mov    %rsi,%r12
+    0.36 :   4ec93e: cmp    $0x18,%rdx
+    1.32 :   4ec942: jge    4ec95c <<parser::command::cmd::Command>::parse+0x4c>
+    0.00 :   4ec944: mov    %r9d,%r13d
+    1.32 :   4ec947: mov    %r14,-0x38(%rbp)
+    0.36 :   4ec94b: cmp    $0xff,%dl
+    0.00 :   4ec94e: je     4eca14 <<parser::command::cmd::Command>::parse+0x104>
+    0.00 :   4ec954: mov    %r12,%rsi
+    0.00 :   4ec957: jmp    4eca21 <<parser::command::cmd::Command>::parse+0x111>
+    0.00 :   4ec95c: movq   $0x0,-0x90(%rbp)
+    0.00 :   4ec967: movq   $0x8,-0x88(%rbp)
+    0.00 :   4ec972: movb   $0x8,-0xf0(%rbp)
+    0.00 :   4ec979: movq   $0x0,-0x80(%rbp)
+    0.00 :   4ec981: mov    -0x30(%rbp),%rbx
+    0.00 :   4ec985: lea    -0x150(%rbp),%rdi
+    0.00 :   4ec98c: call   *0x323d66(%rip)        # 8106f8 <_DYNAMIC+0x1518>
+    0.00 :   4ec992: cmpl   $0x2,-0x150(%rbp)
+    0.00 :   4ec999: jne    4ec9d2 <<parser::command::cmd::Command>::parse+0xc2>
+    0.00 :   4ec99b: lock incq 0x32689d(%rip)        # 813240 <parser::process::tests::allocation_stats::ALLOCATIONS>
+    0.00 :   4ec9a3: mov    $0x30,%edi
+    0.00 :   4ec9a8: call   *0x322aaa(%rip)        # 80f458 <malloc@GLIBC_2.2.5>
+    0.00 :   4ec9ae: test   %rax,%rax
+    0.00 :   4ec9b1: je     4ecdfd <<parser::command::cmd::Command>::parse+0x4ed>
+    0.00 :   4ec9b7: vmovups -0x140(%rbp),%ymm1
+    0.00 :   4ec9bf: vmovups -0x150(%rbp),%ymm0
+    0.00 :   4ec9c7: vmovups %ymm1,0x10(%rax)
+    0.00 :   4ec9cc: vmovups %ymm0,(%rax)
+    0.00 :   4ec9d0: jmp    4ec9e0 <<parser::command::cmd::Command>::parse+0xd0>
+    0.00 :   4ec9d2: lea    -0x150(%rbp),%rdi
+    0.00 :   4ec9d9: call   78adc0 <core::ptr::drop_glue::<std::backtrace::Backtrace>>
+    0.00 :   4ec9de: xor    %eax,%eax
+    0.00 :   4ec9e0: vmovups -0x90(%rbp),%xmm0
+    0.00 :   4ec9e8: mov    -0x80(%rbp),%rcx
+    0.00 :   4ec9ec: mov    %rcx,0x18(%r15)
+    0.00 :   4ec9f0: vmovups %xmm0,0x8(%r15)
+    0.00 :   4ec9f6: movb   $0x8,0x20(%r15)
+    0.00 :   4ec9fb: mov    %rax,0x58(%r15)
+    0.00 :   4ec9ff: movq   $0x0,(%r15)
+    0.00 :   4eca06: test   %rbx,%rbx
+    0.00 :   4eca09: jne    4ecdd5 <<parser::command::cmd::Command>::parse+0x4c5>
+    0.00 :   4eca0f: jmp    4ecde8 <<parser::command::cmd::Command>::parse+0x4d8>
+    0.00 :   4eca14: mov    (%r12),%rsi
+    0.00 :   4eca18: mov    0x8(%r12),%rdx
+    0.00 :   4eca1d: add    $0x10,%rsi
+    0.00 :   4eca21: lea    -0xf0(%rbp),%rdi
+    0.00 :   4eca28: call   5fb6d0 <parser::command::cmd::cmd_find>
+    0.30 :   4eca2d: mov    -0xf0(%rbp),%rax
+    0.84 :   4eca34: mov    -0xe8(%rbp),%r14
+    1.74 :   4eca3b: cmp    $0xffffffffffffffff,%rax
+    0.18 :   4eca3f: je     4eca79 <<parser::command::cmd::Command>::parse+0x169>
+    0.00 :   4eca41: vmovups -0xe0(%rbp),%ymm0
+    0.00 :   4eca49: vmovups -0xc0(%rbp),%ymm1
+    0.00 :   4eca51: mov    -0xa0(%rbp),%rcx
+    0.00 :   4eca58: mov    %rcx,0x58(%r15)
+    0.00 :   4eca5c: vmovups %ymm1,0x38(%r15)
+    0.00 :   4eca62: vmovups %ymm0,0x18(%r15)
+    0.00 :   4eca68: mov    %rax,0x8(%r15)
+    0.00 :   4eca6c: mov    %r14,0x10(%r15)
+    0.00 :   4eca70: mov    -0x38(%rbp),%r14
+    0.00 :   4eca74: jmp    4ecdc5 <<parser::command::cmd::Command>::parse+0x4b5>
+    0.00 :   4eca79: mov    0x48(%r14),%rax
+    3.59 :   4eca7d: mov    0x18(%r14),%rcx
+    1.56 :   4eca81: mov    0x10(%r14),%r8
+    0.06 :   4eca85: lea    0x20(%r14),%rsi
+    0.18 :   4eca89: dec    %rax
+    0.24 :   4eca8c: dec    %rcx
+    0.66 :   4eca8f: mov    %r12,%rdx
+    2.16 :   4eca92: mov    %rcx,%r12
+    0.00 :   4eca95: lea    -0x1e8(%rbp),%rdi
+    0.12 :   4eca9c: mov    %rbx,%rcx
+    0.18 :   4eca9f: mov    %r8,-0x98(%rbp)
+    0.00 :   4ecaa6: mov    %r12,%r9
+    0.12 :   4ecaa9: push   %rax
+    0.18 :   4ecaaa: push   0x40(%r14)
+    2.81 :   4ecaae: call   4e64d0 <<parser::command::arguments::ArgumentParseSpec>::parse>
+    1.92 :   4ecab3: add    $0x10,%rsp
+    0.24 :   4ecab7: cmpl   $0x1,-0x1e8(%rbp)
+    0.36 :   4ecabe: lea    -0x1e0(%rbp),%rbx
+    0.72 :   4ecac5: jne    4ecb62 <<parser::command::cmd::Command>::parse+0x252>
+    0.00 :   4ecacb: vmovups (%rbx),%ymm0
+    0.00 :   4ecacf: vmovups 0x38(%rbx),%ymm2
+    0.00 :   4ecad4: vmovups 0x20(%rbx),%ymm1
+    0.00 :   4ecad9: vmovups %ymm2,-0x118(%rbp)
+    0.00 :   4ecae1: vmovups %ymm1,-0x130(%rbp)
+    0.00 :   4ecae9: vmovups %ymm0,-0x150(%rbp)
+    0.00 :   4ecaf1: cmpb   $0xc,-0x138(%rbp)
+    0.00 :   4ecaf8: jne    4ecbd2 <<parser::command::cmd::Command>::parse+0x2c2>
+    0.00 :   4ecafe: mov    0x10(%rbx),%rax
+    0.00 :   4ecb02: mov    -0x1c4(%rbp),%ecx
+    0.00 :   4ecb08: vmovups (%rbx),%xmm0
+    0.00 :   4ecb0c: vmovups -0x1a0(%rbp),%xmm1
+    0.00 :   4ecb14: mov    -0x130(%rbp),%r13
+    0.00 :   4ecb1b: mov    -0x1b8(%rbp),%r12
+    0.00 :   4ecb22: mov    -0x1b0(%rbp),%rdi
+    0.00 :   4ecb29: mov    -0x38(%rbp),%r14
+    0.00 :   4ecb2d: mov    $0xc,%dl
+    0.00 :   4ecb2f: mov    %rax,-0x80(%rbp)
+    0.00 :   4ecb33: mov    -0x1c7(%rbp),%eax
+    0.00 :   4ecb39: vmovaps %xmm0,-0x90(%rbp)
+    0.00 :   4ecb41: vmovaps %xmm1,-0xf0(%rbp)
+    0.00 :   4ecb49: mov    %eax,-0x58(%rbp)
+    0.00 :   4ecb4c: mov    %ecx,-0x55(%rbp)
+    0.00 :   4ecb4f: mov    -0x100(%rbp),%rax
+    0.00 :   4ecb56: mov    -0x1a8(%rbp),%rcx
+    0.00 :   4ecb5d: jmp    4ecd36 <<parser::command::cmd::Command>::parse+0x426>
+    0.18 :   4ecb62: vmovups 0x70(%rbx),%ymm0
+   56.59 :   4ecb67: vmovups (%rbx),%ymm4
+    0.00 :   4ecb6b: vmovups 0x20(%rbx),%ymm1
+    0.00 :   4ecb70: vmovups 0x40(%rbx),%ymm2
+    0.12 :   4ecb75: vmovups 0x60(%rbx),%ymm3
+    0.00 :   4ecb7a: mov    0x10(%rbp),%eax
+    0.12 :   4ecb7d: mov    -0x30(%rbp),%rcx
+    0.06 :   4ecb81: mov    -0x38(%rbp),%rdx
+    0.00 :   4ecb85: vmovups %ymm0,0x78(%r15)
+    6.35 :   4ecb8b: vmovups %ymm3,0x68(%r15)
+    0.30 :   4ecb91: vmovups %ymm2,0x48(%r15)
+    0.06 :   4ecb97: vmovups %ymm1,0x28(%r15)
+    0.18 :   4ecb9d: vmovups %ymm4,0x8(%r15)
+    0.00 :   4ecba3: mov    %r14,(%r15)
+    0.00 :   4ecba6: mov    %rcx,0x98(%r15)
+    0.00 :   4ecbad: mov    %rdx,0xa0(%r15)
+    0.00 :   4ecbb4: movl   $0x0,0xa8(%r15)
+    3.35 :   4ecbbf: mov    %r13d,0xac(%r15)
+    0.06 :   4ecbc6: mov    %eax,0xb0(%r15)
+    0.18 :   4ecbcd: jmp    4ecde8 <<parser::command::cmd::Command>::parse+0x4d8>
+    0.00 :   4ecbd2: mov    -0x38(%rbp),%r14
+    0.00 :   4ecbd6: test   %r12,%r12
+    0.00 :   4ecbd9: je     4ecc11 <<parser::command::cmd::Command>::parse+0x301>
+    0.00 :   4ecbdb: lock incq 0x32665d(%rip)        # 813240 <parser::process::tests::allocation_stats::ALLOCATIONS>
+    0.00 :   4ecbe3: mov    %r12,%rdi
+    0.00 :   4ecbe6: vzeroupper
+    0.00 :   4ecbe9: call   *0x322869(%rip)        # 80f458 <malloc@GLIBC_2.2.5>
+    0.00 :   4ecbef: test   %rax,%rax
+    0.00 :   4ecbf2: je     4ece21 <<parser::command::cmd::Command>::parse+0x511>
+    0.00 :   4ecbf8: mov    -0x98(%rbp),%rsi
+    0.00 :   4ecbff: mov    %rax,-0x40(%rbp)
+    0.00 :   4ecc03: mov    %rax,%rdi
+    0.00 :   4ecc06: mov    %r12,%rdx
+    0.00 :   4ecc09: call   *0x322811(%rip)        # 80f420 <memcpy@GLIBC_2.14>
+    0.00 :   4ecc0f: jmp    4ecc1a <<parser::command::cmd::Command>::parse+0x30a>
+    0.00 :   4ecc11: mov    $0x1,%eax
+    0.00 :   4ecc16: mov    %rax,-0x40(%rbp)
+    0.00 :   4ecc1a: vmovups (%rbx),%ymm0
+    0.00 :   4ecc1e: vmovups 0x38(%rbx),%ymm2
+    0.00 :   4ecc23: vmovups 0x20(%rbx),%ymm1
+    0.00 :   4ecc28: vmovups %ymm2,-0xb8(%rbp)
+    0.00 :   4ecc30: vmovups %ymm1,-0xd0(%rbp)
+    0.00 :   4ecc38: vmovups %ymm0,-0xf0(%rbp)
+    0.00 :   4ecc40: lock incq 0x3265f8(%rip)        # 813240 <parser::process::tests::allocation_stats::ALLOCATIONS>
+    0.00 :   4ecc48: mov    $0x58,%edi
+    0.00 :   4ecc4d: vzeroupper
+    0.00 :   4ecc50: call   *0x322802(%rip)        # 80f458 <malloc@GLIBC_2.2.5>
+    0.00 :   4ecc56: test   %rax,%rax
+    0.00 :   4ecc59: je     4ece31 <<parser::command::cmd::Command>::parse+0x521>
+    0.00 :   4ecc5f: vmovups (%rbx),%ymm0
+    0.00 :   4ecc63: vmovups 0x38(%rbx),%ymm2
+    0.00 :   4ecc68: vmovups 0x20(%rbx),%ymm1
+    0.00 :   4ecc6d: mov    -0x40(%rbp),%rcx
+    0.00 :   4ecc71: mov    %rax,%r13
+    0.00 :   4ecc74: movb   $0xb,-0xf0(%rbp)
+    0.00 :   4ecc7b: mov    %rax,-0xe8(%rbp)
+    0.00 :   4ecc82: mov    %r12,-0xe0(%rbp)
+    0.00 :   4ecc89: movq   $0x0,-0x58(%rbp)
+    0.00 :   4ecc91: movq   $0x8,-0x50(%rbp)
+    0.00 :   4ecc99: movq   $0x0,-0x48(%rbp)
+    0.00 :   4ecca1: mov    %rcx,-0xd8(%rbp)
+    0.00 :   4ecca8: mov    %r12,-0xd0(%rbp)
+    0.00 :   4eccaf: vmovups %ymm2,0x38(%rax)
+    0.00 :   4eccb4: vmovups %ymm1,0x20(%rax)
+    0.00 :   4eccb9: vmovups %ymm0,(%rax)
+    0.00 :   4eccbd: lea    -0x90(%rbp),%rdi
+    0.00 :   4eccc4: vzeroupper
+    0.00 :   4eccc7: call   *0x323a2b(%rip)        # 8106f8 <_DYNAMIC+0x1518>
+    0.00 :   4ecccd: cmpl   $0x2,-0x90(%rbp)
+    0.00 :   4eccd4: jne    4ecd0a <<parser::command::cmd::Command>::parse+0x3fa>
+    0.00 :   4eccd6: lock incq 0x326562(%rip)        # 813240 <parser::process::tests::allocation_stats::ALLOCATIONS>
+    0.00 :   4eccde: mov    $0x30,%edi
+    0.00 :   4ecce3: call   *0x32276f(%rip)        # 80f458 <malloc@GLIBC_2.2.5>
+    0.00 :   4ecce9: test   %rax,%rax
+    0.00 :   4eccec: je     4ece0f <<parser::command::cmd::Command>::parse+0x4ff>
+    0.00 :   4eccf2: vmovups -0x80(%rbp),%ymm1
+    0.00 :   4eccf7: vmovups -0x90(%rbp),%ymm0
+    0.00 :   4eccff: vmovups %ymm1,0x10(%rax)
+    0.00 :   4ecd04: vmovups %ymm0,(%rax)
+    0.00 :   4ecd08: jmp    4ecd18 <<parser::command::cmd::Command>::parse+0x408>
+    0.00 :   4ecd0a: lea    -0x90(%rbp),%rdi
+    0.00 :   4ecd11: call   78adc0 <core::ptr::drop_glue::<std::backtrace::Backtrace>>
+    0.00 :   4ecd16: xor    %eax,%eax
+    0.00 :   4ecd18: vmovups -0x58(%rbp),%xmm0
+    0.00 :   4ecd1d: mov    -0x48(%rbp),%rcx
+    0.00 :   4ecd21: mov    -0x40(%rbp),%rdi
+    0.00 :   4ecd25: mov    $0xb,%dl
+    0.00 :   4ecd27: mov    %rcx,-0x80(%rbp)
+    0.00 :   4ecd2b: mov    %r12,%rcx
+    0.00 :   4ecd2e: vmovaps %xmm0,-0x90(%rbp)
+    0.00 :   4ecd36: vmovaps -0x90(%rbp),%xmm0
+    0.00 :   4ecd3e: mov    -0x80(%rbp),%rsi
+    0.00 :   4ecd42: mov    %rsi,0x10(%rbx)
+    0.00 :   4ecd46: mov    -0x55(%rbp),%esi
+    0.00 :   4ecd49: vmovups %xmm0,(%rbx)
+    0.00 :   4ecd4d: vmovaps -0xf0(%rbp),%xmm0
+    0.00 :   4ecd55: mov    %dl,-0x1c8(%rbp)
+    0.00 :   4ecd5b: mov    -0x58(%rbp),%edx
+    0.00 :   4ecd5e: mov    %edx,-0x1c7(%rbp)
+    0.00 :   4ecd64: mov    %esi,-0x1c4(%rbp)
+    0.00 :   4ecd6a: mov    %r13,-0x1c0(%rbp)
+    0.00 :   4ecd71: mov    %r12,-0x1b8(%rbp)
+    0.00 :   4ecd78: mov    %rdi,-0x1b0(%rbp)
+    0.00 :   4ecd7f: mov    %rcx,-0x1a8(%rbp)
+    0.00 :   4ecd86: vmovups %xmm0,-0x1a0(%rbp)
+    0.00 :   4ecd8e: mov    %rax,-0x190(%rbp)
+    0.00 :   4ecd95: vmovups (%rbx),%xmm0
+    0.00 :   4ecd99: vmovups 0x38(%rbx),%ymm2
+    0.00 :   4ecd9e: vmovups 0x20(%rbx),%ymm1
+    0.00 :   4ecda3: mov    0x10(%rbx),%rax
+    0.00 :   4ecda7: mov    0x18(%rbx),%rcx
+    0.00 :   4ecdab: mov    %rax,0x18(%r15)
+    0.00 :   4ecdaf: mov    %rcx,0x20(%r15)
+    0.00 :   4ecdb3: vmovups %ymm2,0x40(%r15)
+    0.00 :   4ecdb9: vmovups %ymm1,0x28(%r15)
+    0.00 :   4ecdbf: vmovups %xmm0,0x8(%r15)
+    0.00 :   4ecdc5: mov    -0x30(%rbp),%rbx
+    0.00 :   4ecdc9: movq   $0x0,(%r15)
+    0.00 :   4ecdd0: test   %rbx,%rbx
+    0.00 :   4ecdd3: je     4ecde8 <<parser::command::cmd::Command>::parse+0x4d8>
+    0.00 :   4ecdd5: decq   (%rbx)
+    0.00 :   4ecdd8: jne    4ecde8 <<parser::command::cmd::Command>::parse+0x4d8>
+    0.00 :   4ecdda: mov    %rbx,%rdi
+    0.00 :   4ecddd: mov    %r14,%rsi
+    0.00 :   4ecde0: vzeroupper
+    0.00 :   4ecde3: call   4e8be0 <<alloc::rc::Rc<[u8]>>::drop_slow>
+    0.00 :   4ecde8: add    $0x1c8,%rsp
+    0.00 :   4ecdef: pop    %rbx
+    0.00 :   4ecdf0: pop    %r12
+    0.00 :   4ecdf2: pop    %r13
+    0.00 :   4ecdf4: pop    %r14
+    3.71 :   4ecdf6: pop    %r15
+    0.00 :   4ecdf8: pop    %rbp
+    0.06 :   4ecdf9: vzeroupper
+    0.00 :   4ecdfc: ret
+    0.00 :   4ecdfd: mov    $0x8,%edi
+    0.00 :   4ece02: mov    $0x30,%esi
+    0.00 :   4ece07: call   *0x32265b(%rip)        # 80f468 <_DYNAMIC+0x288>
+    0.00 :   4ece0d: jmp    4ece41 <<parser::command::cmd::Command>::parse+0x531>
+    0.00 :   4ece0f: mov    $0x8,%edi
+    0.00 :   4ece14: mov    $0x30,%esi
+    0.00 :   4ece19: call   *0x322649(%rip)        # 80f468 <_DYNAMIC+0x288>
+    0.00 :   4ece1f: jmp    4ece41 <<parser::command::cmd::Command>::parse+0x531>
+    0.00 :   4ece21: mov    $0x1,%edi
+    0.00 :   4ece26: mov    %r12,%rsi
+    0.00 :   4ece29: call   *0x3225c9(%rip)        # 80f3f8 <_DYNAMIC+0x218>
+    0.00 :   4ece2f: jmp    4ece41 <<parser::command::cmd::Command>::parse+0x531>
+    0.00 :   4ece31: mov    $0x8,%edi
+    0.00 :   4ece36: mov    $0x58,%esi
+    0.00 :   4ece3b: call   *0x322627(%rip)        # 80f468 <_DYNAMIC+0x288>
+    0.00 :   4ece41: ud2
+    0.00 :   4ece43: mov    %rax,%r15
+    0.00 :   4ece46: lea    -0xf0(%rbp),%rdi
+    0.00 :   4ece4d: call   366ac0 <core::ptr::drop_glue::<xerror::Error<parser::error::Code>>>
+    0.00 :   4ece52: test   %r12,%r12
+    0.00 :   4ece55: je     4ece8c <<parser::command::cmd::Command>::parse+0x57c>
+    0.00 :   4ece57: mov    -0x40(%rbp),%rdi
+    0.00 :   4ece5b: call   *0x322637(%rip)        # 80f498 <free@GLIBC_2.2.5>
+    0.00 :   4ece61: jmp    4ece8c <<parser::command::cmd::Command>::parse+0x57c>
+    0.00 :   4ece63: call   *0x3226d7(%rip)        # 80f540 <_DYNAMIC+0x360>
+    0.00 :   4ece69: mov    %rax,%r15
+    0.00 :   4ece6c: lea    -0x150(%rbp),%rdi
+    0.00 :   4ece73: call   366ac0 <core::ptr::drop_glue::<xerror::Error<parser::error::Code>>>
+    0.00 :   4ece78: jmp    4ece8c <<parser::command::cmd::Command>::parse+0x57c>
+    0.00 :   4ece7a: call   *0x3226c0(%rip)        # 80f540 <_DYNAMIC+0x360>
+    0.00 :   4ece80: mov    %rax,%r15
+    0.00 :   4ece83: jmp    4ecea6 <<parser::command::cmd::Command>::parse+0x596>
+    0.00 :   4ece85: mov    -0x38(%rbp),%r14
+    0.00 :   4ece89: mov    %rax,%r15
+    0.00 :   4ece8c: mov    -0x30(%rbp),%rbx
+    0.00 :   4ece90: jmp    4ecef4 <<parser::command::cmd::Command>::parse+0x5e4>
+    0.00 :   4ece92: mov    %rax,%r15
+    0.00 :   4ece95: jmp    4ecedc <<parser::command::cmd::Command>::parse+0x5cc>
+    0.00 :   4ece97: mov    %rax,%r15
+    0.00 :   4ece9a: lea    -0x90(%rbp),%rdi
+    0.00 :   4ecea1: call   78adc0 <core::ptr::drop_glue::<std::backtrace::Backtrace>>
+    0.00 :   4ecea6: lea    -0x58(%rbp),%rdi
+    0.00 :   4eceaa: call   36bc20 <core::ptr::drop_glue::<alloc::vec::Vec<alloc::string::String>>>
+    0.00 :   4eceaf: lea    -0xf0(%rbp),%rdi
+    0.00 :   4eceb6: call   3779d0 <core::ptr::drop_glue::<parser::error::Code>>
+    0.00 :   4ecebb: mov    -0x30(%rbp),%rbx
+    0.00 :   4ecebf: jmp    4ecef4 <<parser::command::cmd::Command>::parse+0x5e4>
+    0.00 :   4ecec1: call   *0x322679(%rip)        # 80f540 <_DYNAMIC+0x360>
+    0.00 :   4ecec7: call   *0x322673(%rip)        # 80f540 <_DYNAMIC+0x360>
+    0.00 :   4ececd: mov    %rax,%r15
+    0.00 :   4eced0: lea    -0x150(%rbp),%rdi
+    0.00 :   4eced7: call   78adc0 <core::ptr::drop_glue::<std::backtrace::Backtrace>>
+    0.00 :   4ecedc: lea    -0x90(%rbp),%rdi
+    0.00 :   4ecee3: call   36bc20 <core::ptr::drop_glue::<alloc::vec::Vec<alloc::string::String>>>
+    0.00 :   4ecee8: lea    -0xf0(%rbp),%rdi
+    0.00 :   4eceef: call   3779d0 <core::ptr::drop_glue::<parser::error::Code>>
+    0.00 :   4ecef4: test   %rbx,%rbx
+    0.00 :   4ecef7: je     4ecf09 <<parser::command::cmd::Command>::parse+0x5f9>
+    0.00 :   4ecef9: decq   (%rbx)
+    0.00 :   4ecefc: jne    4ecf09 <<parser::command::cmd::Command>::parse+0x5f9>
+    0.00 :   4ecefe: mov    %rbx,%rdi
+    0.00 :   4ecf01: mov    %r14,%rsi
+    0.00 :   4ecf04: call   4e8be0 <<alloc::rc::Rc<[u8]>>::drop_slow>
+    0.00 :   4ecf09: mov    %r15,%rdi
+    0.00 :   4ecf0c: call   78bde0 <_Unwind_Resume@plt>
+    0.00 :   4ecf11: call   *0x322629(%rip)        # 80f540 <_DYNAMIC+0x360>
+    0.00 :   4ecf17: call   *0x322623(%rip)        # 80f540 <_DYNAMIC+0x360>

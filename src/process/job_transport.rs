@@ -14,7 +14,7 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  ****************************************************************************/
 
-use crate::runtime::JobTerminalCause;
+use crate::runtime::StreamTerminalCause;
 use crate::runtime::channel::{self, Queued};
 use crate::runtime::flow::{ResourceEpoch, TransitBytes};
 
@@ -42,7 +42,7 @@ pub enum JobDriverEvent {
     },
     Terminal {
         source: ResourceEpoch,
-        cause: JobTerminalCause,
+        cause: StreamTerminalCause,
     },
 }
 

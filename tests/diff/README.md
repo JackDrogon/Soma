@@ -159,7 +159,11 @@ baseline 同时充当观察者，baseline 崩溃/卡住也不算一致；最小�
 
 ## screenwriter-golden.py：原始 TTY 与 pane 回复
 
-真实 PTY，固定 `xterm-256color` terminfo（记录文件哈希）、20×5、status off。
+真实 PTY，固定 `xterm-256color` terminfo（记录文件哈希）、20×5、status off、automatic-rename off。
+关闭自动改名是因为：pane 第一次输出时 shell 已 `exec cat`，窗口会改名为 `cat`；改名带来一次只有光标隐藏/显示的空
+status/border redraw（18 字节），而改名受 500 ms 检查间隔约束、redraw 要等下一轮事件循环，主机负载决定它落在采集窗口内
+还是之后。固定 C 与 Soma 都如此（2026-10-22 在喂入前延迟 0.6 s 可两边稳定复现 30 字节），不是产品差异；证据见
+`_ref/progress/screenwriter-flake/`。
 11 个场景覆盖回复顺序、sync query/分块/备用屏顺序、备用屏分块、OSC 4 重绘、备用屏与滚动条、
 滚动条滚屏、颜色/主题查询、OSC 52 及 copy-mode 下 OSC 52。采集前要求 300 ms 安静，观察窗口
 最多 5 秒；只丢弃 attach 初始绘制，不归一化被比较的 TTY bytes 或 pane replies。

@@ -34,18 +34,18 @@ def snake(name):
     return re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
 
 
-def callers_elsewhere(root, name, path):
+def callers_elsewhere(roots, name, path):
     # Only Rust sources are callers; an AGENTS.md map row naming the function must not count.
     result = subprocess.run(
-        ["rg", "-l", "-g", "*.rs", r"\b" + name + r"\b", root], capture_output=True, text=True, timeout=60
+        ["rg", "-l", "-g", "*.rs", r"\b" + name + r"\b", *roots], capture_output=True, text=True, timeout=60
     )
     return sorted(p for p in result.stdout.split() if p != path)
 
 
 def main():
-    root = sys.argv[1] if len(sys.argv) > 1 else "src"
+    roots = sys.argv[1:] or ["src"]
     rows = []
-    for directory, _, names in os.walk(root):
+    for directory, _, names in (entry for root in roots for entry in os.walk(root)):
         for file_name in sorted(names):
             if not file_name.endswith(".rs") or file_name == "test_support.rs":
                 continue
@@ -62,7 +62,7 @@ def main():
                     continue
                 line = production.count("\n", 0, match.start()) + 1
                 visibility = (match.group("vis") or "").strip() or "private"
-                elsewhere = callers_elsewhere(root, name, path)
+                elsewhere = callers_elsewhere(roots, name, path)
                 if name.startswith("format_cb_") or (name.startswith("cmd_") and name.endswith("_exec")):
                     kind = "callback"
                 elif visibility == "private" and not elsewhere:

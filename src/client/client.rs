@@ -1,17 +1,18 @@
 use super::ClientBorrow;
 use crate::client::client_state::ClientState;
 use crate::config::options::OptionOwner;
+use crate::deadline::{DeadlineKind, DeadlineOwner, DeadlineState};
 use crate::emulator::drawing_context::DrawingContext;
 use crate::emulator::screen_output::ScreenOutputCommand;
 use crate::kernel::RootId;
 use crate::kernel::client_flags::ClientFlags;
 use crate::kernel::environment::Environment;
+use crate::kernel::log_key::LogKey;
 use crate::kernel::model_key::{ClientKey, SessionKey, WindowKey};
 use crate::kernel::pane_id::PaneId;
 use crate::kernel::theme::ClientTheme;
 use crate::mux::options::OptionView;
-use crate::runtime::deadline_state::DeadlineState;
-use crate::runtime::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner};
+use crate::runtime::DeadlineDispatchOrder;
 use crate::tmux_transport::{PeerId, PeerSender};
 use crate::tty::client_terminal::ClientTerminal;
 use crate::tty::keys::tty_keys_build;
@@ -23,7 +24,6 @@ use crate::text::number::scan_unsigned_prefix;
 use bstr::{BStr, BString};
 use nix::unistd::Pid;
 use std::collections::VecDeque;
-use std::ffi::CString;
 use std::os::fd::{OwnedFd, RawFd};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -39,9 +39,9 @@ use crate::tty::{Tty, TtyCode};
 use crate::kernel::geometry::{Point, Size};
 
 use crate::kernel::colour::{Colour, ColourEscapeFacts, ThemeColour};
-use crate::platform::bytes::build_c_string;
 use crate::platform::log::LogBytes;
 use crate::platform::shell::checkshell;
+use crate::text::c_string_bytes;
 use crate::tty::features::TerminalFeatures;
 use crate::tty::term::TermFlags;
 use crate::tty::tty_state::TtyState;
@@ -390,7 +390,7 @@ impl Client {
 
     /// Releases a removed owner's registration before input and view destruction can reenter the root.
     /// Endpoint barriers must already be complete; this consumes client storage outside its registry borrow.
-    pub fn release_owner(mut self: Box<Self>, tty: &TtyState) {
+    pub fn release_owner(mut self, tty: &TtyState) {
         self.core_handle = None;
         self.model_key = None;
         self.release_connection_owners();
@@ -507,7 +507,7 @@ impl Client {
     pub(super) fn identify_name(&mut self, terminal_name: Option<BString>) {
         self.peer_identity
             .identify_name(terminal_name);
-        crate::log_debug!("client {self:p} name is {}", LogBytes::new(self.name()));
+        crate::log_debug!("client {} name is {}", LogKey::new(self.key()), LogBytes::new(self.name()));
     }
 
     /// Borrows the identified terminal path, or empty bytes when none was
@@ -841,8 +841,6 @@ impl Client {
     /// Lists raw identify features before exclusions, even without a terminal description or STARTED.
     pub fn terminal_features_text(&self) -> BString {
         crate::tty::features::tty_get_features(self.term_features())
-            .into_bytes()
-            .into()
     }
 
     /// Borrows cached format ranges for the five supported status rows, including inactive rows.
@@ -1455,26 +1453,28 @@ impl Client {
             let path = client
                 .path
                 .insert(path);
-            Some(build_c_string(|value| value.bytes(path)))
+            Some(BString::from(c_string_bytes(path)))
         });
         if let Some(path) = path {
             core.output()
-                .send(key, TtyOutputCommand::Status(TtyCode::TTYC_SWD, path.as_bytes()));
+                .send(key, TtyOutputCommand::Status(TtyCode::TTYC_SWD, &path));
         }
     }
 
     /// Selects the validated global default shell, falling back to `PATH_BSHELL` when invalid.
-    pub fn default_shell(core: ClientBorrow<'_>) -> CString {
+    pub fn default_shell(core: ClientBorrow<'_>) -> BString {
         let mut shell = core
             .options()
             .at(OptionOwner::GlobalSession)
             .string(b"default-shell");
         if !checkshell(&shell) {
             shell = PATH_BSHELL
-                .to_bytes()
+                .as_bytes()
                 .into();
         }
-        build_c_string(|writer| writer.bytes(&shell))
+        let end = c_string_bytes(&shell).len();
+        shell.truncate(end);
+        shell
     }
 
     /// Port of `server_client_control_flags()`: resolves named control flags
@@ -1643,12 +1643,12 @@ use super::{DetachMode, ExitReply};
 #[cfg(test)]
 mod tests {
     mod tty_output_effects {
+        use crate::deadline::DeadlineKind;
         use crate::emulator::drawing_context::{DrawingContext, DrawingTarget, RedrawRoute};
         use crate::emulator::screen_output::{DrawingFlags, ScreenOutput, ScreenOutputCommand};
         use crate::emulator::test_support::input::PaneFixture;
         use crate::kernel::client_flags::ClientFlags;
         use crate::kernel::geometry::{Point, Rect, Size};
-        use crate::runtime::DeadlineKind;
         use crate::tty::term::TermCaps;
         use crate::tty::test_support::Fixture;
         use crate::tty::{TtyFlags, TtyOutputCommand};
@@ -2412,7 +2412,7 @@ mod tests {
         client.update(|client| client.pause_age = 12_000);
         assert_eq!(client.read(Client::pause_age), 12_000);
         assert!(!store.contains(key));
-        store.install(key, Box::default());
+        store.install(key, Default::default());
         assert_eq!(client.read(Client::pause_age), 12_000);
         client.update(|client| client.pause_age = u32::MAX);
         assert!(store.contains(key));
@@ -2659,7 +2659,7 @@ mod tests {
             let store = core
                 .control_borrow()
                 .store();
-            store.install(key, Box::default());
+            store.install(key, Default::default());
             assert!(store.contains(key));
             let (stdin, stdin_peer) = UnixStream::pair().unwrap();
             let (stdout, stdout_peer) = UnixStream::pair().unwrap();

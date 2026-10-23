@@ -4,12 +4,13 @@ use crate::kernel::attributes::CellAttributes;
 use crate::kernel::cell::{Cell, CellFlags, DEFAULT_CELL, GRID_DEFAULT_CELL, PADDING_CELL};
 use crate::kernel::colour::Colour;
 use crate::kernel::packed_char::utf8_build_one;
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::text_diagnostics::{LoggedCharacterTable, Utf8CharExt, WidthTableExt};
+use crate::text::c_string_bytes;
 use crate::text::utf8::Utf8Char;
 use crate::text::width::WidthTable;
+use bstr::BString;
 use smallvec::{SmallVec, smallvec};
-use std::{ffi::CString, mem, rc::Rc};
+use std::{mem, rc::Rc};
 
 bitflags::bitflags! {
     /// Capture policy for [`Grid::string_cells`] (tmux `GRID_STRING_*`): controls
@@ -84,14 +85,17 @@ impl GridCells {
     /// that collected only zero-size cells still has a value.
     ///
     /// The owned bytes are cut at the first NUL the way a C string reader stops.
-    fn into_value(mut self) -> Option<CString> {
+    fn into_value(mut self) -> Option<BString> {
         if self.collected == 0 {
             return None;
         }
         let visible = c_string_bytes(&self.bytes).len();
         self.bytes
             .truncate(visible);
-        Some(CString::new(self.bytes).expect("the value was cut at the first NUL"))
+        Some(
+            self.bytes
+                .into(),
+        )
     }
 }
 
@@ -256,7 +260,7 @@ impl Grid {
     /// Requires a valid history-relative row. Skips padding and returns `None` if
     /// no character is collected; bytes end at a zero-size cell or NUL, as in C.
     /// Port of `format_grid_word()`.
-    pub fn word_at(&self, word_separators: &[u8], mut x: u32, mut y: u32) -> Option<CString> {
+    pub fn word_at(&self, word_separators: &[u8], mut x: u32, mut y: u32) -> Option<BString> {
         let widths = &self.widths;
         // Step 1: walk back to the separator in front of the word. Reaching the
         // start of the text instead leaves `found` unset, so the collecting walk
@@ -337,7 +341,7 @@ impl Grid {
     /// Requires a valid history-relative row. Trims trailing spaces, skips padding
     /// and restores tabs; `None` means no cell was collected, not an empty C string.
     /// Port of `format_grid_line()`.
-    pub fn line_text(&self, y: u32) -> Option<CString> {
+    pub fn line_text(&self, y: u32) -> Option<BString> {
         let mut cells = GridCells::default();
         for x in 0..self.line_length(y) {
             let cell = self.cell(x, y);
@@ -365,7 +369,7 @@ impl Grid {
     /// Resolves padding to its leading cell and looks up the grid's link identity
     /// in `links`; `None` also covers a missing link or padding without a leader.
     /// Port of `format_grid_hyperlink()`.
-    pub fn hyperlink_uri(&self, mut x: u32, y: u32, links: &Hyperlinks) -> Option<CString> {
+    pub fn hyperlink_uri(&self, mut x: u32, y: u32, links: &Hyperlinks) -> Option<BString> {
         // A padding cell continues the character to its left, which is the cell
         // that carries the link.
         let cell = loop {
@@ -383,7 +387,11 @@ impl Grid {
         };
 
         let hyperlink = links.get(cell.link?)?;
-        Some(CString::new(hyperlink.uri()).expect("a stored hyperlink contains no NUL"))
+        Some(
+            hyperlink
+                .uri()
+                .into(),
+        )
     }
 
     /// Columns up to the last non-space character of line `y`, at most the grid width.
@@ -2176,15 +2184,15 @@ mod tests {
                     .into_value()
                     .unwrap();
                 // Then
-                assert_eq!(value.as_bytes_with_nul(), b"\xffvisible\0");
+                assert_eq!(value.as_slice(), b"\xffvisible");
                 let mut cells = GridCells::default();
                 cells.push(&Utf8Char::EMPTY);
                 assert_eq!(
                     cells
                         .into_value()
                         .unwrap()
-                        .as_bytes_with_nul(),
-                    b"\0"
+                        .as_slice(),
+                    b""
                 );
             }
         }
@@ -2755,13 +2763,13 @@ mod tests {
                 .core()
                 .options(OptionOwner::GlobalSession)
                 .string(b"word-separators");
-            format_grid_word(&word_separators, &self.grid, x, y).map(|value| value.into_bytes())
+            format_grid_word(&word_separators, &self.grid, x, y).map(Vec::from)
         }
 
         fn line(&self, y: u32) -> Option<Vec<u8>> {
             self.grid
                 .line_text(y)
-                .map(|value| value.into_bytes())
+                .map(Vec::from)
         }
     }
 
@@ -2781,7 +2789,7 @@ mod tests {
                 .word_at(b"-", 3, 0)
                 .unwrap();
 
-            assert_eq!(word.as_bytes(), b"de");
+            assert_eq!(word.as_slice(), b"de");
         }
 
         /// Given only padding cells, when a line is read, then no character was collected.
@@ -2821,7 +2829,11 @@ mod tests {
                             .unwrap(),
                     );
 
-                assert_eq!(uri.as_deref(), Some(c"https://example.invalid/"));
+                assert_eq!(
+                    uri.as_ref()
+                        .map(|value| value.as_slice()),
+                    Some(b"https://example.invalid/".as_slice())
+                );
             });
         }
 
@@ -2843,8 +2855,8 @@ mod tests {
                 .unwrap();
 
             // Then
-            assert_eq!(word.as_bytes(), b"a\xff");
-            assert_eq!(line.as_bytes(), b"a\xff-b");
+            assert_eq!(word.as_slice(), b"a\xff");
+            assert_eq!(line.as_slice(), b"a\xff-b");
         }
 
         /// Given padding in the first column, when looking for a link, then no preceding character is read.
@@ -2917,7 +2929,7 @@ mod tests {
             assert_eq!(
                 format_grid_word(&word_separators, &grid, 0, 2)
                     .unwrap()
-                    .as_bytes(),
+                    .as_slice(),
                 b"abc"
             );
         }
@@ -3104,7 +3116,11 @@ mod tests {
                         .hyperlinks()
                         .unwrap(),
                 );
-            assert_eq!(uri.as_deref(), Some(c"https://example.invalid/"));
+            assert_eq!(
+                uri.as_ref()
+                    .map(|value| value.as_slice()),
+                Some(b"https://example.invalid/".as_slice())
+            );
         });
     }
 
@@ -3122,7 +3138,11 @@ mod tests {
                         .hyperlinks()
                         .unwrap(),
                 );
-            assert_eq!(uri.as_deref(), Some(c"https://example.invalid/"));
+            assert_eq!(
+                uri.as_ref()
+                    .map(|value| value.as_slice()),
+                Some(b"https://example.invalid/".as_slice())
+            );
         });
     }
 
@@ -3183,8 +3203,7 @@ mod tests {
             let bytes = grid
                 .grid
                 .line_text(0)
-                .expect("a line of cells has a value")
-                .into_bytes();
+                .expect("a line of cells has a value");
             // Then
             assert_eq!(bytes, line_bytes(), "the line producer dropped raw bytes");
             assert_size_zero_sentinel_and_first_nul();
@@ -3223,8 +3242,7 @@ mod tests {
                         .hyperlinks()
                         .unwrap(),
                 )
-                .expect("the linked cell has a hyperlink")
-                .into_bytes();
+                .expect("the linked cell has a hyperlink");
             // Then
             assert_eq!(bytes, vec![b'h'; URI_LEN], "the hyperlink copy dropped bytes");
         }
@@ -3237,11 +3255,7 @@ mod tests {
             cell.character = Utf8Char::from_parts(b"c", 1);
             grid.set_cell(1, 0, &cell);
             let leading = grid.line_text(0);
-            assert_eq!(
-                leading.map(|value| value.into_bytes()),
-                Some(Vec::new()),
-                "a leading zero-size cell removed the value"
-            );
+            assert_eq!(leading.map(Vec::from), Some(Vec::new()), "a leading zero-size cell removed the value");
             let mut grid = standalone_grid(8, 1, 0);
             for (x, bytes) in [b"a", b"b", b"\0", b"d"]
                 .iter()
@@ -3252,7 +3266,7 @@ mod tests {
             }
             let cut = grid.line_text(0);
             assert_eq!(
-                cut.map(|value| value.into_bytes()),
+                cut.map(Vec::from),
                 Some(b"ab".to_vec()),
                 "an embedded NUL did not end what a reader sees"
             );

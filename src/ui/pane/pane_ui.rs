@@ -1,6 +1,7 @@
 //! Per-pane presentation state, stored by `PaneKey` in a `CoreState` companion table.
 //! Consumers receive sampled facts or use their own narrow presentation ports.
 
+use crate::deadline::ModeInstance;
 use crate::emulator::screen::Screen;
 use crate::kernel::PaneModeFacts;
 use crate::kernel::cell::Cell;
@@ -10,7 +11,6 @@ use crate::kernel::style_line::StyleLine;
 use crate::kernel::theme::{ClientTheme, ColourComponent};
 use crate::mux::window::PaneScrollbarMode;
 use crate::mux::window::{WINDOW_PANE_COPY_MODE, WINDOW_PANE_NO_MODE, WINDOW_PANE_VIEW_MODE};
-use crate::runtime::ModeInstance;
 use crate::ui::mode::copy::CopyModeState;
 use crate::ui::mode::descriptor::WindowModeDescriptor;
 use crate::ui::mode::id::ModeId;
@@ -313,7 +313,7 @@ impl PaneUi {
     }
 
     /// Resolves retained copy/view storage without callbacks or changing its dispatch lifetime.
-    pub(in crate::ui) fn copy_mode_state(&self, id: ModeId) -> Option<Rc<RefCell<CopyModeState>>> {
+    pub(crate) fn copy_mode_state(&self, id: ModeId) -> Option<Rc<RefCell<CopyModeState>>> {
         let entry = self.find_mode_entry(id)?;
         if !matches!(entry.kind(), ModeKind::Copy | ModeKind::View) {
             return None;
@@ -579,10 +579,10 @@ mod tests {
 
     mod modes {
         use super::super::PaneUi;
+        use crate::deadline::ModeInstance;
         use crate::emulator::screen::{CursorStyle, Screen};
         use crate::emulator::test_support::input::PaneFixture;
         use crate::mux::window::{Pane, test_support::TEST_MODE_DESCRIPTOR, test_support::TestMode};
-        use crate::runtime::ModeInstance;
         use crate::ui::mode::WindowModeEntry;
         use crate::ui::mode::id::ModeId;
         use crate::ui::mode::state::ModeState;

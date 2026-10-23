@@ -1,23 +1,16 @@
-//! Adapting complete byte messages to platform C-string sinks and OS error text.
+//! Adapting complete byte messages to platform sinks and OS error text.
 
 use crate::kernel::error::bytes::{ByteWriter, build_bytes};
+use crate::text::c_string_bytes;
 use bstr::BString;
-use std::ffi::CString;
 use std::io;
 
-/// Builds one complete message as a C string ended at its first NUL.
-pub fn build_c_string(build: impl FnOnce(&mut ByteWriter)) -> CString {
+/// Builds the byte value exposed by one complete message, stopping at its first NUL.
+pub fn built_bytes(build: impl FnOnce(&mut ByteWriter)) -> BString {
     let mut message = build_bytes(build);
     let end = c_string_bytes(&message).len();
     message.truncate(end);
-    CString::new(message).expect("the message was cut at its first NUL")
-}
-
-/// Builds the byte value exposed by one complete C-string message.
-pub fn built_bytes(build: impl FnOnce(&mut ByteWriter)) -> BString {
-    build_c_string(build)
-        .into_bytes()
-        .into()
+    message.into()
 }
 
 /// The `strerror` text tmux prints for `error`.
@@ -35,22 +28,6 @@ pub fn error_text(error: &io::Error) -> BString {
     built_bytes(|message| message.os_error(error))
 }
 
-/// The part of `message` that a C string exposes: everything before the first
-/// NUL byte.
-///
-/// `xvasprintf` produced a C string, so every sink that took its result already
-/// ended the message here. Sinks that keep that contract apply this rule
-/// explicitly instead of relying on a later `CStr` conversion.
-pub fn c_string_bytes(message: &[u8]) -> &[u8] {
-    match message
-        .iter()
-        .position(|&byte| byte == 0)
-    {
-        Some(end) => &message[..end],
-        None => message,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     //! Byte-level checks for [`crate::platform::bytes`].
@@ -62,11 +39,11 @@ mod tests {
     //! arguments, without a live variadic formatting oracle.
     //! Latin-1 café fixtures use byte escapes so text tooling does not reinterpret their spelling.
 
-    use std::ffi::CString;
     use std::io;
 
     use crate::kernel::error::bytes::{ByteWriter, build_bytes};
-    use crate::platform::bytes::{build_c_string, c_string_bytes};
+    use crate::platform::bytes::built_bytes;
+    use crate::text::c_string_bytes;
 
     /// Builds a message and returns it as the sink would see it.
     fn built(build: impl FnOnce(&mut ByteWriter)) -> Vec<u8> {
@@ -77,27 +54,27 @@ mod tests {
     mod complete_messages {
         use super::*;
 
-        /// Given an empty or NUL-leading message, when built as a C string, then only its terminator is exposed.
+        /// Given an empty or NUL-leading message, when built, then no bytes are exposed.
         #[test]
-        fn empty_and_nul_leading_messages_are_empty_c_strings() {
+        fn empty_and_nul_leading_messages_are_empty_bytes() {
             // Given
             for input in [b"".as_slice(), b"\0tail"] {
                 // When
-                let message = build_c_string(|writer| writer.bytes(input));
+                let message = built_bytes(|writer| writer.bytes(input));
                 // Then
-                assert_eq!(message.as_bytes_with_nul(), b"\0", "input {input:?}");
+                assert_eq!(message.as_slice(), b"", "input {input:?}");
             }
         }
 
-        /// Given a non-UTF-8 message without NUL, when built as a C string, then exactly one terminator is added.
+        /// Given a non-UTF-8 message without NUL, when built, then every byte is preserved without a terminator.
         #[test]
-        fn raw_c_string_bytes_have_one_trailing_terminator() {
+        fn raw_bytes_have_no_trailing_terminator() {
             // Given
             let input = b"\x63\x61\x66\xe9\xff";
             // When
-            let message = build_c_string(|writer| writer.bytes(input));
+            let message = built_bytes(|writer| writer.bytes(input));
             // Then
-            assert_eq!(message.as_bytes_with_nul(), b"\x63\x61\x66\xe9\xff\0");
+            assert_eq!(message.as_slice(), b"\x63\x61\x66\xe9\xff");
         }
     }
 
@@ -140,16 +117,16 @@ mod tests {
 
     #[test]
     fn plain_string_keeps_non_utf8_bytes() {
-        let value = CString::new(b"\x63\x61\x66\xe9 \xff".as_slice()).unwrap();
+        let value = b"\x63\x61\x66\xe9 \xff";
 
-        let native = built(|writer| writer.bytes(value.as_bytes()));
+        let native = built(|writer| writer.bytes(value));
 
         assert_eq!(native, b"\x63\x61\x66\xe9 \xff");
     }
 
     #[test]
     fn acl_entry_narrows_the_type_character() {
-        let name = CString::new("alice").unwrap();
+        let name = "alice";
 
         let cases: &[(i32, &[u8])] =
             &[(i32::from(b'U'), b"alice (U,R)"), (i32::from(b'G'), b"alice (G,R)"), (0x141, b"alice (A,R)")];
@@ -167,8 +144,8 @@ mod tests {
 
     #[test]
     fn format_log_precision_matches_c() {
-        let spaces = CString::new("          ").unwrap();
-        let text = CString::new("value").unwrap();
+        let spaces = "          ";
+        let text = "value";
 
         // 0 and 10 are the real bounds of the expansion depth, and 20 exceeds the
         // padding. -1 only confirms agreement: C ignores a negative precision, and
@@ -203,13 +180,13 @@ mod tests {
 
     #[test]
     fn name_value_pair_matches_c() {
-        let name = CString::new("PATH").unwrap();
-        let value = CString::new(b"/bin:\xc3\x28".as_slice()).unwrap();
+        let name = "PATH";
+        let value = b"/bin:\xc3\x28";
 
         let native = built(|writer| {
             writer.bytes(name.as_bytes());
             writer.bytes(b"=");
-            writer.bytes(value.as_bytes());
+            writer.bytes(value);
         });
 
         assert_eq!(native, b"PATH=/bin:\xc3\x28");
@@ -217,8 +194,8 @@ mod tests {
 
     #[test]
     fn shell_export_forms_match_c() {
-        let name = CString::new("EDITOR").unwrap();
-        let escaped = CString::new("vi\\ x").unwrap();
+        let name = "EDITOR";
+        let escaped = "vi\\ x";
 
         let exported = built(|writer| {
             writer.bytes(name.as_bytes());
@@ -246,7 +223,7 @@ mod tests {
 
     #[test]
     fn prompt_history_index_matches_c() {
-        let value = CString::new("resize-pane").unwrap();
+        let value = "resize-pane";
 
         // The C call passed an unsigned index through `%d`, so the signed
         // reinterpretation at the top of the range has to survive.
@@ -264,7 +241,7 @@ mod tests {
 
     #[test]
     fn prompt_history_heading_matches_c() {
-        let kind = CString::new("command").unwrap();
+        let kind = "command";
 
         let native = built(|writer| {
             writer.bytes(b"History for ");
@@ -277,8 +254,8 @@ mod tests {
 
     #[test]
     fn terminal_summary_matches_c() {
-        let term = CString::new("screen-256color").unwrap();
-        let client = CString::new("/dev/pts/7").unwrap();
+        let term = "screen-256color";
+        let client = "/dev/pts/7";
 
         // Terminal flags are a signed `int` that `%x` reinterprets as unsigned.
         let cases: &[(i32, &[u8])] = &[
@@ -301,8 +278,8 @@ mod tests {
 
     #[test]
     fn parse_source_locations_match_c() {
-        let file = CString::new("/etc/tmux.conf").unwrap();
-        let printed = CString::new("set -g status on").unwrap();
+        let file = "/etc/tmux.conf";
+        let printed = "set -g status on";
 
         let cases: &[(u32, &[u8], &[u8])] = &[
             (0, b"/etc/tmux.conf:0: set -g status on", b"0: set -g status on"),
@@ -327,7 +304,7 @@ mod tests {
 
     #[test]
     fn job_summary_matches_c() {
-        let command = CString::new("echo hi").unwrap();
+        let command = "echo hi";
 
         let cases: &[(i32, i64, i32, &[u8])] = &[
             (-1, 0, 0, b"Job 5: echo hi [fd=-1, pid=0, status=0]"),
@@ -366,11 +343,11 @@ mod tests {
     /// This is the shape most of the migrated `cmdq_error` callers use.
     #[test]
     fn error_prefix_then_string_matches_c() {
-        let argument = CString::new(b"opt\xff".as_slice()).unwrap();
+        let argument = b"opt\xff";
 
         let native = built(|writer| {
             writer.bytes(b"invalid option: ");
-            writer.bytes(argument.as_bytes());
+            writer.bytes(argument);
         });
 
         assert_eq!(native, b"invalid option: opt\xff");
@@ -380,13 +357,13 @@ mod tests {
     /// from `strerror` and a path that need not be UTF-8.
     #[test]
     fn error_reason_and_path_match_c() {
-        let reason = CString::new("No such file or directory").unwrap();
-        let path = CString::new(b"/tmp/\xfe.conf".as_slice()).unwrap();
+        let reason = "No such file or directory";
+        let path = b"/tmp/\xfe.conf";
 
         let native = built(|writer| {
             writer.bytes(reason.as_bytes());
             writer.bytes(b": ");
-            writer.bytes(path.as_bytes());
+            writer.bytes(path);
         });
 
         assert_eq!(native, b"No such file or directory: /tmp/\xfe.conf");
@@ -429,8 +406,8 @@ mod tests {
     /// sit between literals rather than at the end.
     #[test]
     fn error_two_strings_between_literals_match_c() {
-        let kind = CString::new("user").unwrap();
-        let name = CString::new("alice").unwrap();
+        let kind = "user";
+        let name = "alice";
 
         let native = built(|writer| {
             writer.bytes(kind.as_bytes());
@@ -460,28 +437,25 @@ mod tests {
         }
     }
 
-    /// `build_c_string` hands a pointer to sinks that still take a C string, so
-    /// the buffer must end where `xvasprintf` would have ended it.
+    /// The complete message still ends where `xvasprintf` would have ended it.
     #[test]
-    fn c_string_build_terminates_and_stops_at_an_embedded_nul() {
-        let message = build_c_string(|writer| {
+    fn built_bytes_stop_at_an_embedded_nul() {
+        let message = built_bytes(|writer| {
             writer.bytes(b"head");
             writer.narrow_char(0);
             writer.bytes(b"tail");
         });
 
-        assert_eq!(message.as_bytes_with_nul(), b"head\0");
-        assert_eq!(message.as_bytes(), b"head");
+        assert_eq!(message.as_slice(), b"head");
+        assert_eq!(c_string_bytes(&message), b"head");
     }
 
-    /// An empty message still owns its terminator. `cmdq_error` relies on that when
-    /// it capitalises the first byte for the status line: capitalising the
-    /// terminator leaves the message empty, which is what the C path did.
+    /// An empty message remains empty for callers preparing a status line.
     #[test]
-    fn empty_c_string_build_is_just_the_terminator() {
-        let message = build_c_string(|_| {});
+    fn empty_byte_build_has_no_terminator() {
+        let message = built_bytes(|_| {});
 
-        assert_eq!(message.as_bytes_with_nul(), b"\0");
+        assert_eq!(message.as_slice(), b"");
     }
 
     /// The `"%s\n"` shape used by `file_print` / `file_error` callers in
@@ -489,10 +463,10 @@ mod tests {
     /// argument; the newline is still appended after that truncated view.
     #[test]
     fn file_print_string_then_newline_matches_c() {
-        let value = CString::new(b"hello\xff".as_slice()).unwrap();
+        let value = b"hello\xff";
 
         let native = built(|writer| {
-            writer.bytes(value.as_bytes());
+            writer.bytes(value);
             writer.bytes(b"\n");
         });
 

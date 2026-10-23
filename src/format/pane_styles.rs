@@ -412,7 +412,7 @@ mod tests {
             }
 
             static MODE: ModeFixture = {
-                let mut mode = ModeFixture::new(&MODE, c"style-observer", WindowPanesFlags::empty(), |_, ()| {});
+                let mut mode = ModeFixture::new(&MODE, "style-observer", WindowPanesFlags::empty(), |_, ()| {});
                 mode.set_formats(Some(formats));
                 mode
             };

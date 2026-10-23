@@ -9,9 +9,9 @@ use soma_kernel::kernel;
 use soma_platform::log_debug;
 use soma_platform::platform;
 use soma_process::process;
-use soma_runtime::runtime;
+use soma_runtime as runtime;
 use soma_server::server;
-use soma_tmux_transport::tmux_transport;
+use soma_tmux_transport as tmux_transport;
 
 #[path = "mod.rs"]
 pub mod connection;

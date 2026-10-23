@@ -21,7 +21,7 @@ pub(super) fn registered_window(core: &CoreState) -> WindowKey {
         .with_registry_mut(|registry| {
             registry
                 .window_registry_mut()
-                .create_window(Box::new(window))
+                .create_window(window)
         })
 }
 

@@ -7,8 +7,9 @@ use std::path::Path;
 
 use crate::kernel::environment::Environment;
 use crate::platform::account;
-use crate::platform::bytes::{c_string_bytes, error_text};
+use crate::platform::bytes::error_text;
 use crate::platform::log::LogBytes;
+use crate::text::c_string_bytes;
 
 /// Port of `getshell()`: tries executable non-tmux shells from SHELL, then NSS, then `/bin/sh`.
 /// Environment and account paths retain raw bytes; the fallback is not checked again.

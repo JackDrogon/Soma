@@ -8,7 +8,7 @@ use crate::tty::TtyOutputCommand;
 use bstr::BString;
 use std::ptr;
 
-pub(in crate::command) const CMD_SET_BUFFER_EXEC: CmdExec = cmd_set_buffer_exec;
+pub(crate) const CMD_SET_BUFFER_EXEC: CmdExec = cmd_set_buffer_exec;
 /// Executes `set-buffer` and `delete-buffer`, port of `cmd_set_buffer_exec()` in `cmd-set-buffer.c`.
 /// Deletes or renames (`-n`) the selected `-b`/newest buffer, or stores data with optional `-a` append
 /// and `-w` selection output to `-t`. Reports missing data/buffers and buffer naming errors.

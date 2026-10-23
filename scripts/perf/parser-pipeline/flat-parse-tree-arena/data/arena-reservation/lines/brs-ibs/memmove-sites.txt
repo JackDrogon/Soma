@@ -1,0 +1,31 @@
+# calls into /^__memmove/: 4683
+     838  17.9%  copy_nonoverlapping<u8> @ mod.rs:574 <- new_unchecked<23> @ inline.rs:131 <- inline_unchecked<hipstr::smart::Rc> @ raw.rs:318
+     784  16.7%  copy_nonoverlapping<u8> @ mod.rs:574 <- append_elements_unreserved<u8, alloc::alloc::Global> @ mod.rs:3008 <- append_elements<u8, alloc::alloc::Global> @ mod.rs:2985
+     656  14.0%  copy_nonoverlapping<u8> @ mod.rs:574 <- copy_from_slice_impl<u8> @ mod.rs:5603 <- copy_from_slice<u8> @ mod.rs:4342
+     585  12.5%  replace<core::option::Option<parser::command::parser::tree::Built>> @ mod.rs:977 <- take<parser::command::parser::tree::Built> @ option.rs:1904 <- run @ tree.rs:343
+     295   6.3%  expect<parser::command::parser::tree::ListBuilder> @ option.rs:970 <- run @ tree.rs:325 <- build @ tree.rs:280
+     233   5.0%  write<parser::command::parser::tree::ListBuilder> @ mod.rs:1966 <- push_mut<parser::command::parser::tree::ListBuilder, alloc::alloc::Global> @ mod.rs:1043 <- push<parser::command::parser::tree::ListBuilder, alloc::alloc::Global> @ mod.rs:1001
+     210   4.5%  run @ tree.rs:344 <- build @ tree.rs:280 <- <parser::command::parser::Context>::build @ tree.rs:571
+     190   4.1%  finish @ tree.rs:512 <- run @ tree.rs:326 <- build @ tree.rs:280
+     183   3.9%  run @ tree.rs:326 <- build @ tree.rs:280 <- <parser::command::parser::Context>::build @ tree.rs:571
+     176   3.8%  drop @ cmd.rs:321 <- core::ptr::drop_glue::<parser::command::cmd::CmdList> @ mod.rs:848
+     164   3.5%  read<parser::command::cmd::CmdList> @ mod.rs:1758 <- try_unwrap<parser::command::cmd::CmdList, alloc::alloc::Global> @ rc.rs:988 <- drop @ cmd.rs:321
+     134   2.9%  copy_nonoverlapping<u8> @ mod.rs:574 <- copy_to_nonoverlapping<u8> @ const_ptr.rs:1236 <- to_vec<u8, alloc::alloc::Global> @ slice.rs:454
+      88   1.9%  new<alloc::rc::RcInner<parser::command::cmd::CmdList>> @ boxed.rs:295 <- new<parser::command::cmd::CmdList> @ rc.rs:434 <- run @ tree.rs:346
+      48   1.0%  from_iter<[parser::cmd_parse_table::ParseValue; 8], alloc::vec::drain::Drain<parser::cmd_parse_table::ParseValue, alloc::alloc::Global>> @ lib.rs:2311 <- collect<alloc::vec::drain::Drain<parser::cmd_parse_table::ParseValue, alloc::alloc::Global>, smallvec::SmallVec<[parser::cmd_parse_table::ParseValue; 8]>> @ iterator.rs:2100 <- parse_tokens @ cmd_parse_table.rs:834
+      17   0.4%  copy_nonoverlapping<parser::command::cmd::Command> @ mod.rs:574 <- <smallvec::SmallVec<[parser::command::cmd::Command; 1]>>::try_grow @ lib.rs:1309
+      13   0.3%  copy_nonoverlapping<parser::command::arguments::ArgEntry> @ mod.rs:574 <- try_grow<[parser::command::arguments::ArgEntry; 2]> @ lib.rs:1309 <- <smallvec::SmallVec<[parser::command::arguments::ArgEntry; 2]>>::reserve_one_unchecked @ lib.rs:1348
+      12   0.3%  parser::cmd_parse_table::symbols::<2> @ cmd_parse_table.rs:666
+      10   0.2%  copy_nonoverlapping<parser::command::arguments::ArgValue> @ mod.rs:574 <- <smallvec::SmallVec<[parser::command::arguments::ArgValue; 2]>>::try_grow @ lib.rs:1309
+       9   0.2%  copy<parser::command::arguments::ArgEntry> @ mod.rs:665 <- insert<[parser::command::arguments::ArgEntry; 2]> @ lib.rs:1504 <- <parser::command::arguments::Args>::set @ arguments.rs:138
+       5   0.1%  symbols<1> @ cmd_parse_table.rs:666 <- <parser::cmd_parse_table::ParseContext>::reduce @ cmd_parse_table.rs:1170
+       4   0.1%  copy<parser::cmd_parse_table::ParseArgument> @ mod.rs:665 <- ptr_rotate_memmove<parser::cmd_parse_table::ParseArgument> @ rotate.rs:71 <- core::slice::rotate::ptr_rotate::<parser::cmd_parse_table::ParseArgument> @ rotate.rs:28
+       4   0.1%  copy_nonoverlapping<parser::cmd_parse_table::ParseArgument> @ mod.rs:574 <- ptr_rotate_memmove<parser::cmd_parse_table::ParseArgument> @ rotate.rs:69 <- core::slice::rotate::ptr_rotate::<parser::cmd_parse_table::ParseArgument> @ rotate.rs:28
+       3   0.1%  copy_nonoverlapping<parser::cmd_parse_table::ParseArgument> @ mod.rs:574 <- ptr_rotate_memmove<parser::cmd_parse_table::ParseArgument> @ rotate.rs:73 <- core::slice::rotate::ptr_rotate::<parser::cmd_parse_table::ParseArgument> @ rotate.rs:28
+       3   0.1%  symbols<1> @ cmd_parse_table.rs:666 <- <parser::cmd_parse_table::ParseContext>::reduce @ cmd_parse_table.rs:1158
+       3   0.1%  copy<parser::cmd_parse_table::ParseArgument> @ mod.rs:665 <- copy<parser::cmd_parse_table::ParseArgument, alloc::alloc::Global> @ mod.rs:359 <- make_contiguous<parser::cmd_parse_table::ParseArgument, alloc::alloc::Global> @ mod.rs:3068
+       3   0.1%  parser::support::lifecycle::tree @ lifecycle.rs:39
+       3   0.1%  parser::support::lifecycle::tree @ lifecycle.rs:40
+       2   0.0%  symbols<1> @ cmd_parse_table.rs:666 <- <parser::cmd_parse_table::ParseContext>::reduce @ cmd_parse_table.rs:933
+       2   0.0%  new<alloc::rc::RcInner<parser::command::cmd::CmdList>> @ boxed.rs:295 <- new<parser::command::cmd::CmdList> @ rc.rs:434 <- parser::support::lifecycle::tree @ lifecycle.rs:39
+       1   0.0%  copy_nonoverlapping<parser::cmd_parse_table::ParseCommand> @ mod.rs:574 <- append_elements_unreserved<parser::cmd_parse_table::ParseCommand, alloc::alloc::Global> @ mod.rs:3008 <- append_elements<parser::cmd_parse_table::ParseCommand, alloc::alloc::Global> @ mod.rs:2985

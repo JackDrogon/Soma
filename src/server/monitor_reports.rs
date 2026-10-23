@@ -1,7 +1,7 @@
 use super::ServerBorrow;
+use crate::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
 use crate::events::hooks::hooks_monitor_notification;
 use crate::events::monitor::{MonitorRecipient, MonitorRef};
-use crate::runtime::{DeadlineKind, DeadlineOwner, DueDeadline};
 
 /// Ports `monitor_timer()`'s delivery: process each change before resuming its scan.
 /// Other owners/kinds are ignored; a removed monitor is inert and a live one rearms first.

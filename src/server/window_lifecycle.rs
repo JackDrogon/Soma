@@ -1,5 +1,6 @@
 //! Lifecycle of window model objects: creation, reference release, destruction and storage reclamation.
 
+use crate::deadline::DeadlineOwner;
 use crate::events::payload::window_notifications::{prepare_window_closed, prepare_window_link_closed};
 use crate::kernel::DeferredFree;
 use crate::kernel::model_key::{PaneKey, WinLinkKey, WindowKey};
@@ -8,7 +9,6 @@ use crate::mux::SessionChoice;
 use crate::mux::window::Windows;
 use crate::mux::window::{PaneCloseAction, Panes, WinLinkMap};
 use crate::platform::log::LogBytes;
-use crate::runtime::DeadlineOwner;
 use crate::server::ServerBorrow;
 use crate::server::pane_prompt::clear_prompt;
 use crate::ui::overlay::menu::take_menu;

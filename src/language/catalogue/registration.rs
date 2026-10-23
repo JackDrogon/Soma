@@ -236,7 +236,7 @@ pub fn visit_command_names(mut visit: impl FnMut(&[u8])) {
         visit(
             command
                 .name
-                .to_bytes(),
+                .as_bytes(),
         );
     }
 }
@@ -265,7 +265,7 @@ static SPELLINGS: LazyLock<
             .into_iter()
             .flatten()
         {
-            let spelling = spelling.to_bytes();
+            let spelling = spelling.as_bytes();
             if let Ok(found) = scan_table(spelling) {
                 spellings.insert(spelling, found);
             }
@@ -303,7 +303,7 @@ pub(crate) fn scan_table(name: &[u8]) -> Result<&'static RegisteredCommand> {
     let is_prefix = |entry: &CommandSpec| {
         entry
             .name
-            .to_bytes()
+            .as_bytes()
             .starts_with(name)
     };
 
@@ -315,7 +315,7 @@ pub(crate) fn scan_table(name: &[u8]) -> Result<&'static RegisteredCommand> {
         let entry = registered.entry;
         if entry
             .alias
-            .is_some_and(|alias| alias.to_bytes() == name)
+            .is_some_and(|alias| alias.as_bytes() == name)
         {
             ambiguous = false;
             found = Some(registered);
@@ -326,7 +326,7 @@ pub(crate) fn scan_table(name: &[u8]) -> Result<&'static RegisteredCommand> {
             found = Some(registered);
             if entry
                 .name
-                .to_bytes()
+                .as_bytes()
                 == name
             {
                 break;
@@ -344,7 +344,7 @@ pub(crate) fn scan_table(name: &[u8]) -> Result<&'static RegisteredCommand> {
             .map(|entry| {
                 entry
                     .name
-                    .to_bytes()
+                    .as_bytes()
             })
             .collect();
         let candidates = BString::from(candidates.join(&[0][..]));
@@ -377,7 +377,7 @@ mod tests {
                 .into_iter()
                 .flatten()
             {
-                let spelling = spelling.to_bytes();
+                let spelling = spelling.as_bytes();
                 for length in 0..=spelling.len() {
                     let prefix = &spelling[..length];
                     inputs.push(prefix.to_vec());
@@ -421,23 +421,17 @@ mod tests {
             .iter()
             .enumerate()
         {
-            assert_eq!(
-                spec.id as usize,
-                index,
-                "{}",
-                spec.name
-                    .to_string_lossy()
-            );
+            assert_eq!(spec.id as usize, index, "{}", spec.name);
             assert!(std::ptr::eq(
                 cmd_find(
                     spec.name
-                        .to_bytes()
+                        .as_bytes()
                 )
                 .unwrap(),
                 *spec
             ));
             if let Some(alias) = spec.alias {
-                assert!(std::ptr::eq(cmd_find(alias.to_bytes()).unwrap(), *spec));
+                assert!(std::ptr::eq(cmd_find(alias.as_bytes()).unwrap(), *spec));
             }
         }
     }

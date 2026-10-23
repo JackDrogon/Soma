@@ -12,9 +12,9 @@ use crate::kernel::model_key::ClientKey;
 use crate::kernel::mouse::MouseEvent;
 use crate::kernel::queue_item::QueueItemId;
 use crate::language::{CmdList, Command};
-use crate::platform::bytes::c_string_bytes;
 use crate::queue::{QueueItem, QueueItemKind, QueueState, QueueStateFlags};
 use crate::server::ServerIo;
+use crate::text::c_string_bytes;
 use std::rc::Rc;
 
 /// Owned shares and copied identities needed after an item's storage borrow ends.
@@ -260,8 +260,8 @@ mod tests {
             let (client, target) = core
                 .client_borrow()
                 .with_clients_mut(|clients| {
-                    let client = clients.insert_client(Box::new(Client::empty()));
-                    let target = clients.insert_client(Box::new(Client::empty()));
+                    let client = clients.insert_client(Client::empty());
+                    let target = clients.insert_client(Client::empty());
                     (client, target)
                 });
             let root = core.shared_state();

@@ -4,13 +4,14 @@ use super::{
     ScrollbarPosition, WindowFlags,
 };
 use crate::config::options::{OptionOwner, OptionStore};
+use crate::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
 use crate::kernel::geometry::{Point, Rect, Size};
 use crate::kernel::model_key::{ClientKey, LayoutNodeKey, PaneKey, WinLinkKey, WindowKey};
 use crate::kernel::mux_id::WindowId;
 use crate::mux::ModelRegistry;
 use crate::mux::alerts::AlertFlags;
 use crate::process::PaneProcessRegistry;
-use crate::runtime::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DueDeadline};
+use crate::runtime::DeadlineDispatchOrder;
 use bstr::{BStr, BString, ByteSlice};
 use jiff::{SignedDuration, Timestamp};
 use std::mem;
@@ -167,7 +168,7 @@ impl Window {
 
     /// Builds unregistered empty state using the supplied owned options, avoiding a throwaway option tree.
     /// Identity, deadline orders, geometry and registry ownership are installed by creation/registration.
-    pub(in crate::mux) fn with_options(options: Box<OptionStore>) -> Self {
+    pub(crate) fn with_options(options: Box<OptionStore>) -> Self {
         Self {
             id: WindowId::new(0),
             key: None,
@@ -1399,10 +1400,10 @@ pub(crate) mod tests {
     #[test]
     fn arranged_roots_keep_tiled_and_floating_leaf_bindings_across_rearrangements() {
         let mut registry = ModelRegistry::new();
-        let window_key = registry.insert_window(Box::new(window_empty()));
+        let window_key = registry.insert_window(window_empty());
         let mut panes = Vec::new();
         for _ in 0..3 {
-            let mut pane = Box::new(Pane::empty());
+            let mut pane = Pane::empty();
             pane.move_to_window(window_key);
             panes.push(PaneRecordsMut::new(&mut registry).create_pane(pane));
         }
@@ -1620,7 +1621,7 @@ pub(crate) mod tests {
             panes: &[(i32, i32, u32, u32)],
         ) -> (ModelRegistry, WindowKey, Vec<PaneKey>) {
             let mut registry = ModelRegistry::new();
-            let mut window = Box::new(window_empty());
+            let mut window = window_empty();
             window.set_size(Size {
                 width,
                 height,
@@ -1632,7 +1633,7 @@ pub(crate) mod tests {
                 .bind(WindowId::new(0), window_key);
             let mut keys = Vec::new();
             for &(x, y, width, height) in panes {
-                let mut pane = Box::new(Pane::empty());
+                let mut pane = Pane::empty();
                 pane.move_to_window(window_key);
                 pane.set_position(Point {
                     x,
@@ -1859,7 +1860,7 @@ pub(crate) mod tests {
     static FORMAT_QUERYING_MODE_DESCRIPTOR: ModeFixture = {
         let mut mode = ModeFixture::new(
             &FORMAT_QUERYING_MODE_DESCRIPTOR,
-            c"format-querying-test-mode",
+            "format-querying-test-mode",
             WindowPanesFlags::empty(),
             test_mode_free,
         );
@@ -1968,7 +1969,7 @@ pub(crate) mod tests {
     static REENTRANT_MODE_DESCRIPTOR: ModeFixture = {
         let mut mode = ModeFixture::new(
             &REENTRANT_MODE_DESCRIPTOR,
-            c"reentrant-test-mode",
+            "reentrant-test-mode",
             WindowPanesFlags::empty(),
             reentrant_mode_free,
         );
@@ -2007,12 +2008,8 @@ pub(crate) mod tests {
     }
 
     static NEXT_MODE_DESCRIPTOR: ModeFixture = {
-        let mut mode = ModeFixture::new(
-            &NEXT_MODE_DESCRIPTOR,
-            c"next-test-mode",
-            WindowPanesFlags::empty(),
-            test_mode_free,
-        );
+        let mut mode =
+            ModeFixture::new(&NEXT_MODE_DESCRIPTOR, "next-test-mode", WindowPanesFlags::empty(), test_mode_free);
         mode.set_resize(Some(next_mode_resize));
         mode
     };
@@ -2033,7 +2030,7 @@ pub(crate) mod tests {
         let core = crate::app::core::test_support::test_core();
         let ui = core.ui_borrow();
         let mux = core.mux_borrow();
-        let window_owner = Box::new(test_support::window(&core, Size::default()));
+        let window_owner = test_support::window(&core, Size::default());
         let window_key = mux.with_registry_mut(|registry| {
             let key = registry.insert_window(window_owner);
             registry
@@ -2044,7 +2041,6 @@ pub(crate) mod tests {
         });
         let settings = crate::mux::emulator_settings::default_emulator_settings().window_defaults;
         let (pane_owner, screens, _, _) = Pane::new(mux, window_key, 80, 24, settings);
-        let pane_owner = Box::new(pane_owner);
         let pane_key = mux.with_registry_and_screens_mut(|registry, records| {
             let key = PaneRecordsMut::new(registry).create_pane(pane_owner);
             records
@@ -2102,7 +2098,7 @@ pub(crate) mod tests {
         let core = crate::app::core::test_support::test_core();
         let ui = core.ui_borrow();
         let mux = core.mux_borrow();
-        let window_owner = Box::new(test_support::window(&core, Size::default()));
+        let window_owner = test_support::window(&core, Size::default());
         let window_key = mux.with_registry_mut(|registry| {
             let key = registry.insert_window(window_owner);
             registry
@@ -2123,7 +2119,6 @@ pub(crate) mod tests {
             .set_default(extended_keys, None);
         let settings = crate::mux::emulator_settings::default_emulator_settings().window_defaults;
         let (pane_owner, mut screens, resize_order, _) = Pane::new(mux, window_key, 80, 24, settings);
-        let pane_owner = Box::new(pane_owner);
         screens
             .base_mut()
             .init(ui.screen_resources(), 80, 24, 0);
@@ -2262,13 +2257,13 @@ pub(crate) mod tests {
         let core = crate::app::core::test_support::test_core();
         core.mux_borrow()
             .with_registry_mut(|registry| {
-                let first = Box::new(test_support::window(&core, Size::default()));
+                let first = test_support::window(&core, Size::default());
                 let first = registry.insert_window(first);
                 registry
                     .window_mut(first)
                     .unwrap()
                     .bind(WindowId::new(4), first);
-                let second = Box::new(test_support::window(&core, Size::default()));
+                let second = test_support::window(&core, Size::default());
                 let second = registry.insert_window(second);
                 registry
                     .window_mut(second)
@@ -2289,7 +2284,7 @@ pub(crate) mod tests {
                 );
 
                 let settings = crate::mux::emulator_settings::default_emulator_settings().window_defaults;
-                let pane = Box::new(Pane::new(core.mux_borrow(), first, 0, 0, settings).0);
+                let pane = Pane::new(core.mux_borrow(), first, 0, 0, settings).0;
                 let pane = registry.insert_pane(pane);
                 registry
                     .pane_mut(pane)
@@ -2451,7 +2446,7 @@ pub(crate) mod tests {
         // Given: an unlinked window retained by one detached pane.
         let owner = Box::new(crate::app::core::CoreState::new());
         let mux = owner.mux_borrow();
-        let mut root = Box::new(test_support::window(&owner, Size::default()));
+        let mut root = test_support::window(&owner, Size::default());
         // The fixture tree has no parent to copy the definition from, so add it from the table.
         let definition = crate::config::options::OptionDef::find(b"pane-base-index")
             .expect("pane-base-index is a known option");
@@ -2459,17 +2454,19 @@ pub(crate) mod tests {
             .set_default(definition, None);
         root.options_mut()
             .set_number(b"pane-base-index", 7);
-        let window_pointer = ptr::from_ref(root.as_ref());
-        let window_key = mux.with_registry_mut(|registry| {
+        let (window_key, window_pointer) = mux.with_registry_mut(|registry| {
             let key = registry.insert_window(root);
             registry
                 .window_mut(key)
                 .unwrap()
                 .bind(WindowId::new(0), key);
-            key
+            let window = registry
+                .window_storage(key)
+                .unwrap();
+            (key, ptr::from_ref(window))
         });
         let settings = crate::mux::emulator_settings::default_emulator_settings().window_defaults;
-        let pane = Box::new(Pane::new(mux, window_key, 0, 0, settings).0);
+        let pane = Pane::new(mux, window_key, 0, 0, settings).0;
         let pane_key = mux.with_registry_mut(|registry| PaneRecordsMut::new(registry).create_pane(pane));
         let selection = |window: &Window| {
             [window.active_key(), window.modal_key(), window.modal_last_key(), window.was_zoomed_key()]
@@ -2553,7 +2550,6 @@ pub(crate) mod tests {
     mod links {
         mod reverse_links {
             use crate::kernel::model_key::WinLinkKey;
-            use crate::kernel::slots::GenerationalKey;
             use crate::mux::window::test_support::window_empty;
 
             /// Given reverse links in insertion order, when the middle link is removed, then survivors keep order.
@@ -2613,7 +2609,6 @@ pub(crate) mod tests {
 
         mod saved_target {
             use super::*;
-            use crate::kernel::slots::GenerationalKey;
 
             /// Given a zoomed window, when preservation is disabled, then its saved target and flag are cleared.
             #[test]
@@ -2657,7 +2652,6 @@ pub(crate) mod tests {
 
     mod order {
         use super::*;
-        use crate::kernel::slots::GenerationalKey;
 
         /// Given distinct pane and z orders, when traversing and cycling, then each order and wrap is preserved.
         #[test]
@@ -2789,7 +2783,6 @@ pub(crate) mod tests {
 
     mod selection {
         use super::*;
-        use crate::kernel::slots::GenerationalKey;
 
         #[test]
         fn coordinate_targets_respect_status_rows_and_the_one_row_bottom_sentinel() {
@@ -2939,9 +2932,9 @@ pub(crate) mod tests {
             let mut registry = ModelRegistry::new();
             let window = registry
                 .window_registry_mut()
-                .create_window(Box::new(window_empty()));
-            let first = registry.insert_pane(Box::new(Pane::empty()));
-            let second = registry.insert_pane(Box::new(Pane::empty()));
+                .create_window(window_empty());
+            let first = registry.insert_pane(Pane::empty());
+            let second = registry.insert_pane(Pane::empty());
             (registry, window, first, second)
         }
 
@@ -3222,8 +3215,8 @@ pub(crate) mod tests {
         fn active_and_modal_keys_keep_detached_storage_addressable() {
             // Given
             let mut registry = ModelRegistry::new();
-            let window_key = registry.insert_window(Box::new(window_empty()));
-            let mut pane = Box::new(Pane::empty());
+            let window_key = registry.insert_window(window_empty());
+            let mut pane = Pane::empty();
             let window = registry
                 .window_mut(window_key)
                 .unwrap();

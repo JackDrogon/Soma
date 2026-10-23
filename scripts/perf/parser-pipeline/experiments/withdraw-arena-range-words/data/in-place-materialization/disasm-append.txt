@@ -1,0 +1,112 @@
+
+parser-a3b:     file format elf64-x86-64
+
+
+Disassembly of section .text:
+
+000000000051cc10 <<parser::command::parser::tree::ByteArena>::append>:
+  51cc10:	push   %rbp
+  51cc11:	mov    %rsp,%rbp
+  51cc14:	push   %r15
+  51cc16:	push   %r14
+  51cc18:	push   %r13
+  51cc1a:	push   %r12
+  51cc1c:	push   %rbx
+  51cc1d:	sub    $0x28,%rsp
+  51cc21:	mov    0x30(%rsi),%eax
+  51cc24:	mov    %rcx,%r15
+  51cc27:	add    %rcx,%rax
+  51cc2a:	mov    %rax,%rcx
+  51cc2d:	shr    $0x20,%rcx
+  51cc31:	je     51cc38 <<parser::command::parser::tree::ByteArena>::append+0x28>
+  51cc33:	call   3c8c20 <<parser::command::parser::tree::ByteArena>::end_offset::{closure#0}>
+  51cc38:	mov    %rsi,%r14
+  51cc3b:	mov    %rdi,%rbx
+  51cc3e:	mov    %eax,0x30(%rsi)
+  51cc41:	cmp    $0x17,%r15
+  51cc45:	jbe    51ccf2 <<parser::command::parser::tree::ByteArena>::append+0xe2>
+  51cc4b:	mov    %rdx,-0x30(%rbp)
+  51cc4f:	mov    0x28(%r14),%r12
+  51cc53:	lea    0x17(%r15),%rax
+  51cc57:	movabs $0x1fffffff8,%r13
+  51cc61:	lock incq 0x2fda7f(%rip)        # 81a6e8 <parser::process::tests::allocation_stats::ALLOCATIONS>
+  51cc69:	and    %rax,%r13
+  51cc6c:	mov    %r13,%rdi
+  51cc6f:	call   *0x2f9c8b(%rip)        # 816900 <malloc@GLIBC_2.2.5>
+  51cc75:	test   %rax,%rax
+  51cc78:	je     51cd6b <<parser::command::parser::tree::ByteArena>::append+0x15b>
+  51cc7e:	mov    -0x30(%rbp),%rsi
+  51cc82:	movq   $0x1,(%rax)
+  51cc89:	mov    %rax,%r13
+  51cc8c:	movq   $0x1,0x8(%rax)
+  51cc94:	add    $0x10,%rax
+  51cc98:	mov    %r15,%rdx
+  51cc9b:	mov    %rax,%rdi
+  51cc9e:	call   *0x2f9c24(%rip)        # 8168c8 <memcpy@GLIBC_2.14>
+  51cca4:	lea    0x18(%r14),%rdi
+  51cca8:	mov    %r13,-0x48(%rbp)
+  51ccac:	mov    %r15,-0x40(%rbp)
+  51ccb0:	movb   $0xff,-0x31(%rbp)
+  51ccb4:	cmp    (%rdi),%r12
+  51ccb7:	jne    51ccbe <<parser::command::parser::tree::ByteArena>::append+0xae>
+  51ccb9:	call   4eb4f0 <<alloc::raw_vec::RawVec<alloc::vec::Vec<alloc::vec::Vec<u8>>>>::grow_one>
+  51ccbe:	mov    0x20(%r14),%rax
+  51ccc2:	mov    -0x38(%rbp),%rdx
+  51ccc6:	lea    (%r12,%r12,2),%rcx
+  51ccca:	mov    %r12d,%r15d
+  51cccd:	mov    %rdx,0x10(%rax,%rcx,8)
+  51ccd2:	vmovups -0x48(%rbp),%xmm0
+  51ccd7:	vmovups %xmm0,(%rax,%rcx,8)
+  51ccdc:	mov    %r12,%rax
+  51ccdf:	inc    %rax
+  51cce2:	mov    $0x4,%ecx
+  51cce7:	mov    %rax,0x28(%r14)
+  51cceb:	mov    $0x1,%eax
+  51ccf0:	jmp    51cd31 <<parser::command::parser::tree::ByteArena>::append+0x121>
+  51ccf2:	mov    (%r14),%rax
+  51ccf5:	mov    0x10(%r14),%r12
+  51ccf9:	sub    %r12,%rax
+  51ccfc:	cmp    %rax,%r15
+  51ccff:	ja     51cd46 <<parser::command::parser::tree::ByteArena>::append+0x136>
+  51cd01:	mov    %r12,%r13
+  51cd04:	test   %r15,%r15
+  51cd07:	je     51cd1c <<parser::command::parser::tree::ByteArena>::append+0x10c>
+  51cd09:	mov    0x8(%r14),%rdi
+  51cd0d:	mov    %rdx,%rsi
+  51cd10:	mov    %r15,%rdx
+  51cd13:	add    %r13,%rdi
+  51cd16:	call   *0x2f9bac(%rip)        # 8168c8 <memcpy@GLIBC_2.14>
+  51cd1c:	add    %r15,%r13
+  51cd1f:	add    %r12d,%r15d
+  51cd22:	mov    %r12d,0x4(%rbx)
+  51cd26:	xor    %eax,%eax
+  51cd28:	mov    $0x8,%ecx
+  51cd2d:	mov    %r13,0x10(%r14)
+  51cd31:	mov    %r15d,(%rbx,%rcx,1)
+  51cd35:	mov    %eax,(%rbx)
+  51cd37:	add    $0x28,%rsp
+  51cd3b:	pop    %rbx
+  51cd3c:	pop    %r12
+  51cd3e:	pop    %r13
+  51cd40:	pop    %r14
+  51cd42:	pop    %r15
+  51cd44:	pop    %rbp
+  51cd45:	ret
+  51cd46:	mov    $0x1,%ecx
+  51cd4b:	mov    $0x1,%r8d
+  51cd51:	mov    %rdx,%r13
+  51cd54:	mov    %r14,%rdi
+  51cd57:	mov    %r12,%rsi
+  51cd5a:	mov    %r15,%rdx
+  51cd5d:	call   3b9150 <<alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc::alloc::Global>>
+  51cd62:	mov    %r13,%rdx
+  51cd65:	mov    0x10(%r14),%r13
+  51cd69:	jmp    51cd09 <<parser::command::parser::tree::ByteArena>::append+0xf9>
+  51cd6b:	mov    $0x8,%edi
+  51cd70:	mov    %r13,%rsi
+  51cd73:	call   *0x2f9b97(%rip)        # 816910 <_DYNAMIC+0x288>
+  51cd79:	lea    -0x48(%rbp),%rdi
+  51cd7d:	mov    %rax,%rbx
+  51cd80:	call   36b8d0 <core::ptr::drop_glue::<core::option::Option<parser::command::arg_string::ArgString>>>
+  51cd85:	mov    %rbx,%rdi
+  51cd88:	call   793150 <_Unwind_Resume@plt>

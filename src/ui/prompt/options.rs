@@ -105,7 +105,7 @@ impl Default for PromptLook {
 
 /// Takes ownership of option bytes and truncates at the C-string boundary used by prompt options.
 pub(super) fn prompt_option_bytes(mut value: BString) -> BString {
-    let length = crate::platform::bytes::c_string_bytes(&value).len();
+    let length = crate::text::c_string_bytes(&value).len();
     value.truncate(length);
     value
 }

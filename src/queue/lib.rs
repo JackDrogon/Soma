@@ -5,6 +5,7 @@ use soma_kernel::kernel;
 use soma_language::language;
 use soma_platform::platform;
 use soma_platform::{fatalx, log_debug};
+use soma_text::text;
 
 #[path = "mod.rs"]
 pub mod queue;

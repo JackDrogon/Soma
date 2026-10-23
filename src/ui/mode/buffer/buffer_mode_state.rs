@@ -4,7 +4,7 @@ use crate::format::FormatTree;
 use crate::format::{FormatContext, FormatFlags, FormatTag, format_true};
 use crate::kernel::sort::{SortCriteria, SortOrder};
 use crate::kernel::target::ResolvedTarget;
-use crate::ui::mode::list::{ModeTree, ModeTreeHelp, TreeDraw, TreeItem, TreeMode};
+use crate::ui::mode::list::{ModeTree, ModeTreeHelp, ObjectTag, TreeDraw, TreeItem, TreeMode};
 use crate::ui::mode::panes::WindowPanesFlags;
 use crate::ui::mode::{ModeCtx, ModeFreed, ModeKind, descriptor::WindowModeDescriptor, state::ModeStateScreen};
 use crate::ui::pane::editor_completion::{SpawnEditorState, spawn_cancel_editor};
@@ -12,7 +12,6 @@ use crate::ui::sort::sort_get_buffers;
 use bstr::{BStr, BString, ByteSlice};
 use std::{
     cell::RefCell,
-    ffi::CStr,
     rc::{Rc, Weak},
 };
 
@@ -48,9 +47,9 @@ impl ModeStateScreen for BufferModeState {
     }
 }
 
-pub const WINDOW_BUFFER_DEFAULT_COMMAND: &CStr = c"paste-buffer -p -b '%%'";
-pub const WINDOW_BUFFER_DEFAULT_KEY_FORMAT: &CStr =
-    c"#{?#{e|<:#{line},10},#{line},#{e|<:#{line},36},M-#{a:#{e|+:97,#{e|-:#{line},10}}}}";
+pub const WINDOW_BUFFER_DEFAULT_COMMAND: &str = "paste-buffer -p -b '%%'";
+pub const WINDOW_BUFFER_DEFAULT_KEY_FORMAT: &str =
+    "#{?#{e|<:#{line},10},#{line},#{e|<:#{line},36},M-#{a:#{e|+:97,#{e|-:#{line},10}}}}";
 pub const WINDOW_BUFFER_MENU_ITEMS: [(&[u8], Key); 11] = [
     (b"Paste", Key::from_char('p')),
     (b"Paste Tagged", Key::from_char('P')),
@@ -65,7 +64,7 @@ pub const WINDOW_BUFFER_MENU_ITEMS: [(&[u8], Key); 11] = [
     (b"Cancel", Key::from_char('q')),
 ];
 pub static WINDOW_BUFFER_MODE: WindowModeDescriptor =
-    WindowModeDescriptor::new(ModeKind::Buffer, c"buffer-mode", WindowPanesFlags::empty());
+    WindowModeDescriptor::new(ModeKind::Buffer, "buffer-mode", WindowPanesFlags::empty());
 static WINDOW_BUFFER_ORDER_SEQUENCE: [SortOrder; 4] =
     [SortOrder::SORT_CREATION, SortOrder::SORT_NAME, SortOrder::SORT_SIZE, SortOrder::SORT_END];
 impl BufferModeState {
@@ -192,7 +191,7 @@ impl BufferModeState {
             tree.add(
                 None,
                 TreeItem::Buffer(Rc::clone(&item)),
-                item.order() as u64,
+                ObjectTag::Value(item.order() as u64),
                 item.name(),
                 Some(&text),
                 true,
@@ -220,7 +219,7 @@ impl TreeMode for BufferModeState {
         context: &mut ModeCtx<'_>,
         tree: &ModeTree,
         sort: &mut SortCriteria,
-        _tag: &mut u64,
+        _tag: &mut ObjectTag,
         filter: Option<&BStr>,
     ) {
         Self::build_rows(context, tree, sort, filter);
@@ -293,7 +292,7 @@ impl TreeMode for BufferModeState {
 /// Closes the tree before cancelling any active editor, without retaining the state borrow.
 /// Port of `window_buffer_free()`; editor completion must not route to the closed tree.
 /// Returns the zoom the tree applied, for the caller to undo.
-pub(in crate::ui::mode) fn window_buffer_mode_teardown(context: &mut ModeCtx<'_>) -> ModeFreed {
+pub(crate) fn window_buffer_mode_teardown(context: &mut ModeCtx<'_>) -> ModeFreed {
     let state = context.state::<BufferModeState>();
     let (tree, editor) = {
         let mut state = state.borrow_mut();
@@ -315,7 +314,7 @@ pub(in crate::ui::mode) fn window_buffer_mode_teardown(context: &mut ModeCtx<'_>
 
 /// Resizes, rebuilds and redraws the buffer tree using a facade clone outside the state borrow.
 /// Port of `window_buffer_resize()`.
-pub(in crate::ui::mode) fn window_buffer_mode_resize(context: &mut ModeCtx<'_>, (sx, sy): (u32, u32)) {
+pub(crate) fn window_buffer_mode_resize(context: &mut ModeCtx<'_>, (sx, sy): (u32, u32)) {
     let tree = context
         .state::<BufferModeState>()
         .borrow()
@@ -326,7 +325,7 @@ pub(in crate::ui::mode) fn window_buffer_mode_resize(context: &mut ModeCtx<'_>, 
 
 /// Rebuilds/draws rows, overlays an active editor's waiting box, then marks pane redraw.
 /// Port of `window_buffer_update()`.
-pub(in crate::ui::mode) fn window_buffer_mode_update(context: &mut ModeCtx<'_>) {
+pub(crate) fn window_buffer_mode_update(context: &mut ModeCtx<'_>) {
     let state = context.state::<BufferModeState>();
     let (tree, editor_pid) = {
         let state = state.borrow();

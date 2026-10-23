@@ -1,0 +1,20 @@
+[package]
+name = "soma-slots"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+description = "Generational slot storage: values under slot + generation keys, stale keys rejected after reuse"
+readme = "README.md"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+bench = false
+
+[features]
+# `KeyData::from_parts` for other crates' test fixtures; only dev-dependencies enable it, so production code cannot
+# forge a key.
+test-support = []
+
+[lints]
+workspace = true

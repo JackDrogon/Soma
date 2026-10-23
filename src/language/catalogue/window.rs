@@ -4,16 +4,16 @@ use crate::language::{ArgumentParseSpec, CmdEntryFlags, CommandId, CommandSpec, 
 
 pub static CMD_FIND_WINDOW_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::FindWindow,
-    name: c"find-window",
-    description: c"Find windows by content or name.",
-    alias: Some(c"findw"),
+    name: "find-window",
+    description: "Find windows by content or name.",
+    alias: Some("findw"),
     args: ArgumentParseSpec {
-        template: c"CiNrt:TZ",
+        template: "CiNrt:TZ",
         lower: 1,
         upper: 1,
         cb: None,
     },
-    usage: c"[-CiNrTZ] [-t target-pane] match-string",
+    usage: "[-CiNrTZ] [-t target-pane] match-string",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec {
         flag: Some(b't'),
@@ -25,16 +25,16 @@ pub static CMD_FIND_WINDOW_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_KILL_WINDOW_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::KillWindow,
-    name: c"kill-window",
-    description: c"Destroy one or more windows.",
-    alias: Some(c"killw"),
+    name: "kill-window",
+    description: "Destroy one or more windows.",
+    alias: Some("killw"),
     args: ArgumentParseSpec {
-        template: c"af:t:",
+        template: "af:t:",
         lower: 0,
         upper: 0,
         cb: None,
     },
-    usage: c"[-a] [-f filter] [-t target-window]",
+    usage: "[-a] [-f filter] [-t target-window]",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec {
         flag: Some(b't'),
@@ -46,11 +46,11 @@ pub static CMD_KILL_WINDOW_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_LAST_WINDOW_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::LastWindow,
-    name: c"last-window",
-    description: c"Select the previously active window.",
-    alias: Some(c"last"),
+    name: "last-window",
+    description: "Select the previously active window.",
+    alias: Some("last"),
     args: ArgumentParseSpec {
-        template: c"t:",
+        template: "t:",
         lower: 0,
         upper: 0,
         cb: None,
@@ -67,16 +67,16 @@ pub static CMD_LAST_WINDOW_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_LINK_WINDOW_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::LinkWindow,
-    name: c"link-window",
-    description: c"Link a window into another session.",
-    alias: Some(c"linkw"),
+    name: "link-window",
+    description: "Link a window into another session.",
+    alias: Some("linkw"),
     args: ArgumentParseSpec {
-        template: c"abdks:t:",
+        template: "abdks:t:",
         lower: 0,
         upper: 0,
         cb: None,
     },
-    usage: c"[-abdk] [-s src-window] [-t dst-window]",
+    usage: "[-abdk] [-s src-window] [-t dst-window]",
     source: CommandTargetSpec {
         flag: Some(b's'),
         r#type: TargetKind::Window,
@@ -88,16 +88,16 @@ pub static CMD_LINK_WINDOW_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_LIST_WINDOWS_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::ListWindows,
-    name: c"list-windows",
-    description: c"List windows and their state.",
-    alias: Some(c"lsw"),
+    name: "list-windows",
+    description: "List windows and their state.",
+    alias: Some("lsw"),
     args: ArgumentParseSpec {
-        template: c"aF:f:O:rt:",
+        template: "aF:f:O:rt:",
         lower: 0,
         upper: 0,
         cb: None,
     },
-    usage: c"[-ar] [-F format] [-f filter] [-O order][-t target-session]",
+    usage: "[-ar] [-F format] [-f filter] [-O order][-t target-session]",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec {
         flag: Some(b't'),
@@ -109,16 +109,16 @@ pub static CMD_LIST_WINDOWS_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_MOVE_WINDOW_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::MoveWindow,
-    name: c"move-window",
-    description: c"Move a window between sessions.",
-    alias: Some(c"movew"),
+    name: "move-window",
+    description: "Move a window between sessions.",
+    alias: Some("movew"),
     args: ArgumentParseSpec {
-        template: c"abdkrs:t:",
+        template: "abdkrs:t:",
         lower: 0,
         upper: 0,
         cb: None,
     },
-    usage: c"[-abdkr] [-s src-window] [-t dst-window]",
+    usage: "[-abdkr] [-s src-window] [-t dst-window]",
     source: CommandTargetSpec {
         flag: Some(b's'),
         r#type: TargetKind::Window,
@@ -131,16 +131,16 @@ pub static CMD_MOVE_WINDOW_ENTRY: CommandSpec = CommandSpec {
 /// Registration and target-index resolution policy for tmux's `new-window` / `neww` command.
 pub static CMD_NEW_WINDOW_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::NewWindow,
-    name: c"new-window",
-    description: c"Create a window.",
-    alias: Some(c"neww"),
+    name: "new-window",
+    description: "Create a window.",
+    alias: Some("neww"),
     args: ArgumentParseSpec {
-        template: c"abc:de:EF:kn:PSt:",
+        template: "abc:de:EF:kn:PSt:",
         lower: 0,
         upper: u32::MAX,
         cb: None,
     },
-    usage: c"[-abdEkPS] [-c start-directory] [-e environment] [-F format] [-n window-name] [-t target-window] [shell-command [argument ...]]",
+    usage: "[-abdEkPS] [-c start-directory] [-e environment] [-F format] [-n window-name] [-t target-window] [shell-command [argument ...]]",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec {
         flag: Some(b't'),
@@ -152,11 +152,11 @@ pub static CMD_NEW_WINDOW_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_NEXT_LAYOUT_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::NextLayout,
-    name: c"next-layout",
-    description: c"Select the next layout.",
-    alias: Some(c"nextl"),
+    name: "next-layout",
+    description: "Select the next layout.",
+    alias: Some("nextl"),
     args: ArgumentParseSpec {
-        template: c"t:",
+        template: "t:",
         lower: 0,
         upper: 0,
         cb: None,
@@ -173,16 +173,16 @@ pub static CMD_NEXT_LAYOUT_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_NEXT_WINDOW_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::NextWindow,
-    name: c"next-window",
-    description: c"Select the next window.",
-    alias: Some(c"next"),
+    name: "next-window",
+    description: "Select the next window.",
+    alias: Some("next"),
     args: ArgumentParseSpec {
-        template: c"at:",
+        template: "at:",
         lower: 0,
         upper: 0,
         cb: None,
     },
-    usage: c"[-a] [-t target-session]",
+    usage: "[-a] [-t target-session]",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec {
         flag: Some(b't'),
@@ -194,11 +194,11 @@ pub static CMD_NEXT_WINDOW_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_PREVIOUS_LAYOUT_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::PreviousLayout,
-    name: c"previous-layout",
-    description: c"Select the previous layout.",
-    alias: Some(c"prevl"),
+    name: "previous-layout",
+    description: "Select the previous layout.",
+    alias: Some("prevl"),
     args: ArgumentParseSpec {
-        template: c"t:",
+        template: "t:",
         lower: 0,
         upper: 0,
         cb: None,
@@ -215,16 +215,16 @@ pub static CMD_PREVIOUS_LAYOUT_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_PREVIOUS_WINDOW_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::PreviousWindow,
-    name: c"previous-window",
-    description: c"Select the previous window.",
-    alias: Some(c"prev"),
+    name: "previous-window",
+    description: "Select the previous window.",
+    alias: Some("prev"),
     args: ArgumentParseSpec {
-        template: c"at:",
+        template: "at:",
         lower: 0,
         upper: 0,
         cb: None,
     },
-    usage: c"[-a] [-t target-session]",
+    usage: "[-a] [-t target-session]",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec {
         flag: Some(b't'),
@@ -236,16 +236,16 @@ pub static CMD_PREVIOUS_WINDOW_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_RENAME_WINDOW_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::RenameWindow,
-    name: c"rename-window",
-    description: c"Rename a window.",
-    alias: Some(c"renamew"),
+    name: "rename-window",
+    description: "Rename a window.",
+    alias: Some("renamew"),
     args: ArgumentParseSpec {
-        template: c"t:",
+        template: "t:",
         lower: 1,
         upper: 1,
         cb: None,
     },
-    usage: c"[-t target-window] new-name",
+    usage: "[-t target-window] new-name",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec {
         flag: Some(b't'),
@@ -257,16 +257,16 @@ pub static CMD_RENAME_WINDOW_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_RESIZE_WINDOW_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::ResizeWindow,
-    name: c"resize-window",
-    description: c"Resize a window.",
-    alias: Some(c"resizew"),
+    name: "resize-window",
+    description: "Resize a window.",
+    alias: Some("resizew"),
     args: ArgumentParseSpec {
-        template: c"aADLRt:Ux:y:",
+        template: "aADLRt:Ux:y:",
         lower: 0,
         upper: 1,
         cb: None,
     },
-    usage: c"[-aADLRU] [-x width] [-y height] [-t target-window] [adjustment]",
+    usage: "[-aADLRU] [-x width] [-y height] [-t target-window] [adjustment]",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec {
         flag: Some(b't'),
@@ -278,16 +278,16 @@ pub static CMD_RESIZE_WINDOW_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_RESPAWN_WINDOW_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::RespawnWindow,
-    name: c"respawn-window",
-    description: c"Restart every pane in a window.",
-    alias: Some(c"respawnw"),
+    name: "respawn-window",
+    description: "Restart every pane in a window.",
+    alias: Some("respawnw"),
     args: ArgumentParseSpec {
-        template: c"c:e:Ekt:",
+        template: "c:e:Ekt:",
         lower: 0,
         upper: u32::MAX,
         cb: None,
     },
-    usage: c"[-Ek] [-c start-directory] [-e environment] [-t target-window] [shell-command [argument ...]]",
+    usage: "[-Ek] [-c start-directory] [-e environment] [-t target-window] [shell-command [argument ...]]",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec {
         flag: Some(b't'),
@@ -299,16 +299,16 @@ pub static CMD_RESPAWN_WINDOW_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_ROTATE_WINDOW_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::RotateWindow,
-    name: c"rotate-window",
-    description: c"Rotate panes in a window.",
-    alias: Some(c"rotatew"),
+    name: "rotate-window",
+    description: "Rotate panes in a window.",
+    alias: Some("rotatew"),
     args: ArgumentParseSpec {
-        template: c"Dt:UZ",
+        template: "Dt:UZ",
         lower: 0,
         upper: 0,
         cb: None,
     },
-    usage: c"[-DUZ] [-t target-window]",
+    usage: "[-DUZ] [-t target-window]",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec {
         flag: Some(b't'),
@@ -320,16 +320,16 @@ pub static CMD_ROTATE_WINDOW_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_SELECT_LAYOUT_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::SelectLayout,
-    name: c"select-layout",
-    description: c"Choose or apply a layout.",
-    alias: Some(c"selectl"),
+    name: "select-layout",
+    description: "Choose or apply a layout.",
+    alias: Some("selectl"),
     args: ArgumentParseSpec {
-        template: c"Enopt:",
+        template: "Enopt:",
         lower: 0,
         upper: 1,
         cb: None,
     },
-    usage: c"[-Enop] [-t target-pane] [layout-name]",
+    usage: "[-Enop] [-t target-pane] [layout-name]",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec {
         flag: Some(b't'),
@@ -341,16 +341,16 @@ pub static CMD_SELECT_LAYOUT_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_SELECT_WINDOW_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::SelectWindow,
-    name: c"select-window",
-    description: c"Select a window.",
-    alias: Some(c"selectw"),
+    name: "select-window",
+    description: "Select a window.",
+    alias: Some("selectw"),
     args: ArgumentParseSpec {
-        template: c"lnpTt:",
+        template: "lnpTt:",
         lower: 0,
         upper: 0,
         cb: None,
     },
-    usage: c"[-lnpT] [-t target-window]",
+    usage: "[-lnpT] [-t target-window]",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec {
         flag: Some(b't'),
@@ -362,16 +362,16 @@ pub static CMD_SELECT_WINDOW_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_SWAP_WINDOW_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::SwapWindow,
-    name: c"swap-window",
-    description: c"Swap two windows.",
-    alias: Some(c"swapw"),
+    name: "swap-window",
+    description: "Swap two windows.",
+    alias: Some("swapw"),
     args: ArgumentParseSpec {
-        template: c"ds:t:",
+        template: "ds:t:",
         lower: 0,
         upper: 0,
         cb: None,
     },
-    usage: c"[-d] [-s src-window] [-t dst-window]",
+    usage: "[-d] [-s src-window] [-t dst-window]",
     source: CommandTargetSpec {
         flag: Some(b's'),
         r#type: TargetKind::Window,
@@ -387,16 +387,16 @@ pub static CMD_SWAP_WINDOW_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_UNLINK_WINDOW_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::UnlinkWindow,
-    name: c"unlink-window",
-    description: c"Unlink a window from a session.",
-    alias: Some(c"unlinkw"),
+    name: "unlink-window",
+    description: "Unlink a window from a session.",
+    alias: Some("unlinkw"),
     args: ArgumentParseSpec {
-        template: c"kt:",
+        template: "kt:",
         lower: 0,
         upper: 0,
         cb: None,
     },
-    usage: c"[-k] [-t target-window]",
+    usage: "[-k] [-t target-window]",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec {
         flag: Some(b't'),

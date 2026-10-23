@@ -8,7 +8,7 @@ mod tty_clip;
 mod tty_command;
 mod tty_command_context;
 mod tty_cursor;
-pub(in crate::tty) mod tty_driver;
+pub(crate) mod tty_driver;
 mod tty_native;
 mod tty_output;
 mod tty_output_context;

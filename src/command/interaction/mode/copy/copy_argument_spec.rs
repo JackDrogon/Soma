@@ -1,11 +1,10 @@
 use crate::kernel::error::Result;
 use crate::language::{Args, ArgumentParseSpec};
-use std::ffi::CStr;
 
 /// Copy-controller flag grammar and positional bounds, independent of the command parser.
 #[derive(Clone, Copy)]
 pub(crate) struct CopyArgumentSpec {
-    pub template: &'static CStr,
+    pub template: &'static str,
     pub lower: u32,
     pub upper: u32,
 }
@@ -36,7 +35,7 @@ mod tests {
     #[test]
     fn copy_grammar_projects_without_special_callbacks() {
         let spec = CopyArgumentSpec {
-            template: c"CP",
+            template: "CP",
             lower: 0,
             upper: 2,
         };

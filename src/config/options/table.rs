@@ -647,10 +647,7 @@ pub static OPTIONS_TABLE: &[OptionDef] = &[
         name: "default-shell",
         kind: OptionKind::String,
         scope: OptionScope::SESSION,
-        default_string: Some(match str::from_utf8(PATH_BSHELL.to_bytes()) {
-            Ok(path) => path,
-            Err(_) => panic!("platform shell path is UTF-8"),
-        }),
+        default_string: Some(PATH_BSHELL),
         text: "Location of default shell.",
         ..OptionDef::UNSPECIFIED
     },

@@ -1,0 +1,20 @@
+PASS: Bash syntax, Python AST, and ten usage paths (topdown usage exits 2 as before).
+PASS: build-flag-mask-and-menu-cursor/data/flag-mask-and-quiet-print/crit matches original metrics and exclusions.
+PASS: build-flag-mask-and-menu-cursor/data/flag-mask-and-quiet-print/short matches original metrics and exclusions.
+PASS: experiments/withdraw-arena-range-words/data/range-word-prototype/crit matches original metrics and exclusions.
+PASS: experiments/withdraw-arena-range-words/data/range-word-prototype/crit-r2 matches original metrics and exclusions.
+PASS: experiments/withdraw-arena-range-words/data/in-place-materialization/crit matches original metrics and exclusions.
+PASS: experiments/withdraw-streaming-build/data/streaming-prototype/crit matches original metrics and exclusions.
+PASS: experiments/withdraw-streaming-build/data/streaming-prototype/crit-mech matches original metrics and exclusions.
+PASS: store-forwarding-handoffs/data/direct-word-sink/crit matches original metrics and exclusions.
+PASS: store-forwarding-handoffs/data/direct-word-sink/crit-main matches original metrics and exclusions.
+PASS: store-forwarding-handoffs/data/direct-word-sink/crit-parse matches original metrics and exclusions.
+PASS: store-forwarding-handoffs/data/direct-word-sink/initial-word-sink/crit matches original metrics and exclusions.
+PASS: store-forwarding-handoffs/data/direct-word-sink/initial-word-sink/crit-parse matches original metrics and exclusions.
+PASS: method/data/counterbalanced-calibration/crit matches original metrics and exclusions.
+PASS: method/data/parallel-pair-calibration/load matches original metrics and exclusions.
+PASS: method/data/short-protocol-calibration/load matches original metrics and exclusions.
+PASS: method/data/counterbalanced-calibration/parse matches original metrics and exclusions.
+PASS: build-flag-mask-and-menu-cursor/data/flag-mask-and-quiet-print/stat-build matches original metrics and exclusions.
+PASS: store-forwarding-handoffs/data/direct-word-sink/stat-parse matches original metrics and exclusions.
+PASS: Rust harness changes are only output default and byte-identical literal escaping.

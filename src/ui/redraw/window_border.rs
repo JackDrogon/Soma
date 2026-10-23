@@ -632,7 +632,7 @@ mod tests {
         #[test]
         fn hidden_status_skips_options_and_returns_no_range() {
             static MODE: ModeFixture =
-                ModeFixture::new(&MODE, c"hidden-status", WindowPanesFlags::HIDE_PANE_STATUS, |_, ()| {});
+                ModeFixture::new(&MODE, "hidden-status", WindowPanesFlags::HIDE_PANE_STATUS, |_, ()| {});
             let fixture = PaneFixture::new(0);
             let core = fixture.core();
             let ui = core.ui_borrow();

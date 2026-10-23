@@ -16,7 +16,7 @@ use crate::process::exec::execve_prepared;
 use crate::process::{PreparedArgv, ProcessEnvironment, proc_clear_signals};
 use crate::process::{Process, reset_signal_dispositions};
 use crate::server::ServerIo;
-use crate::tmux_transport::{PeerMessage, PeerSender, PeerTarget, SOCKET_PATH_CAPACITY};
+use crate::tmux_transport::{PeerId, PeerMessage, PeerSender, SOCKET_PATH_CAPACITY};
 use crate::tty::features::TerminalFeatures;
 use bstr::BString;
 use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, kill};
@@ -29,26 +29,27 @@ use rustix::termios::{
 use soma_tmux_ipc::message;
 use soma_tmux_ipc::{MessageType, Outgoing};
 use std::cell::{Cell, RefCell};
-use std::ffi::{CStr, CString};
 use std::io::{self, IsTerminal};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, IntoRawFd, OwnedFd};
 use std::os::unix::ffi::OsStringExt;
 
 use crate::app::main::find_cwd;
+#[cfg(feature = "usdt-probes")]
+use crate::app::role::ROLE_CLIENT;
 use crate::control::control_wait_exit;
 use crate::fatal;
 use crate::kernel::client_flags::ClientFlags;
 use crate::kernel::error::{ClientError, Error, Message, Result};
 use crate::log_debug;
 use crate::platform::apply_termios;
-use crate::platform::bytes::{build_c_string, error_text};
+use crate::platform::bytes::{built_bytes, error_text};
 use crate::platform::log::{LogBytes, log_argv_bytes};
 use crate::platform::shell::shell_argv0;
 use crate::platform::{close_from, flush_stdout, set_blocking, write_stderr, write_stdout};
+use crate::resource_probe::record_shutdown_completed;
 use crate::runtime::BootstrapSignals;
-use crate::runtime::probe::record_shutdown_completed;
 #[cfg(feature = "usdt-probes")]
-use crate::runtime::trace::{self, ROLE_CLIENT};
+use crate::runtime::trace;
 use crate::tty::term::TermCaps;
 use soma_tmux_ipc::PROTOCOL_VERSION;
 
@@ -81,7 +82,7 @@ impl ServerStartMode {
     fn connect(
         self,
         core: CoreOwner,
-        path: &CStr,
+        path: &[u8],
         flags: ClientFlags,
         signals: BootstrapSignals,
     ) -> std::result::Result<(OwnedFd, CoreOwner), ClientConnectError> {
@@ -89,15 +90,14 @@ impl ServerStartMode {
 
         let mut locked = false;
         let mut lock = None;
-        let path_bytes = path.to_bytes();
-        if path_bytes.len() >= SOCKET_PATH_CAPACITY {
+        if path.len() >= SOCKET_PATH_CAPACITY {
             return Err(ClientConnectError::new(core, rustix::io::Errno::NAMETOOLONG.into()));
         }
         let address = match SocketAddrUnix::new(path) {
             Ok(address) => address,
             Err(error) => return Err(ClientConnectError::new(core, error.into())),
         };
-        log_debug!("socket is {}", LogBytes::optional(Some(path_bytes)));
+        log_debug!("socket is {}", LogBytes::optional(Some(path)));
 
         loop {
             let descriptor = match rustix::net::socket(AddressFamily::UNIX, SocketType::STREAM, None) {
@@ -120,8 +120,8 @@ impl ServerStartMode {
             drop(descriptor);
 
             if !locked {
-                let candidate = build_c_string(|lockfile| {
-                    lockfile.bytes(path_bytes);
+                let candidate = built_bytes(|lockfile| {
+                    lockfile.bytes(path);
                     lockfile.bytes(b".lock");
                 });
                 match ServerLock::acquire(candidate) {
@@ -259,16 +259,13 @@ impl ClientExec {
         if let Some(saved_tio) = &self.restore_stdout {
             let _ = apply_termios(std::io::stdout().as_fd(), OptionalActions::Flush, saved_tio);
         }
-        let shell = build_c_string(|writer| writer.bytes(&self.shell));
-        let command = build_c_string(|writer| writer.bytes(&self.command));
         crate::log_debug!("shell {}, command {}", LogBytes::new(&self.shell), LogBytes::new(&self.command));
         let argv0 = shell_argv0(&self.shell, self.login);
         let inherited_environment = ProcessEnvironment::capture();
         let exec_environment = inherited_environment
             .child_view()
             .with_variable(b"SHELL", &self.shell);
-        let argv0 = build_c_string(|writer| writer.bytes(&argv0));
-        let argv = PreparedArgv::from_words(&[argv0.as_c_str(), c"-c", command.as_c_str()]);
+        let argv = PreparedArgv::from_words(&[&argv0, b"-c", &self.command]);
         proc_clear_signals(true);
         let _ = self
             .original_signal_mask
@@ -281,7 +278,7 @@ impl ClientExec {
             set_blocking(std::io::stdout().as_fd(), true);
             set_blocking(std::io::stderr().as_fd(), true);
             close_from(3);
-            execve_prepared(shell.as_c_str(), argv.child_view(), exec_environment.child_view());
+            execve_prepared(&self.shell, argv.child_view(), exec_environment.child_view());
         }
         crate::fatal!(io::Error::last_os_error(), "execl failed");
     }
@@ -301,7 +298,7 @@ enum ClientRoleExit {
 /// failures retain upstream fatal diagnostics.
 pub fn client_main(
     core: CoreOwner,
-    arguments: &[&CStr],
+    arguments: &[&[u8]],
     shell_command: Option<BString>,
     mut flags: ClientFlags,
     features: TerminalFeatures,
@@ -331,9 +328,8 @@ pub fn client_main(
             .borrow()
             .clone()
     };
-    let socket_path = build_c_string(|value| value.bytes(&socket_path));
     let start_mode = ServerStartMode::from_flags(flags);
-    let (connected_fd, core) = match start_mode.connect(core, socket_path.as_c_str(), flags, signals) {
+    let (connected_fd, core) = match start_mode.connect(core, &socket_path, flags, signals) {
         Ok(connected) => connected,
         Err(failure) => {
             if let Err(error) = signals.restore() {
@@ -342,15 +338,11 @@ pub fn client_main(
             let (connect_error, failed_core) = failure.into_parts();
             let error = if connect_error.kind() == io::ErrorKind::ConnectionRefused {
                 Error::from(ClientError::ConnectionServerMissing {
-                    path: socket_path
-                        .as_bytes()
-                        .into(),
+                    path: socket_path.clone(),
                 })
             } else {
                 Error::from(ClientError::ConnectionConnect {
-                    path: socket_path
-                        .as_bytes()
-                        .into(),
+                    path: socket_path.clone(),
                     source: connect_error,
                 })
             };
@@ -384,7 +376,7 @@ pub fn client_main(
 /// Parsing errors remain deferred to the server; only successful command metadata affects flags.
 fn initial_client_message(
     core: &crate::app::core::CoreState,
-    arguments: &[&CStr],
+    arguments: &[&[u8]],
     shell_command: bool,
     flags: &mut ClientFlags,
 ) -> MessageType {
@@ -417,7 +409,7 @@ fn initial_client_message(
 async fn client_role_main(
     core: CoreOwner,
     process: Process,
-    arguments: &[&CStr],
+    arguments: &[&[u8]],
     fd: OwnedFd,
     start: ClientStart,
     signals: BootstrapSignals,
@@ -445,7 +437,13 @@ async fn client_role_main(
     let resources = io
         .io()
         .resources_mut();
-    let peer = peers.add_peer_fd(fd, PeerTarget::Client, resources);
+    let peer = peers
+        .add_peer_fd(fd, resources)
+        .unwrap_or_else(|error| {
+            let step = error.step();
+            fatal!(error.into_io_error(), "{}", step)
+        });
+    // Installed before any turn: the driver routes the peer's frames to the role holding it.
     state.install_client_role(ClientRole::new(peer, flags, shell_command));
     client_signal(state, Signal::SIGCHLD as i32, driver.io_state());
     if let Err(error) = signals.restore() {
@@ -460,7 +458,7 @@ async fn client_role_main(
     let role_exit = finish_client_role(state, &mut driver, role_result).await;
     drop(driver);
     drop(root);
-    record_shutdown_completed();
+    record_shutdown_completed(crate::app::resource_census::after_owners);
     #[cfg(feature = "usdt-probes")]
     trace::runtime_stopped();
     role_exit
@@ -472,7 +470,7 @@ async fn client_role_main(
 async fn run_client_protocol(
     core: &CoreState,
     driver: &mut RoleDriver,
-    arguments: &[&CStr],
+    arguments: &[&[u8]],
     features: TerminalFeatures,
     message_type: MessageType,
 ) -> std::result::Result<Option<Termios>, i32> {
@@ -490,15 +488,13 @@ async fn run_client_protocol(
             .into()
     };
     let stdin = std::io::stdin();
-    let tty_name = ttyname(&stdin, Vec::new()).unwrap_or_default();
+    let tty_name = ttyname(&stdin, Vec::new())
+        .unwrap_or_default()
+        .into_bytes();
     let term_name = std::env::var_os("TERM").unwrap_or_default();
-    let term_name = build_c_string(|writer| writer.bytes(term_name.as_encoded_bytes()));
-    let caps = if stdin.is_terminal()
-        && !term_name
-            .as_bytes()
-            .is_empty()
-    {
-        match TermCaps::identify_capabilities(term_name.as_c_str()) {
+    let term_name = term_name.into_vec();
+    let caps = if stdin.is_terminal() && !term_name.is_empty() {
+        match TermCaps::identify_capabilities(&term_name) {
             Ok(caps) => caps,
             Err(cause) => {
                 write_stderr(&[&cause.message(), b"\n"]);
@@ -513,12 +509,12 @@ async fn run_client_protocol(
     let saved_tio = prepare_control_terminal(stdin.as_fd(), flags)?;
 
     // Step 2: flush every identify frame before sending the initial command.
-    let capabilities: Vec<&CStr> = caps
+    let capabilities: Vec<&[u8]> = caps
         .iter()
-        .map(|capability| capability.as_c_str())
+        .map(|capability| capability.as_slice())
         .collect();
     core.with_client_role(|role| {
-        role.send_identify(tty_name.as_c_str(), term_name.as_c_str(), &capabilities, &cwd, features);
+        role.send_identify(&tty_name, &term_name, &capabilities, &cwd, features);
     });
     let peer_id = core.with_client_role(|role| {
         role.peer
@@ -566,14 +562,14 @@ fn dispatch_client_files(state: &CoreState, driver: &mut RoleDriver) {
 fn send_initial_command(
     core: &CoreState,
     message_type: MessageType,
-    arguments: &[&CStr],
+    arguments: &[&[u8]],
 ) -> std::result::Result<(), i32> {
     if message_type == MessageType::MSG_COMMAND {
         log_argv_bytes(
             arguments
                 .iter()
-                .map(|word| word.to_bytes()),
-            c"cmd_pack_argv",
+                .copied(),
+            "cmd_pack_argv",
         );
         let outgoing = match message::Command::encode(arguments) {
             Ok(outgoing) => outgoing,
@@ -806,6 +802,12 @@ impl ClientRole {
         }
     }
 
+    /// The role's connection to the server; its frames come to `client_dispatch`.
+    pub(crate) fn peer_id(&self) -> PeerId {
+        self.peer
+            .id()
+    }
+
     /// Port of `client_exit_message()`: render the current reason as owned bytes, or omit it for `None`.
     /// Does not advance the exit handshake or perform output.
     fn exit_message(&self) -> Option<BString> {
@@ -957,9 +959,9 @@ impl ClientRole {
     /// descriptor sends relinquish Rust ownership. Duplication failure is fatal; flushing is separate.
     fn send_identify(
         &self,
-        tty_name: &CStr,
-        term_name: &CStr,
-        capabilities: &[&CStr],
+        tty_name: &[u8],
+        term_name: &[u8],
+        capabilities: &[&[u8]],
         cwd: &[u8],
         features: TerminalFeatures,
     ) {
@@ -974,7 +976,7 @@ impl ClientRole {
         let _ = peer.send(&flags.encode(), None);
         let _ = peer.send(&flags.encode(), None);
         let term = message::IdentifyTerm {
-            term: term_name.to_bytes(),
+            term: term_name,
         };
         let _ = peer.send(&term.encode(), None);
         let features = message::IdentifyFeatures {
@@ -982,17 +984,16 @@ impl ClientRole {
         };
         let _ = peer.send(&features.encode(), None);
         let tty_name = message::IdentifyTtyName {
-            name: tty_name.to_bytes(),
+            name: tty_name,
         };
         let _ = peer.send(&tty_name.encode(), None);
-        let cwd = build_c_string(|writer| writer.bytes(cwd));
         let cwd = message::IdentifyCwd {
-            cwd: cwd.as_bytes(),
+            cwd,
         };
         let _ = peer.send(&cwd.encode(), None);
         for capability in capabilities {
             let term_info = message::IdentifyTermInfo {
-                capability: capability.to_bytes(),
+                capability,
             };
             let _ = peer.send(&term_info.encode(), None);
         }
@@ -1014,9 +1015,8 @@ impl ClientRole {
             let mut variable = name.into_vec();
             variable.push(b'=');
             variable.extend_from_slice(&value.into_vec());
-            let variable = build_c_string(|writer| writer.bytes(&variable));
             let entry = message::IdentifyEnviron {
-                entry: variable.as_bytes(),
+                entry: &variable,
             };
             if entry.fits() {
                 let _ = peer.send(&entry.encode(), None);
@@ -1324,10 +1324,7 @@ impl ClientRole {
         let Ok(lock) = message::Lock::decode(payload) else {
             crate::fatalx!("bad MSG_LOCK string");
         };
-        let command = CString::new(lock.command).expect("decoded C string has no NUL");
-        // SAFETY: the pointer refers to a live CString. system retains libc's SIGCHLD blocking
-        // and INT/QUIT handling while waiting, unlike a Rust Command replacement.
-        unsafe { nix::libc::system(command.as_ptr()) };
+        crate::platform::system(lock.command);
         let _ = self.send(&message::Unlock.encode());
     }
 }
@@ -1335,8 +1332,8 @@ impl ClientRole {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::bytes::c_string_bytes;
     use crate::process::ProcessEnvironment;
+    use crate::text::c_string_bytes;
     use soma_tmux_ipc::WIRE_HEADER_LEN;
 
     /// A live client-process peer whose other socket end observes production sends.
@@ -1351,7 +1348,9 @@ mod tests {
         let resources = io
             .io()
             .resources_mut();
-        let sender = peers.add_peer_fd(socket.into(), PeerTarget::Client, resources);
+        let sender = peers
+            .add_peer_fd(socket.into(), resources)
+            .unwrap();
         (ClientRole::new(sender, flags, None), peer)
     }
 
@@ -1486,14 +1485,16 @@ mod tests {
                     let resources = io
                         .io()
                         .resources_mut();
-                    peers.add_peer_fd(socket.into(), PeerTarget::Client, resources)
+                    peers
+                        .add_peer_fd(socket.into(), resources)
+                        .unwrap()
                 };
                 let peer_id = sender.id();
                 core.install_client_role(ClientRole::new(sender, ClientFlags::empty(), None));
-                let word = CString::new(vec![b'x'; size - 4 - 1]).unwrap();
+                let word = vec![b'x'; size - 4 - 1];
 
                 // When
-                let result = send_initial_command(&core, MessageType::MSG_COMMAND, &[word.as_c_str()]);
+                let result = send_initial_command(&core, MessageType::MSG_COMMAND, &[&word]);
                 tokio::time::timeout(Duration::from_secs(2), driver.flush_peer(peer_id))
                     .await
                     .unwrap()
@@ -1548,6 +1549,7 @@ mod tests {
             use crate::app::core::test_support::test_core;
             use crate::app::test_support::new_run_root;
             use crate::platform::log::{log_add_level, log_close, log_open};
+            use bstr::BString;
             use std::os::unix::ffi::OsStrExt;
             use std::os::unix::net::UnixListener;
 
@@ -1616,7 +1618,7 @@ mod tests {
                 log_open(b"client");
                 let listener = UnixListener::bind("refused").unwrap();
                 drop(listener);
-                for (path, expected) in [(c"missing", 2), (c"refused", 111)] {
+                for (path, expected) in [(b"missing".as_slice(), 2), (b"refused", 111)] {
                     let core = test_core();
                     let signals = BootstrapSignals::block().unwrap();
                     let result = ServerStartMode::ConnectOnly.connect(core, path, ClientFlags::empty(), signals);
@@ -1633,8 +1635,8 @@ mod tests {
                         Some(expected)
                     );
                 }
-                assert!(matches!(ServerLock::acquire(c"missing/lock".into()), LockOutcome::Unlocked));
-                let LockOutcome::Proceed(held) = ServerLock::acquire(c"startup.lock".into()) else {
+                assert!(matches!(ServerLock::acquire("missing/lock".into()), LockOutcome::Unlocked));
+                let LockOutcome::Proceed(held) = ServerLock::acquire("startup.lock".into()) else {
                     panic!("initial startup lock failed")
                 };
                 assert_eq!(rustix::io::fcntl_getfd(held.descriptor()).unwrap(), rustix::io::FdFlags::empty());
@@ -1645,7 +1647,7 @@ mod tests {
                 let (sender, receiver) = std::sync::mpsc::channel();
                 let waiter = std::thread::spawn(move || {
                     sender
-                        .send(matches!(ServerLock::acquire(c"startup.lock".into()), LockOutcome::Retry))
+                        .send(matches!(ServerLock::acquire("startup.lock".into()), LockOutcome::Retry))
                         .unwrap();
                 });
                 assert!(
@@ -1665,7 +1667,7 @@ mod tests {
                 waiter
                     .join()
                     .unwrap();
-                let LockOutcome::Proceed(lock) = ServerLock::acquire(c"startup.lock".into()) else {
+                let LockOutcome::Proceed(lock) = ServerLock::acquire("startup.lock".into()) else {
                     panic!("retry left the startup lock held")
                 };
                 lock.release();
@@ -1699,15 +1701,14 @@ mod tests {
                     Self(path)
                 }
 
-                fn path(&self, name: &[u8]) -> std::ffi::CString {
+                fn path(&self, name: &[u8]) -> BString {
                     let path = self
                         .0
                         .join(std::ffi::OsStr::from_bytes(name));
-                    std::ffi::CString::new(
+                    BString::from(
                         path.as_os_str()
                             .as_bytes(),
                     )
-                    .expect("fixture path has no NUL")
                 }
             }
 
@@ -1722,7 +1723,7 @@ mod tests {
             fn oversized_paths_fail_before_connecting_or_starting_a_server() {
                 // Given
                 let core = test_core();
-                let path = std::ffi::CString::new(vec![b'x'; 108]).unwrap();
+                let path = vec![b'x'; 108];
                 // When
                 let signals = BootstrapSignals::block().unwrap();
                 let result = ServerStartMode::ConnectOnly.connect(core, &path, ClientFlags::empty(), signals);
@@ -1787,7 +1788,7 @@ mod tests {
                 // Given
                 let fixture = ConnectFixture::new();
                 let path = fixture.path(b"socket-\xff");
-                let listener = UnixListener::bind(std::ffi::OsStr::from_bytes(path.to_bytes())).unwrap();
+                let listener = UnixListener::bind(std::ffi::OsStr::from_bytes(&path)).unwrap();
                 let core = test_core();
                 // When
                 let signals = BootstrapSignals::block().unwrap();
@@ -2027,24 +2028,27 @@ mod tests {
             run_role(|| async {
                 // Given
                 let owner = crate::app::core::test_support::test_core();
+                let core = owner.shared_state();
                 let mut driver = RoleDriver::start(owner).unwrap();
                 let flags = ClientFlags::from_bits_retain(0x8000_0040_0000_2002);
                 let (role, mut peer) = connected_role(&mut driver, flags);
-                let term = c"xterm-\xfe";
+                let peer_id = role.peer_id();
+                // Installed as in production: the driver routes the peer to the role that holds it.
+                core.install_client_role(role);
+                let term = b"xterm-\xfe";
 
                 // When
-                role.send_identify(
-                    c"/dev/pts/7",
-                    term,
-                    &[c"clear=\\E[H\\E[2J", c"colors=256"],
-                    b"/work-\xff",
-                    TerminalFeatures::from_bits_retain(0x40105),
-                );
+                core.with_client_role(|role| {
+                    role.send_identify(
+                        b"/dev/pts/7",
+                        term,
+                        &[b"clear=\\E[H\\E[2J", b"colors=256"],
+                        b"/work-\xff",
+                        TerminalFeatures::from_bits_retain(0x40105),
+                    );
+                });
                 driver
-                    .flush_peer(
-                        role.peer
-                            .id(),
-                    )
+                    .flush_peer(peer_id)
                     .await
                     .unwrap();
 
@@ -2263,10 +2267,11 @@ mod tests {
 
     mod dispatch {
         use super::*;
+        use crate::tmux_transport::test_support::received_message;
         use soma_tmux_ipc::FrameHeader;
 
         fn wire_message(message_type: u32, payload: &[u8]) -> PeerMessage {
-            PeerMessage::new(
+            received_message(
                 FrameHeader {
                     message_type,
                     encoded_len: (WIRE_HEADER_LEN + payload.len()) as u32,
@@ -2489,7 +2494,7 @@ mod tests {
             let mut driver = RoleDriver::start(core).unwrap();
             root.install_client_role(client_role(&mut driver));
             let flags = ClientFlags::CONTROL.bits() | (1_u64 << 63);
-            let mut message = PeerMessage::new(
+            let mut message = received_message(
                 FrameHeader {
                     message_type: u32::from(MessageType::MSG_FLAGS),
                     encoded_len: (WIRE_HEADER_LEN + size_of::<u64>()) as u32,
@@ -2555,7 +2560,7 @@ mod tests {
             let mut driver = RoleDriver::start(core).unwrap();
             root.install_client_role(client_role(&mut driver));
             let flags = ClientFlags::LOGIN.bits() | (1_u64 << 63);
-            let mut message = PeerMessage::new(
+            let mut message = received_message(
                 FrameHeader {
                     message_type: u32::from(MessageType::MSG_FLAGS),
                     encoded_len: (WIRE_HEADER_LEN + size_of::<u64>()) as u32,

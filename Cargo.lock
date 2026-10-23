@@ -715,6 +715,7 @@ dependencies = [
  "bstr",
  "criterion",
  "jiff",
+ "log",
  "nix",
  "pure-rust-locales",
  "regex",
@@ -722,7 +723,10 @@ dependencies = [
  "signal-hook-registry",
  "smallvec",
  "soma-app",
+ "soma-runtime",
+ "soma-slots",
  "soma-tmux-ipc",
+ "soma-tmux-transport",
  "terminfokit",
  "tokio",
  "unicode-width",
@@ -744,6 +748,7 @@ dependencies = [
  "soma-config",
  "soma-connection",
  "soma-control",
+ "soma-deadline",
  "soma-emulator",
  "soma-events",
  "soma-format",
@@ -753,6 +758,7 @@ dependencies = [
  "soma-platform",
  "soma-process",
  "soma-queue",
+ "soma-resource-probe",
  "soma-runtime",
  "soma-server",
  "soma-text",
@@ -783,6 +789,7 @@ dependencies = [
  "nix",
  "rustix",
  "soma-config",
+ "soma-deadline",
  "soma-emulator",
  "soma-kernel",
  "soma-mux",
@@ -810,6 +817,7 @@ dependencies = [
  "soma-client",
  "soma-config",
  "soma-control",
+ "soma-deadline",
  "soma-emulator",
  "soma-events",
  "soma-format",
@@ -874,6 +882,17 @@ dependencies = [
  "soma-mux",
  "soma-platform",
  "soma-process",
+ "soma-resource-probe",
+ "soma-runtime",
+ "soma-text",
+ "tokio",
+]
+
+[[package]]
+name = "soma-deadline"
+version = "0.1.0"
+dependencies = [
+ "soma-kernel",
  "soma-runtime",
  "tokio",
 ]
@@ -888,6 +907,7 @@ dependencies = [
  "rustix",
  "smallvec",
  "soma-buffer",
+ "soma-deadline",
  "soma-kernel",
  "soma-platform",
  "soma-process",
@@ -904,6 +924,7 @@ dependencies = [
  "bstr",
  "soma-client",
  "soma-config",
+ "soma-deadline",
  "soma-emulator",
  "soma-format",
  "soma-kernel",
@@ -913,6 +934,7 @@ dependencies = [
  "soma-platform",
  "soma-queue",
  "soma-runtime",
+ "soma-text",
  "tokio",
 ]
 
@@ -928,6 +950,7 @@ dependencies = [
  "soma-buffer",
  "soma-client",
  "soma-config",
+ "soma-deadline",
  "soma-emulator",
  "soma-kernel",
  "soma-mux",
@@ -946,6 +969,7 @@ dependencies = [
  "bitflags 2.13.2",
  "bstr",
  "jiff",
+ "soma-slots",
  "soma-text",
  "xerror",
 ]
@@ -974,11 +998,13 @@ dependencies = [
  "rustix",
  "smallvec",
  "soma-config",
+ "soma-deadline",
  "soma-emulator",
  "soma-kernel",
  "soma-language",
  "soma-platform",
  "soma-process",
+ "soma-resource-probe",
  "soma-runtime",
  "soma-text",
  "tokio",
@@ -1003,6 +1029,7 @@ version = "0.1.0"
 dependencies = [
  "bstr",
  "jiff",
+ "log",
  "nix",
  "pure-rust-locales",
  "regex",
@@ -1021,7 +1048,9 @@ dependencies = [
  "rustix",
  "soma-kernel",
  "soma-platform",
+ "soma-resource-probe",
  "soma-runtime",
+ "soma-text",
  "tokio",
 ]
 
@@ -1035,6 +1064,14 @@ dependencies = [
  "soma-kernel",
  "soma-language",
  "soma-platform",
+ "soma-text",
+]
+
+[[package]]
+name = "soma-resource-probe"
+version = "0.1.0"
+dependencies = [
+ "soma-runtime",
 ]
 
 [[package]]
@@ -1044,7 +1081,7 @@ dependencies = [
  "nix",
  "rustix",
  "signal-hook-registry",
- "soma-kernel",
+ "soma-slots",
  "tokio",
  "usdt",
 ]
@@ -1062,6 +1099,7 @@ dependencies = [
  "soma-client",
  "soma-config",
  "soma-control",
+ "soma-deadline",
  "soma-emulator",
  "soma-events",
  "soma-format",
@@ -1071,6 +1109,7 @@ dependencies = [
  "soma-platform",
  "soma-process",
  "soma-queue",
+ "soma-resource-probe",
  "soma-runtime",
  "soma-text",
  "soma-tmux-ipc",
@@ -1079,6 +1118,10 @@ dependencies = [
  "soma-ui",
  "tokio",
 ]
+
+[[package]]
+name = "soma-slots"
+version = "0.1.0"
 
 [[package]]
 name = "soma-text"
@@ -1096,9 +1139,8 @@ version = "0.1.0"
 name = "soma-tmux-transport"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rustix",
- "soma-kernel",
- "soma-platform",
  "soma-runtime",
  "soma-tmux-ipc",
  "tokio",
@@ -1113,6 +1155,7 @@ dependencies = [
  "rustix",
  "smallvec",
  "soma-config",
+ "soma-deadline",
  "soma-emulator",
  "soma-kernel",
  "soma-mux",
@@ -1136,6 +1179,7 @@ dependencies = [
  "soma-buffer",
  "soma-client",
  "soma-config",
+ "soma-deadline",
  "soma-emulator",
  "soma-events",
  "soma-format",
@@ -1157,13 +1201,17 @@ dependencies = [
  "bitflags 2.13.2",
  "bstr",
  "jiff",
+ "log",
  "nix",
  "pure-rust-locales",
  "regex",
  "rustix",
  "signal-hook-registry",
  "smallvec",
+ "soma-runtime",
+ "soma-slots",
  "soma-tmux-ipc",
+ "soma-tmux-transport",
  "terminfokit",
  "tokio",
  "unicode-width",

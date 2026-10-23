@@ -22,6 +22,8 @@ use crate::config::ConfigState;
 use crate::config::config_globals::ConfigGlobals;
 use crate::config::options::OptionOwner;
 use crate::control::ControlStore;
+use crate::deadline::DeadlineState;
+use crate::deadline::{Deadlines, DueDeadline};
 use crate::emulator::PaneScreenStore;
 use crate::emulator::emulator_state::EmulatorState;
 use crate::emulator::hyperlinks::HyperlinkStore;
@@ -42,10 +44,9 @@ use crate::platform::text_diagnostics::LoggedCharacterTable;
 use crate::process::JobRequest;
 use crate::process::process_state::ProcessState;
 use crate::queue::{QueueStore, WaitState};
-use crate::runtime::deadline_state::DeadlineState;
 use crate::runtime::deferred_frees::DeferredFrees;
 use crate::runtime::pending_work::PendingWork;
-use crate::runtime::{DeadlineRevision, Deadlines, DueDeadline, TurnClock};
+use crate::runtime::{DeadlineRevision, TurnClock};
 use crate::server::server_state::ServerState;
 use crate::text::width::WidthTable;
 use crate::tty::tty_state::TtyState;
@@ -101,7 +102,7 @@ pub(crate) struct CoreState {
     deadlines: DeadlineState,
     // Parser entities still drop after deadlines and before deferred work; shared style/link owners stay later.
     emulator: EmulatorState,
-    deferred_free: DeferredFrees,
+    deferred_free: DeferredFrees<DeferredFree>,
     // Keep the start FIFO before the pending-work waker; its former later issuer has no Drop.
     format_start: FormatStartState,
     pending_work: PendingWork,
@@ -337,6 +338,12 @@ impl CoreState {
             .borrow_mut() = socket_path;
     }
 
+    /// The client-process role, once installed; `None` in a server, or before installation.
+    pub(crate) fn installed_client_role(&self) -> Option<&ClientRole> {
+        self.client_role
+            .get()
+    }
+
     /// Borrows the installed client-process role for one synchronous operation.
     /// Panics before client-role installation; server callers must not use this entry point.
     pub(crate) fn with_client_role<R>(&self, use_role: impl FnOnce(&ClientRole) -> R) -> R {
@@ -549,7 +556,12 @@ pub(crate) mod test_support {
     /// Runs one short exclusive monitor-registry inspection; production goes through `MonitorRef`.
     pub(crate) fn with_monitors_mut<R>(
         core: &CoreState,
-        f: impl FnOnce(&mut crate::events::monitor::MonitorRegistry) -> R,
+        f: impl FnOnce(
+            &mut crate::kernel::slots::SlotMap<
+                crate::kernel::model_key::MonitorKey,
+                crate::events::monitor::MonitorSet,
+            >,
+        ) -> R,
     ) -> R {
         let state = core
             .monitor_borrow()
@@ -571,12 +583,12 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::task::{Context, Wake, Waker};
 
+    use crate::deadline::{DeadlineKind, DeadlineOwner, InputDeadlineOwner};
     use crate::format::StartRequestId;
     use crate::format::format_start_state::PendingEnqueueError;
     use crate::kernel::model_key::{ClientKey, FormatJobKey, PaneKey, SessionKey};
-    use crate::kernel::slots::GenerationalKey;
     use crate::process::PaneProcessRecord;
-    use crate::runtime::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, InputDeadlineOwner};
+    use crate::runtime::DeadlineDispatchOrder;
 
     use super::test_support::test_core;
     use super::*;
@@ -599,7 +611,6 @@ mod tests {
         use crate::kernel::geometry::Size;
         use crate::mux::window::test_support::TestMode;
         use crate::mux::window::test_support::{install_mode_screen, pane};
-        use crate::runtime::ModelLink;
         use crate::runtime::NativeEndpoint;
         use crate::ui::mode::Modes;
         use crate::ui::pane::prompt::PanePrompt;
@@ -655,26 +666,13 @@ mod tests {
                     Some(())
                 );
                 root.mux_borrow()
-                    .with_registry_and_pane_process_and_screens_mut(|registry, processes, screens| {
-                        let pane = registry
-                            .pane_mut(key)
-                            .unwrap();
+                    .with_registry_and_pane_process_and_screens_mut(|_, processes, screens| {
                         let io = processes
                             .get_mut(key)
                             .unwrap()
                             .io_mut();
-                        io.install_endpoint(NativeEndpoint::create(
-                            pty.into(),
-                            ModelLink::Pane(pane.id()),
-                            true,
-                            true,
-                        ));
-                        io.start_pipe(NativeEndpoint::create(
-                            pipe.into(),
-                            ModelLink::Pane(pane.id()),
-                            true,
-                            true,
-                        ));
+                        io.install_endpoint(NativeEndpoint::create(pty.into(), true, true));
+                        io.start_pipe(NativeEndpoint::create(pipe.into(), true, true));
                         let previous = screens
                             .get_mut(key)
                             .unwrap()
@@ -1946,7 +1944,6 @@ mod tests {
         use crate::kernel::geometry::{Point, Size};
         use crate::kernel::key::Key;
         use crate::kernel::model_key::WindowKey;
-        use crate::kernel::slots::GenerationalKey;
         use crate::kernel::target::ResolvedTarget;
         use crate::mux::window::WindowRegistryMut;
         use crate::mux::window::test_support::window;
@@ -2061,7 +2058,7 @@ mod tests {
                     width: 80,
                     height: 24,
                 };
-                let owner = Box::new(window(&core, size));
+                let owner = window(&core, size);
                 let key =
                     mux.with_registry_mut(|registry| WindowRegistryMut::new(registry).create_window(owner));
                 let cancelled;

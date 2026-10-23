@@ -15,6 +15,7 @@ soma-text.workspace = true
 soma-kernel.workspace = true
 soma-platform.workspace = true
 soma-runtime.workspace = true
+soma-deadline.workspace = true
 soma-config.workspace = true
 soma-emulator.workspace = true
 soma-mux.workspace = true

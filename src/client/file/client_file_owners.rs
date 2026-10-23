@@ -166,7 +166,7 @@ mod tests {
             consumed: 2,
         };
         let files = ClientFileOwners::new();
-        let file = Box::new(ClientFile::new(None, None, FileStream::new(3), true));
+        let file = ClientFile::new(None, None, FileStream::new(3), true);
         let callback =
             |host: &Host, client: Option<crate::kernel::model_key::ClientKey>, event: ClientFileEvent<'_>| {
                 assert!(client.is_none());

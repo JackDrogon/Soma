@@ -58,7 +58,7 @@ impl ModeState {
     }
 
     /// Clones the typed shared state handle, panicking if `T` differs from the installed type.
-    pub(in crate::ui) fn state<T: 'static>(&self) -> Rc<RefCell<T>> {
+    pub(crate) fn state<T: 'static>(&self) -> Rc<RefCell<T>> {
         let value = self
             .screen_owner
             .value();

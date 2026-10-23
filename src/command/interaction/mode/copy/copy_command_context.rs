@@ -3,7 +3,7 @@ use crate::format::{FormatFlags, FormatTag, FormatTree};
 use crate::kernel::model_key::{ClientKey, SessionKey, WinLinkKey};
 use crate::kernel::mouse::MouseEvent;
 use crate::language::Args;
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 use crate::ui::mode::ModeCtx;
 use crate::ui::mode::copy::CopyModeState;
 use crate::ui::mode::descriptor::ModeCommandArgs;
@@ -245,19 +245,19 @@ mod tests {
         let state = Rc::new(RefCell::new(state));
         let mut binding = Args::default();
         binding.set(b'F', None, false);
-        binding.set(b'N', Some(ArgValue::from(c"7")), false);
+        binding.set(b'N', Some(ArgValue::from("7")), false);
         let block = crate::command::parser::parse(core.command_borrow(), b"send-keys '%1'", None).unwrap();
         let spec = ArgumentParseSpec {
-            template: c"",
+            template: "",
             lower: 2,
             upper: 2,
             cb: Some(|_, _, _| Ok(ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING)),
         };
         for _ in 0..2 {
             let mut values = [
-                ArgValue::from(c"copy-command"),
+                ArgValue::from("copy-command"),
                 ArgValue::from(Rc::clone(&block)),
-                ArgValue::from(c"raw-\xff-%1-#{copy_cursor_x}"),
+                ArgValue::from(b"raw-\xff-%1-#{copy_cursor_x}"),
             ];
             let parsed = spec
                 .parse(&mut values, b"copy-command", b"")

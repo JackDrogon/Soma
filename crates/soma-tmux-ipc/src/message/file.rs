@@ -354,6 +354,7 @@ impl WriteDone {
     }
 }
 
+/// The path after a file message's fixed fields, up to its first NUL; an empty tail means no path was sent.
 fn decode_path(tail: &[u8]) -> Option<&[u8]> {
     if tail.is_empty() {
         return None;
@@ -366,6 +367,7 @@ fn decode_path(tail: &[u8]) -> Option<&[u8]> {
     Some(&tail[..end])
 }
 
+/// A file message's `error` field: zero is success, anything else the peer's errno.
 fn file_result(error: i32) -> io::Result<()> {
     if error == 0 {
         Ok(())

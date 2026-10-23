@@ -2,7 +2,6 @@ use super::CmdList;
 use super::{ArgString, ArgumentParseKind};
 use crate::kernel::error::{CommandError, Result};
 use bstr::BStr;
-use std::ffi::CStr;
 use std::rc::Rc;
 
 /// One argument value: a word, or a `{ }` block the command parser has
@@ -86,9 +85,10 @@ impl From<Rc<CmdList>> for ArgValue {
     }
 }
 
-impl From<&CStr> for ArgValue {
-    fn from(string: &CStr) -> Self {
-        Self::String(ArgString::from(string.to_bytes()))
+impl<T: AsRef<[u8]> + ?Sized> From<&T> for ArgValue {
+    /// Copies a word's raw bytes without requiring UTF-8 or discarding embedded NULs.
+    fn from(string: &T) -> Self {
+        Self::String(ArgString::from(string.as_ref()))
     }
 }
 
@@ -120,7 +120,7 @@ mod tests {
         let ArgValue::Commands(list) = &mut value else {
             panic!("command block retained");
         };
-        let command = parse_command(&mut [ArgValue::from(c"kill-server")], None, 0, Default::default()).unwrap();
+        let command = parse_command(&mut [ArgValue::from("kill-server")], None, 0, Default::default()).unwrap();
         Rc::get_mut(list)
             .unwrap()
             .append(command);

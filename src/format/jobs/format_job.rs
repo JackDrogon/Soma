@@ -41,7 +41,7 @@ pub struct OwnedFormatBytes {
 
 impl OwnedFormatBytes {
     /// Copies raw payload bytes into shared immutable storage without C-string truncation.
-    pub(in crate::format) fn from_payload(payload: &[u8]) -> Self {
+    pub(crate) fn from_payload(payload: &[u8]) -> Self {
         Self {
             bytes: payload.into(),
         }
@@ -157,11 +157,7 @@ impl FormatJob {
     }
 
     /// Creates an idle cache owner with no output; construction neither pins a client nor starts a job.
-    pub(in crate::format) fn new(
-        client: Option<ClientKey>,
-        command: OwnedFormatBytes,
-        expanded: OwnedFormatBytes,
-    ) -> Self {
+    pub(crate) fn new(client: Option<ClientKey>, command: OwnedFormatBytes, expanded: OwnedFormatBytes) -> Self {
         Self {
             client,
             command,
@@ -722,7 +718,7 @@ mod tests {
                             FormatJobScope::Role => None,
                             FormatJobScope::Client(client) => Some(client),
                         };
-                        let mut job = Box::new(FormatJob::new(owner, bytes.clone(), bytes));
+                        let mut job = FormatJob::new(owner, bytes.clone(), bytes);
                         job.last = now - age;
                         let key = core
                             .format_borrow()
@@ -1064,7 +1060,7 @@ mod tests {
                             FormatJobScope::Client(client) => Some(client),
                         };
                         let bytes = OwnedFormatBytes::from_payload(command);
-                        let mut job = Box::new(FormatJob::new(client, bytes.clone(), bytes));
+                        let mut job = FormatJob::new(client, bytes.clone(), bytes);
                         job.last = last;
                         let key = jobs
                             .try_insert_format_job(scope, FormatTag::None, command.to_vec(), job)

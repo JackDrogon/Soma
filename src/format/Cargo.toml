@@ -15,6 +15,7 @@ soma-text.workspace = true
 soma-kernel.workspace = true
 soma-platform.workspace = true
 soma-runtime.workspace = true
+soma-deadline.workspace = true
 soma-buffer.workspace = true
 soma-process.workspace = true
 soma-queue.workspace = true

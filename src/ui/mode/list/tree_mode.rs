@@ -1,4 +1,4 @@
-use super::{ModeTree, TreeDraw, TreeItem};
+use super::{ModeTree, ObjectTag, TreeDraw, TreeItem};
 use crate::kernel::key::Key;
 use crate::kernel::model_key::{SessionKey, WinLinkKey};
 use crate::kernel::sort::SortCriteria;
@@ -16,7 +16,7 @@ pub trait TreeMode: Sized + 'static {
         context: &mut ModeCtx<'_>,
         tree: &ModeTree,
         sort: &mut SortCriteria,
-        tag: &mut u64,
+        tag: &mut ObjectTag,
         filter: Option<&BStr>,
     );
     /// Draws the selected item's preview in the supplied cell-sized area.

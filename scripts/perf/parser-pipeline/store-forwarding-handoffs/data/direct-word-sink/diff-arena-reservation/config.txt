@@ -1,0 +1,4 @@
+snapshot=wordsink
+cases=25000
+deep=40
+profile=test opt-level=2 debug=0

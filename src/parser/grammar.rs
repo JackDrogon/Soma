@@ -950,7 +950,7 @@ mod tests {
     use crate::kernel::error::Message;
     use crate::language::CmdListPrint;
     use crate::parser::context::Context as ParseContext;
-    use crate::platform::bytes::c_string_bytes;
+    use crate::text::c_string_bytes;
     use std::rc::Rc;
 
     // Grammar input is constructed independently; the command driver only answers format requests.

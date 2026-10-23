@@ -1,0 +1,128 @@
+ Percent |	Source code & Disassembly of parser-base for cycles:u (889 samples, percent: local period)
+----------------------------------------------------------------------------------------------------------
+         :
+         :
+         :
+         : 3      Disassembly of section .text:
+         :
+         : 5      0000000000404740 <<parser::command::arg_string::ArgString>::from_window>:
+    4.05 :   404740: push   %rbp
+    6.27 :   404741: mov    %rsp,%rbp
+    0.11 :   404744: push   %r15
+    0.11 :   404746: push   %r14
+    1.36 :   404748: push   %r12
+    2.81 :   40474a: push   %rbx
+    0.23 :   40474b: sub    $0x20,%rsp
+    0.91 :   40474f: cmp    $0x18,%rcx
+    4.50 :   404753: setae  %al
+    0.11 :   404756: cmp    $0x17,%rdx
+    0.33 :   40475a: setb   %r8b
+    2.17 :   40475e: or     %al,%r8b
+    2.69 :   404761: cmp    $0x1,%r8b
+    3.61 :   404765: jne    4047f6 <<parser::command::arg_string::ArgString>::from_window+0xb6>
+    0.00 :   40476b: cmp    %rdx,%rcx
+    0.90 :   40476e: ja     4048de <<parser::command::arg_string::ArgString>::from_window+0x19e>
+    0.00 :   404774: cmp    $0x17,%rcx
+    0.11 :   404778: jbe    404816 <<parser::command::arg_string::ArgString>::from_window+0xd6>
+    0.00 :   40477e: movabs $0x7fffffffffffffe8,%r14
+    1.00 :   404788: cmp    %r14,%rcx
+    0.11 :   40478b: ja     4048f3 <<parser::command::arg_string::ArgString>::from_window+0x1b3>
+    0.00 :   404791: lock incq 0x415a37(%rip)        # 81a1d0 <parser::process::tests::allocation_stats::ALLOCATIONS>
+    2.81 :   404799: lea    0x17(%rcx),%rax
+    0.00 :   40479d: add    $0x10,%r14
+    0.22 :   4047a1: mov    %rsi,%rbx
+    0.00 :   4047a4: mov    %rdi,%r15
+    0.00 :   4047a7: mov    %rcx,%r12
+    0.00 :   4047aa: and    %rax,%r14
+    0.11 :   4047ad: mov    %r14,%rdi
+    0.00 :   4047b0: call   *0x411c32(%rip)        # 8163e8 <malloc@GLIBC_2.2.5>
+    0.56 :   4047b6: test   %rax,%rax
+    0.00 :   4047b9: je     40490c <<parser::command::arg_string::ArgString>::from_window+0x1cc>
+    0.00 :   4047bf: movq   $0x1,(%rax)
+    0.11 :   4047c6: mov    %rax,%r14
+    0.00 :   4047c9: movq   $0x1,0x8(%rax)
+    0.11 :   4047d1: add    $0x10,%rax
+    0.00 :   4047d5: mov    %rbx,%rsi
+    0.00 :   4047d8: mov    %r12,%rdx
+    0.33 :   4047db: mov    %rax,%rdi
+    0.00 :   4047de: call   *0x411bcc(%rip)        # 8163b0 <memcpy@GLIBC_2.14>
+    0.00 :   4047e4: mov    $0xff,%al
+    0.11 :   4047e6: mov    %r14,(%r15)
+    0.00 :   4047e9: mov    %r12,0x8(%r15)
+    0.12 :   4047ed: mov    %al,0x17(%r15)
+    0.00 :   4047f1: jmp    4048d1 <<parser::command::arg_string::ArgString>::from_window+0x191>
+    0.00 :   4047f6: mov    0xf(%rsi),%rax
+    1.35 :   4047fa: vmovups (%rsi),%xmm0
+    1.12 :   4047fe: mov    %rax,0xf(%rdi)
+    3.81 :   404802: lea    -0x30f4cb(%rip),%rax        # f533e <parser::cmd_parse_table::YYDEFGOTO+0xc34d>
+    0.00 :   404809: movzbl (%rcx,%rax,1),%eax
+    5.61 :   40480d: vmovups %xmm0,(%rdi)
+    0.78 :   404811: jmp    4048ce <<parser::command::arg_string::ArgString>::from_window+0x18e>
+    0.00 :   404816: vxorps %xmm0,%xmm0,%xmm0
+    0.11 :   40481a: vmovaps %xmm0,-0x40(%rbp)
+    0.79 :   40481f: movq   $0x0,-0x31(%rbp)
+    0.00 :   404827: cmp    $0xf,%rcx
+    0.56 :   40482b: jbe    404844 <<parser::command::arg_string::ArgString>::from_window+0x104>
+    0.00 :   40482d: vmovups (%rsi),%xmm0
+    0.11 :   404831: vmovups -0x10(%rsi,%rcx,1),%xmm1
+    0.11 :   404837: vmovaps %xmm0,-0x40(%rbp)
+    0.22 :   40483c: vmovups %xmm1,-0x50(%rbp,%rcx,1)
+    0.22 :   404842: jmp    404894 <<parser::command::arg_string::ArgString>::from_window+0x154>
+    0.00 :   404844: cmp    $0x7,%rcx
+    0.00 :   404848: jbe    40485d <<parser::command::arg_string::ArgString>::from_window+0x11d>
+    0.00 :   40484a: mov    (%rsi),%rax
+    1.22 :   40484d: mov    -0x8(%rsi,%rcx,1),%rdx
+    0.22 :   404852: mov    %rax,-0x40(%rbp)
+    0.00 :   404856: mov    %rdx,-0x48(%rbp,%rcx,1)
+    0.22 :   40485b: jmp    404894 <<parser::command::arg_string::ArgString>::from_window+0x154>
+    0.00 :   40485d: cmp    $0x3,%rcx
+    0.22 :   404861: jbe    404872 <<parser::command::arg_string::ArgString>::from_window+0x132>
+    0.00 :   404863: mov    (%rsi),%eax
+    0.67 :   404865: mov    -0x4(%rsi,%rcx,1),%edx
+    0.11 :   404869: mov    %eax,-0x40(%rbp)
+    0.00 :   40486c: mov    %edx,-0x44(%rbp,%rcx,1)
+    0.00 :   404870: jmp    404894 <<parser::command::arg_string::ArgString>::from_window+0x154>
+    0.00 :   404872: test   %rcx,%rcx
+    1.37 :   404875: je     404894 <<parser::command::arg_string::ArgString>::from_window+0x154>
+    0.00 :   404877: movzbl (%rsi),%eax
+    0.33 :   40487a: mov    %al,-0x40(%rbp)
+    0.11 :   40487d: mov    %rcx,%rax
+    0.00 :   404880: shr    $1,%rax
+    0.00 :   404883: movzbl (%rsi,%rax,1),%edx
+    0.11 :   404887: mov    %dl,-0x40(%rbp,%rax,1)
+    0.35 :   40488b: movzbl -0x1(%rsi,%rcx,1),%edx
+    0.91 :   404890: mov    %dl,-0x41(%rbp,%rcx,1)
+    0.23 :   404894: lea    -0x30f55d(%rip),%rax        # f533e <parser::cmd_parse_table::YYDEFGOTO+0xc34d>
+    0.00 :   40489b: mov    -0x31(%rbp),%r11
+    9.34 :   40489f: movzbl -0x40(%rbp),%r10d
+    2.04 :   4048a4: mov    -0x3f(%rbp),%r9
+   11.61 :   4048a8: mov    -0x37(%rbp),%r8d
+    1.22 :   4048ac: movzwl -0x33(%rbp),%esi
+    0.11 :   4048b0: movzbl -0x31(%rbp),%edx
+    0.11 :   4048b4: movzbl (%rcx,%rax,1),%eax
+    0.00 :   4048b8: mov    %r11,0xf(%rdi)
+    0.00 :   4048bc: mov    %r10b,(%rdi)
+    0.00 :   4048bf: mov    %r9,0x1(%rdi)
+    0.00 :   4048c3: mov    %r8d,0x9(%rdi)
+    1.02 :   4048c7: mov    %si,0xd(%rdi)
+    0.33 :   4048cb: mov    %dl,0xf(%rdi)
+    0.45 :   4048ce: mov    %al,0x17(%rdi)
+    2.12 :   4048d1: add    $0x20,%rsp
+    0.22 :   4048d5: pop    %rbx
+    3.15 :   4048d6: pop    %r12
+    3.73 :   4048d8: pop    %r14
+    0.57 :   4048da: pop    %r15
+    6.28 :   4048dc: pop    %rbp
+    0.91 :   4048dd: ret
+    0.00 :   4048de: lea    0x3acc13(%rip),%rax        # 7b14f8 <parser::config::options::table::OPTIONS_TABLE+0xc550>
+    0.00 :   4048e5: mov    %rcx,%rsi
+    0.00 :   4048e8: xor    %edi,%edi
+    0.00 :   4048ea: mov    %rax,%rcx
+    0.00 :   4048ed: call   *0x411b15(%rip)        # 816408 <_DYNAMIC+0x298>
+    0.00 :   4048f3: lea    -0x342e52(%rip),%rdi        # c1aa8 <anon.ecf275e2301f6fe1ded2a96ea6d26f04.22.llvm.4170282401298458454>
+    0.00 :   4048fa: lea    0x39134f(%rip),%rdx        # 795c50 <anon.ecf275e2301f6fe1ded2a96ea6d26f04.23.llvm.4170282401298458454>
+    0.00 :   404901: mov    $0x23,%esi
+    0.00 :   404906: call   *0x411acc(%rip)        # 8163d8 <_DYNAMIC+0x268>
+    0.00 :   40490c: mov    $0x8,%edi
+    0.00 :   404911: mov    %r14,%rsi
+    0.00 :   404914: call   *0x411ade(%rip)        # 8163f8 <_DYNAMIC+0x288>

@@ -1,0 +1,217 @@
+file	csv_row
+profile-guided-upper-bound/stat-load/basea.base.csv	# started on Tue Oct  6 10:12:15 2026
+profile-guided-upper-bound/stat-load/basea.base.csv	
+profile-guided-upper-bound/stat-load/basea.base.csv	492865578,,cycles:u,168063788,83.00,,
+profile-guided-upper-bound/stat-load/basea.base.csv	1312348339,,instructions:u,167739403,83.00,,
+profile-guided-upper-bound/stat-load/basea.base.csv	50440852,,ls_bad_status2.stli_other:u,166247164,82.00,,
+profile-guided-upper-bound/stat-load/basea.base.csv	1418456,,branch-misses:u,167788348,83.00,,
+profile-guided-upper-bound/stat-load/basea.base.csv	21378287,,de_dis_uop_queue_empty_di0:u,167684773,83.00,,
+profile-guided-upper-bound/stat-load/basea.base.csv	13145101,,op_cache_hit_miss.op_cache_miss:u,166380224,83.00,,
+profile-guided-upper-bound/stat-load/basea.base.csv	16,,probe_parser:ctxparse_basea,200780740,100.00,,
+profile-guided-upper-bound/stat-load/basea.run.csv	# started on Tue Oct  6 10:12:15 2026
+profile-guided-upper-bound/stat-load/basea.run.csv	
+profile-guided-upper-bound/stat-load/basea.run.csv	14071462928,,cycles:u,3503325831,83.00,,
+profile-guided-upper-bound/stat-load/basea.run.csv	43293380805,,instructions:u,3503912043,83.00,,
+profile-guided-upper-bound/stat-load/basea.run.csv	1311150952,,ls_bad_status2.stli_other:u,3503256822,83.00,,
+profile-guided-upper-bound/stat-load/basea.run.csv	41063299,,branch-misses:u,3504684740,83.00,,
+profile-guided-upper-bound/stat-load/basea.run.csv	607640186,,de_dis_uop_queue_empty_di0:u,3504944808,83.00,,
+profile-guided-upper-bound/stat-load/basea.run.csv	486169249,,op_cache_hit_miss.op_cache_miss:u,3504662751,83.00,,
+profile-guided-upper-bound/stat-load/basea.run.csv	357,,probe_parser:ctxparse_basea,4204957399,100.00,,
+profile-guided-upper-bound/stat-load/baseb.base.csv	# started on Tue Oct  6 10:12:29 2026
+profile-guided-upper-bound/stat-load/baseb.base.csv	
+profile-guided-upper-bound/stat-load/baseb.base.csv	494395157,,cycles:u,168252293,83.00,,
+profile-guided-upper-bound/stat-load/baseb.base.csv	1336116249,,instructions:u,167656507,82.00,,
+profile-guided-upper-bound/stat-load/baseb.base.csv	50488887,,ls_bad_status2.stli_other:u,168900595,83.00,,
+profile-guided-upper-bound/stat-load/baseb.base.csv	1347461,,branch-misses:u,169233024,83.00,,
+profile-guided-upper-bound/stat-load/baseb.base.csv	22222479,,de_dis_uop_queue_empty_di0:u,168862142,83.00,,
+profile-guided-upper-bound/stat-load/baseb.base.csv	12831799,,op_cache_hit_miss.op_cache_miss:u,168248194,83.00,,
+profile-guided-upper-bound/stat-load/baseb.base.csv	16,,probe_parser:ctxparse_baseb,202230551,100.00,,
+profile-guided-upper-bound/stat-load/baseb.run.csv	# started on Tue Oct  6 10:12:30 2026
+profile-guided-upper-bound/stat-load/baseb.run.csv	
+profile-guided-upper-bound/stat-load/baseb.run.csv	14176820141,,cycles:u,3535293137,83.00,,
+profile-guided-upper-bound/stat-load/baseb.run.csv	42890046550,,instructions:u,3534549308,83.00,,
+profile-guided-upper-bound/stat-load/baseb.run.csv	1300302981,,ls_bad_status2.stli_other:u,3534719065,83.00,,
+profile-guided-upper-bound/stat-load/baseb.run.csv	41242731,,branch-misses:u,3534786912,83.00,,
+profile-guided-upper-bound/stat-load/baseb.run.csv	643192939,,de_dis_uop_queue_empty_di0:u,3535675881,83.00,,
+profile-guided-upper-bound/stat-load/baseb.run.csv	484551196,,op_cache_hit_miss.op_cache_miss:u,3535171237,83.00,,
+profile-guided-upper-bound/stat-load/baseb.run.csv	354,,probe_parser:ctxparse_baseb,4242039108,100.00,,
+profile-guided-upper-bound/stat-load/pgoa.base.csv	# started on Tue Oct  6 10:12:20 2026
+profile-guided-upper-bound/stat-load/pgoa.base.csv	
+profile-guided-upper-bound/stat-load/pgoa.base.csv	481871098,,cycles:u,166316476,83.00,,
+profile-guided-upper-bound/stat-load/pgoa.base.csv	1183242617,,instructions:u,165545766,83.00,,
+profile-guided-upper-bound/stat-load/pgoa.base.csv	52871905,,ls_bad_status2.stli_other:u,165805346,83.00,,
+profile-guided-upper-bound/stat-load/pgoa.base.csv	1414914,,branch-misses:u,164545496,82.00,,
+profile-guided-upper-bound/stat-load/pgoa.base.csv	21949624,,de_dis_uop_queue_empty_di0:u,166100700,83.00,,
+profile-guided-upper-bound/stat-load/pgoa.base.csv	12328214,,op_cache_hit_miss.op_cache_miss:u,165502401,83.00,,
+profile-guided-upper-bound/stat-load/pgoa.base.csv	16,,probe_parser:ctxparse_pgoa,198763237,100.00,,
+profile-guided-upper-bound/stat-load/pgoa.run.csv	# started on Tue Oct  6 10:12:20 2026
+profile-guided-upper-bound/stat-load/pgoa.run.csv	
+profile-guided-upper-bound/stat-load/pgoa.run.csv	14285250093,,cycles:u,3558201724,83.00,,
+profile-guided-upper-bound/stat-load/pgoa.run.csv	36741951286,,instructions:u,3558720863,83.00,,
+profile-guided-upper-bound/stat-load/pgoa.run.csv	1789477454,,ls_bad_status2.stli_other:u,3557920373,83.00,,
+profile-guided-upper-bound/stat-load/pgoa.run.csv	37636473,,branch-misses:u,3558092009,83.00,,
+profile-guided-upper-bound/stat-load/pgoa.run.csv	541863286,,de_dis_uop_queue_empty_di0:u,3559783494,83.00,,
+profile-guided-upper-bound/stat-load/pgoa.run.csv	506996155,,op_cache_hit_miss.op_cache_miss:u,3559462087,83.00,,
+profile-guided-upper-bound/stat-load/pgoa.run.csv	365,,probe_parser:ctxparse_pgoa,4270436110,100.00,,
+profile-guided-upper-bound/stat-load/pgob.base.csv	# started on Tue Oct  6 10:12:25 2026
+profile-guided-upper-bound/stat-load/pgob.base.csv	
+profile-guided-upper-bound/stat-load/pgob.base.csv	610825272,,cycles:u,208913756,83.00,,
+profile-guided-upper-bound/stat-load/pgob.base.csv	1159686612,,instructions:u,208462511,83.00,,
+profile-guided-upper-bound/stat-load/pgob.base.csv	39405065,,ls_bad_status2.stli_other:u,209290885,83.00,,
+profile-guided-upper-bound/stat-load/pgob.base.csv	1496881,,branch-misses:u,210141981,84.00,,
+profile-guided-upper-bound/stat-load/pgob.base.csv	45074635,,de_dis_uop_queue_empty_di0:u,208634947,83.00,,
+profile-guided-upper-bound/stat-load/pgob.base.csv	19135531,,op_cache_hit_miss.op_cache_miss:u,209390295,83.00,,
+profile-guided-upper-bound/stat-load/pgob.base.csv	16,,probe_parser:ctxparse_pgob,250966875,100.00,,
+profile-guided-upper-bound/stat-load/pgob.run.csv	# started on Tue Oct  6 10:12:25 2026
+profile-guided-upper-bound/stat-load/pgob.run.csv	
+profile-guided-upper-bound/stat-load/pgob.run.csv	13170165161,,cycles:u,3287431385,83.00,,
+profile-guided-upper-bound/stat-load/pgob.run.csv	28788891079,,instructions:u,3286616904,83.00,,
+profile-guided-upper-bound/stat-load/pgob.run.csv	1231391707,,ls_bad_status2.stli_other:u,3286906251,83.00,,
+profile-guided-upper-bound/stat-load/pgob.run.csv	33393579,,branch-misses:u,3286859846,83.00,,
+profile-guided-upper-bound/stat-load/pgob.run.csv	824783296,,de_dis_uop_queue_empty_di0:u,3286046798,83.00,,
+profile-guided-upper-bound/stat-load/pgob.run.csv	510319860,,op_cache_hit_miss.op_cache_miss:u,3288188336,83.00,,
+profile-guided-upper-bound/stat-load/pgob.run.csv	287,,probe_parser:ctxparse_pgob,3944409904,100.00,,
+profile-guided-upper-bound/stat-load2/basea.base.csv	# started on Tue Oct  6 10:15:45 2026
+profile-guided-upper-bound/stat-load2/basea.base.csv	
+profile-guided-upper-bound/stat-load2/basea.base.csv	495031447,,cycles:u,169232009,83.00,,
+profile-guided-upper-bound/stat-load2/basea.base.csv	1325990503,,instructions:u,168625863,83.00,,
+profile-guided-upper-bound/stat-load2/basea.base.csv	51371220,,ls_bad_status2.stli_other:u,169336162,83.00,,
+profile-guided-upper-bound/stat-load2/basea.base.csv	1420619,,branch-misses:u,170595205,83.00,,
+profile-guided-upper-bound/stat-load2/basea.base.csv	22946110,,de_dis_uop_queue_empty_di0:u,170554866,83.00,,
+profile-guided-upper-bound/stat-load2/basea.base.csv	13323252,,op_cache_hit_miss.op_cache_miss:u,169479855,83.00,,
+profile-guided-upper-bound/stat-load2/basea.base.csv	16,,probe_parser:ctxparse_basea,203564792,100.00,,
+profile-guided-upper-bound/stat-load2/basea.run.csv	# started on Tue Oct  6 10:15:45 2026
+profile-guided-upper-bound/stat-load2/basea.run.csv	
+profile-guided-upper-bound/stat-load2/basea.run.csv	14371586454,,cycles:u,3572914433,83.00,,
+profile-guided-upper-bound/stat-load2/basea.run.csv	43495845880,,instructions:u,3573490018,83.00,,
+profile-guided-upper-bound/stat-load2/basea.run.csv	1305559858,,ls_bad_status2.stli_other:u,3574020884,83.00,,
+profile-guided-upper-bound/stat-load2/basea.run.csv	41364362,,branch-misses:u,3573431380,83.00,,
+profile-guided-upper-bound/stat-load2/basea.run.csv	659315293,,de_dis_uop_queue_empty_di0:u,3573501656,83.00,,
+profile-guided-upper-bound/stat-load2/basea.run.csv	502050695,,op_cache_hit_miss.op_cache_miss:u,3571702434,83.00,,
+profile-guided-upper-bound/stat-load2/basea.run.csv	359,,probe_parser:ctxparse_basea,4287812161,100.00,,
+profile-guided-upper-bound/stat-load2/baseb.base.csv	# started on Tue Oct  6 10:15:59 2026
+profile-guided-upper-bound/stat-load2/baseb.base.csv	
+profile-guided-upper-bound/stat-load2/baseb.base.csv	483305731,,cycles:u,165909841,83.00,,
+profile-guided-upper-bound/stat-load2/baseb.base.csv	1327675221,,instructions:u,165501603,83.00,,
+profile-guided-upper-bound/stat-load2/baseb.base.csv	49795188,,ls_bad_status2.stli_other:u,165418830,83.00,,
+profile-guided-upper-bound/stat-load2/baseb.base.csv	1420811,,branch-misses:u,166015097,83.00,,
+profile-guided-upper-bound/stat-load2/baseb.base.csv	21382412,,de_dis_uop_queue_empty_di0:u,165913533,83.00,,
+profile-guided-upper-bound/stat-load2/baseb.base.csv	13317784,,op_cache_hit_miss.op_cache_miss:u,165835081,83.00,,
+profile-guided-upper-bound/stat-load2/baseb.base.csv	16,,probe_parser:ctxparse_baseb,198918797,100.00,,
+profile-guided-upper-bound/stat-load2/baseb.run.csv	# started on Tue Oct  6 10:16:00 2026
+profile-guided-upper-bound/stat-load2/baseb.run.csv	
+profile-guided-upper-bound/stat-load2/baseb.run.csv	14088784408,,cycles:u,3509174447,83.00,,
+profile-guided-upper-bound/stat-load2/baseb.run.csv	42911646914,,instructions:u,3510694299,83.00,,
+profile-guided-upper-bound/stat-load2/baseb.run.csv	1308580149,,ls_bad_status2.stli_other:u,3509414057,83.00,,
+profile-guided-upper-bound/stat-load2/baseb.run.csv	40519795,,branch-misses:u,3509697841,83.00,,
+profile-guided-upper-bound/stat-load2/baseb.run.csv	614995489,,de_dis_uop_queue_empty_di0:u,3510165603,83.00,,
+profile-guided-upper-bound/stat-load2/baseb.run.csv	477600530,,op_cache_hit_miss.op_cache_miss:u,3508478453,83.00,,
+profile-guided-upper-bound/stat-load2/baseb.run.csv	354,,probe_parser:ctxparse_baseb,4211524940,100.00,,
+profile-guided-upper-bound/stat-load2/pgoa.base.csv	# started on Tue Oct  6 10:15:50 2026
+profile-guided-upper-bound/stat-load2/pgoa.base.csv	
+profile-guided-upper-bound/stat-load2/pgoa.base.csv	478193631,,cycles:u,160281734,83.00,,
+profile-guided-upper-bound/stat-load2/pgoa.base.csv	1162017442,,instructions:u,160131165,83.00,,
+profile-guided-upper-bound/stat-load2/pgoa.base.csv	52805309,,ls_bad_status2.stli_other:u,160583076,83.00,,
+profile-guided-upper-bound/stat-load2/pgoa.base.csv	1360303,,branch-misses:u,161145289,83.00,,
+profile-guided-upper-bound/stat-load2/pgoa.base.csv	20320164,,de_dis_uop_queue_empty_di0:u,160515944,83.00,,
+profile-guided-upper-bound/stat-load2/pgoa.base.csv	12817364,,op_cache_hit_miss.op_cache_miss:u,158606047,82.00,,
+profile-guided-upper-bound/stat-load2/pgoa.base.csv	16,,probe_parser:ctxparse_pgoa,192252651,100.00,,
+profile-guided-upper-bound/stat-load2/pgoa.run.csv	# started on Tue Oct  6 10:15:50 2026
+profile-guided-upper-bound/stat-load2/pgoa.run.csv	
+profile-guided-upper-bound/stat-load2/pgoa.run.csv	14299030429,,cycles:u,3556604185,83.00,,
+profile-guided-upper-bound/stat-load2/pgoa.run.csv	36429733229,,instructions:u,3556212402,83.00,,
+profile-guided-upper-bound/stat-load2/pgoa.run.csv	1783072838,,ls_bad_status2.stli_other:u,3556911904,83.00,,
+profile-guided-upper-bound/stat-load2/pgoa.run.csv	36885304,,branch-misses:u,3556756043,83.00,,
+profile-guided-upper-bound/stat-load2/pgoa.run.csv	526272785,,de_dis_uop_queue_empty_di0:u,3557291969,83.00,,
+profile-guided-upper-bound/stat-load2/pgoa.run.csv	495919118,,op_cache_hit_miss.op_cache_miss:u,3556011252,83.00,,
+profile-guided-upper-bound/stat-load2/pgoa.run.csv	362,,probe_parser:ctxparse_pgoa,4267957551,100.00,,
+profile-guided-upper-bound/stat-load2/pgob.base.csv	# started on Tue Oct  6 10:15:54 2026
+profile-guided-upper-bound/stat-load2/pgob.base.csv	
+profile-guided-upper-bound/stat-load2/pgob.base.csv	474685238,,cycles:u,163827754,83.00,,
+profile-guided-upper-bound/stat-load2/pgob.base.csv	1163478325,,instructions:u,163830297,83.00,,
+profile-guided-upper-bound/stat-load2/pgob.base.csv	53054991,,ls_bad_status2.stli_other:u,164646425,83.00,,
+profile-guided-upper-bound/stat-load2/pgob.base.csv	1335645,,branch-misses:u,164421461,83.00,,
+profile-guided-upper-bound/stat-load2/pgob.base.csv	19886962,,de_dis_uop_queue_empty_di0:u,163004181,82.00,,
+profile-guided-upper-bound/stat-load2/pgob.base.csv	12748092,,op_cache_hit_miss.op_cache_miss:u,164303457,83.00,,
+profile-guided-upper-bound/stat-load2/pgob.base.csv	16,,probe_parser:ctxparse_pgob,196806715,100.00,,
+profile-guided-upper-bound/stat-load2/pgob.run.csv	# started on Tue Oct  6 10:15:55 2026
+profile-guided-upper-bound/stat-load2/pgob.run.csv	
+profile-guided-upper-bound/stat-load2/pgob.run.csv	14531144122,,cycles:u,3620752581,83.00,,
+profile-guided-upper-bound/stat-load2/pgob.run.csv	36728252268,,instructions:u,3620755151,83.00,,
+profile-guided-upper-bound/stat-load2/pgob.run.csv	1768261568,,ls_bad_status2.stli_other:u,3620828370,83.00,,
+profile-guided-upper-bound/stat-load2/pgob.run.csv	38340603,,branch-misses:u,3621850001,83.00,,
+profile-guided-upper-bound/stat-load2/pgob.run.csv	528056085,,de_dis_uop_queue_empty_di0:u,3621683391,83.00,,
+profile-guided-upper-bound/stat-load2/pgob.run.csv	504399232,,op_cache_hit_miss.op_cache_miss:u,3620760056,83.00,,
+profile-guided-upper-bound/stat-load2/pgob.run.csv	365,,probe_parser:ctxparse_pgob,4345325910,100.00,,
+profile-guided-upper-bound/stat-parse/basea.base.csv	# started on Tue Oct  6 10:11:05 2026
+profile-guided-upper-bound/stat-parse/basea.base.csv	
+profile-guided-upper-bound/stat-parse/basea.base.csv	485027200,,cycles:u,165621150,82.00,,
+profile-guided-upper-bound/stat-parse/basea.base.csv	1310093717,,instructions:u,166437000,83.00,,
+profile-guided-upper-bound/stat-parse/basea.base.csv	49927688,,ls_bad_status2.stli_other:u,167258183,83.00,,
+profile-guided-upper-bound/stat-parse/basea.base.csv	1406791,,branch-misses:u,168189577,83.00,,
+profile-guided-upper-bound/stat-parse/basea.base.csv	20963718,,de_dis_uop_queue_empty_di0:u,167942407,83.00,,
+profile-guided-upper-bound/stat-parse/basea.base.csv	12904573,,op_cache_hit_miss.op_cache_miss:u,167335563,83.00,,
+profile-guided-upper-bound/stat-parse/basea.base.csv	16,,probe_parser:ctxparse_basea,200556776,100.00,,
+profile-guided-upper-bound/stat-parse/basea.run.csv	# started on Tue Oct  6 10:11:06 2026
+profile-guided-upper-bound/stat-parse/basea.run.csv	
+profile-guided-upper-bound/stat-parse/basea.run.csv	14099236147,,cycles:u,3507612256,83.00,,
+profile-guided-upper-bound/stat-parse/basea.run.csv	46389167307,,instructions:u,3507176119,83.00,,
+profile-guided-upper-bound/stat-parse/basea.run.csv	915245588,,ls_bad_status2.stli_other:u,3507627107,83.00,,
+profile-guided-upper-bound/stat-parse/basea.run.csv	52606242,,branch-misses:u,3507306111,83.00,,
+profile-guided-upper-bound/stat-parse/basea.run.csv	784334758,,de_dis_uop_queue_empty_di0:u,3507444231,83.00,,
+profile-guided-upper-bound/stat-parse/basea.run.csv	565831235,,op_cache_hit_miss.op_cache_miss:u,3507753786,83.00,,
+profile-guided-upper-bound/stat-parse/basea.run.csv	706,,probe_parser:ctxparse_basea,4208983922,100.00,,
+profile-guided-upper-bound/stat-parse/baseb.base.csv	# started on Tue Oct  6 10:11:20 2026
+profile-guided-upper-bound/stat-parse/baseb.base.csv	
+profile-guided-upper-bound/stat-parse/baseb.base.csv	493092029,,cycles:u,170501075,83.00,,
+profile-guided-upper-bound/stat-parse/baseb.base.csv	1329789737,,instructions:u,169709891,83.00,,
+profile-guided-upper-bound/stat-parse/baseb.base.csv	49855468,,ls_bad_status2.stli_other:u,170098551,83.00,,
+profile-guided-upper-bound/stat-parse/baseb.base.csv	1410311,,branch-misses:u,169991044,83.00,,
+profile-guided-upper-bound/stat-parse/baseb.base.csv	21984878,,de_dis_uop_queue_empty_di0:u,170252523,83.00,,
+profile-guided-upper-bound/stat-parse/baseb.base.csv	12922584,,op_cache_hit_miss.op_cache_miss:u,169034601,82.00,,
+profile-guided-upper-bound/stat-parse/baseb.base.csv	16,,probe_parser:ctxparse_baseb,203917537,100.00,,
+profile-guided-upper-bound/stat-parse/baseb.run.csv	# started on Tue Oct  6 10:11:21 2026
+profile-guided-upper-bound/stat-parse/baseb.run.csv	
+profile-guided-upper-bound/stat-parse/baseb.run.csv	14094907456,,cycles:u,3515191736,83.00,,
+profile-guided-upper-bound/stat-parse/baseb.run.csv	46613515388,,instructions:u,3513319250,83.00,,
+profile-guided-upper-bound/stat-parse/baseb.run.csv	923309516,,ls_bad_status2.stli_other:u,3514070171,83.00,,
+profile-guided-upper-bound/stat-parse/baseb.run.csv	53065894,,branch-misses:u,3515483222,83.00,,
+profile-guided-upper-bound/stat-parse/baseb.run.csv	791794947,,de_dis_uop_queue_empty_di0:u,3514497301,83.00,,
+profile-guided-upper-bound/stat-parse/baseb.run.csv	558875892,,op_cache_hit_miss.op_cache_miss:u,3516097995,83.00,,
+profile-guided-upper-bound/stat-parse/baseb.run.csv	709,,probe_parser:ctxparse_baseb,4217731935,100.00,,
+profile-guided-upper-bound/stat-parse/pgoa.base.csv	# started on Tue Oct  6 10:11:10 2026
+profile-guided-upper-bound/stat-parse/pgoa.base.csv	
+profile-guided-upper-bound/stat-parse/pgoa.base.csv	467092469,,cycles:u,159894706,83.00,,
+profile-guided-upper-bound/stat-parse/pgoa.base.csv	1171723501,,instructions:u,159610564,83.00,,
+profile-guided-upper-bound/stat-parse/pgoa.base.csv	52540373,,ls_bad_status2.stli_other:u,159548336,83.00,,
+profile-guided-upper-bound/stat-parse/pgoa.base.csv	1403233,,branch-misses:u,159578208,83.00,,
+profile-guided-upper-bound/stat-parse/pgoa.base.csv	19900337,,de_dis_uop_queue_empty_di0:u,159648977,83.00,,
+profile-guided-upper-bound/stat-parse/pgoa.base.csv	12240651,,op_cache_hit_miss.op_cache_miss:u,160007034,83.00,,
+profile-guided-upper-bound/stat-parse/pgoa.base.csv	16,,probe_parser:ctxparse_pgoa,191657565,100.00,,
+profile-guided-upper-bound/stat-parse/pgoa.run.csv	# started on Tue Oct  6 10:11:11 2026
+profile-guided-upper-bound/stat-parse/pgoa.run.csv	
+profile-guided-upper-bound/stat-parse/pgoa.run.csv	14444990274,,cycles:u,3592944204,83.00,,
+profile-guided-upper-bound/stat-parse/pgoa.run.csv	39288775875,,instructions:u,3592993867,83.00,,
+profile-guided-upper-bound/stat-parse/pgoa.run.csv	1652629888,,ls_bad_status2.stli_other:u,3592921230,83.00,,
+profile-guided-upper-bound/stat-parse/pgoa.run.csv	43998459,,branch-misses:u,3593924604,83.00,,
+profile-guided-upper-bound/stat-parse/pgoa.run.csv	542760084,,de_dis_uop_queue_empty_di0:u,3593983983,83.00,,
+profile-guided-upper-bound/stat-parse/pgoa.run.csv	735421811,,op_cache_hit_miss.op_cache_miss:u,3592309862,83.00,,
+profile-guided-upper-bound/stat-parse/pgoa.run.csv	752,,probe_parser:ctxparse_pgoa,4311815550,100.00,,
+profile-guided-upper-bound/stat-parse/pgob.base.csv	# started on Tue Oct  6 10:11:15 2026
+profile-guided-upper-bound/stat-parse/pgob.base.csv	
+profile-guided-upper-bound/stat-parse/pgob.base.csv	474839355,,cycles:u,160144776,83.00,,
+profile-guided-upper-bound/stat-parse/pgob.base.csv	1162751358,,instructions:u,161369311,83.00,,
+profile-guided-upper-bound/stat-parse/pgob.base.csv	52695748,,ls_bad_status2.stli_other:u,161767912,83.00,,
+profile-guided-upper-bound/stat-parse/pgob.base.csv	1332231,,branch-misses:u,161539480,83.00,,
+profile-guided-upper-bound/stat-parse/pgob.base.csv	20984004,,de_dis_uop_queue_empty_di0:u,161757324,83.00,,
+profile-guided-upper-bound/stat-parse/pgob.base.csv	12617591,,op_cache_hit_miss.op_cache_miss:u,160362812,82.00,,
+profile-guided-upper-bound/stat-parse/pgob.base.csv	16,,probe_parser:ctxparse_pgob,193388323,100.00,,
+profile-guided-upper-bound/stat-parse/pgob.run.csv	# started on Tue Oct  6 10:11:16 2026
+profile-guided-upper-bound/stat-parse/pgob.run.csv	
+profile-guided-upper-bound/stat-parse/pgob.run.csv	14517863790,,cycles:u,3609278869,83.00,,
+profile-guided-upper-bound/stat-parse/pgob.run.csv	38602020967,,instructions:u,3609311612,83.00,,
+profile-guided-upper-bound/stat-parse/pgob.run.csv	1694635590,,ls_bad_status2.stli_other:u,3609495708,83.00,,
+profile-guided-upper-bound/stat-parse/pgob.run.csv	43567068,,branch-misses:u,3609445461,83.00,,
+profile-guided-upper-bound/stat-parse/pgob.run.csv	614408698,,de_dis_uop_queue_empty_di0:u,3608194312,83.00,,
+profile-guided-upper-bound/stat-parse/pgob.run.csv	733484374,,op_cache_hit_miss.op_cache_miss:u,3609625883,83.00,,
+profile-guided-upper-bound/stat-parse/pgob.run.csv	739,,probe_parser:ctxparse_pgob,4331070369,100.00,,

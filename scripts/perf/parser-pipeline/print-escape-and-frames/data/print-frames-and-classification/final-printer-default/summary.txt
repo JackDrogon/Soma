@@ -1,0 +1,20 @@
+TRACE perf-stat probe label=p6a symbol='<parser::command::arguments::CommandPrinter>::list' address=0x00000000004f4d30
+TRACE perf-stat start label=p6a kind=base filter=^nomatch$
+TRACE perf-stat start label=p6a kind=run filter=^print-real/default-bindings308$
+TRACE perf-stat probe label=pra symbol='<parser::command::arguments::CommandPrinter>::list' address=0x00000000004f5040
+TRACE perf-stat start label=pra kind=base filter=^nomatch$
+TRACE perf-stat start label=pra kind=run filter=^print-real/default-bindings308$
+TRACE perf-stat probe label=prb symbol='<parser::command::arguments::CommandPrinter>::list' address=0x00000000004f5040
+TRACE perf-stat start label=prb kind=base filter=^nomatch$
+TRACE perf-stat start label=prb kind=run filter=^print-real/default-bindings308$
+TRACE perf-stat probe label=p6b symbol='<parser::command::arguments::CommandPrinter>::list' address=0x00000000004f4d30
+TRACE perf-stat start label=p6b kind=base filter=^nomatch$
+TRACE perf-stat start label=p6b kind=run filter=^print-real/default-bindings308$
+per iteration                        p6a           pra           prb           p6b
+iterations                         37601         63639         63813         35240
+cycles:u                      3.6547e+05    2.1183e+05    2.1354e+05    3.7124e+05
+instructions:u                1.1159e+06    6.4706e+05    6.4694e+05    1.1152e+06
+ls_bad_status2.stli_other:u         28932        4922.1        4904.5         28799
+branch-misses:u                   1317.6        597.99        608.66        1347.7
+de_dis_uop_queue_empty_di0:u         13512         11301         11209         14215
+op_cache_hit_miss.op_cache_miss:u        1297.2         15067         14778        1331.1

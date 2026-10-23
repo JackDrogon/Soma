@@ -116,25 +116,25 @@ pub(crate) fn synthetic_handler(spec: &'static CommandSpec) -> Option<CmdExec> {
 
 pub(crate) static WAIT_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::AttachSession,
-    name: c"test-queue-wait",
-    description: c"",
+    name: "test-queue-wait",
+    description: "",
     alias: None,
     args: ArgumentParseSpec {
-        template: c"",
+        template: "",
         lower: 0,
         upper: 0,
         cb: None,
     },
-    usage: c"",
+    usage: "",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec::NONE,
     flags: CmdEntryFlags::empty(),
 };
 
 static RECORD_ENTRY: CommandSpec = CommandSpec {
-    name: c"test-queue-record",
+    name: "test-queue-record",
     args: ArgumentParseSpec {
-        template: c"",
+        template: "",
         lower: 1,
         upper: 1,
         cb: None,
@@ -142,7 +142,7 @@ static RECORD_ENTRY: CommandSpec = CommandSpec {
     ..WAIT_ENTRY
 };
 static TRACE_ENTRY: CommandSpec = CommandSpec {
-    name: c"test-queue-trace",
+    name: "test-queue-trace",
     ..RECORD_ENTRY
 };
 
@@ -202,9 +202,9 @@ pub(crate) fn synthetic_batch(
         .parse(
             &mut values,
             spec.name
-                .to_bytes(),
+                .as_bytes(),
             spec.usage
-                .to_bytes(),
+                .as_bytes(),
         )
         .unwrap();
     let mut list = CmdList::new(
@@ -413,7 +413,7 @@ pub(crate) fn insert_session(registry: &mut ModelRegistry, name: &[u8], attached
     for _ in 0..attached {
         session.note_attached_client();
     }
-    let key = registry.insert_session(Box::new(session));
+    let key = registry.insert_session(session);
     registry
         .session_mut(key)
         .unwrap()

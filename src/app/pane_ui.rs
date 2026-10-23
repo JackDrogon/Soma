@@ -6,7 +6,7 @@ mod tests {
     use crate::app::core::test_support::test_core;
     use crate::kernel::colour::Colour;
     use crate::kernel::model_key::PaneKey;
-    use crate::kernel::slots::GenerationalKey;
+    use crate::kernel::slots::Key;
     use crate::kernel::theme::ClientTheme;
     use crate::mux::window::Panes;
     use crate::runtime::DeadlineDispatchOrder;
@@ -283,8 +283,18 @@ mod tests {
         });
         let next =
             crate::server::pane_create::add_pane(core.server_borrow(), window, None, 0, Default::default());
-        assert_eq!(next.slot(), key.slot());
-        assert_ne!(next.generation(), key.generation());
+        assert_eq!(
+            next.data()
+                .slot(),
+            key.data()
+                .slot()
+        );
+        assert_ne!(
+            next.data()
+                .generation(),
+            key.data()
+                .generation()
+        );
         assert_eq!(
             core.ui_borrow()
                 .with_pane_ui(next, |ui| ui.last_theme()),
@@ -296,7 +306,6 @@ mod tests {
     mod nested_access {
         use super::CoreState;
         use crate::kernel::model_key::PaneKey;
-        use crate::kernel::slots::GenerationalKey;
         use std::panic::{AssertUnwindSafe, catch_unwind};
 
         #[test]

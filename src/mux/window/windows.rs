@@ -8,6 +8,7 @@ use super::{
     WindowRegistryMut,
 };
 use crate::config::options::{OptionOwner, OptionScope, OptionStore};
+use crate::deadline::{DeadlineKind, DeadlineOwner};
 use crate::kernel::border::PaneBorderLines;
 use crate::kernel::geometry::Size;
 use crate::kernel::geometry::{Point, Rect};
@@ -18,13 +19,12 @@ use crate::mux::layout::layout_floating_pane;
 use crate::mux::options::OptionViews;
 use crate::mux::spawn::OwnedRespawnRequest;
 use crate::mux::{MuxBorrow, MuxEffect, MuxEffects};
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::command_words::cmd_stringify_words;
 use crate::platform::log::LogBytes;
 use crate::platform::text_diagnostics::clean_name;
 use crate::process::{PaneIo, PaneProcess};
 use crate::runtime::IoResources;
-use crate::runtime::{DeadlineKind, DeadlineOwner};
+use crate::text::c_string_bytes;
 use crate::text::width::WidthTable;
 use bstr::BString;
 use jiff::Timestamp;
@@ -636,7 +636,7 @@ impl<'a> Windows<'a> {
             (scrollbar, scrollbar_position),
         );
         // Step 2: bind identity and publish the window before companion registration.
-        input.with_registry_mut(|registry| WindowRegistryMut::new(registry).create_window(Box::new(window)))
+        input.with_registry_mut(|registry| WindowRegistryMut::new(registry).create_window(window))
     }
 
     /// Port of `window_create()`: finishes activity/logging after the caller registers the UI companion.
@@ -671,7 +671,7 @@ impl<'a> Windows<'a> {
     /// Port of `window_destroy()`: takes storage only after all retained panes and references are gone.
     /// Live windows or parents with retained panes are left intact; invalid keys/counts are fatal invariants.
     /// The caller retires UI and drops the returned owner after the registry borrow ends.
-    pub fn reclaim_window_storage(&self, key: WindowKey) -> Option<Box<Window>> {
+    pub fn reclaim_window_storage(&self, key: WindowKey) -> Option<Window> {
         let removed = self
             .input
             .with_registry_mut(|registry| registry.take_destroyed_window_if_orphaned(key));
@@ -1455,7 +1455,7 @@ impl<'a> Windows<'a> {
             (b"bottom-left".as_slice(), CoordinateTarget::BottomLeft),
             (b"bottom-right".as_slice(), CoordinateTarget::BottomRight),
         ];
-        let value = crate::platform::bytes::c_string_bytes(value);
+        let value = crate::text::c_string_bytes(value);
         let (_, target) = TARGETS
             .iter()
             .find(|(name, _)| value.eq_ignore_ascii_case(name))?;
@@ -2191,7 +2191,7 @@ mod tests {
         use crate::ui::mode::panes::WindowPanesFlags;
 
         static HIDDEN: ModeFixture =
-            ModeFixture::new(&HIDDEN, c"hide-scrollbars", WindowPanesFlags::HIDE_SCROLLBARS, |context, ()| {
+            ModeFixture::new(&HIDDEN, "hide-scrollbars", WindowPanesFlags::HIDE_SCROLLBARS, |context, ()| {
                 context
                     .ui()
                     .mux()
@@ -2608,7 +2608,7 @@ mod tests {
             let pane = mux.with_registry_and_screens_mut(|registry, records| {
                 let settings = crate::mux::emulator_settings::default_emulator_settings().window_defaults;
                 let (pane, screens, _, _) = Pane::new(mux, window, 80, 24, settings);
-                let pane = PaneRecordsMut::new(registry).create_pane(Box::new(pane));
+                let pane = PaneRecordsMut::new(registry).create_pane(pane);
                 records
                     .register(pane, screens)
                     .unwrap();
@@ -2957,7 +2957,7 @@ mod tests {
             let window = mux.with_registry_mut(|registry| {
                 registry
                     .window_registry_mut()
-                    .create_window(Box::new(test_support::window_empty()))
+                    .create_window(test_support::window_empty())
             });
             for (value, expected) in [
                 (0, PaneStatus::Off),
@@ -3010,7 +3010,7 @@ mod tests {
                 .with_registry_mut(|registry| {
                     let window = registry
                         .window_registry_mut()
-                        .create_window(Box::new(window_empty()));
+                        .create_window(window_empty());
                     registry
                         .pin_window(window)
                         .unwrap();
@@ -3615,7 +3615,7 @@ mod tests {
                 let key = mux.with_registry_mut(|registry| {
                     let key = registry
                         .window_registry_mut()
-                        .create_window(Box::new(window_empty()));
+                        .create_window(window_empty());
                     registry
                         .pin_window(key)
                         .unwrap();
@@ -3654,7 +3654,7 @@ mod tests {
                     .with_registry_mut(|registry| {
                         let key = registry
                             .window_registry_mut()
-                            .create_window(Box::new(window_empty()));
+                            .create_window(window_empty());
                         registry
                             .pin_window(key)
                             .unwrap();
@@ -3689,7 +3689,7 @@ mod tests {
                 let mut registry = ModelRegistry::new();
                 let key = registry
                     .window_registry_mut()
-                    .create_window(Box::new(window_empty()));
+                    .create_window(window_empty());
                 registry
                     .retain_window_link(key)
                     .unwrap();
@@ -3746,7 +3746,7 @@ mod tests {
             let mut registry = ModelRegistry::new();
             let key = registry
                 .window_registry_mut()
-                .create_window(Box::new(window_empty()));
+                .create_window(window_empty());
             assert_eq!(registry.window_key_by_id(WindowId::new(0)), Some(key));
             assert_eq!(
                 registry
@@ -3906,8 +3906,8 @@ mod tests {
                 let mut registry = ModelRegistry::new();
                 let window = registry
                     .window_registry_mut()
-                    .create_window(Box::new(window_empty()));
-                let mut owner = Box::new(Pane::empty());
+                    .create_window(window_empty());
+                let mut owner = Pane::empty();
                 owner.move_to_window(window);
                 let pane = PaneRecordsMut::new(&mut registry).create_pane(owner);
                 registry
@@ -4168,7 +4168,7 @@ mod tests {
         fn window(core: &CoreState) -> WindowKey {
             core.mux_borrow()
                 .with_registry_mut(|registry| {
-                    let mut window = Box::new(test_support::window(core, Size::default()));
+                    let mut window = test_support::window(core, Size::default());
                     window.set_pixels(Size {
                         width: 9,
                         height: 11,

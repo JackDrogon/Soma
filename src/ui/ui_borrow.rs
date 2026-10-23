@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::client::{Client, ClientBorrow};
+use crate::deadline::ModeInstance;
 use crate::emulator::emulator_state::EmulatorState;
 use crate::emulator::grid::HistoryClock;
 use crate::emulator::hyperlinks::HyperlinkStore;
@@ -16,7 +17,6 @@ use crate::format::FormatBorrow;
 use crate::kernel::CompanionSlots;
 use crate::kernel::model_key::{ClientKey, PaneKey, WindowKey};
 use crate::mux::MuxBorrow;
-use crate::runtime::ModeInstance;
 use crate::ui::client_view::ClientViewState;
 use crate::ui::client_view_store::ClientViewStore;
 use crate::ui::mode::ModeBorrow;

@@ -149,9 +149,9 @@ mod tests {
             .client_borrow()
             .bindings();
         let key = Key::from_char('x');
-        let default = bind(&core, c"removed-lease", key, None, false);
+        let default = bind(&core, b"removed-lease", key, None, false);
         save_binding_defaults(bindings);
-        let current = bind(&core, c"removed-lease", key, None, true);
+        let current = bind(&core, b"removed-lease", key, None, true);
         let lease = bindings
             .acquire(b"removed-lease", false)
             .unwrap();
@@ -256,9 +256,9 @@ mod tests {
         let _core = test_core();
         let clients = _core.client_borrow();
         {
-            let name = c"kbt-refs";
+            let name = b"kbt-refs";
             let reference =
-                KeyTableRef::lookup(clients.bindings(), name.to_bytes(), true).expect("table should be created");
+                KeyTableRef::lookup(clients.bindings(), name, true).expect("table should be created");
             assert_eq!(Rc::strong_count(&reference.table), 2, "the list and handle each own a reference");
             assert!(
                 reference
@@ -266,13 +266,13 @@ mod tests {
                     .is_empty()
             );
             assert!(
-                KeyTableRef::lookup(clients.bindings(), name.to_bytes(), true)
+                KeyTableRef::lookup(clients.bindings(), name, true)
                     .expect("table exists")
                     .ptr_eq(&reference)
             );
 
             let list = bind(&_core, name, Key::from_char('r'), None, false);
-            remove_key_table(clients, name.to_bytes());
+            remove_key_table(clients, name);
             assert!(table(&_core, name).is_none(), "the table left the list");
             assert_eq!(Rc::strong_count(&reference.table), 1);
             assert!(
@@ -284,13 +284,12 @@ mod tests {
             );
             assert_eq!(Rc::strong_count(&list), 2);
 
-            let recreated =
-                KeyTableRef::lookup(clients.bindings(), name.to_bytes(), true).expect("table recreated");
+            let recreated = KeyTableRef::lookup(clients.bindings(), name, true).expect("table recreated");
             assert!(!recreated.ptr_eq(&reference), "the name is free for a new table");
 
             drop(reference);
             assert_eq!(Rc::strong_count(&list), 1, "the last reference freed the bindings");
-            remove_key_table(clients, name.to_bytes());
+            remove_key_table(clients, name);
             assert!(table(&_core, name).is_none());
         }
     }
@@ -301,16 +300,16 @@ mod tests {
         let core = test_core();
         let clients = core.client_borrow();
         let key = Key::from_char('x');
-        let default = bind(&core, c"snapshot-pin", key, None, false);
+        let default = bind(&core, b"snapshot-pin", key, None, false);
         save_binding_defaults(clients.bindings());
-        let current = bind(&core, c"snapshot-pin", key, None, true);
+        let current = bind(&core, b"snapshot-pin", key, None, true);
         let snapshot = KeyTableRef::all(clients.bindings());
         assert_eq!(snapshot.len(), 1);
         let allocation = Rc::downgrade(&snapshot[0].table);
 
         remove_key_table(clients, b"snapshot-pin");
 
-        assert!(table(&core, c"snapshot-pin").is_none());
+        assert!(table(&core, b"snapshot-pin").is_none());
         assert_eq!(allocation.strong_count(), 1, "only the traversal retains the table");
         read_binding(snapshot[0].table(), key, |binding| {
             assert!(Rc::ptr_eq(binding.command_list(), &current));

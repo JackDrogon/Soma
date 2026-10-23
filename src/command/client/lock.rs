@@ -8,7 +8,7 @@ use crate::server::ServerActions;
 use crate::server::window_resizes::WindowResizes;
 use std::ptr;
 
-pub(in crate::command) const CMD_LOCK_SERVER_EXEC: CmdExec = cmd_lock_server_exec;
+pub(crate) const CMD_LOCK_SERVER_EXEC: CmdExec = cmd_lock_server_exec;
 /// Executes `lock-server`, `lock-session`, and `lock-client`, port of `cmd_lock_server_exec()` in
 /// `cmd-lock-server.c`. Locks all clients or the resolved `-t` session/client, then recalculates sizes.
 fn cmd_lock_server_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {

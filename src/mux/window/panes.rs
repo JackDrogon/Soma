@@ -5,6 +5,7 @@ use super::pipe_command_request::PipeCommandRequest;
 use super::{Pane, PaneFlags, PaneLifecycleResult, PaneRecordsMut, PaneStatus};
 use crate::config::options::OptionOwner;
 use crate::config::palette::{PANE_COLOURS, update_palette};
+use crate::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
 use crate::emulator::PaneScreens;
 use crate::emulator::screen::ScreenMode;
 use crate::emulator::screen_resources::ScreenResources;
@@ -23,7 +24,7 @@ use crate::mux::options::OptionViews;
 use crate::mux::spawn::OwnedRespawnRequest;
 use crate::mux::{MuxBorrow, MuxEffect, MuxEffects};
 use crate::platform::log::LogBytes;
-use crate::runtime::{DeadlineKind, DeadlineOwner, DueDeadline, EndpointReadyQueue, IoResources};
+use crate::runtime::{EndpointReadyQueue, IoResources};
 
 /// Owned barrier outcome and continuation detached for execution outside registry borrows.
 /// The pane still retains the remaining FIFO; release selected endpoint fields before executing
@@ -46,7 +47,7 @@ pub struct PaneResizeFacts {
 
 /// Reclaimable model and companions detached together; the caller owns their explicit release order.
 pub struct ReclaimedPane {
-    pub owner: Box<Pane>,
+    pub owner: Pane,
     pub process: Option<PaneProcessRecord>,
     pub screens: Option<PaneScreens>,
 }
@@ -254,7 +255,7 @@ impl<'a> Panes<'a> {
             crate::mux::emulator_settings::resolve_pane_settings(options.at(OptionOwner::Window(window)));
         let (pane, screens, resize_order, _) = Pane::new(self.input, window, width, height, settings);
         let key = input.with_registry_and_pane_process_and_screens_mut(|registry, processes, records| {
-            let key = PaneRecordsMut::new(registry).create_pane(Box::new(pane));
+            let key = PaneRecordsMut::new(registry).create_pane(pane);
             let mut record = PaneProcessRecord::default();
             record
                 .io_mut()
@@ -1237,11 +1238,10 @@ mod tests {
     mod io {
         use super::super::{DeadlineKind, DeadlineOwner, ScreenMode};
         use crate::kernel::PaneBufferOffset;
-        use crate::kernel::pane_id::PaneId;
         use crate::server::layout_fix::resize_pane;
 
         use crate::process::PaneIo;
-        use crate::runtime::{ModelLink, NativeEndpoint, begin_close_set};
+        use crate::runtime::NativeEndpoint;
 
         /// An unchanged size must not end sync output or touch either pending resize state or deadlines.
         #[test]
@@ -1287,8 +1287,8 @@ mod tests {
         }
 
         mod pipe_output {
-            use super::{ModelLink, NativeEndpoint, PaneId, PaneIo, begin_close_set};
-            use crate::runtime::test_support::receive_input;
+            use super::{NativeEndpoint, PaneIo};
+            use crate::app::test_support::receive_input;
             use std::os::unix::net::UnixStream;
 
             /// Given partially consumed binary output, forwarding preserves PTY ingress and queues only new bytes.
@@ -1302,12 +1302,7 @@ mod tests {
                     let mut pane = PaneIo::default();
                     let (pty, mut pty_peer) = UnixStream::pair().expect("PTY socket");
                     let (pipe, _pipe_peer) = UnixStream::pair().expect("pipe socket");
-                    pane.install_endpoint(NativeEndpoint::create(
-                        pty.into(),
-                        ModelLink::Pane(PaneId::new(0)),
-                        true,
-                        true,
-                    ));
+                    pane.install_endpoint(NativeEndpoint::create(pty.into(), true, true));
                     let output = b"old\0\xffnew";
                     pane.set_base_offset(7);
                     receive_input(
@@ -1324,12 +1319,7 @@ mod tests {
                     .await;
                     pane.output_offset_mut()
                         .advance(10, 10);
-                    pane.start_pipe(NativeEndpoint::create(
-                        pipe.into(),
-                        ModelLink::Pane(PaneId::new(0)),
-                        true,
-                        true,
-                    ));
+                    pane.start_pipe(NativeEndpoint::create(pipe.into(), true, true));
                     receive_input(
                         &mut driver,
                         |edit| {
@@ -1371,7 +1361,7 @@ mod tests {
                             .ingress(),
                         output
                     );
-                    begin_close_set(
+                    NativeEndpoint::begin_close_set(
                         driver
                             .io_context()
                             .io()
@@ -1411,7 +1401,7 @@ mod tests {
     use crate::kernel::pane_id::PaneId;
     use crate::mux::window::PaneClientFacts;
     use crate::mux::window::{ScrollbarMode, ScrollbarPosition, WindowRegistryMut, test_support};
-    use crate::runtime::{ModelLink, NativeEndpoint};
+    use crate::runtime::NativeEndpoint;
     use crate::ui::prompt::Prompt;
     use bstr::BString;
     use std::rc::Rc;
@@ -1594,11 +1584,11 @@ mod tests {
         use crate::app::core::test_support::test_core;
         use crate::app::driver::{RoleDriver, run_role};
         use crate::command::queue::cmdq_next;
+        use crate::deadline::InputDeadlineOwner;
         use crate::emulator::input::{InputOwner, InputParserHandle};
         use crate::events::probe;
         use crate::runtime::EndpointEvent;
-        use crate::runtime::InputDeadlineOwner;
-        use crate::runtime::JobTerminalCause;
+        use crate::runtime::StreamTerminalCause;
         use crate::server::window_pane_endpoint_event;
         use crate::ui::mode::ModeCtx;
         use crate::ui::mode::WindowModeEntry;
@@ -1626,21 +1616,10 @@ mod tests {
                     .unwrap();
             }
             core.mux_borrow()
-                .with_registry_and_pane_process_mut(|registry, processes| {
-                    let pane = registry
-                        .pane_mut(key)
-                        .unwrap();
-                    let io = processes
-                        .get_mut(key)
-                        .unwrap()
-                        .io_mut();
-                    io.install_endpoint(NativeEndpoint::create(
-                        pty.into(),
-                        ModelLink::Pane(pane.id()),
-                        true,
-                        true,
-                    ));
-                    io.start_pipe(NativeEndpoint::create(pipe.into(), ModelLink::Pane(pane.id()), true, true));
+                .with_pane_process_mut(key, |record| {
+                    let io = record.io_mut();
+                    io.install_endpoint(NativeEndpoint::create(pty.into(), true, true));
+                    io.start_pipe(NativeEndpoint::create(pipe.into(), true, true));
                 });
             [pty_peer, pipe_peer]
         }
@@ -1764,7 +1743,7 @@ mod tests {
         }
 
         static CLEANUP_MODE: ModeFixture =
-            ModeFixture::new(&CLEANUP_MODE, c"cleanup-trace-mode", WindowPanesFlags::empty(), free_mode);
+            ModeFixture::new(&CLEANUP_MODE, "cleanup-trace-mode", WindowPanesFlags::empty(), free_mode);
 
         /// Given a waiting pane with prompt, mode and parser, when explicitly destroyed,
         /// then detach precedes reentrant UI cleanup and parser/deadline/resize cleanup precedes reclaim admission.
@@ -2412,7 +2391,7 @@ mod tests {
                                         matches!(
                                             event,
                                             EndpointEvent::Terminal {
-                                                cause: JobTerminalCause::Eof
+                                                cause: StreamTerminalCause::Eof
                                             }
                                         )
                                     })
@@ -2815,14 +2794,14 @@ mod tests {
             fn focused_pane(core: &CoreState) -> PaneKey {
                 core.mux_borrow()
                     .with_registry_mut(|registry| {
-                        let window = Box::new(test_support::window(core, Size::default()));
+                        let window = test_support::window(core, Size::default());
                         let window = WindowRegistryMut::new(registry).create_window(window);
                         registry
                             .pin_window(window)
                             .unwrap();
                         let settings =
                             crate::mux::emulator_settings::default_emulator_settings().window_defaults;
-                        let mut pane = Box::new(Pane::new(core.mux_borrow(), window, 0, 0, settings).0);
+                        let mut pane = Pane::new(core.mux_borrow(), window, 0, 0, settings).0;
                         pane.insert_flags(PaneFlags::FOCUSED);
                         let pane = PaneRecordsMut::new(registry).create_pane(pane);
                         let parent = registry
@@ -3017,7 +2996,7 @@ mod tests {
         #[test]
         fn pane_registration_and_pins_gate_reclaim() {
             let mut registry = ModelRegistry::new();
-            let key = PaneRecordsMut::new(&mut registry).create_pane(Box::new(Pane::empty()));
+            let key = PaneRecordsMut::new(&mut registry).create_pane(Pane::empty());
             assert_eq!(registry.pane_key_by_id(PaneId::new(0)), Some(key));
             assert_eq!(
                 registry
@@ -3183,9 +3162,9 @@ mod tests {
             let mut registry = ModelRegistry::new();
             let window_key = registry
                 .window_registry_mut()
-                .create_window(Box::new(window_empty()));
-            let previous = PaneRecordsMut::new(&mut registry).create_pane(Box::new(Pane::empty()));
-            let modal = PaneRecordsMut::new(&mut registry).create_pane(Box::new(Pane::empty()));
+                .create_window(window_empty());
+            let previous = PaneRecordsMut::new(&mut registry).create_pane(Pane::empty());
+            let modal = PaneRecordsMut::new(&mut registry).create_pane(Pane::empty());
             PaneRecordsMut::new(&mut registry).insert_pane_order(
                 window_key,
                 previous,

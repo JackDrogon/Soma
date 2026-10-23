@@ -6,7 +6,7 @@ use crate::kernel::queue_item::QueueFlow;
 use crate::language::{Args, Command};
 use bstr::BString;
 
-pub(in crate::command) const CMD_SHOW_ENVIRONMENT_EXEC: CmdExec = cmd_show_environment_exec;
+pub(crate) const CMD_SHOW_ENVIRONMENT_EXEC: CmdExec = cmd_show_environment_exec;
 /// Ports `cmd_show_environment_escape()` from `cmd-show-environment.c`.
 /// Escapes double-quoted shell metacharacters while preserving all other raw bytes.
 fn cmd_show_environment_escape(value: &[u8]) -> Vec<u8> {

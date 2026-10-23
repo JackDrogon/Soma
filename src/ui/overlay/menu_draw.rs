@@ -5,7 +5,7 @@ use crate::kernel::attributes::CellAttributes;
 use crate::kernel::border::BoxLines;
 use crate::kernel::cell::Cell;
 use crate::kernel::geometry::Point;
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 use crate::ui::overlay::menu::Menu;
 
 /// Cell templates for normal rows, optional borders and the selected enabled row.

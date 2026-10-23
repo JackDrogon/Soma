@@ -28,7 +28,7 @@ RULES = (
     "path-attributes", "typos", "c-scalars", "dup-consts", "c-enum-newtypes",
     "error-deps", "stringly-errors", "layer-deps", "foreign-impl", "impl-placement",
     "inline-unit-tests", "bare-std-result", "single-mod-dir", "doc-gap", "fn-complexity",
-    "port-shape", "crate-manifest", "field-privacy",
+    "port-shape", "crate-manifest", "field-privacy", "c-strings", "doc-examples", "address-identity", "slot-wrapper",
 )
 # Entries must match a row in the design boundary-port table, reviewed by the lead (decision 003).
 BOUNDARY_PORTS = {
@@ -36,16 +36,22 @@ BOUNDARY_PORTS = {
     "PanePresentationQuery": "mid-parse presentation facts and client terminal requests; replies must read live state in order",
     "PanePresentationAccess": "format expansion reads live ui-owned pane presentation at lazy callback points; format is below ui",
 }
+# Code-hygiene rules cover every Rust source tree: the context tree `src/` and each standalone crate under `crates/`. A
+# crate extracted from `src/` must not leave a rule's reach (runtime-extraction R1 review). Only the rules defined by the
+# context matrix or kernel stay on `src/`: layer-deps, foreign-impl, port-shape (context ownership and the composition
+# root), error-deps (kernel's error module), crate-manifest (reads Cargo metadata for every member instead) and
+# bare-std-result (about kernel's `Result` alias), because crates are not contexts and cannot see kernel.
+SOURCE_TREES = ("src", "crates")
 SCANNERS = {
-    "c-scalars": ("c-scalars.py", "src"),
-    "c-enum-newtypes": ("c-enum-newtypes.py", "src"),
-    "dup-consts": ("dup-consts.py", "src"),
-    "mod-tests-last": ("test-mod-placement.py", "src"),
-    "cfg-test-on-mod-only": ("cfg-test-scan.py", "."),
-    "test-backdoors": ("test-backdoor-scan.py", "src"),
-    "prefixed-free-fns": ("prefixed-free-fns.py", "src"),
-    "dead-fns": ("dead-fns.py", "src"),
-    "unsafe-allowlist": ("unsafe-lines.py", "src", "--files", "1000000"),
+    "c-scalars": ("c-scalars.py", *SOURCE_TREES),
+    "c-enum-newtypes": ("c-enum-newtypes.py", *SOURCE_TREES),
+    "dup-consts": ("dup-consts.py", *SOURCE_TREES),
+    "mod-tests-last": ("test-mod-placement.py", *SOURCE_TREES),
+    "cfg-test-on-mod-only": ("cfg-test-scan.py", ".", *SOURCE_TREES),
+    "test-backdoors": ("test-backdoor-scan.py", *SOURCE_TREES),
+    "prefixed-free-fns": ("prefixed-free-fns.py", *SOURCE_TREES),
+    "dead-fns": ("dead-fns.py", *SOURCE_TREES),
+    "unsafe-allowlist": ("unsafe-lines.py", *SOURCE_TREES, "--files", "1000000"),
 }
 FOR_TEST_NAME = re.compile(r"\b(?:[A-Za-z_][A-Za-z_0-9]*)?_for_test[A-Za-z_0-9]*\b")
 PATH_ATTRIBUTE = re.compile(r'#\s*\[\s*path\s*=\s*"[^"\n]*"\s*\]')
@@ -72,24 +78,29 @@ TEST_MOD_OPEN = re.compile(r"^(pub(\([^)]*\))?\s+)?mod\s+\w+\s*\{")
 CONTEXT_PREFIXES = tuple(sorted((
     ("src/unit.rs", "app"), ("src/main.rs", "app"),
     *((f"src/{context}/", context) for context in (
-        "app", "command", "config", "control", "events", "format", "tmux_transport", "mux",
-        "platform", "process", "runtime", "ui", "kernel", "buffer", "emulator", "server", "client", "tty", "text",
-        "language", "parser", "queue", "connection",
+        "app", "command", "config", "control", "events", "format", "mux",
+        "platform", "process", "ui", "kernel", "buffer", "emulator", "server", "client", "tty", "text",
+        "language", "parser", "queue", "connection", "deadline", "resource_probe",
     )),
 ), key=lambda entry: len(entry[0]), reverse=True))
 
 # Allowed edges from plans/ddd-architecture.md §3.2, not inferred from existing imports. The tmux protocol transport is
 # not shared infrastructure: only the endpoints reach it (docs/tmux-ipc-design.md §1), so it is granted edge by edge.
-INFRASTRUCTURE = {"platform", "runtime", "process"}
+# docs/runtime-extraction-design.md: the runtime is no longer a context but the standalone crate `soma-runtime`
+# (`RUNTIME_PACKAGE`); `runtime` stays in these sets as the edge label for it, so this matrix remains the one place that
+# says who may use it. The deadline owners/kinds and the internal resource probe recorder sit directly above it.
+# docs/transport-extraction-design.md: the tmux transport is likewise the standalone crate `soma-tmux-transport`
+# (`TRANSPORT_PACKAGE`), and `tmux_transport` stays as its edge label.
+INFRASTRUCTURE = {"platform", "runtime", "process", "deadline", "resource_probe"}
 DOMAIN = {"mux", "emulator", "config", "buffer"}
 APPLICATION_BASE = DOMAIN | INFRASTRUCTURE | {"kernel"}
 ALLOWED_DEPS = {
     "text": set(),
     "kernel": set(),
     "platform": {"kernel"},
-    "runtime": {"kernel", "platform"},
-    "tmux_transport": {"kernel", "platform", "runtime"},
-    "process": {"kernel", "platform", "runtime"},
+    "deadline": {"kernel", "runtime"},
+    "resource_probe": {"runtime"},
+    "process": {"kernel", "platform", "runtime", "resource_probe"},
     # Command language and queue storage (design/context/queue.md §0 rulings 1-2, §2.1): low layers without exec.
     "language": {"kernel", "platform"},
     "parser": {"kernel", "platform", "language"},
@@ -125,7 +136,15 @@ ALLOWED_DEPS = {
 for context, targets in ALLOWED_DEPS.items():
     if context != "text":
         ALLOWED_DEPS[context] = targets | {"text"}
-ALLOWED_DEPS["app"] = set(ALLOWED_DEPS)
+ALLOWED_DEPS["app"] = set(ALLOWED_DEPS) | {"runtime", "tmux_transport"}
+# Every `src/` crate root says `use soma_runtime as runtime;`, so `crate::runtime::…` in a context names the standalone
+# runtime crate; layer-deps resolves that root path to the `runtime` edge label. The transport's users likewise say
+# `use soma_tmux_transport as tmux_transport;`.
+CRATE_ROOT_ALIASES = {"crate::runtime": "runtime", "crate::tmux_transport": "tmux_transport"}
+RUNTIME_PACKAGE = "soma-runtime"
+RUNTIME_USERS = {context for context, targets in ALLOWED_DEPS.items() if "runtime" in targets}
+TRANSPORT_PACKAGE = "soma-tmux-transport"
+TRANSPORT_USERS = {context for context, targets in ALLOWED_DEPS.items() if "tmux_transport" in targets}
 
 # docs/tmux-ipc-design.md §1, §6: only the tmux transport and the two ends may depend on and name the tmux private
 # protocol.
@@ -135,6 +154,23 @@ ENDPOINT_APP_FILES = ("src/app/driver.rs", "src/app/role/")
 # Workspace members outside the context matrix: the tmux protocol crate (no dependencies at all) and the two crates
 # that compile the whole tree (the binary package and the unit-test crate), which may use every context.
 PROTOCOL_PACKAGE = "soma-tmux-ipc"
+# Standalone crates under `crates/`, outside the context matrix: each lists the contexts that may depend on it
+# (`runtime` there means `soma-runtime`) and, in `STANDALONE_DEPS`, the only packages it may depend on itself.
+# `soma-slots` is the generational slot storage below kernel and runtime (docs/runtime-extraction-design.md §3.1);
+# other contexts reach it through `kernel::slots`. `soma-runtime` depends on external crates and `soma-slots` only (§1).
+# `soma-tmux-transport` sits on the runtime and the protocol crate, and logs through the `log` facade.
+STANDALONE_PACKAGES = {
+    PROTOCOL_PACKAGE: TMUX_IPC_USERS,
+    "soma-slots": {"kernel", "runtime"},
+    RUNTIME_PACKAGE: RUNTIME_USERS,
+    TRANSPORT_PACKAGE: TRANSPORT_USERS,
+}
+STANDALONE_DEPS = {
+    PROTOCOL_PACKAGE: set(),
+    "soma-slots": set(),
+    RUNTIME_PACKAGE: {"soma-slots", "nix", "rustix", "signal-hook-registry", "tokio", "usdt"},
+    TRANSPORT_PACKAGE: {RUNTIME_PACKAGE, PROTOCOL_PACKAGE, "log", "rustix", "tokio"},
+}
 WHOLE_TREE_PACKAGES = {"soma", "soma-unit"}
 
 # These lexical scans are not Rust name resolution: aliases/reexports and macro expansion are not followed.
@@ -147,6 +183,22 @@ TEST_MODULE = re.compile(
     r"(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*([;{])"
 )
 INCLUDE_MACRO = re.compile(r"\binclude\s*!\s*([([{])")
+C_STRING_TYPE = re.compile(r"\b(?:CStr|CString|c_char)\b")
+VISIBILITY = r"pub\b(?:\s*\([^)]*\))?\s+"
+VISIBLE_ITEM = re.compile(
+    rf"^[ \t]*{VISIBILITY}(?:(?:const|async|unsafe|extern|default)\s+)*"
+    r"(?P<kind>fn|struct|enum|union|trait|type|const|static)\b",
+    re.MULTILINE,
+)
+VISIBLE_FIELD = re.compile(rf"^[ \t]*{VISIBILITY}\w+\s*:[^\n]*", re.MULTILINE)
+IMPL_HEADER = re.compile(r"^[ \t]*(?:unsafe\s+)?impl\b[^{;]*", re.MULTILINE)
+# The only places NUL-terminated strings exist (plans/cstr-removal.md §1): the parent-side exec image, which must be
+# complete before fork because the child may not allocate, and the NSS lookups. Reviewed by the lead.
+C_STRING_BOUNDARY_FILES = {
+    "src/platform/query.rs",
+    "src/platform/system.rs",
+    "src/process/exec_string.rs",
+}
 REFERENCE_ROOT = re.compile(r"\bcrate\s*::")
 REFERENCE_TOKEN = re.compile(r"\s*((?:r#)?[A-Za-z_]\w*|::|[{},*])")
 TYPE_DEFINITION = re.compile(r"\b(?:struct|enum|union|type)\s+([A-Za-z_]\w*)")
@@ -252,13 +304,13 @@ def normalize(rule, output):
                 if detail in ("production", "test"):
                     totals[detail] = int(count)
                 continue
-            found.add(f"{category}\tsrc/{detail}\t{int(count)}")
+            found.add(f"{category}\t{detail}\t{int(count)}")
         elif rule == "single-mod-dir":
             if not re.fullmatch(r"[^\t]+\tsingle-mod", line):
                 raise ValueError(f"invalid scanner finding: {line}")
             found.add(line)
         elif rule == "field-privacy":
-            if not re.fullmatch(r"src/[^\t]+\.rs\t[A-Z]\w*\t(?:field-not-private|pod-field-not-pub)", line):
+            if not re.fullmatch(r"(?:src|crates)/[^\t]+\.rs\t[A-Z]\w*\t(?:field-not-private|pod-field-not-pub)", line):
                 raise ValueError(f"invalid scanner finding: {line}")
             found.add(line)
         elif rule == "crate-manifest":
@@ -291,10 +343,21 @@ def normalize(rule, output):
     return found
 
 
+def rust_sources(root):
+    """Every `.rs` file of the hygiene rules' source trees (`SOURCE_TREES`), sorted."""
+    return sorted(path for tree in SOURCE_TREES for path in (root / tree).rglob("*.rs"))
+
+
+def source_tree_of(filename):
+    """The name space a repo-relative source path belongs to: `src` (one tree) or `crates/<crate>`."""
+    parts = filename.split("/")
+    return "/".join(parts[:2]) if parts[0] == "crates" else parts[0]
+
+
 def scan_source(root, rule, deadline):
     pattern = FOR_TEST_NAME if rule == "no-for-test-names" else PATH_ATTRIBUTE
     rows = []
-    for path in sorted((root / "src").rglob("*.rs")):
+    for path in rust_sources(root):
         if time.monotonic() >= deadline:
             raise TimeoutError("whole-run deadline exceeded")
         text = path.read_text(encoding="utf-8")
@@ -304,15 +367,82 @@ def scan_source(root, rule, deadline):
     return "\n".join(rows) + ("\n" if rows else "")
 
 
-def scan_single_mod_dir(root, deadline):
-    """Single-concept modules use a file; top-level context directories are exempt."""
-    source = root / "src"
+def c_string_interface_spans(code, description):
+    """Spans of masked boundary-file code that form an interface visible outside the file.
+
+    Any visibility modifier counts (`pub`, `pub(crate)`, `pub(super)`, …), because each one hands the item to other safe
+    Rust; so does every `impl` header, since a trait impl is visible wherever the type is. A function, const, static,
+    type alias or tuple struct contributes its declaration up to the body, initializer or `;`; a braced struct or union
+    its header plus every field that carries a visibility modifier; an enum or trait its whole item, since variants and
+    trait methods share the item's visibility. Function bodies, private fields and private items stay free.
+    """
+    spans = [(header.start(), header.end()) for header in IMPL_HEADER.finditer(code)]
+    for item in VISIBLE_ITEM.finditer(code):
+        kind, start = item["kind"], item.start()
+        stop = re.compile(r"[{;=]" if kind in ("const", "static") else r"[{;]").search(code, item.end())
+        if stop is None:
+            raise ValueError(f"unterminated item in {description}")
+        header_end = stop.start()
+        if code[header_end] != "{" or kind == "fn":
+            spans.append((start, header_end))
+            continue
+        body_end = delimited_end(code, header_end, f"item body in {description}")
+        if kind in ("enum", "trait"):
+            spans.append((start, body_end))
+            continue
+        spans.append((start, header_end))
+        spans.extend((field.start(), field.end()) for field in VISIBLE_FIELD.finditer(code, header_end + 1, body_end - 1))
+    return spans
+
+
+def scan_c_strings(root, deadline):
+    """C-string types and literals stay inside the OS boundaries that need NUL termination (plans/cstr-removal.md).
+
+    Everywhere else, production and test code alike, `CStr`, `CString`, `c_char` and `c"…"` literals are findings. In a
+    boundary file they may be the private representation (function bodies, private fields and private items), but no
+    interface visible outside the file may name them: see `c_string_interface_spans`.
+    """
+    paths = [*rust_sources(root), *(root / "tests").glob("*.rs"),
+             *(path for path in (root / "benches").rglob("*.rs")
+               if not path.is_relative_to(root / "benches/parser/fixtures"))]
     rows = []
-    for path in sorted(source.rglob("mod.rs")):
+    for path in sorted(paths):
+        if time.monotonic() >= deadline:
+            raise TimeoutError("c-strings scanner deadline exceeded")
+        relative = path.relative_to(root).as_posix()
+        text = path.read_text(encoding="utf-8")
+        literals = []
+        code = mask_rust_non_code(text, literals)
+        findings = [(match.start(), match[0]) for match in C_STRING_TYPE.finditer(code)]
+        findings += [(offset, 'c"') for offset, token in literals
+                     if token.startswith("c") and not code[offset - 1:offset].isidentifier()]
+        boundary = relative in C_STRING_BOUNDARY_FILES
+        interface = c_string_interface_spans(code, relative) if boundary else []
+        reported = set()
+        for offset, kind in sorted(findings):
+            if boundary:
+                if not any(start <= offset < end for start, end in interface):
+                    continue
+                kind = f"pub {kind}"
+            if kind in reported:
+                continue
+            reported.add(kind)
+            line = code.count("\n", 0, offset) + 1
+            rows.append(f"{relative}:{line}: {kind}")
+    return "\n".join(rows) + ("\n" if rows else "")
+
+
+def scan_single_mod_dir(root, deadline):
+    """Single-concept modules use a file; crate roots are exempt (top-level context directories and each standalone
+    crate's `src/`)."""
+    source = root / "src"
+    crate_roots = {path for path in (root / "crates").glob("*/src") if path.is_dir()}
+    rows = []
+    for path in sorted(path for tree in SOURCE_TREES for path in (root / tree).rglob("mod.rs")):
         if time.monotonic() >= deadline:
             raise TimeoutError("single-mod-dir scanner deadline exceeded")
         directory = path.parent
-        if not path.is_file() or directory == source or directory.parent == source:
+        if not path.is_file() or directory in (source, *crate_roots) or directory.parent == source:
             continue
         if any(entry.is_dir() or (entry != path and entry.suffix == ".rs" and entry.is_file())
                for entry in directory.iterdir()):
@@ -336,7 +466,7 @@ def scan_field_privacy(root, deadline):
             name, struct, _reason = line.split("\t")
             pod.add((name, struct))
     rows, seen = [], set()
-    for path in sorted((root / "src").rglob("*.rs")):
+    for path in rust_sources(root):
         if time.monotonic() >= deadline:
             raise TimeoutError("field-privacy scanner deadline exceeded")
         name = path.relative_to(root).as_posix()
@@ -392,18 +522,17 @@ def scan_crate_manifest(root):
     renamed dependency counts by its package. `ALLOWED_DEPS` is the approved policy, which may hold edges no code uses
     yet. A crate root imports each normal dependency context as `use soma_<ctx>::<ctx>;` so paths keep
     `crate::<ctx>::…`. Findings: `<ctx>\tmanifest-edge\t<dep>` (outside the matrix) and `<ctx>\timport-mismatch\t<dep>`
-    (declared but not imported, or imported but not declared). The protocol crate is outside the matrix: only
-    `TMUX_IPC_USERS` may declare it (`<ctx>\tmanifest-edge\tsoma_tmux_ipc`) and it declares nothing
-    (`soma_tmux_ipc\tmanifest-edge\t<dep>`). A member outside the policy, a missing context or a missing crate root
-    raises (ERROR).
+    (declared but not imported, or imported but not declared). Standalone crates are outside the matrix: only their
+    listed users may declare one (`<ctx>\tmanifest-edge\tsoma_tmux_ipc`), and each declares only what `STANDALONE_DEPS`
+    grants it (`soma_runtime\tmanifest-edge\t<dep>`). A member outside the policy, a missing context or a missing crate
+    root raises (ERROR).
     """
     def context_of(package):
         """The context a `soma-<ctx>` package compiles (`soma-tmux-transport` → `tmux_transport`), else None."""
-        if package in WHOLE_TREE_PACKAGES or package == PROTOCOL_PACKAGE or not package.startswith("soma-"):
+        if package in WHOLE_TREE_PACKAGES or package in STANDALONE_PACKAGES or not package.startswith("soma-"):
             return None
         return package.removeprefix("soma-").replace("-", "_")
 
-    protocol = PROTOCOL_PACKAGE.replace("-", "_")
     rows, seen = [], set()
     import_line = re.compile(r"^use (\w+)::(\w+);$", re.M)
     root_use = re.compile(r"^use (\w+)::", re.M)
@@ -411,16 +540,17 @@ def scan_crate_manifest(root):
         name, dependencies = package["name"], package["dependencies"]
         if name in WHOLE_TREE_PACKAGES:
             continue
-        if name == PROTOCOL_PACKAGE:
-            rows.extend(f"{protocol}\tmanifest-edge\t{dependency['name'].replace('-', '_')}"
-                        for dependency in dependencies)
+        if name in STANDALONE_PACKAGES:
+            rows.extend(f"{name.replace('-', '_')}\tmanifest-edge\t{dependency['name'].replace('-', '_')}"
+                        for dependency in dependencies if dependency["name"] not in STANDALONE_DEPS[name])
             continue
         context = context_of(name)
         if context not in ALLOWED_DEPS:
             raise ValueError(f"workspace member outside the dependency policy: {name}")
         seen.add(context)
-        if any(dependency["name"] == PROTOCOL_PACKAGE for dependency in dependencies) and context not in TMUX_IPC_USERS:
-            rows.append(f"{context}\tmanifest-edge\t{protocol}")
+        rows.extend(f"{context}\tmanifest-edge\t{standalone.replace('-', '_')}"
+                    for standalone, users in STANDALONE_PACKAGES.items()
+                    if context not in users and any(dependency["name"] == standalone for dependency in dependencies))
         declared = {context_of(dependency["name"]) for dependency in dependencies} - {None}
         rows.extend(f"{context}\tmanifest-edge\t{target}" for target in sorted(declared - ALLOWED_DEPS[context]))
 
@@ -472,7 +602,7 @@ def scan_error_deps(root):
 def scan_stringly_errors(root, deadline):
     """Production `Result`s whose error is text or `()`; top-level `#[cfg(test)]` modules are skipped."""
     rows = []
-    for path in sorted((root / "src").rglob("*.rs")):
+    for path in rust_sources(root):
         if time.monotonic() >= deadline:
             raise TimeoutError("whole-run deadline exceeded")
         in_test = pending = False
@@ -498,11 +628,16 @@ def context_for_source(path):
     raise ValueError(f"missing context ownership: {path}")
 
 
-def mask_rust_non_code(text):
-    """Blank comments and literals, preserving offsets/newlines (including nested comments and raw strings)."""
+def mask_rust_non_code(text, literals=None):
+    """Blank comments and literals, preserving offsets/newlines (including nested comments and raw strings).
+
+    When `literals` is a list, the start offset and opening token of every string, byte or char literal are appended to it.
+    """
     chunks, cursor = [], 0
     while match := RUST_NON_CODE.search(text, cursor):
         end = match.end()
+        if literals is not None and not match[0].startswith(("//", "/*")):
+            literals.append((match.start(), match[0]))
         if match[0] == "/*":
             depth = 1
             for delimiter in re.finditer(r"/\*|\*/", text[end:]):
@@ -589,7 +724,10 @@ def result_import_findings(code, deadline):
 
 
 def scan_bare_std_result(root, deadline):
-    """Check all source/test/bench code, except the frozen parser implementation fixtures."""
+    """Check all source/test/bench code, except the frozen parser implementation fixtures.
+
+    Standalone crates are not scanned: inside the context tree `Result` means kernel's one-argument alias, so a bare
+    two-argument `Result` reads as std shadowing it; a crate under `crates/` cannot see kernel and uses std's `Result`."""
     paths = [*(root / "src").rglob("*.rs"), *(root / "tests").glob("*.rs"),
              *(path for path in (root / "benches").rglob("*.rs")
                if not path.is_relative_to(root / "benches/parser/fixtures"))]
@@ -617,7 +755,7 @@ def scan_bare_std_result(root, deadline):
 def scan_inline_unit_tests(root, deadline):
     """Unit tests stay in their source file; only external test_support modules are allowed."""
     rows = []
-    for path in sorted((root / "src").rglob("*.rs")):
+    for path in rust_sources(root):
         if time.monotonic() >= deadline:
             raise TimeoutError("inline-unit-tests scanner deadline exceeded")
         text = path.read_text(encoding="utf-8")
@@ -641,24 +779,27 @@ def scan_inline_unit_tests(root, deadline):
     return "\n".join(rows) + ("\n" if rows else "")
 
 
-def production_sources(root, deadline):
-    """Shared DDD scan input: no test modules, conventional test files, or cfg(test) external module trees."""
+def test_module_spans(code, path):
+    """(start, end) of every inline `#[cfg(test)] mod … { … }` in masked code; external `mod tests;` has no span."""
+    return [(module.start(), delimited_end(code, module.end() - 1, f"test module: {path}"))
+            for module in TEST_MODULE.finditer(code) if module[2] != ";"]
+
+
+def production_sources(root, deadline, trees=("src",)):
+    """Shared DDD scan input: no test modules, conventional test files, or cfg(test) external module trees.
+
+    Context rules read `src/` only; the readability rules pass `SOURCE_TREES`."""
     sources, test_roots = {}, set()
-    for path in sorted((root / "src").rglob("*.rs")):
+    for path in sorted(path for tree in trees for path in (root / tree).rglob("*.rs")):
         if time.monotonic() >= deadline:
             raise TimeoutError("DDD scanner deadline exceeded")
         code = mask_rust_non_code(path.read_text(encoding="utf-8"))
-        spans = []
         for module in TEST_MODULE.finditer(code):
-            end = module.end()
             if module[2] == ";":
                 base = path.parent if path.name in ("mod.rs", "lib.rs", "main.rs") else path.with_suffix("")
                 test_roots.update((base / f"{module[1]}.rs", base / module[1]))
-            else:
-                end = delimited_end(code, module.end() - 1, f"test module: {path}")
-            spans.append((module.start(), end))
         # Replace backwards so offsets (and diagnostic line numbers) remain unchanged.
-        for start, end in reversed(spans):
+        for start, end in reversed(test_module_spans(code, path)):
             code = code[:start] + re.sub(r"[^\n]", " ", code[start:end]) + code[end:]
         sources[path] = code
     return {path.relative_to(root).as_posix(): code for path, code in sources.items()
@@ -709,8 +850,9 @@ def crate_references(code):
 
 
 def source_module_contexts(sources):
-    """Index existing file/directory module prefixes using the same ownership table as source files."""
-    modules = {}
+    """Index existing file/directory module prefixes using the same ownership table as source files, plus the crate-root
+    aliases of standalone crates."""
+    modules = dict(CRATE_ROOT_ALIASES)
     for filename in sources:
         path = Path(filename)
         for directory in path.parents:
@@ -811,23 +953,28 @@ def scan_foreign_impl(root, deadline):
 def scan_impl_placement(root, deadline):
     """Flag impls living in a third file: neither the target type's file nor (for trait impls) the trait's file.
     A type's own nature stays with the type; a capability applied to many types (mixin, extension, blanket)
-    stays with the trait. Unknown or homonym type names are skipped rather than guessed."""
-    sources = production_sources(root, deadline)
+    stays with the trait. Unknown or homonym type names are skipped rather than guessed.
+
+    Names resolve within one source tree: the context tree is one, and each crate under `crates/` is its own, so a
+    crate's types never resolve to a homonym in another tree."""
+    sources = production_sources(root, deadline, SOURCE_TREES)
     types, traits = {}, {}
     for filename, code in sources.items():
+        tree = source_tree_of(filename)
         for definition in TYPE_DEFINITION.finditer(code):
-            types.setdefault(definition[1], set()).add(filename)
+            types.setdefault((tree, definition[1]), set()).add(filename)
         for definition in TRAIT_DEFINITION.finditer(code):
-            traits.setdefault(definition[1], set()).add(filename)
+            traits.setdefault((tree, definition[1]), set()).add(filename)
     rows = []
     for filename, code in sources.items():
         if time.monotonic() >= deadline:
             raise TimeoutError("DDD scanner deadline exceeded")
+        tree = source_tree_of(filename)
         for offset, trait, target in impl_heads(code):
-            homes = types.get(target, set())
+            homes = types.get((tree, target), set())
             if len(homes) != 1 or filename in homes:
                 continue
-            if trait is not None and filename in traits.get(trait, set()):
+            if trait is not None and filename in traits.get((tree, trait), set()):
                 continue
             line = code.count("\n", 0, offset) + 1
             detail = f"impl {target}" if trait is None else f"impl {trait} for {target}"
@@ -1100,7 +1247,7 @@ def function_depth(code, opening, end):
 def production_items(root, deadline):
     """Yield (filename, line, kind, qualified name, documented, public, physical lines, depth, block kind).
     Items inside trait impls report block kind "trait-impl": their contract is documented on the trait."""
-    for filename, code in production_sources(root, deadline).items():
+    for filename, code in production_sources(root, deadline, SOURCE_TREES).items():
         if time.monotonic() >= deadline:
             raise TimeoutError("DDD scanner deadline exceeded")
         original = (root / filename).read_text(encoding="utf-8").split("\n")
@@ -1133,6 +1280,227 @@ def scan_doc_gap(root, deadline):
         if kind == "fn" and not public and lines <= TRIVIAL_FN_LINES:
             continue
         rows.append(f"{filename}:{line}: {kind} {name}")
+    return "\n".join(rows) + ("\n" if rows else "")
+
+
+PUBLIC_API_ITEM = re.compile(
+    r"^[ \t]*pub\s+(?:(?:const|async|unsafe)\s+)*(?P<kind>fn|struct|enum|trait|type|const|static)\s+"
+    r"(?P<name>[A-Za-z_]\w*)",
+    re.MULTILINE,
+)
+TRAIT_MEMBER_FN = re.compile(r"^[ \t]*(?:(?:const|async|unsafe)\s+)*fn\s+(?P<name>[A-Za-z_]\w*)", re.MULTILINE)
+# A CommonMark opening fence: three or more backticks (whose info string has no backtick, else it is inline code) or
+# three or more tildes. Leading indentation is allowed; an indented block is a rustdoc code block as well.
+CODE_FENCE = re.compile(r"^\s*(?:`{3,}[^`]*|~{3,}.*)$")
+DOC_ATTRIBUTE = re.compile(r"#\s*\[\s*doc\s*=\s*")
+
+
+def rust_string_literal(text, offset):
+    """The value and end offset of the Rust string literal starting at `offset` (`"…"`, `r"…"`, `r#"…"#`, optionally
+    `b`/`c`-prefixed), or None. Escapes in non-raw literals are decoded the way Rust does for the common forms."""
+    match = re.compile(r'[bc]?(?:r(?P<hashes>#*))?"').match(text, offset)
+    if match is None:
+        return None
+    if match["hashes"] is not None:
+        closing = '"' + match["hashes"]
+        end = text.find(closing, match.end())
+        if end < 0:
+            return None
+        return text[match.end():end], end + len(closing)
+    body = re.compile(r'(?:[^"\\]|\\.)*', re.DOTALL).match(text, match.end())
+    if text[body.end():body.end() + 1] != '"':
+        return None
+    # A backslash-newline continuation drops the newline and the next line's leading whitespace, as in Rust.
+    raw = re.sub(r"\\\n\s*", "", body[0])
+    return raw.encode("utf-8").decode("unicode_escape", errors="replace"), body.end() + 1
+
+
+def doc_attribute_lines(original_text):
+    """{first line index: (last line index, value lines)} of every `#[doc = "…"]` attribute in the file."""
+    attributes = {}
+    for match in DOC_ATTRIBUTE.finditer(original_text):
+        literal = rust_string_literal(original_text, match.end())
+        if literal is None:
+            continue
+        value, end = literal
+        first, last = original_text.count("\n", 0, match.start()), original_text.count("\n", 0, end)
+        attributes[first] = (last, value.split("\n"))
+    return attributes
+
+
+def doc_text(original_lines, attributes, line_index, doc_attributes):
+    """The doc comment of the item at `line_index`, top to bottom with comment markers removed: its `///` lines,
+    `/** … */` blocks and `#[doc = "…"]` attributes (`doc_attributes`, from `doc_attribute_lines`), walking up over
+    other attributes and plain comments as `has_doc` does."""
+    lines = []
+    ends = {last: first for first, (last, _) in doc_attributes.items()}
+    index = line_index - 1
+    while index >= 0:
+        text = original_lines[index].strip()
+        if index in ends:
+            first = ends[index]
+            lines.extend(reversed(doc_attributes[first][1]))
+            index = first - 1
+            continue
+        if text.startswith("///") and not text.startswith("////"):
+            lines.append(text[3:])
+            index -= 1
+            continue
+        if text.endswith("*/") and not text.startswith("//"):
+            # Walk to the comment's opening line; only `/**` (not `/*` or `/***`) is a doc comment.
+            block = [text]
+            while "/*" not in original_lines[index] and index > 0:
+                index -= 1
+                block.append(original_lines[index].strip())
+            opening = block[-1]
+            if opening.startswith("/**") and not opening.startswith("/***"):
+                for line in block:
+                    line = line.removeprefix("/**").removesuffix("*/").strip()
+                    lines.append(line.removeprefix("*") if line.startswith("*") else line)
+            index -= 1
+            continue
+        if index in attributes or text.startswith("//"):
+            index -= 1
+            continue
+        break
+    return list(reversed(lines))
+
+
+def has_code_example(doc):
+    """Whether a doc comment contains a fenced code block: a line that is an opening backtick or tilde fence."""
+    return any(CODE_FENCE.match(line) for line in doc)
+
+
+def scan_doc_examples(root, deadline):
+    """Public API of the standalone crates (`crates/*/src`) whose docs carry no fenced code example.
+
+    Covers every `pub` (exactly `pub`, not `pub(crate)`) fn, struct, enum, trait, type, const and static outside trait
+    impls (their contract is the trait's), every member fn of a `pub` trait (public without the keyword), and every
+    `#[macro_export]` macro. Items are found in masked code, so comments and test modules never count; `test_support`
+    is not API. The rustdoc lint `missing_doc_code_examples` cannot serve here: it skips items defined in private
+    modules and re-exported, which is how these crates are laid out (docs/slots-design.md §2.5)."""
+    rows = []
+    for filename, code in production_sources(root, deadline, ("crates",)).items():
+        if Path(filename).name == "test_support.rs":
+            continue
+        original_text = (root / filename).read_text(encoding="utf-8")
+        original = original_text.split("\n")
+        blocks, attributes = item_blocks(code), attribute_lines(code)
+        doc_attributes = doc_attribute_lines(original_text)
+
+        def report(offset, item):
+            line = code.count("\n", 0, offset)
+            if not has_code_example(doc_text(original, attributes, line, doc_attributes)):
+                rows.append(f"{filename}:{line + 1}: {item}")
+
+        public_traits = set()
+        for match in PUBLIC_API_ITEM.finditer(code):
+            block = enclosing_block(blocks, match.start())
+            if block is not None and block[3] == "trait-impl":
+                continue
+            if match["kind"] == "trait":
+                public_traits.add(match["name"])
+            qualified = match["name"] if block is None else f"{block[2]}::{match['name']}"
+            report(match.start(), f"{match['kind']} {qualified}")
+        for block in blocks:
+            if block[3] != "trait" or block[2] not in public_traits:
+                continue
+            for match in TRAIT_MEMBER_FN.finditer(code, block[0], block[1]):
+                if enclosing_block(blocks, match.start()) == block:
+                    report(match.start(), f"fn {block[2]}::{match['name']}")
+        for match in EXPORTED_MACRO.finditer(code):
+            report(match.start(), f"macro {match[1]}")
+    return "\n".join(rows) + ("\n" if rows else "")
+
+
+POINTER_TO_INTEGER = re.compile(
+    r"\.addr\(\)|\.expose_provenance\(\)|\bas\s+\*(?:const|mut)\s+[\w:<>]+\s*\)*\s*as\s+(?:usize|u64)\b"
+    r"|\bptr::from_(?:ref|mut)\([^;]*?\)\s+as\s+(?:usize|u64)\b"
+)
+
+
+def formats_pointer(value):
+    """Whether a format string has a placeholder with the pointer trait, `{…:…p}` (fill, width and `#` included);
+    `{{` and `}}` are escaped braces, not placeholders."""
+    index = 0
+    while index < len(value):
+        if value.startswith(("{{", "}}"), index):
+            index += 2
+            continue
+        if value[index] != "{":
+            index += 1
+            continue
+        end = value.find("}", index)
+        if end < 0:
+            return False
+        argument, colon, spec = value[index + 1:end].partition(":")
+        if colon and spec.endswith("p"):
+            return True
+        index = end + 1
+    return False
+
+
+def scan_address_identity(root, deadline):
+    """Production code that names an object by its memory address (docs/slots-design.md §6): a placeholder with the
+    pointer trait (`{:p}`, `{x:016p}`, in plain or raw strings; see `formats_pointer`), or a pointer turned into an
+    integer (`.addr()`, `.expose_provenance()`, `as *const T as usize` with or without parentheses,
+    `ptr::from_ref(x) as usize`). Rust values move; identity comes from typed keys. Rows are
+    `file:line: kind <the trimmed source line>`, so moving a line keeps its identity but editing it does not."""
+    rows = []
+    for relative in sorted(production_sources(root, deadline, SOURCE_TREES)):
+        if time.monotonic() >= deadline:
+            raise TimeoutError("address-identity scanner deadline exceeded")
+        path = root / relative
+        text = path.read_text(encoding="utf-8")
+        literals = []
+        code = mask_rust_non_code(text, literals)
+        spans = test_module_spans(code, path)
+        lines = text.split("\n")
+        findings = [(match.start(), "pointer-integer") for match in POINTER_TO_INTEGER.finditer(code)]
+        for offset, _ in literals:
+            literal = rust_string_literal(text, offset)
+            if literal is not None and formats_pointer(literal[0]):
+                findings.append((offset, "pointer-format"))
+        for offset, kind in sorted(findings):
+            if any(start <= offset < end for start, end in spans):
+                continue
+            line = text.count("\n", 0, offset)
+            rows.append(f"{relative}:{line + 1}: {kind} {lines[line].strip()}")
+    return "\n".join(rows) + ("\n" if rows else "")
+
+
+SLOT_TABLE_FIELD = re.compile(r"^\s*(?P<field>\w+)\s*:\s*(?:SlotMap|CompanionSlots|PinnedOwners|WindowOwners)\s*<")
+STRUCT_BODY = re.compile(r"\bstruct\s+(?P<name>\w+)(?:\s*<[^{;]*?>)?\s*(?:where[^{;]*)?\{")
+
+
+def scan_slot_wrapper(root, deadline):
+    """Types whose only content is one slot table and whose every inherent method just forwards to it
+    (docs/slots-design.md §6): a second name for the table's API with no invariant of its own. Wrappers that add
+    an index, a count or a borrow boundary (`RefCell`) are not findings. Rows are `file:line: struct Name`."""
+    rows = []
+    for filename, code in production_sources(root, deadline, SOURCE_TREES).items():
+        blocks = item_blocks(code)
+        for match in STRUCT_BODY.finditer(code):
+            body = code[match.end():delimited_end(code, match.end() - 1, "struct body") - 1]
+            fields = [field for field in re.sub(r"<[^<>]*>", "", re.sub(r"<[^<>]*>", "", body)).split(",")
+                      if field.strip()]
+            table = SLOT_TABLE_FIELD.match(body)
+            if len(fields) != 1 or table is None:
+                continue
+            # One call chain on the table, as a tail expression or as a single statement (`;` changes nothing).
+            forward = re.compile(
+                rf"^self\s*\.\s*{table['field']}(?:\s*\.\s*\w+\s*(?:::<[^>]*>)?\s*\([^;{{}}]*\))+\s*;?$"
+            )
+            methods = []
+            for block in blocks:
+                if block[3] != "impl" or block[2] != match["name"]:
+                    continue
+                for function in re.finditer(r"\bfn\s+\w+", code[block[0]:block[1]]):
+                    extent = function_extent(code, block[0] + function.end())
+                    if extent is not None:
+                        methods.append(code[extent[0] + 1:extent[1] - 1].strip())
+            if methods and all(forward.match(method) for method in methods):
+                rows.append(f"{filename}:{code.count(chr(10), 0, match.start()) + 1}: struct {match['name']}")
     return "\n".join(rows) + ("\n" if rows else "")
 
 
@@ -1193,7 +1561,7 @@ def check_rule(root, run_root, rule, deadline):
         if rule in ("no-for-test-names", "path-attributes", "error-deps", "stringly-errors",
                     "layer-deps", "foreign-impl", "impl-placement", "inline-unit-tests", "bare-std-result",
                     "single-mod-dir", "doc-gap", "fn-complexity", "port-shape", "crate-manifest",
-                    "field-privacy"):
+                    "field-privacy", "c-strings", "doc-examples", "address-identity", "slot-wrapper"):
             if rule == "error-deps":
                 output = scan_error_deps(root)
             elif rule == "crate-manifest":
@@ -1208,10 +1576,15 @@ def check_rule(root, run_root, rule, deadline):
                 output = scan_bare_std_result(root, min(deadline, time.monotonic() + 60))
             elif rule == "single-mod-dir":
                 output = scan_single_mod_dir(root, min(deadline, time.monotonic() + 60))
-            elif rule in ("layer-deps", "foreign-impl", "impl-placement", "doc-gap", "fn-complexity", "port-shape"):
+            elif rule == "c-strings":
+                output = scan_c_strings(root, min(deadline, time.monotonic() + 60))
+            elif rule in ("layer-deps", "foreign-impl", "impl-placement", "doc-gap", "fn-complexity", "port-shape",
+                          "doc-examples", "address-identity", "slot-wrapper"):
                 scan = {"layer-deps": scan_layer_deps, "foreign-impl": scan_foreign_impl,
                         "impl-placement": scan_impl_placement, "doc-gap": scan_doc_gap,
-                        "fn-complexity": scan_fn_complexity, "port-shape": scan_port_shape}[rule]
+                        "fn-complexity": scan_fn_complexity, "port-shape": scan_port_shape,
+                        "doc-examples": scan_doc_examples, "address-identity": scan_address_identity,
+                        "slot-wrapper": scan_slot_wrapper}[rule]
                 output = scan(root, min(deadline, time.monotonic() + 60))
             else:
                 output = scan_source(root, rule, deadline)

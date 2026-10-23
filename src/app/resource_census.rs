@@ -1,6 +1,7 @@
 //! App-owned assembly of the native resource census.
 
 use crate::app::core::CoreState;
+use crate::app::endpoint_owner::EndpointOwner;
 #[cfg(soma_internal_resource_probe)]
 use crate::client::file::ClientFiles;
 #[cfg(soma_internal_resource_probe)]
@@ -9,11 +10,32 @@ use crate::control::ControlClients;
 use crate::process::JobRegistry;
 #[cfg(soma_internal_resource_probe)]
 use crate::runtime::IoResources;
+use crate::runtime::NativeEndpoint;
 #[cfg(soma_internal_resource_probe)]
-use crate::runtime::census::{NativeResourceSnapshot, OwnerFamily, ResourceCensus};
+use crate::runtime::census::{NativeResourceSnapshot, OwnerFamily, ResourceCensus, collect_after_owners};
 #[cfg(soma_internal_resource_probe)]
 use crate::runtime::flow::{DataEntryReceiver, DataEntrySender};
-use crate::runtime::{EndpointOwner, NativeEndpoint};
+#[cfg(soma_internal_resource_probe)]
+use crate::tty::Tty;
+
+/// Descriptors passed over a peer socket as `SCM_RIGHTS`. Each one carries
+/// its own witness from the moment the role acquires it -- a raw fd handed
+/// to `proc_send`, or a descriptor `recvmsg` produced -- and keeps it
+/// across every handover: a dispatch consumer that keeps one parks it in a
+/// carrier of its own, so the count follows the descriptor rather than the
+/// table that happens to name it.
+#[cfg(soma_internal_resource_probe)]
+pub(crate) const SCM_RIGHTS: OwnerFamily = OwnerFamily::new("scm-rights");
+
+/// Post-owner census for the shutdown `after` record.
+#[cfg(soma_internal_resource_probe)]
+pub(crate) fn after_owners() -> NativeResourceSnapshot {
+    collect_after_owners(&crate::app::driver::OWNER_FAMILIES)
+}
+
+/// Ordinary-build twin of the post-owner census for the shutdown `after` record.
+#[cfg(not(soma_internal_resource_probe))]
+pub(crate) fn after_owners() {}
 
 /// Walk every owner family once, in the order a reader would follow the data:
 /// the shared flow and resource table first, then the owners that hold payload.
@@ -37,7 +59,7 @@ pub(crate) fn collect(
     census_peers: impl FnOnce(&mut ResourceCensus),
     data: (&DataEntrySender, &DataEntryReceiver),
 ) -> NativeResourceSnapshot {
-    let mut census = ResourceCensus::new();
+    let mut census = ResourceCensus::new(&crate::app::driver::OWNER_FAMILIES);
 
     census_flow(data, &mut census);
     crate::runtime::channel::census(&mut census);
@@ -48,9 +70,9 @@ pub(crate) fn collect(
     ClientFiles::new(core.client_borrow()).census_client_files(&mut census);
     census_peers(&mut census);
     census_ttys(core, &mut census);
-    census.cover(OwnerFamily::Transit);
-    census.cover(OwnerFamily::TransportLocals);
-    census.cover(OwnerFamily::ScmRights);
+    census.cover(OwnerFamily::TRANSIT);
+    census.cover(OwnerFamily::TRANSPORT_LOCALS);
+    census.cover(SCM_RIGHTS);
 
     census.finish()
 }
@@ -63,7 +85,7 @@ fn census_endpoints(core: &CoreState, census: &mut ResourceCensus) {
         endpoint.census(census);
         false
     });
-    census.cover(OwnerFamily::Endpoint);
+    census.cover(OwnerFamily::ENDPOINT);
 }
 
 /// Visits pane PTY and pipe endpoints before control read/write endpoints; `true` stops the walk.
@@ -126,7 +148,7 @@ pub(crate) fn visit_owned_endpoints(
 fn census_flow(data: (&DataEntrySender, &DataEntryReceiver), census: &mut ResourceCensus) {
     let (sender, receiver) = data;
     sender.census(census, receiver.queued());
-    census.cover(OwnerFamily::PublicFlow);
+    census.cover(OwnerFamily::PUBLIC_FLOW);
 }
 
 /// Reports every retained client's terminal, including detached clients awaiting cleanup.
@@ -140,7 +162,7 @@ fn census_ttys(core: &CoreState, census: &mut ResourceCensus) {
                     .census(census);
             }
         });
-    census.cover(OwnerFamily::Tty);
+    census.cover(Tty::CENSUS_FAMILY);
 }
 
 #[cfg(test)]
@@ -150,12 +172,12 @@ mod tests {
         use super::super::*;
         use crate::app::driver::IoState;
         use crate::runtime::flow::IoTaskExit;
-        use crate::runtime::{IoTaskKind, ModelLink, NativeEndpoint, TaskMetadata, build_current_thread};
+        use crate::runtime::{IoTaskKind, NativeEndpoint, TaskMetadata, build_current_thread};
         use rustix::pipe::{PipeFlags, fcntl_setpipe_size, pipe_with};
         use tokio::task::LocalSet;
 
         fn baseline() -> NativeResourceSnapshot {
-            ResourceCensus::new().finish()
+            ResourceCensus::new(&crate::app::driver::OWNER_FAMILIES).finish()
         }
 
         /// A shared flow census follows the receiver's queue, without consuming its facts.
@@ -170,7 +192,7 @@ mod tests {
                 .report_write(7)
                 .await
                 .unwrap();
-            let mut census = ResourceCensus::new();
+            let mut census = ResourceCensus::new(&crate::app::driver::OWNER_FAMILIES);
             census_flow((&sender, &receiver), &mut census);
             let snapshot = census.finish();
             assert_eq!(snapshot.msg_queued, 1);
@@ -178,7 +200,7 @@ mod tests {
             assert_eq!(snapshot.faults, 0);
             assert!(matches!(receiver.try_recv_entry(), TryDataEntry::Ready(_)));
 
-            let mut census = ResourceCensus::new();
+            let mut census = ResourceCensus::new(&crate::app::driver::OWNER_FAMILIES);
             census_flow((&sender, &receiver), &mut census);
             let snapshot = census.finish();
             assert_eq!(snapshot.msg_queued, 0);
@@ -206,9 +228,9 @@ mod tests {
                 "ClientFiles::new(core.client_borrow())",
                 "census_peers(",
                 "census_ttys(",
-                "OwnerFamily::Transit",
-                "OwnerFamily::TransportLocals",
-                "OwnerFamily::ScmRights",
+                "OwnerFamily::TRANSIT",
+                "OwnerFamily::TRANSPORT_LOCALS",
+                "SCM_RIGHTS",
                 "census.finish()",
             ];
             let mut rest = body;
@@ -232,7 +254,7 @@ mod tests {
 
                 let start = write_path_report(None);
                 let mut state = crate::app::test_support::io_state(crate::app::core::test_support::test_core());
-                let mut endpoint = NativeEndpoint::create(writer, ModelLink::Role, false, true);
+                let mut endpoint = NativeEndpoint::create(writer, false, true);
                 let mut context = state.context();
                 let (resources, ready) = context
                     .io()
@@ -279,7 +301,7 @@ mod tests {
 
         /// Cross-check leases against tracked tasks while counting endpoint output and channel payload.
         fn write_path_report(state: Option<(&mut IoState, &NativeEndpoint)>) -> NativeResourceSnapshot {
-            let mut census = ResourceCensus::new();
+            let mut census = ResourceCensus::new(&crate::app::driver::OWNER_FAMILIES);
             if let Some((state, endpoint)) = state {
                 endpoint.census(&mut census);
                 let mut context = state.context();
@@ -295,14 +317,14 @@ mod tests {
         #[test]
         fn shutdown_records_real_before_joined_and_after_owner_drop_boundaries() {
             use crate::app::driver::{RoleDriver, run_role};
-            use crate::runtime::probe::record_shutdown_completed;
+            use crate::resource_probe::record_shutdown_completed;
             use std::os::unix::net::UnixStream;
 
-            crate::runtime::test_support::with_resource_probe_trace("shutdown", |path| {
+            crate::resource_probe::test_support::with_resource_probe_trace("shutdown", |path| {
                 run_role(|| async {
                     let mut driver = RoleDriver::start(crate::app::core::test_support::test_core()).unwrap();
                     let (stream, _peer) = UnixStream::pair().unwrap();
-                    let mut endpoint = NativeEndpoint::create(stream.into(), ModelLink::Role, false, false);
+                    let mut endpoint = NativeEndpoint::create(stream.into(), false, false);
                     let mut context = driver.io_context();
                     let (resources, ready) = context
                         .io()
@@ -322,7 +344,7 @@ mod tests {
                         .unwrap();
                     drop(endpoint);
                     drop(driver);
-                    record_shutdown_completed();
+                    record_shutdown_completed(after_owners);
                 })
                 .unwrap();
                 let text = std::fs::read_to_string(path).unwrap();

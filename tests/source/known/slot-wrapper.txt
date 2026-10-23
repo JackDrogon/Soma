@@ -1,0 +1,2 @@
+# Types that only hold one slot table and forward to it (docs/slots-design.md §6). Must stay empty: hold the table
+# directly, or give the wrapper an invariant of its own (an index, a count, a borrow boundary).

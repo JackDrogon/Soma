@@ -103,8 +103,9 @@ def items(hir):
 
 
 def inventory(unit_hir, protocol_hir, unit_declarations):
-    """Transport declarations come from the `tmux_transport` module of the soma-unit HIR, protocol ones from the
-    protocol crate's HIR. A name counts for the naming rule only when nothing else in the tree declares it."""
+    """Transport and protocol declarations come from the standalone crates' HIR (`protocol_hir`, both crates printed
+    together; docs/transport-extraction-design.md §3.6); a `tmux_transport` module inside the unit HIR still counts, as
+    in the hand-written fixtures. A name counts for the naming rule only when nothing else in the tree declares it."""
     types, names = set(), set()
     declared = [line for path, line in items(unit_hir) if path[:1] == [TRANSPORT]]
     # `message::*` are plain payload values with common names (Ready, Shell, Command): code outside the endpoints can
@@ -330,8 +331,10 @@ def typed_hir(root, target_root, package, configuration, log):
         flags.append("--cfg=test")
     command = ["cargo", "rustc", "--locked", "-p", package, "--lib"]
     if package == "soma-unit":
-        # The unit tests' tokio clock control is soma-unit's dev-dependency feature.
-        command += ["--features", "tokio/test-util" + (",usdt-probes" if configuration.usdt else "")]
+        # The unit tests' tokio clock control and runtime fixtures are soma-unit's dev-dependency features, which a
+        # `--lib` build does not apply on its own.
+        command += ["--features", "tokio/test-util,soma-runtime/test-support,soma-tmux-transport/test-support"
+                    + (",usdt-probes" if configuration.usdt else "")]
     command += ["--", *flags, "-Zunpretty=hir,typed"]
     trace(f"{configuration.label} {package}: {' '.join(command)}")
     started = time.monotonic()
@@ -345,7 +348,8 @@ def typed_hir(root, target_root, package, configuration, log):
 
 
 def collect(root, run_root):
-    """Typed HIR of every configuration (one worker per target directory) and of the protocol crate."""
+    """Typed HIR of every configuration (one worker per target directory), and of the standalone protocol and transport
+    crates together: their declarations are the handles."""
     metadata = subprocess.run(["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked", "--offline"],
                               cwd=root, capture_output=True, timeout=60, check=True)
     target_root = Path(json.loads(metadata.stdout)["target_directory"])
@@ -361,7 +365,9 @@ def collect(root, run_root):
         built = [pair for group in workers.map(build_group, groups.values()) for pair in group]
     protocol = typed_hir(root, target_root, check.PROTOCOL_PACKAGE, Configuration(False, False, False),
                          run_root / "hir-protocol.log")
-    return built, protocol
+    transport = typed_hir(root, target_root, check.TRANSPORT_PACKAGE, Configuration(False, False, False),
+                          run_root / "hir-transport.log")
+    return built, protocol + transport
 
 
 def main():

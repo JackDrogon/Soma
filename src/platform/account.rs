@@ -1,7 +1,6 @@
 //! Byte-preserving NSS lookups. Errors and missing entries both retain the old `None` policy.
 
 use super::query::{Lookup, Query, UserField};
-use crate::platform::bytes::build_c_string;
 use bstr::BString;
 use rustix::process::{Gid, Uid};
 use std::cell::OnceCell;
@@ -94,17 +93,15 @@ pub(crate) fn user_shell(uid: Uid) -> Option<BString> {
 
 /// Resolves a byte name to the UID and canonical account name, ending at the first NUL.
 pub fn user_by_name(name: &[u8]) -> Option<(Uid, BString)> {
-    let name = build_c_string(|output| output.bytes(name));
     AccountBuffer::default()
-        .lookup(Query::UserName(&name, UserField::Name))
+        .lookup(Query::UserName(name, UserField::Name))
         .map(|(id, name)| (Uid::from_raw(id), name))
 }
 
 /// Resolves a byte name to its home directory, ending at the first NUL.
 pub fn user_home_by_name(name: &[u8]) -> Option<BString> {
-    let name = build_c_string(|output| output.bytes(name));
     AccountBuffer::default()
-        .lookup(Query::UserName(&name, UserField::Home))
+        .lookup(Query::UserName(name, UserField::Home))
         .map(|(_, value)| value)
 }
 
@@ -117,9 +114,8 @@ pub fn group_name(gid: Gid) -> Option<BString> {
 
 /// Resolves a byte name to the GID and canonical group name, ending at the first NUL.
 pub fn group_by_name(name: &[u8]) -> Option<(Gid, BString)> {
-    let name = build_c_string(|output| output.bytes(name));
     AccountBuffer::default()
-        .lookup(Query::GroupName(&name))
+        .lookup(Query::GroupName(name))
         .map(|(id, name)| (Gid::from_raw(id), name))
 }
 

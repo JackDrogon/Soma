@@ -1,14 +1,14 @@
 use crate::kernel::model_key::{PaneKey, SessionKey};
 use crate::kernel::sort::SortCriteria;
 use crate::kernel::target::ResolvedTarget;
-use crate::platform::bytes::{build_c_string, c_string_bytes};
+use crate::platform::bytes::built_bytes;
 use crate::platform::osdep_linux::osdep_get_name;
+use crate::text::c_string_bytes;
 use crate::ui::UiBorrow;
 use crate::ui::mode::ModeBorrow;
 use crate::ui::mode::list::{LinkSwap, literal_matches};
 use crate::ui::sort::sort_would_window_tree_swap;
 use bstr::{BStr, BString};
-use std::ffi::CString;
 
 /// Row category and initial selection/expansion depth, mirroring `enum window_tree_type`.
 /// `None` disables initial-target selection after the first build.
@@ -135,7 +135,7 @@ impl WindowTreeItem {
     /// Clears the output target, resolves this row, and constructs its exact session/window/pane selector.
     /// Port of `window_tree_get_target()`; missing targets or `None` rows return `None`
     /// with the output left cleared. Success assigns the resolved target only after selector construction.
-    pub fn target(&self, input: ModeBorrow<'_>, target_state: &mut ResolvedTarget) -> Option<CString> {
+    pub fn target(&self, input: ModeBorrow<'_>, target_state: &mut ResolvedTarget) -> Option<BString> {
         *target_state = ResolvedTarget {
             index: None,
             ..ResolvedTarget::ZEROED
@@ -159,19 +159,19 @@ impl WindowTreeItem {
             .index
             .expect("resolved rows carry their link index");
         let value = match self.r#type {
-            WindowTreeItemKind::Session => build_c_string(|value| {
+            WindowTreeItemKind::Session => built_bytes(|value| {
                 value.bytes(b"=");
                 value.bytes(&name);
                 value.bytes(b":");
             }),
-            WindowTreeItemKind::Window => build_c_string(|value| {
+            WindowTreeItemKind::Window => built_bytes(|value| {
                 value.bytes(b"=");
                 value.bytes(&name);
                 write!(value, ":{index}.");
             }),
             WindowTreeItemKind::Pane => {
                 let id = id?;
-                build_c_string(|value| {
+                built_bytes(|value| {
                     value.bytes(b"=");
                     value.bytes(&name);
                     write!(value, ":{index}.%{id}");
@@ -364,7 +364,7 @@ mod tests {
             assert_eq!(
                 ui.with_mode(|input| row.target(input, &mut target))
                     .unwrap()
-                    .as_bytes(),
+                    .as_slice(),
                 b"=tree-target:3."
             );
             assert_eq!(target, resolved);

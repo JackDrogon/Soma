@@ -11,10 +11,9 @@ use crate::kernel::error::{ClientError, CommandError, Error, MuxError, NumberArg
 use crate::kernel::model_key::{SessionGroupKey, SessionKey};
 use crate::language::{ArgValue, Args};
 use crate::mux::session::{SessionGroups, SessionInit, Sessions};
-use crate::platform::bytes::c_string_bytes;
 use crate::server::window_resizes::parse_window_size;
+use crate::text::c_string_bytes;
 use rustix::termios::{Termios, tcgetattr};
-use std::ffi::CStr;
 use std::ptr;
 
 use crate::command::table::{CmdExec, CmdResult};
@@ -152,8 +151,8 @@ impl<'a> SessionGrouping<'a> {
     }
 }
 
-pub const NEW_SESSION_TEMPLATE: &CStr = c"#{session_name}:";
-pub(in crate::command) const CMD_NEW_SESSION_EXEC: CmdExec = cmd_new_session_exec;
+pub const NEW_SESSION_TEMPLATE: &str = "#{session_name}:";
+pub(crate) const CMD_NEW_SESSION_EXEC: CmdExec = cmd_new_session_exec;
 
 /// Creates a session and its initial window, or delegates `-A` to the existing attach command.
 /// Port of `cmd_new_session_exec()`; `has-session` relies on the queue's prior target validation.
@@ -634,7 +633,7 @@ fn print_new_session(command: &Command, ctx: &CmdCtx<'_, '_>, session_key: Sessi
     let client_key = ctx.client_key();
     let template = arguments
         .get(b'F')
-        .map_or(NEW_SESSION_TEMPLATE.to_bytes(), AsRef::as_ref);
+        .map_or(NEW_SESSION_TEMPLATE.as_bytes(), AsRef::as_ref);
     let current_winlink = command_pack
         .mux()
         .with_registry(|registry| {
@@ -761,16 +760,16 @@ pub(crate) mod tests {
 
         static PHASE_ENTRY: CommandSpec = CommandSpec {
             id: CommandId::NewSession,
-            name: c"test-new-session-phases",
-            description: c"",
+            name: "test-new-session-phases",
+            description: "",
             alias: None,
             args: ArgumentParseSpec {
-                template: c"t:",
+                template: "t:",
                 lower: 0,
                 upper: 0,
                 cb: None,
             },
-            usage: c"",
+            usage: "",
             source: CommandTargetSpec::NONE,
             target: CommandTargetSpec {
                 flag: Some(b't'),

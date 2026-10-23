@@ -16,7 +16,7 @@
 
 //! `MSG_COMMAND` and both directions of `MSG_SHELL`.
 
-use std::{ffi::CStr, fmt};
+use std::fmt;
 
 use crate::payload::{c_string, empty, push_c_string};
 use crate::{MAX_IMSGSIZE, MessageType, Outgoing, PayloadError};
@@ -24,6 +24,21 @@ use crate::{MAX_IMSGSIZE, MessageType, Outgoing, PayloadError};
 const COMMAND_HEADER_LEN: usize = size_of::<i32>();
 
 /// `MSG_COMMAND`: upstream `struct msg_command` (a native-endian `int argc`) followed by packed argv.
+///
+/// # Examples
+///
+/// The client packs its argv and the server borrows the same words back:
+///
+/// ```
+/// use soma_tmux_ipc::MessageType;
+/// use soma_tmux_ipc::message::Command;
+///
+/// let message = Command::encode(&[b"new-session", b"-d"]).unwrap();
+/// assert_eq!(message.message_type(), MessageType::MSG_COMMAND);
+///
+/// let command = Command::decode(message.payload()).unwrap();
+/// assert_eq!(command.arguments, [&b"new-session"[..], b"-d"]);
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Command<'a> {
     /// The `MSG_COMMAND` words in argv order, without their NUL terminators.
@@ -36,25 +51,55 @@ impl<'a> Command<'a> {
     /// Fails when packed argv exceeds `MAX_IMSGSIZE - 4` bytes or its count does not fit an `i32`
     /// (upstream "command too long", client.c:374). The sender separately rejects payloads exceeding
     /// one frame ("failed to send command", client.c:390); encoding does not enforce that limit.
-    pub fn encode(arguments: &[&CStr]) -> Result<Outgoing, CommandTooLong> {
+    /// Words come from OS argv and contain no NUL.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::MAX_IMSGSIZE;
+    /// use soma_tmux_ipc::message::{Command, CommandTooLong};
+    ///
+    /// let payload = Command::encode(&[b"ls"])
+    ///     .unwrap()
+    ///     .payload()
+    ///     .to_vec();
+    /// assert_eq!(payload, [&1_i32.to_ne_bytes()[..], b"ls\0"].concat());
+    ///
+    /// // The count and the word's NUL leave room for `MAX_IMSGSIZE - 5` word bytes.
+    /// let word = vec![b'x'; MAX_IMSGSIZE as usize - 4];
+    /// assert_eq!(Command::encode(&[&word]), Err(CommandTooLong));
+    /// ```
+    pub fn encode(arguments: &[&[u8]]) -> Result<Outgoing, CommandTooLong> {
         let argc = i32::try_from(arguments.len()).map_err(|_| CommandTooLong)?;
         let mut payload = argc
             .to_ne_bytes()
             .to_vec();
         for argument in arguments {
-            if argument
-                .to_bytes_with_nul()
-                .len()
-                > MAX_IMSGSIZE as usize - payload.len()
-            {
+            if argument.len() + 1 > MAX_IMSGSIZE as usize - payload.len() {
                 return Err(CommandTooLong);
             }
-            push_c_string(&mut payload, argument.to_bytes());
+            push_c_string(&mut payload, argument);
         }
         Ok(Outgoing::new(MessageType::MSG_COMMAND, payload))
     }
 
     /// Borrows `MSG_COMMAND` words in order, as in `server_client_dispatch_command` and `cmd_unpack_argv`.
+    ///
+    /// # Errors
+    /// `CommandDecodeError::Payload` for a short count or unterminated argv; `CommandDecodeError::Arguments` for a
+    /// count outside `0..=1000` or fewer words than counted.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::message::{Command, CommandDecodeError};
+    ///
+    /// let payload = [&2_i32.to_ne_bytes()[..], b"kill-server\0"].concat();
+    /// assert_eq!(Command::decode(&payload), Err(CommandDecodeError::Arguments));
+    ///
+    /// let payload = [&1_i32.to_ne_bytes()[..], b"kill-server"].concat();
+    /// assert_eq!(Command::decode(&payload), Err(CommandDecodeError::Payload));
+    /// ```
     pub fn decode(payload: &'a [u8]) -> Result<Self, CommandDecodeError> {
         let (header, mut rest) = payload
             .split_first_chunk::<COMMAND_HEADER_LEN>()
@@ -91,6 +136,17 @@ impl<'a> Command<'a> {
 }
 
 /// The packed `MSG_COMMAND` does not fit (upstream "command too long").
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::MAX_IMSGSIZE;
+/// use soma_tmux_ipc::message::Command;
+///
+/// let word = vec![b'x'; MAX_IMSGSIZE as usize];
+/// let error = Command::encode(&[&word]).unwrap_err();
+/// assert_eq!(error.to_string(), "command too long");
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CommandTooLong;
 
@@ -103,6 +159,18 @@ impl fmt::Display for CommandTooLong {
 impl std::error::Error for CommandTooLong {}
 
 /// Why a `MSG_COMMAND` payload was rejected.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::message::{Command, CommandDecodeError};
+///
+/// // Shorter than the native argument count.
+/// assert_eq!(Command::decode(&[0, 0]), Err(CommandDecodeError::Payload));
+/// // More than the 1000 words the server accepts.
+/// let payload = [&1001_i32.to_ne_bytes()[..], b"\0"].concat();
+/// assert_eq!(Command::decode(&payload), Err(CommandDecodeError::Arguments));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommandDecodeError {
     /// `MSG_COMMAND` is shorter than its count or has non-empty argv without a final NUL: a protocol error.
@@ -123,16 +191,50 @@ impl fmt::Display for CommandDecodeError {
 impl std::error::Error for CommandDecodeError {}
 
 /// `MSG_SHELL` from the client: an empty request for the default shell.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::message::ShellRequest;
+///
+/// let request = ShellRequest.encode();
+/// assert_eq!(ShellRequest::decode(request.payload()), Ok(ShellRequest));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ShellRequest;
 
 impl ShellRequest {
     /// Encodes the empty client `MSG_SHELL` request.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::MessageType;
+    /// use soma_tmux_ipc::message::ShellRequest;
+    ///
+    /// let request = ShellRequest.encode();
+    /// assert_eq!(request.message_type(), MessageType::MSG_SHELL);
+    /// assert!(
+    ///     request
+    ///         .payload()
+    ///         .is_empty()
+    /// );
+    /// ```
     pub fn encode(&self) -> Outgoing {
         Outgoing::new(MessageType::MSG_SHELL, Vec::new())
     }
 
     /// Decodes the client `MSG_SHELL` request, requiring an empty payload.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::PayloadError;
+    /// use soma_tmux_ipc::message::ShellRequest;
+    ///
+    /// assert_eq!(ShellRequest::decode(&[]), Ok(ShellRequest));
+    /// assert_eq!(ShellRequest::decode(b"x"), Err(PayloadError::Size));
+    /// ```
     pub fn decode(payload: &[u8]) -> Result<Self, PayloadError> {
         empty(payload)?;
         Ok(Self)
@@ -140,6 +242,23 @@ impl ShellRequest {
 }
 
 /// `MSG_SHELL` from the server: the shell path as a C string, without its NUL.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::message::Shell;
+///
+/// let reply = Shell {
+///     shell: b"/bin/sh",
+/// }
+/// .encode();
+/// assert_eq!(
+///     Shell::decode(reply.payload()),
+///     Ok(Shell {
+///         shell: b"/bin/sh"
+///     })
+/// );
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shell<'a> {
     /// The `MSG_SHELL` path, without its trailing NUL.
@@ -148,6 +267,21 @@ pub struct Shell<'a> {
 
 impl<'a> Shell<'a> {
     /// Encodes the server `MSG_SHELL` response, appending one NUL.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::message::Shell;
+    ///
+    /// assert_eq!(
+    ///     Shell {
+    ///         shell: b"/bin/sh"
+    ///     }
+    ///     .encode()
+    ///     .payload(),
+    ///     b"/bin/sh\0"
+    /// );
+    /// ```
     pub fn encode(&self) -> Outgoing {
         let mut payload = Vec::new();
         push_c_string(&mut payload, self.shell);
@@ -155,6 +289,21 @@ impl<'a> Shell<'a> {
     }
 
     /// Decodes the server `MSG_SHELL` response, requiring a non-empty, NUL-terminated payload.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_tmux_ipc::message::Shell;
+    ///
+    /// assert_eq!(
+    ///     Shell::decode(b"/bin/zsh\0")
+    ///         .unwrap()
+    ///         .shell,
+    ///     b"/bin/zsh"
+    /// );
+    /// assert!(Shell::decode(b"/bin/zsh").is_err());
+    /// assert!(Shell::decode(b"").is_err());
+    /// ```
     pub fn decode(payload: &'a [u8]) -> Result<Self, PayloadError> {
         Ok(Self {
             shell: c_string(payload)?,
@@ -164,14 +313,12 @@ impl<'a> Shell<'a> {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::CString;
-
     use super::*;
 
     /// `client.c:381-387` and `cmd.c:290-295` send a native count followed by raw NUL-terminated words.
     #[test]
     fn encode_command_preserves_native_count_and_raw_words() {
-        let message = Command::encode(&[c"display-message", c"raw-\xff"]).unwrap();
+        let message = Command::encode(&[b"display-message", b"raw-\xff"]).unwrap();
         let expected = [&2_i32.to_ne_bytes()[..], b"display-message\0raw-\xff\0"].concat();
         assert_eq!(u32::from(message.message_type()), 200);
         assert_eq!(message.payload(), expected);
@@ -188,8 +335,8 @@ mod tests {
     /// `client.c:374,387,390` separates the inclusive argv packing limit from the later frame limit.
     #[test]
     fn encode_command_preserves_the_payload_limit() {
-        let accepted = CString::new(vec![b'x'; MAX_IMSGSIZE as usize - 5]).unwrap();
-        let message = Command::encode(&[accepted.as_c_str()]).unwrap();
+        let accepted = vec![b'x'; MAX_IMSGSIZE as usize - 5];
+        let message = Command::encode(&[&accepted]).unwrap();
         let mut expected = 1_i32
             .to_ne_bytes()
             .to_vec();
@@ -204,14 +351,14 @@ mod tests {
         );
         assert!(!message.fits());
 
-        let rejected = CString::new(vec![b'x'; MAX_IMSGSIZE as usize - 4]).unwrap();
-        assert_eq!(Command::encode(&[rejected.as_c_str()]), Err(CommandTooLong));
+        let rejected = vec![b'x'; MAX_IMSGSIZE as usize - 4];
+        assert_eq!(Command::encode(&[&rejected]), Err(CommandTooLong));
     }
 
     /// `client.c:374` limits packed bytes; `cmd.c:310` applies the 1000-word bound only on receipt.
     #[test]
     fn encode_command_does_not_apply_the_receive_count_limit() {
-        let message = Command::encode(&vec![c""; 1001]).unwrap();
+        let message = Command::encode(&vec![b"".as_slice(); 1001]).unwrap();
         let expected = [&1001_i32.to_ne_bytes()[..], &[0; 1001]].concat();
         assert_eq!(message.payload(), expected);
     }

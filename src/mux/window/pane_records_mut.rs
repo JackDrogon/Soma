@@ -28,7 +28,7 @@ impl<'a> PaneRecordsMut<'a> {
     ///
     /// # Panics
     /// Panics if newly inserted pane storage cannot be resolved for binding.
-    pub(crate) fn create_pane(&mut self, pane: Box<Pane>) -> PaneKey {
+    pub(crate) fn create_pane(&mut self, pane: Pane) -> PaneKey {
         let registry = &mut *self.registry;
         let id = registry.allocate_pane_id();
         let key = registry.insert_pane(pane);

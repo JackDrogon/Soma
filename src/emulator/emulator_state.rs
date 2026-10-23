@@ -1,10 +1,10 @@
 use std::cell::{Cell, RefCell};
 
+use crate::deadline::{DeadlineOwner, DeadlineState, InputDeadlineOwner};
 use crate::emulator::emulator_settings::EmulatorSettings;
 use crate::emulator::input::{InputContexts, InputParser};
 use crate::kernel::input_limit::INPUT_BUF_DEFAULT_SIZE;
-use crate::runtime::deadline_state::DeadlineState;
-use crate::runtime::{DeadlineDispatchOrder, DeadlineOwner, InputDeadlineOwner};
+use crate::runtime::DeadlineDispatchOrder;
 
 /// Role-owned parsers, their buffer-size policy, stable identities and unwind-safe dispatch leases.
 pub struct EmulatorState {
@@ -113,7 +113,7 @@ impl EmulatorState {
     ///
     /// # Panics
     /// Panics if the registration is missing or being dispatched; dispatch retains and restores its parser.
-    pub(in crate::emulator) fn take_input_context(
+    pub(crate) fn take_input_context(
         &self,
         owner: InputDeadlineOwner,
         deadlines: &DeadlineState,

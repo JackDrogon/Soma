@@ -4,6 +4,7 @@
 use soma_buffer::buffer;
 use soma_client::client;
 use soma_config::config;
+use soma_deadline::deadline;
 use soma_emulator::emulator;
 use soma_events::events;
 use soma_format::format;
@@ -13,7 +14,7 @@ use soma_mux::mux;
 use soma_platform::platform;
 use soma_platform::{fatalx, log_debug};
 use soma_queue::queue;
-use soma_runtime::runtime;
+use soma_runtime as runtime;
 use soma_text::text;
 use soma_tty::tty;
 

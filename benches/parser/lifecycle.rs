@@ -40,7 +40,7 @@ fn tree(core: &CoreState, depth: usize, leaf: &[u8]) -> Rc<CmdList> {
         core.mux_borrow()
             .widths(),
     );
-    list.append(command(&mut [ArgValue::from(c"send-keys"), ArgValue::String(leaf.into())]));
+    list.append(command(&mut [ArgValue::from("send-keys"), ArgValue::String(leaf.into())]));
     for _ in 0..depth {
         let mut parent = CmdList::new(
             clients
@@ -49,16 +49,16 @@ fn tree(core: &CoreState, depth: usize, leaf: &[u8]) -> Rc<CmdList> {
             core.mux_borrow()
                 .widths(),
         );
-        parent.append(command(&mut [ArgValue::from(c"confirm-before"), ArgValue::from(Rc::new(list))]));
+        parent.append(command(&mut [ArgValue::from("confirm-before"), ArgValue::from(Rc::new(list))]));
         list = parent;
     }
-    list.append(command(&mut [ArgValue::from(c"send-keys"), ArgValue::from(c"tail")]));
+    list.append(command(&mut [ArgValue::from("send-keys"), ArgValue::from("tail")]));
     list.start_group(
         clients
             .queue()
             .list_groups(),
     );
-    list.append(command(&mut [ArgValue::from(c"send-keys"), ArgValue::from(c"end")]));
+    list.append(command(&mut [ArgValue::from("send-keys"), ArgValue::from("end")]));
     Rc::new(list)
 }
 
@@ -120,7 +120,7 @@ fn assert_shape(root: &Rc<CmdList>, depth: usize, leaf: &[u8]) {
                 command
                     .entry()
                     .name
-                    .to_bytes(),
+                    .as_bytes(),
                 b"send-keys"
             );
             let value = command
@@ -139,7 +139,7 @@ fn assert_shape(root: &Rc<CmdList>, depth: usize, leaf: &[u8]) {
             command
                 .entry()
                 .name
-                .to_bytes(),
+                .as_bytes(),
             b"confirm-before"
         );
         let Some(ArgValue::Commands(list)) = command

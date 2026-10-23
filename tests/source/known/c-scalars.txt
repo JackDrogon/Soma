@@ -12,6 +12,17 @@ src/app/role/server.rs	int-enum status #2
 # 2026-10-19 MASRV-FC: the exit-notification phase of `ServerActions::destroy_pane_after_close` (C server_destroy_pane)
 # was extracted as a private step; it receives the same raw `waitpid` status the caller already decoded in place.
 src/server/server_actions.rs	int-enum status #1
+# 2026-10-22 runtime-extraction R1 review: the scan now covers crates/*/src. Wire fields of the tmux protocol crate, kept
+# as the C values they are on the wire (docs/tmux-ipc-design.md §4.4): the header's raw message number (unrecognized
+# numbers must survive decoding); the client flag words of legacy MSG_IDENTIFY_FLAGS (`int`), MSG_IDENTIFY_LONGFLAGS and
+# MSG_FLAGS (`uint64_t`), which the server types as `ClientFlags`; MSG_WRITE_OPEN's native open(2) flags, converted to
+# `OFlags` by the client; and MSG_EXIT's `int retval`.
+crates/soma-tmux-ipc/src/frame.rs	int-enum message_type #1
+crates/soma-tmux-ipc/src/message/file.rs	int-flags flags #1
+crates/soma-tmux-ipc/src/message/identify.rs	int-flags flags #1
+crates/soma-tmux-ipc/src/message/identify.rs	int-flags flags #2
+crates/soma-tmux-ipc/src/message/lifecycle.rs	int-enum status #1
+crates/soma-tmux-ipc/src/message/lifecycle.rs	int-flags flags #1
 # Process exit status for `-h`/usage errors.
 src/app/main.rs	int-enum status #1
 # 2026-10-21 connection stage 2: the client's exit status (C `c->retval`), sent as the `int` of `MSG_EXIT`; it moved from
@@ -33,9 +44,9 @@ src/process/exec.rs	int-enum status #1
 src/process/job_registry.rs	int-enum status #1
 src/command/flow/if_shell.rs	int-enum status #1
 # USDT probe arguments: fixed-width values read by external tracing scripts (`scripts/perf/`).
-src/runtime/trace.rs	int-bool ready #1
-src/runtime/trace.rs	int-enum kind #1
-src/runtime/trace.rs	int-enum kind #2
+crates/soma-runtime/src/trace.rs	int-bool ready #1
+crates/soma-runtime/src/trace.rs	int-enum kind #1
+crates/soma-runtime/src/trace.rs	int-enum kind #2
 # tmux colour encoding: -1 is the user-visible "default" value stored in options and formats.
 src/kernel/colour/colour.rs	sentinel const ENCODED_UNSET: i32 = -1; #1
 # OSC 133 command exit byte, as the terminal program reports it.
@@ -43,10 +54,6 @@ src/emulator/grid/line.rs	int-enum exit_status #1
 src/emulator/grid/line.rs	int-enum status #1
 # ncurses `tparm` semantics: the popped value is a number, not a status code.
 src/tty/terminfo/tparm.rs	int-status pop_number #1
-# Mode-tree `tag: u64` is an opaque per-mode row key (object id or hash), not a closed set.
-src/ui/mode/list/mode_tree.rs	int-enum tag #1
-src/ui/mode/list/mode_tree.rs	int-enum tag #2
-src/ui/mode/list/mode_tree.rs	int-enum tag #3
 # Mode-tree `tag: u64` row keys in customize mode (option, key and environment rows).
 src/ui/mode/customize/customize_mode_state.rs	int-enum tag #1
 src/ui/mode/customize/customize_options.rs	int-enum tag #1

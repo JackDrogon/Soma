@@ -1,5 +1,6 @@
 use crate::client::Client;
 use crate::client::client_state::ClientState;
+use crate::kernel::log_key::LogKey;
 use crate::kernel::model_key::{ClientKey, ClientPin};
 use crate::kernel::queue_item::QueueItemId;
 use crate::platform::log::LogBytes;
@@ -141,7 +142,7 @@ pub fn cmdq_name(client: Option<&Client>) -> Vec<u8> {
     let mut name = b"<".to_vec();
     match client.assigned_name() {
         Some(assigned) => name.extend_from_slice(assigned.as_ref()),
-        None => name.extend_from_slice(format!("{client:p}").as_bytes()),
+        None => name.extend_from_slice(format!("{}", LogKey::new(client.key())).as_bytes()),
     }
     name.push(b'>');
     if name.len() >= 256 {

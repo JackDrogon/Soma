@@ -3,8 +3,8 @@ use crate::client::server_client_get_cwd;
 use crate::command::CommandBorrow;
 use crate::command::args::{args_make_commands_now, args_make_commands_prepare, commands, release_prepared};
 use crate::kernel::model_key::{ClientPin, IfShellKey, SessionKey};
-use crate::kernel::owners::Owners;
 use crate::kernel::queue_item::QueueItemId;
+use crate::kernel::slots::SlotMap;
 
 use crate::command::queue::CmdCtx;
 use crate::command::queue::queues::CommandQueues;
@@ -31,7 +31,7 @@ pub(crate) struct IfShellState {
 /// Owns prepared branches under typed keys before launch, through completion and explicit release.
 #[derive(Default)]
 pub(crate) struct IfShellCompletions {
-    states: RefCell<Owners<IfShellKey, IfShellState>>,
+    states: RefCell<SlotMap<IfShellKey, IfShellState>>,
 }
 
 impl IfShellCompletions {
@@ -39,7 +39,7 @@ impl IfShellCompletions {
     fn insert(&self, state: IfShellState) -> IfShellKey {
         self.states
             .borrow_mut()
-            .insert(Box::new(state))
+            .insert(state)
     }
 
     /// Copies or takes branch inputs before parsing, queue effects or pin release can reenter storage.
@@ -92,7 +92,7 @@ impl IfShellState {
     }
 }
 
-pub(in crate::command) const CMD_IF_SHELL_EXEC: CmdExec = cmd_if_shell_exec;
+pub(crate) const CMD_IF_SHELL_EXEC: CmdExec = cmd_if_shell_exec;
 /// Executes `if-shell`, port of `cmd_if_shell_exec()` in `cmd-if-shell.c`.
 /// Expands the condition in `-t` context; `-F` selects a branch directly, otherwise a shell job chooses
 /// by exit status. `-b` runs without waiting; foreground jobs return `Wait`. Propagates branch parse
@@ -315,9 +315,9 @@ pub(crate) mod tests {
             .args
             .parse(
                 &mut [
-                    ArgValue::from(c"if-shell"),
-                    ArgValue::from(c"true"),
-                    ArgValue::from(c"display-message branch"),
+                    ArgValue::from("if-shell"),
+                    ArgValue::from("true"),
+                    ArgValue::from("display-message branch"),
                 ],
                 b"if-shell",
                 b"",

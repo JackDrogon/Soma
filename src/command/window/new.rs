@@ -1,7 +1,5 @@
 //! New-window creation and select-existing policy from tmux `cmd-new-window.c`.
 
-use std::ffi::CStr;
-
 use crate::command::queue::CmdCtx;
 use crate::command::table::{CmdExec, CmdResult};
 use crate::command::target::{FindFlags, FindState};
@@ -20,9 +18,9 @@ use crate::server::window_resizes::WindowResizes;
 use crate::server::{ServerActions, session_links};
 use bstr::BString;
 /// Default `-P` output identifying the new window's active pane.
-pub const NEW_WINDOW_TEMPLATE: &CStr = c"#{session_name}:#{window_index}.#{pane_index}";
+pub const NEW_WINDOW_TEMPLATE: &str = "#{session_name}:#{window_index}.#{pane_index}";
 
-pub(in crate::command) const CMD_NEW_WINDOW_EXEC: CmdExec = cmd_new_window_exec;
+pub(crate) const CMD_NEW_WINDOW_EXEC: CmdExec = cmd_new_window_exec;
 
 /// Port of `cmd_new_window_exec()`: validates empty-pane arguments and the name before `-S` lookup.
 /// Requires the queue-resolved target session. Creation preserves shuffle, spawn notifications,
@@ -206,7 +204,7 @@ fn print_new_window(command: &Command, ctx: &CmdCtx<'_, '_>, new_winlink: WinLin
         .expect("resolved target has a session");
     let template = arguments
         .get(b'F')
-        .map_or(NEW_WINDOW_TEMPLATE.to_bytes(), AsRef::as_ref);
+        .map_or(NEW_WINDOW_TEMPLATE.as_bytes(), AsRef::as_ref);
     let active_pane = command_pack
         .mux()
         .with_registry(|registry| {

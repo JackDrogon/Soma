@@ -1,11 +1,11 @@
 use crate::client::ClientView;
 use crate::client::file::{ClientFiles, FileScope};
+use crate::deadline::DeadlineOwner;
 use crate::emulator::input::input_cancel_requests;
 use crate::events::{Notification, NotificationData};
 use crate::format::FormatTree;
 use crate::kernel::client_flags::ClientFlags;
 use crate::kernel::model_key::ClientKey;
-use crate::runtime::DeadlineOwner;
 use crate::server::ServerBorrow;
 use crate::server::client_terminal;
 use crate::server::wait_release;
@@ -93,7 +93,7 @@ pub(crate) fn cfg_client_lost(server: ServerBorrow<'_>, key: ClientKey) {
 fn release_waits_and_notify(server: ServerBorrow<'_>, key: ClientKey) {
     let client = ClientView::new(server.clients(), key);
     let attached = client.read(|client| {
-        crate::log_debug!("lost client {client:p}");
+        crate::log_debug!("lost client {key:#x}");
         client
             .flags()
             .contains(ClientFlags::ATTACHED)

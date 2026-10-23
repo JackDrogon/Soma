@@ -9,8 +9,8 @@ use crate::emulator::screen_write::WriterScreen;
 use crate::emulator::writer_borrow::WriterBorrow;
 use crate::kernel::model_key::PaneKey;
 use crate::kernel::pane_id::PaneId;
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::log::LogBytes;
+use crate::text::c_string_bytes;
 
 /// Resets a pane's screen, cell and pending sequence without retaining a registry borrow across output.
 ///
@@ -115,7 +115,7 @@ pub fn input_parse_buffer(
                     parser
                         .state()
                         .name()
-                        .to_bytes()
+                        .as_bytes()
                 ),
                 // C printed the bytes with `%.*s`, which stops at a NUL.
                 LogBytes::new(c_string_bytes(bytes)),
@@ -813,6 +813,7 @@ mod tests {
 
     mod pane_boundaries {
         use super::super::*;
+        use crate::deadline::{DeadlineKind, DeadlineOwner};
         use crate::emulator::input::InputOwner;
         use crate::emulator::pane_screens::ScreenFlags;
         use crate::emulator::screen::Screen;
@@ -821,7 +822,6 @@ mod tests {
         use crate::kernel::colour::{Colour, ColourPalette};
         use crate::kernel::geometry::Point;
         use crate::mux::window::{PaneFlags, Panes};
-        use crate::runtime::{DeadlineKind, DeadlineOwner};
         use crate::server::option_changes::OptionChanges;
         use crate::tty::TtyFlags;
         use jiff::Timestamp;
@@ -1701,8 +1701,8 @@ mod tests {
     }
 
     mod input_allocation {
+        use crate::deadline::{DeadlineKind, DeadlineOwner};
         use crate::emulator::input::parser::reply_dispatch::ReplyDispatch;
-        use crate::runtime::{DeadlineKind, DeadlineOwner};
 
         use crate::emulator::input::{InputOwner, InputParserHandle, InputRequestKind};
 

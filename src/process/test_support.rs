@@ -1,7 +1,6 @@
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::ffi::CStr;
 use std::io;
 use std::process::Command;
 use std::ptr;
@@ -12,6 +11,7 @@ use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, SigmaskHow, Signa
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::{ForkResult, Pid, fork};
 
+use super::exec_string::ExecString;
 use super::{_exit, ChildEnvp, ExecSignalState, PipePaneSpawnData, pipe_pane_child_exec};
 use crate::kernel::environment::Environment;
 
@@ -387,7 +387,7 @@ pub(super) enum ForkChildAction<'a> {
     PipePane {
         spawn: &'a PipePaneSpawnData<'a>,
         fail_open: bool,
-        cwd: Option<&'a CStr>,
+        cwd: Option<&'a ExecString>,
     },
     SignalState {
         signal_state: &'a ExecSignalState,
@@ -414,7 +414,9 @@ pub(super) fn fork_test_child(action: ForkChildAction<'_>) -> OwnedChild {
                         cwd,
                     } => {
                         if let Some(cwd) = cwd
-                            && rustix::process::chdir(cwd).is_err()
+                            && cwd
+                                .chdir()
+                                .is_err()
                         {
                             _exit(1);
                         }
@@ -459,13 +461,11 @@ pub(super) fn environment_entries(view: ChildEnvp<'_>) -> Vec<Vec<u8>> {
         .entries()
         .enumerate()
     {
-        let entry = CStr::from_bytes_with_nul(bytes).expect("prepared environment entry contains NUL");
-        assert_eq!(pointers[index], entry.as_ptr(), "environment pointer does not match its backing");
-        entries.push(
-            entry
-                .to_bytes()
-                .to_vec(),
-        );
+        assert_eq!(bytes.last(), Some(&0), "prepared environment entry has no terminal NUL");
+        let entry = &bytes[..bytes.len() - 1];
+        assert!(!entry.contains(&0), "prepared environment entry contains an interior NUL");
+        assert_eq!(pointers[index], bytes.as_ptr(), "environment pointer does not match its backing");
+        entries.push(entry.to_vec());
     }
     assert_eq!(pointers.len(), entries.len() + 1);
     assert!(pointers[entries.len()].is_null());

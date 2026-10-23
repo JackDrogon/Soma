@@ -1,15 +1,16 @@
 use crate::command::interaction::mode::entry::ModeEntry;
-use std::ffi::CString;
+use bstr::BString;
 
 use crate::command::queue::CmdCtx;
 use crate::command::table::{CmdExec, CmdResult};
 use crate::kernel::queue_item::QueueFlow;
 use crate::language::{ArgValue, Args, Command};
-use crate::platform::bytes::build_c_string;
+use crate::platform::bytes::built_bytes;
+use crate::text::c_string_bytes;
 
 use crate::ui::mode::tree::WINDOW_TREE_MODE;
 
-pub(in crate::command) const CMD_FIND_WINDOW_EXEC: CmdExec = cmd_find_window_exec;
+pub(crate) const CMD_FIND_WINDOW_EXEC: CmdExec = cmd_find_window_exec;
 /// Executes `find-window`, port of `cmd_find_window_exec()` in `cmd-find-window.c`.
 /// Builds a tree-mode filter for content/name/title (`-C`/`-N`/`-T`, all by default), with `-r` regex,
 /// `-i` case folding, and `-Z` zoom, then enters that mode in the resolved `-t` pane.
@@ -27,7 +28,7 @@ fn cmd_find_window_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResul
     if arguments.flag_count(b'Z') != 0 {
         new_args.set(b'Z', None, false);
     }
-    new_args.set(b'f', Some(ArgValue::from(filter.as_c_str())), false);
+    new_args.set(b'f', Some(ArgValue::from(&filter)), false);
     // Step 2: install the mode only after all search arguments are owned.
     ModeEntry::new(ctx.command_borrow()).set_pane(
         target
@@ -46,7 +47,7 @@ fn cmd_find_window_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResul
 /// Search bytes retain C-string truncation; the returned filter owns its bytes.
 /// # Panics
 /// Panics if the command parser did not supply the required search argument.
-fn window_search_filter(arguments: &Args) -> CString {
+fn window_search_filter(arguments: &Args) -> BString {
     let search = arguments
         .string(0)
         .expect("find-window requires one argument");
@@ -71,11 +72,10 @@ fn window_search_filter(arguments: &Args) -> CString {
         name = true;
         content = true;
     }
-    // `%s` stopped at the first NUL; the C string builder does the same.
-    let matched = build_c_string(|value| value.bytes(search));
-    let matched = matched.as_bytes();
+    // `%s` stopped at the first NUL before the surrounding filter was appended.
+    let matched = c_string_bytes(search);
     // Two pieces wrap in `#{||:}`; three nest the last pair the same way.
-    build_c_string(|out| {
+    built_bytes(|out| {
         let count = u8::from(content) + u8::from(name) + u8::from(title);
         if count > 1 {
             out.bytes(b"#{||:");

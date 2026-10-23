@@ -5,7 +5,8 @@
 | 关注点                                               | 位置          |
 | ---------------------------------------------------- | ------------- |
 | 模块装配与重导出                                     | `mod.rs`、`utf8/mod.rs`、`width/mod.rs` |
-| C 空白字节分类（含 vertical tab）、可打印 ASCII、NUL 视图 | `utf8/bytes.rs`（`is_c_space`、`until_nul`） |
+| C 空白字节分类（含 vertical tab）、可打印 ASCII | `utf8/bytes.rs`（`is_c_space`） |
+| C 字符串的“遇首个 NUL 截断”视图（唯一实现，全仓共用） | `c_string.rs`（`c_string_bytes`） |
 | 有界十进制解析与具名错误 `StrtonumError`             | `strtonum.rs` |
 | OpenBSD 字节可见化与固定 `VisFlags`                  | `vis.rs`      |
 | OpenBSD 转义字节解码（`Decoder`、`strunvis`）        | `decoder.rs`  |

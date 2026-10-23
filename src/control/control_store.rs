@@ -6,7 +6,7 @@ use crate::kernel::model_key::ClientKey;
 
 /// Protocol owners attached to client identities, released independently of client storage.
 pub struct ControlStore {
-    records: RefCell<CompanionSlots<ClientKey, Box<ControlState>>>,
+    records: RefCell<CompanionSlots<ClientKey, ControlState>>,
 }
 
 impl ControlStore {
@@ -28,11 +28,7 @@ impl ControlStore {
         Ref::filter_map(
             self.records
                 .borrow(),
-            |records| {
-                records
-                    .get(client)
-                    .map(Box::as_ref)
-            },
+            |records| records.get(client),
         )
         .ok()
     }
@@ -42,11 +38,7 @@ impl ControlStore {
         RefMut::filter_map(
             self.records
                 .borrow_mut(),
-            |records| {
-                records
-                    .get_mut(client)
-                    .map(Box::as_mut)
-            },
+            |records| records.get_mut(client),
         )
         .ok()
     }
@@ -58,7 +50,7 @@ impl ControlStore {
     }
 
     /// Installs an owner, preserving replacement semantics without dropping it under a store borrow.
-    pub(crate) fn install(&self, client: ClientKey, state: Box<ControlState>) {
+    pub(crate) fn install(&self, client: ClientKey, state: ControlState) {
         let previous = {
             let mut records = self
                 .records
@@ -73,7 +65,7 @@ impl ControlStore {
     }
 
     /// Transfers a protocol owner after its close barrier, or immediately before client destruction.
-    pub fn take(&self, client: ClientKey) -> Option<Box<ControlState>> {
+    pub fn take(&self, client: ClientKey) -> Option<ControlState> {
         self.records
             .borrow_mut()
             .take(client)

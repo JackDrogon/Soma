@@ -56,10 +56,7 @@ pub fn free_deferred(server: ServerBorrow<'_>, key: ClientKey) {
         let references = clients
             .client_pins(key)
             .expect("client model registration missing");
-        let client = clients
-            .client(key)
-            .expect("deferred client disappeared");
-        crate::log_debug!("free client {client:p} ({references} references)");
+        crate::log_debug!("free client {key:#x} ({references} references)");
         ui.with_client_view_mut(key, |view| view.take_redraw_scene())
             .expect("deferred client view disappeared")
     });

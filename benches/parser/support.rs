@@ -29,9 +29,9 @@ fn default_bindings() -> Vec<Vec<u8>> {
             break;
         }
         let literal = line
-            .strip_prefix("c\"")
+            .strip_prefix('"')
             .and_then(|rest| rest.strip_suffix("\","))
-            .expect("one c-string per line");
+            .expect("one string literal per line");
         let mut binding = Vec::new();
         let mut bytes = literal.bytes();
         while let Some(byte) = bytes.next() {

@@ -1,0 +1,9 @@
+stack_bytes=33554432
+samples_default=30
+warmup_seconds_default=1
+measurement_seconds_default=2
+logging=production disabled-log checks, no logfile
+root=two commands in first group, one in second; nested print flags=empty
+TRACE lifecycle preflight shallow64 source_bytes=1264 commands=67 blocks=64 max_depth=64 print_modes=4 template_replaced=true source_unchanged=true unique_final_release=true
+TRACE lifecycle preflight medium512 source_bytes=9776 commands=515 blocks=512 max_depth=512 print_modes=4 template_replaced=true source_unchanged=true unique_final_release=true
+TRACE lifecycle preflight deep2499 source_bytes=47529 commands=2502 blocks=2499 max_depth=2499 print_modes=4 template_replaced=true source_unchanged=true unique_final_release=true

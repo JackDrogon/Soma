@@ -15,7 +15,7 @@ impl CustomizePresentation {
     pub(super) fn new(format: Option<&BStr>) -> Self {
         let format = match format {
             Some(format) => BString::from(format),
-            None => BString::from(WINDOW_CUSTOMIZE_DEFAULT_FORMAT.to_bytes()),
+            None => BString::from(WINDOW_CUSTOMIZE_DEFAULT_FORMAT),
         };
         Self {
             format,

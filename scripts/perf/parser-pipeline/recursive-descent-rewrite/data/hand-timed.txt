@@ -1,0 +1,13 @@
+workload                                             table us   descent us    ratio  outcome
+default bindings, 319 x CmdList::parse                 2006.9       1396.5    0.696  308/308 ok
+example_tmux.conf, parse_config                          85.2         56.7    0.666  37 commands
+default bindings as one config, parse_config           2213.7       1702.1    0.769  308 commands
+default bindings as one config, grammar only           1301.6        769.4    0.591  308 parsed commands
+synthetic 10k-line config, parse_config               69789.4      58449.0    0.838  8693 commands
+synthetic 10k-line config, grammar only               37004.8      21892.2    0.592  8693 parsed commands
+one-line %if x9996, grammar only                       7084.9       4987.7    0.704  1 parsed commands
+one-line %if x9996, parse_config                       7061.7       4901.3    0.694  1 commands
+multi-line %if x4998, parse_config                     4147.2       2516.9    0.607  1 commands
+{ } x2499, grammar only                                2279.9       1168.9    0.513  1 parsed commands
+{ } x2499, parse_config                              786593.3     773640.4    0.984  1 commands
+9996 arguments, parse_config                           3335.4       1938.4    0.581  1 commands

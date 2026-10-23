@@ -1,10 +1,10 @@
 use super::ServerBorrow;
+use crate::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
 use crate::emulator::screen::ScreenMode;
 use crate::kernel::client_flags::ClientFlags;
 use crate::kernel::geometry::{Point, Size};
 use crate::kernel::model_key::{ClientKey, PaneKey, SessionKey, WindowKey};
 use crate::platform::log::LogBytes;
-use crate::runtime::{DeadlineKind, DeadlineOwner, DueDeadline};
 use crate::tty::{TtyViewport, ViewportInput};
 
 /// Recomputes and commits a terminal client's viewport without holding client borrows across sampling.

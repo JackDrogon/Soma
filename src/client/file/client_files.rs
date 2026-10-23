@@ -7,8 +7,8 @@ use super::file_stream::FileStream;
 use crate::client::{ClientBorrow, server_client_get_cwd};
 use crate::kernel::client_flags::ClientFlags;
 use crate::kernel::model_key::{ClientFileKey, ClientKey};
-use crate::platform::bytes::c_string_bytes;
 use crate::runtime::flow::ResourceEpoch;
+use crate::text::c_string_bytes;
 use crate::tmux_transport::PeerSender;
 use bstr::BString;
 use rustix::fs::{Mode, OFlags, open};
@@ -269,7 +269,7 @@ impl<'a> ClientFiles<'a> {
                 .is_shutting_down(),
             "client file admitted during shutdown"
         );
-        let file = Box::new(ClientFile::new(None, peer, stream, continuation));
+        let file = ClientFile::new(None, peer, stream, continuation);
         self.owners
             .with_registry_mut(|registry| {
                 registry.try_insert_client_file(FileScope::Role, stream.into_inner(), file)
@@ -314,7 +314,7 @@ impl<'a> ClientFiles<'a> {
                 (Some(key), client.peer_sender())
             });
         let scope = client.map_or(FileScope::Role, FileScope::Client);
-        let file = Box::new(ClientFile::new(client, peer, stream, continuation));
+        let file = ClientFile::new(client, peer, stream, continuation);
         let key = self
             .owners
             .with_registry_mut(|registry| registry.try_insert_client_file(scope, stream.into_inner(), file))
@@ -933,6 +933,11 @@ impl<'a> ClientFiles<'a> {
         let _ = self.send(key, &message);
     }
 
+    /// Client files: buffered bytes and immediate pending writes.
+    #[cfg(soma_internal_resource_probe)]
+    pub const CENSUS_FAMILY: crate::runtime::census::OwnerFamily =
+        crate::runtime::census::OwnerFamily::new("file");
+
     /// Counts only bytes still owned by files, not chunks already handed to channels or tasks.
     /// `unwritten` spans all those stages and would count the same chunk more than once.
     /// Descriptors and tasks belong to the resource table.
@@ -952,7 +957,7 @@ impl<'a> ClientFiles<'a> {
                 }
             });
         // Step 2: mark coverage only after every registered file has been visited.
-        census.cover(crate::runtime::census::OwnerFamily::File);
+        census.cover(Self::CENSUS_FAMILY);
     }
 
     /// Counts one file's retained input and immediate/backlog output, excluding in-transit chunks.
@@ -1404,7 +1409,7 @@ mod tests {
                         .try_insert_client_file(
                             FileScope::Role,
                             3,
-                            Box::new(ClientFile::new(None, None, FileStream::new(3), false)),
+                            ClientFile::new(None, None, FileStream::new(3), false),
                         )
                         .unwrap_or_else(|_| panic!("test file registry is full"))
                 });
@@ -1436,9 +1441,8 @@ mod tests {
         use crate::app::core::CoreState;
         use crate::client::file::FileScope;
         use crate::kernel::model_key::ClientKey;
-        use crate::kernel::slots::GenerationalKey;
         #[cfg(soma_internal_resource_probe)]
-        use crate::runtime::{ModelLink, UnregisteredResource};
+        use crate::runtime::UnregisteredResource;
         #[cfg(soma_internal_resource_probe)]
         use std::collections::VecDeque;
         #[cfg(soma_internal_resource_probe)]
@@ -2156,7 +2160,7 @@ mod tests {
             );
 
             let client_scope = FileScope::Client(ClientKey::from_parts(1, 1).unwrap());
-            let client_file = Box::new(ClientFile::new(None, None, FileStream::new(3), false));
+            let client_file = ClientFile::new(None, None, FileStream::new(3), false);
             let client_key = {
                 first_clients
                     .files()
@@ -2181,7 +2185,7 @@ mod tests {
             let owner = Box::new(CoreState::new());
             let clients = owner.client_borrow();
             let scope = FileScope::Client(ClientKey::from_parts(1, 1).unwrap());
-            let file = Box::new(ClientFile::new(None, None, FileStream::new(1), false));
+            let file = ClientFile::new(None, None, FileStream::new(1), false);
             let key = {
                 clients
                     .files()
@@ -2245,7 +2249,7 @@ mod tests {
                 let core = owner.shared_state();
                 let mut state = crate::app::test_support::io_state(owner);
                 let scope = FileScope::Role;
-                let file = Box::new(ClientFile::new(None, None, FileStream::new(9), false));
+                let file = ClientFile::new(None, None, FileStream::new(9), false);
                 let key = {
                     let owners = core
                         .client_borrow()
@@ -2269,7 +2273,7 @@ mod tests {
                 let io = context.io();
                 let resource = io
                     .resources_mut()
-                    .try_register(UnregisteredResource::fd(OwnedFd::from(endpoint)), ModelLink::File(9))
+                    .try_register(UnregisteredResource::fd(OwnedFd::from(endpoint)))
                     .expect("failed to register the file census endpoint");
                 let source = io
                     .resources()
@@ -2398,7 +2402,6 @@ mod tests {
 
     mod borrowing {
         use super::*;
-        use crate::kernel::slots::GenerationalKey;
         use std::cell::Cell;
 
         /// A captured operation whose destructor re-enters the registry.

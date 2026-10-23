@@ -55,24 +55,34 @@ impl<'a> PaneRecords<'a> {
             .registry
             .window(key)
             .expect("respawn window disappeared");
+        // The first pane is respawned and keeps its pipe; the others are destroyed, so their pipes close too.
         window
             .pending_lifecycle()
             .is_some()
             || window
                 .pane_keys()
-                .any(|key| {
+                .enumerate()
+                .any(|(index, key)| {
                     let empty = PaneIo::default();
                     let io = processes
                         .get(key)
                         .map_or(&empty, |record| record.io());
-                    self.registry
-                        .pane(key)
-                        .expect("respawn pane disappeared")
-                        .respawn_needs_close(io)
+                    let destroyed_pipe = index > 0
+                        && io
+                            .pipe_endpoint()
+                            .is_some();
+                    destroyed_pipe
+                        || self
+                            .registry
+                            .pane(key)
+                            .expect("respawn pane disappeared")
+                            .respawn_needs_close(io)
                 })
     }
 
-    /// Snapshots present PTY/pipe slots in window pane-index order for one combined close barrier.
+    /// Snapshots present PTY/pipe slots in window pane-index order for one combined respawn close barrier.
+    /// The first pane is the one respawned, so it keeps its pipe; the others are destroyed and close both
+    /// (C `spawn_window()`: `window_destroy_panes` on all but `wp0`, then `spawn_pane()` on `wp0`).
     /// The window and ordered panes must be live; the empty-window result is valid and unstarted.
     ///
     /// # Panics
@@ -92,12 +102,16 @@ impl<'a> PaneRecords<'a> {
             let io = processes
                 .get(key)
                 .map_or(&empty, |record| record.io());
-            owners.push(PaneCloseSet::from_owner(
+            let mut close = PaneCloseSet::from_owner(
                 self.registry
                     .pane(key)
                     .expect("closing pane disappeared"),
                 io,
-            ));
+            );
+            if owners.is_empty() {
+                close.keep_pipe();
+            }
+            owners.push(close);
         }
         WindowCloseSet::new(owners)
     }

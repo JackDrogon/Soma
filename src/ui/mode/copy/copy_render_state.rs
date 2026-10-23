@@ -20,14 +20,13 @@ use crate::mux::window::Pane;
 use crate::ui::mode::ModeCtx;
 use bstr::BString;
 use std::cell::RefCell;
-use std::ffi::CString;
 use std::rc::Rc;
 
 /// The word at coordinates the pane's own view names: copy mode reads the
 /// scrolled-back text, so the offset it is scrolled by is taken off here.
 /// Requires a current copy/view mode; returns `None` when word extraction collects no cells.
 /// Does not mutate mode state. Port of `window_copy_get_word()`.
-pub(crate) fn window_copy_get_word(data: &CopyModeState, separators: &[u8], x: u32, y: u32) -> Option<CString> {
+pub(crate) fn window_copy_get_word(data: &CopyModeState, separators: &[u8], x: u32, y: u32) -> Option<BString> {
     data.word_at(
         separators,
         data.backing()
@@ -40,7 +39,7 @@ pub(crate) fn window_copy_get_word(data: &CopyModeState, separators: &[u8], x: u
 /// [`window_copy_get_word`] for the offset.
 /// Requires a current copy/view mode; returns `None` when line extraction collects no cells.
 /// Does not mutate mode state. Port of `window_copy_get_line()`.
-pub(crate) fn window_copy_get_line(data: &CopyModeState, y: u32) -> Option<CString> {
+pub(crate) fn window_copy_get_line(data: &CopyModeState, y: u32) -> Option<BString> {
     data.line_at(
         data.backing()
             .grid(),
@@ -51,7 +50,7 @@ pub(crate) fn window_copy_get_line(data: &CopyModeState, y: u32) -> Option<CStri
 /// mode's own screen, which is not scrolled back, so no offset applies.
 /// Requires a current copy/view mode; missing link storage, links or usable characters yield `None`.
 /// Does not mutate mode state. Port of `window_copy_get_hyperlink()`.
-pub(crate) fn window_copy_get_hyperlink(data: &CopyModeState, x: u32, y: u32) -> Option<CString> {
+pub(crate) fn window_copy_get_hyperlink(data: &CopyModeState, x: u32, y: u32) -> Option<BString> {
     data.hyperlink_at(
         data.screen()
             .grid(),
@@ -76,21 +75,18 @@ pub(crate) fn pane_mode_value(
     options: OptionView<'_>,
 ) -> Option<BString> {
     let position = data.position();
-    let text = match value {
+    match value {
         PaneModeValue::CursorHyperlink => window_copy_get_hyperlink(data, position.x, position.y),
         PaneModeValue::CursorWord => {
             let separators = options.string(b"word-separators");
             window_copy_get_word(data, &separators, position.x, position.y)
         }
         PaneModeValue::CursorLine => window_copy_get_line(data, position.y),
-        PaneModeValue::SearchMatch => {
-            return data.search_match_at_cursor(
-                data.backing()
-                    .grid(),
-            );
-        }
-    };
-    text.map(|value| BString::from(value.into_bytes()))
+        PaneModeValue::SearchMatch => data.search_match_at_cursor(
+            data.backing()
+                .grid(),
+        ),
+    }
 }
 
 /// Resolves cursor word bytes when the lazy entry is read.
@@ -1034,7 +1030,7 @@ pub fn window_copy_redraw_screen_ctx(context: &mut ModeCtx<'_>) {
 }
 /// Reapply an existing selection's style without resetting anchors, then redraw the full copy/view screen.
 /// Format evaluation may reenter. Port of `window_copy_style_changed()`.
-pub(in crate::ui::mode) fn window_copy_mode_style_changed(context: &mut ModeCtx<'_>) {
+pub(crate) fn window_copy_mode_style_changed(context: &mut ModeCtx<'_>) {
     let state = context.state::<CopyModeState>();
     let has_selection = state
         .borrow()

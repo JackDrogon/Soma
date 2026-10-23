@@ -4,13 +4,13 @@ use crate::kernel::error::{Error, UiError};
 use crate::kernel::queue_item::QueueFlow;
 use crate::language::Command;
 use crate::language::catalogue::prompt::CMD_CLEAR_PROMPT_HISTORY_ENTRY;
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 pub use crate::ui::prompt::PromptKind;
 use crate::ui::prompt::history_view::PromptHistoryView;
 use bstr::BString;
 use std::ptr;
 
-pub(in crate::command) const CMD_SHOW_PROMPT_HISTORY_EXEC: CmdExec = cmd_show_prompt_history_exec;
+pub(crate) const CMD_SHOW_PROMPT_HISTORY_EXEC: CmdExec = cmd_show_prompt_history_exec;
 /// Executes `show-prompt-history` and `clear-prompt-history`, port of `cmd_show_prompt_history_exec()`
 /// in `cmd-show-prompt-history.c`. Prints numbered entries or clears all history kinds or one `-T`
 /// kind; unknown kind names are reported before history is changed.
@@ -51,7 +51,7 @@ fn cmd_show_prompt_history_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> 
             ctx,
             history_type
                 .name()
-                .to_bytes(),
+                .as_bytes(),
         );
         let entries = PromptHistoryView::new(
             command_pack

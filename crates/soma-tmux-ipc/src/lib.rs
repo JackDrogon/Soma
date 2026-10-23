@@ -14,6 +14,6 @@ mod outgoing;
 mod payload;
 
 pub use frame::{FrameHeader, IMSG_FD_MARK, MAX_IMSGSIZE, MAX_PAYLOAD_LEN, MalformedLength, WIRE_HEADER_LEN};
-pub use message_type::{MessageType, PROTOCOL_VERSION, version_accepted};
+pub use message_type::{MessageType, PROTOCOL_VERSION};
 pub use outgoing::Outgoing;
 pub use payload::PayloadError;

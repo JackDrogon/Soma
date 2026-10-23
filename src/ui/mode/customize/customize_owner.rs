@@ -405,7 +405,7 @@ mod tests {
             let window = pane_state
                 .window_key()
                 .unwrap();
-            let other_window = registry.insert_window(Box::new(crate::mux::test_support::window_empty()));
+            let other_window = registry.insert_window(crate::mux::test_support::window_empty());
             (session, window, other_window)
         };
         for (name, value) in [

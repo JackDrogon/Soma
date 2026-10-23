@@ -1,0 +1,16 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+# symbol: __memmove_avx_unaligned_erms
+#
+# Total Lost Samples: 1
+#
+# Samples: 3K of event 'cycles:u'
+# Event count (approx.): 10071037146
+#
+# Overhead  Symbol                          
+# ........  ................................
+#
+    10.29%  [.] __memmove_avx_unaligned_erms
+#
+# (Cannot load tips.txt file, please install perf!)
+#

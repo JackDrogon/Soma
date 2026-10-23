@@ -413,9 +413,9 @@ impl PaneIo {
                 .new_data(*self.pipe_offset())
                 .len();
             if new_size > 0 {
-                let probe_pipe_before = crate::runtime::probe::measure(|| self.pipe_queue());
+                let probe_pipe_before = crate::resource_probe::measure(|| self.pipe_queue());
                 self.enqueue_new_pipe_data();
-                crate::runtime::probe::observe_pipe_enqueue(pane_id, new_size, probe_pipe_before, || {
+                crate::resource_probe::observe_pipe_enqueue(pane_id, new_size, probe_pipe_before, || {
                     self.pipe_queue()
                 });
                 let unread = self.unread_len(*self.pipe_offset());

@@ -119,7 +119,7 @@ mod tests {
             // Given
             let core = crate::app::core::test_support::test_core();
             let clients = core.client_borrow();
-            let key = clients.with_clients_mut(|clients| clients.insert_client(Box::new(Client::empty())));
+            let key = clients.with_clients_mut(|clients| clients.insert_client(Client::empty()));
             ClientView::new(clients, key).set_key_table(Some(b"custom-\xff"));
             let previous = clients.with_clients(|clients| {
                 clients

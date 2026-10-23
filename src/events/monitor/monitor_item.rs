@@ -7,7 +7,7 @@ use bstr::BString;
 
 /// One owned subscription mirroring `struct monitor_item`: scope, raw format and firing history.
 /// Session values live here; pane/window history is stored separately per `(id, idx)` target.
-pub(in crate::events) struct MonitorItem {
+pub(crate) struct MonitorItem {
     name: BString,
     format: BString,
     r#type: MonitorTargetKind,

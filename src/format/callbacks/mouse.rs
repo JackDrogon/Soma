@@ -55,11 +55,7 @@ pub(super) fn format_cb_mouse_word(tree: &mut FormatTree) -> Option<BString> {
             .borrow()
             .presentation()
             .copy_word(key, &separators, position.x, position.y);
-        return text.map(|value| {
-            value
-                .into_bytes()
-                .into()
-        });
+        return text;
     }
     let separators = tree
         .borrow()
@@ -69,11 +65,6 @@ pub(super) fn format_cb_mouse_word(tree: &mut FormatTree) -> Option<BString> {
         .with_base_screen(key, |screen| {
             let grid = screen.grid();
             grid.word_at(&separators, position.x, grid.history_size() + position.y)
-                .map(|value| {
-                    value
-                        .into_bytes()
-                        .into()
-                })
         })?
 }
 
@@ -89,21 +80,12 @@ pub(super) fn format_cb_mouse_hyperlink(tree: &mut FormatTree) -> Option<BString
             .borrow()
             .presentation()
             .copy_hyperlink(key, position.x, position.y);
-        return text.map(|value| {
-            value
-                .into_bytes()
-                .into()
-        });
+        return text;
     }
     tree.borrow()
         .with_base_screen(key, |screen| {
             let grid = screen.grid();
             grid.hyperlink_uri(position.x, grid.history_size() + position.y, screen.hyperlinks()?)
-                .map(|value| {
-                    value
-                        .into_bytes()
-                        .into()
-                })
         })?
 }
 
@@ -119,21 +101,12 @@ pub(super) fn format_cb_mouse_line(tree: &mut FormatTree) -> Option<BString> {
             .borrow()
             .presentation()
             .copy_line(key, position.y);
-        return text.map(|value| {
-            value
-                .into_bytes()
-                .into()
-        });
+        return text;
     }
     tree.borrow()
         .with_base_screen(key, |screen| {
             let grid = screen.grid();
             grid.line_text(grid.history_size() + position.y)
-                .map(|value| {
-                    value
-                        .into_bytes()
-                        .into()
-                })
         })?
 }
 /// Converts a valid event to status-relative column/row coordinates for a started target client TTY.

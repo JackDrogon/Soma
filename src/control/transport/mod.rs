@@ -9,9 +9,9 @@ mod control_transport;
 mod control_transport_state;
 mod control_wait_exit;
 
-pub(in crate::control) use control_endpoint::ControlEndpoint;
-pub(in crate::control) use control_output::ControlOutput;
-pub(in crate::control) use control_transport::ControlTransport;
+pub(crate) use control_endpoint::ControlEndpoint;
+pub(crate) use control_output::ControlOutput;
+pub(crate) use control_transport::ControlTransport;
 pub use control_transport::write_control_parse_error;
 pub use control_transport::{
     ControlEndpointOutcome, control_endpoint_event, control_lifecycle_dispatch, next_control_line,

@@ -24,7 +24,7 @@ pub struct CommandParseInput {
 }
 
 #[cfg(test)]
-pub(in crate::command) mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::app::core::CoreState;
     use crate::kernel::error::Message;
@@ -37,7 +37,7 @@ pub(in crate::command) mod tests {
     use std::rc::Rc;
 
     // Cargo sets cfg(test) for harness=false benches too; private parser state stays in this file.
-    pub(in crate::command) mod benchmark_adapter {
+    pub(crate) mod benchmark_adapter {
         use crate::app::core::CoreState;
         use crate::command::parser::CommandParseInput;
         use crate::command::parser::entry::Context;
@@ -465,7 +465,6 @@ pub(in crate::command) mod tests {
     /// left. Each case starts from the same environment and alias set. The
     /// transcript is long, so only its hash is kept; a mismatch prints it.
     mod snapshot {
-        use std::ffi::CStr;
         use std::fmt::Write as _;
         use std::path::{Path, PathBuf};
 
@@ -705,7 +704,7 @@ pub(in crate::command) mod tests {
 
         enum Word {
             Text(&'static [u8]),
-            Commands(&'static CStr),
+            Commands(&'static str),
         }
         use Word::{Commands, Text};
 
@@ -718,11 +717,11 @@ pub(in crate::command) mod tests {
             &[Text(b"")],
             &[Text(b"send-keys"), Text(b"caf\xe9"), Text(b"x\xff;")],
             &[Text(b"multi"), Text(b"extra")],
-            &[Commands(c"send-keys in-block"), Text(b"x")],
+            &[Commands("send-keys in-block"), Text(b"x")],
             &[
                 Text(b"bind-key"),
                 Text(b"x"),
-                Commands(c"send-keys '%1' ; list-keys"),
+                Commands("send-keys '%1' ; list-keys"),
                 Text(b";"),
                 Text(b"list-keys"),
             ],
@@ -753,16 +752,16 @@ pub(in crate::command) mod tests {
                 .find(|entry| entry.name == "command-alias")
                 .expect("command-alias is in the options table");
             let aliases = options.set_default(table, None);
-            let added: [(&CStr, &CStr); 5] = [
-                (c"100", c"multi=send-keys m1 ; send-keys m2"),
-                (c"101", c"dm=send-keys -X"),
-                (c"102", c"bad=send-keys {"),
-                (c"103", c"none="),
-                (c"104", c"nest=bind-key x { multi }"),
+            let added = [
+                ("100", "multi=send-keys m1 ; send-keys m2"),
+                ("101", "dm=send-keys -X"),
+                ("102", "bad=send-keys {"),
+                ("103", "none="),
+                ("104", "nest=bind-key x { multi }"),
             ];
             for (index, alias) in added {
                 aliases
-                    .array_set(index.to_bytes(), alias.to_bytes(), false)
+                    .array_set(index.as_bytes(), alias.as_bytes(), false)
                     .expect("the test alias is accepted");
             }
         }
@@ -845,10 +844,10 @@ pub(in crate::command) mod tests {
                 .borrow_mut() = Environment::default();
         }
 
-        fn input(flags: CmdParseFlags, file: Option<&CStr>, line: u32) -> CommandParseInput {
+        fn input(flags: CmdParseFlags, file: Option<&str>, line: u32) -> CommandParseInput {
             CommandParseInput {
                 flags,
-                file: file.map(|file| BString::from(file.to_bytes())),
+                file: file.map(BString::from),
                 line,
                 ..CommandParseInput::default()
             }
@@ -863,7 +862,7 @@ pub(in crate::command) mod tests {
                 crate::command::parser::parse(core.command_borrow(), source, Some(&mut pi))
             });
             record_case(core, out, &format!("buffer {text}"), || {
-                let mut pi = input(CmdParseFlags::empty(), Some(c"b.conf"), 10);
+                let mut pi = input(CmdParseFlags::empty(), Some("b.conf"), 10);
                 let result = crate::command::parser::parse_config(core.command_borrow(), source, &mut pi);
                 end_line.set(pi.line);
                 result
@@ -875,7 +874,7 @@ pub(in crate::command) mod tests {
             });
             std::fs::write(scratch, source).expect("failed to write scratch file");
             record_case(core, out, &format!("file {text}"), || {
-                let mut pi = input(CmdParseFlags::empty(), Some(c"f.conf"), 0);
+                let mut pi = input(CmdParseFlags::empty(), Some("f.conf"), 0);
                 let file = File::open(scratch).expect("failed to open scratch file");
                 let result = crate::command::parser::parse_config_file(core.command_borrow(), file, &mut pi);
                 end_line.set(pi.line);
@@ -894,14 +893,9 @@ pub(in crate::command) mod tests {
                         values.push(ArgValue::String(ArgString::from(*bytes)));
                     }
                     Commands(source) => {
-                        words.push(format!(
-                            "{{ {} }}",
-                            source
-                                .to_str()
-                                .unwrap()
-                        ));
+                        words.push(format!("{{ {source} }}"));
                         let Ok(list) =
-                            crate::command::parser::parse(core.command_borrow(), source.to_bytes(), None)
+                            crate::command::parser::parse(core.command_borrow(), source.as_bytes(), None)
                         else {
                             panic!("the block parses");
                         };
@@ -910,7 +904,7 @@ pub(in crate::command) mod tests {
                 }
             }
             record_case(core, out, &format!("argv {words:?}"), || {
-                let mut pi = input(CmdParseFlags::empty(), Some(c"a.conf"), 3);
+                let mut pi = input(CmdParseFlags::empty(), Some("a.conf"), 3);
                 crate::command::parser::parse_arguments(core.command_borrow(), &values, Some(&mut pi))
             });
         }

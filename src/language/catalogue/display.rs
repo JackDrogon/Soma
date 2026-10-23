@@ -6,16 +6,16 @@ use crate::language::{
 
 pub static CMD_DISPLAY_MENU_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::DisplayMenu,
-    name: c"display-menu",
-    description: c"Display an interactive menu.",
-    alias: Some(c"menu"),
+    name: "display-menu",
+    description: "Display an interactive menu.",
+    alias: Some("menu"),
     args: ArgumentParseSpec {
-        template: c"b:c:C:H:s:S:MOt:T:x:y:",
+        template: "b:c:C:H:s:S:MOt:T:x:y:",
         lower: 1,
         upper: u32::MAX,
         cb: Some(cmd_display_menu_args_parse),
     },
-    usage: c"[-MO] [-b border-lines] [-c target-client] [-C starting-choice] [-H selected-style] [-s style] [-S border-style] [-t target-pane] [-T title] [-x position] [-y position] name [key] [command] ...",
+    usage: "[-MO] [-b border-lines] [-c target-client] [-C starting-choice] [-H selected-style] [-s style] [-S border-style] [-t target-pane] [-T title] [-x position] [-y position] name [key] [command] ...",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec {
         flag: Some(b't'),
@@ -27,16 +27,16 @@ pub static CMD_DISPLAY_MENU_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_DISPLAY_MESSAGE_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::DisplayMessage,
-    name: c"display-message",
-    description: c"Display a message or expand formats.",
-    alias: Some(c"display"),
+    name: "display-message",
+    description: "Display a message or expand formats.",
+    alias: Some("display"),
     args: ArgumentParseSpec {
-        template: c"aCc:d:jlINpt:F:v",
+        template: "aCc:d:jlINpt:F:v",
         lower: 0,
         upper: 1,
         cb: None,
     },
-    usage: c"[-aCIjlNpv] [-c target-client] [-d delay] [-F format] [-t target-pane] [message]",
+    usage: "[-aCIjlNpv] [-c target-client] [-d delay] [-F format] [-t target-pane] [message]",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec {
         flag: Some(b't'),
@@ -50,16 +50,16 @@ pub static CMD_DISPLAY_MESSAGE_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_DISPLAY_POPUP_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::DisplayPopup,
-    name: c"display-popup",
-    description: c"Create a floating pane (compatibility command).",
-    alias: Some(c"popup"),
+    name: "display-popup",
+    description: "Create a floating pane (compatibility command).",
+    alias: Some("popup"),
     args: ArgumentParseSpec {
-        template: c"Bb:Cc:d:e:Eh:ks:S:t:T:w:x:y:",
+        template: "Bb:Cc:d:e:Eh:ks:S:t:T:w:x:y:",
         lower: 0,
         upper: u32::MAX,
         cb: None,
     },
-    usage: c"[-BCEk] [-b border-lines] [-c target-client] [-d start-directory] [-e environment] [-h height] [-s style] [-S border-style] [-t target-pane] [-T title] [-w width] [-x position] [-y position] [shell-command [argument ...]]",
+    usage: "[-BCEk] [-b border-lines] [-c target-client] [-d start-directory] [-e environment] [-h height] [-s style] [-S border-style] [-t target-pane] [-T title] [-w width] [-x position] [-y position] [shell-command [argument ...]]",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec {
         flag: Some(b't'),

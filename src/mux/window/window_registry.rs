@@ -65,14 +65,14 @@ mod tests {
         let core = crate::app::core::test_support::test_core();
         let mux = core.mux_borrow();
         mux.with_registry_mut(|registry| {
-            let window = Box::new(test_support::window(&core, Size::default()));
+            let window = test_support::window(&core, Size::default());
             let window_key = registry.insert_window(window);
             let window = registry
                 .window_mut(window_key)
                 .unwrap();
             window.bind(WindowId::new(0), window_key);
             let settings = crate::mux::emulator_settings::default_emulator_settings().window_defaults;
-            let pane = Box::new(Pane::new(mux, window_key, 0, 0, settings).0);
+            let pane = Pane::new(mux, window_key, 0, 0, settings).0;
             let key = PaneRecordsMut::new(registry).create_pane(pane);
             let window = registry
                 .window_mut(window_key)
@@ -96,7 +96,7 @@ mod tests {
                     .layout_mut()
                     .set_floating(cell, true);
                 let settings = crate::mux::emulator_settings::default_emulator_settings().window_defaults;
-                let mut pane = Box::new(Pane::new(mux, window_key, 0, 0, settings).0);
+                let mut pane = Pane::new(mux, window_key, 0, 0, settings).0;
                 pane.set_layout_cell(Some(cell));
                 let pane_key = PaneRecordsMut::new(registry).create_pane(pane);
                 let window = registry

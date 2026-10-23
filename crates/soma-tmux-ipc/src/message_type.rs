@@ -16,10 +16,20 @@
 
 //! Message type numbers and the protocol version, from upstream `tmux-protocol.h`.
 
-use crate::FrameHeader;
-
 /// A recognized message type, keeping the numeric values of upstream `enum msgtype`.
 /// Construction from a wire integer rejects unrecognized numbers; this is not a control-mode message type.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::MessageType;
+///
+/// assert_eq!(u32::from(MessageType::MSG_COMMAND), 200);
+/// assert_eq!(MessageType::try_from(207), Ok(MessageType::MSG_READY));
+///
+/// // An unrecognized wire number comes back unchanged for the caller's error report.
+/// assert_eq!(MessageType::try_from(103), Err(103));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MessageType(u32);
 
@@ -128,14 +138,18 @@ impl TryFrom<u32> for MessageType {
 }
 
 /// The protocol version carried in every frame header's peer ID field.
+///
+/// # Examples
+///
+/// ```
+/// use soma_tmux_ipc::{FrameHeader, MessageType, PROTOCOL_VERSION};
+///
+/// assert_eq!(PROTOCOL_VERSION, 8);
+/// assert_eq!(FrameHeader::outgoing(MessageType::MSG_READY, 0).peer_id, PROTOCOL_VERSION);
+/// ```
 // The frozen identify-lifecycle harness (tests/e2e/check-identify-lifecycle.py) parses this exact form.
 #[allow(clippy::unnecessary_cast, reason = "the read-only identify-lifecycle harness matches `<n> as`")]
 pub const PROTOCOL_VERSION: u32 = 8 as u32;
-
-/// Accepts version responses or a matching low peer-ID byte, as in upstream `peer_check_version()`.
-pub fn version_accepted(header: FrameHeader) -> bool {
-    header.message_type == u32::from(MessageType::MSG_VERSION) || header.version() == PROTOCOL_VERSION
-}
 
 #[cfg(test)]
 mod tests {

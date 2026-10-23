@@ -240,7 +240,7 @@ impl PaneSelection<'_> {
     }
 }
 
-pub(in crate::command) const CMD_SELECT_PANE_EXEC: CmdExec = cmd_select_pane_exec;
+pub(crate) const CMD_SELECT_PANE_EXEC: CmdExec = cmd_select_pane_exec;
 /// Port of `cmd_select_pane_marked_pane()` from `cmd-select-pane.c`; registry keys replace C pointers.
 /// Toggles `-m` or clears `-M`, fires the marked-pane change before updating old/new styles, and
 /// selects a floating target. An invisible `-m` target is ignored.
@@ -513,7 +513,7 @@ mod tests {
                 let (window, winlink) = core
                     .mux_borrow()
                     .with_registry_mut(|registry| {
-                        let mut window = Box::new(window_empty());
+                        let mut window = window_empty();
                         window.set_size(Size {
                             width: 80,
                             height: 24,

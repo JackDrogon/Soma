@@ -27,7 +27,7 @@
 | `monitor/monitor_ref.rs` | `MonitorRef`（只借 `MonitorBorrow`，不持根）：注册/移除、动态目标解析、generation sweep 和 deadline arm；扫描 `reports(now)`（C `monitor_timer`）用 `gen` 块逐条产出拥有型 `MonitorChange`（带接收方），`yield` 就是 C 调回调的点，调用方交付完才取下一条，之后照旧重查订阅、context 与 link；私有 `MonitorContext`（展开身份）、`MonitorLink`（winlink 快照）、`MonitorObservation`、`MonitorEntity` |
 | `monitor/monitor_targets.rs` | `MonitorTargets`、`MonitorTargetKey`、`MonitorTarget`：按 `(id, idx)` 排序的目标历史存储 |
 | `monitor/subscription.rs` | `MonitorSubscription`、`MonitorTargetKind` 与解析入口 `monitor_parse` |
-| `monitor/monitor_registry.rs` | `MonitorRegistry`：monitor set 的 boxed owner 存储（`CoreState.monitors`，经 `with_monitors_mut` 借用） |
+| `event_monitor_state.rs` | `EventMonitorState`：monitor set 的 owner 存储，按值放在 `SlotMap<MonitorKey, MonitorSet>`（`CoreState.monitors`，经 `with_monitors_mut` 借用） |
 | `monitor/test_support.rs` | events 上下文唯一共享 fixture（仅 `cfg(test)`） |
 
 ## 派发不变量
@@ -54,7 +54,7 @@
 - hook 监视的释放全部显式（decision 004）：config 的 `OptionMonitor` 是不可复制、无 `Drop` 的租约；`OptionStore::unset`/`remove`/`take_monitors`
   把租约交回调用方，调用方在 store 借用结束后立即 `release_hook_monitor`（值先于监视释放，同 C `options_remove`）；session/window/pane 回收在 drop owner 前释放，
   shutdown 清空 sink、set 与 deadline。
-- `MonitorSet` 在外部只以 `MonitorKey` 命名，`MonitorRegistry` 持有 `Box`；`MonitorRef::remove`
+- `MonitorSet` 在外部只以 `MonitorKey` 命名，`EventMonitorState` 的 `SlotMap` 按值持有它；`MonitorRef::remove`
   在 registry 借用结束后释放 owner、订阅和保留的 session。
 - monitor 回调允许移除或销毁自身；被取出的对象在 registry 借用之外 drop。
 

@@ -226,9 +226,18 @@ class Contracts:
         self.call("respawn-pane", "-k", "-t", target, "exec sleep 60")
         self.until(pipe_closed.exists, True)
         self.observe("pipe-respawn-pid-changed", self.display(target, "#{pane_pid}") != initial_pid, True)
+        # A respawn keeps the pipe open (C `spawn_pane()` closes only the PTY). The pipe command has exited, but an
+        # output-only pipe is not read, so the server sees that only when a later write fails: still 1.
         self.observe("pipe-respawn-fields", self.display(target, fields),
-                     f'0|0|"exec sleep 60"|{self.evidence}||')
+                     f'0|1|"exec sleep 60"|{self.evidence}||')
         self.observe("respawn-tty-present", self.display(target, "#{pane_tty}").startswith("/dev/pts/"), True)
+        # The kept pipe receives the respawned process's output.
+        piped = self.evidence / "respawn-piped"
+        self.call("pipe-pane", "-t", target, f"cat > {piped}")
+        self.until(lambda: self.display(target, "#{pane_pipe}"), "1")
+        self.call("respawn-pane", "-k", "-t", target, "printf respawn-output; exec sleep 60")
+        self.until(lambda: piped.exists() and b"respawn-output" in piped.read_bytes(), True)
+        self.observe("pipe-receives-respawned-output", self.display(target, "#{pane_pipe}"), "1")
 
         self.call("pipe-pane", "-t", target, "cat > /dev/null")
         self.until(lambda: self.display(target, "#{pane_pipe}"), "1")
@@ -465,7 +474,18 @@ class Contracts:
         self.call("copy-mode", "-q", "-t", target)
         self.until(lambda: self.display(target, "#{pane_mode}"), "")
         self.observe("choose-client-after-pane-kill", self.display(target, "#{pane_mode}"), "")
-        self.call("detach-client", "-t", self.call("list-clients", "-F", "#{client_name}"))
+
+        # choose-tree confirming the kill of its own window closes the tree inside that key: the server survives and
+        # the session keeps its other window (the fixed C build reads the freed mode here and exits; DIFF.md).
+        kept = self.call("new-window", "-d", "-t", "=modes:1", "-P", "-F", "#{window_id}", "exec sleep 60")
+        name = self.call("list-clients", "-F", "#{client_name}")
+        self.call("choose-tree", "-wN", "-t", target)
+        self.call("send-keys", "-c", name, "-t", target, "x")
+        self.call("send-keys", "-c", name, "-t", target, "y")
+        windows = lambda: self.call("list-windows", "-t", "=modes", "-F", "#{window_id}")
+        self.until(windows, kept)
+        self.observe("choose-tree-kill-own-window", windows(), kept)
+        self.call("detach-client", "-t", name)
         self.detached(client, master)
 
     def winlink_contracts(self):

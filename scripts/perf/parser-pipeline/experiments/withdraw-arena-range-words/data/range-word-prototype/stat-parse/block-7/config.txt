@@ -1,0 +1,1 @@
+filter=^lex-grammar-ast/synthetic10k/descent$ seconds=4 order=a1 b1 b2 a2

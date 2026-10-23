@@ -11,7 +11,7 @@ const PARAMS_LIMIT: usize = 24;
 
 /// One owned split parameter, mirroring tmux `struct input_param`.
 /// Numeric values are bounded by INT_MAX; colon-delimited SGR fields retain their bytes.
-pub(in crate::emulator::input) enum InputParam {
+pub(super) enum InputParam {
     Missing,
     Number(u32),
     String(Vec<u8>),
@@ -19,7 +19,7 @@ pub(in crate::emulator::input) enum InputParam {
 
 /// Port of `input_get()`: missing fields use `default`, numeric fields respect `minimum`,
 /// and colon-delimited sub-parameters return `None` rather than a numeric value.
-pub(in crate::emulator::input) fn param_value(
+pub(super) fn param_value(
     params: &[InputParam],
     index: usize,
     minimum: u32,
@@ -68,7 +68,7 @@ impl<const LIMIT: usize> SequenceBytes<LIMIT> {
 /// Owns CSI/DCS intermediates, raw parameters and the last split parameter list.
 /// Mirrors the parameter fields of tmux `struct input_ctx`, retaining their bounds across reads.
 #[derive(Default)]
-pub(in crate::emulator::input) struct InputParams {
+pub(crate) struct InputParams {
     intermediates: SequenceBytes<INTERMEDIATES_LIMIT>,
     bytes: SequenceBytes<PARAMETER_BYTES_LIMIT>,
     values: Vec<InputParam>,
@@ -77,7 +77,7 @@ pub(in crate::emulator::input) struct InputParams {
 impl InputParams {
     /// Starts a new sequence without releasing byte capacity or the previous split values.
     /// The split list is replaced only by `split()`, as in tmux `input_clear()`.
-    pub(in crate::emulator::input) fn clear(&mut self) {
+    pub(super) fn clear(&mut self) {
         self.intermediates
             .clear();
         self.bytes
@@ -85,38 +85,38 @@ impl InputParams {
     }
 
     /// Collects a byte as in tmux `input_intermediate()`; false leaves a full collector unchanged.
-    pub(in crate::emulator::input) fn collect_intermediate(&mut self, byte: u8) -> bool {
+    pub(super) fn collect_intermediate(&mut self, byte: u8) -> bool {
         self.intermediates
             .push(byte)
     }
 
     /// Collects a byte as in tmux `input_parameter()`; false leaves a full collector unchanged.
-    pub(in crate::emulator::input) fn collect_parameter(&mut self, byte: u8) -> bool {
+    pub(super) fn collect_parameter(&mut self, byte: u8) -> bool {
         self.bytes
             .push(byte)
     }
 
     /// Collected intermediate bytes for the current sequence, without a C terminator.
-    pub(in crate::emulator::input) fn intermediates(&self) -> &[u8] {
+    pub(super) fn intermediates(&self) -> &[u8] {
         self.intermediates
             .as_bytes()
     }
 
     /// Raw parameter bytes before splitting, retained until the next sequence is cleared.
-    pub(in crate::emulator::input) fn bytes(&self) -> &[u8] {
+    pub(super) fn bytes(&self) -> &[u8] {
         self.bytes
             .as_bytes()
     }
 
     /// Last split values; dispatch may use them only after `split()` succeeds.
-    pub(in crate::emulator::input) fn as_slice(&self) -> &[InputParam] {
+    pub(super) fn as_slice(&self) -> &[InputParam] {
         &self.values
     }
 
     /// Port of `input_split()`: replaces the split list and logs accepted fields in order.
     /// Returns false for invalid numbers, numbers past INT_MAX or a list reaching 24 entries;
     /// the partial list remains stored, but the caller must discard the sequence.
-    pub(in crate::emulator::input) fn split(&mut self) -> bool {
+    pub(super) fn split(&mut self) -> bool {
         self.values
             .clear();
         if self
@@ -171,17 +171,12 @@ impl InputParams {
 
     /// Missing values use `default`, sub-parameters have no numeric value, and numbers respect `minimum`.
     #[inline]
-    pub(in crate::emulator::input) fn get(
-        &self,
-        index: usize,
-        minimum: u32,
-        default: Option<u32>,
-    ) -> Option<u32> {
+    pub(super) fn get(&self, index: usize, minimum: u32, default: Option<u32>) -> Option<u32> {
         param_value(&self.values, index, minimum, default)
     }
 
     /// The count taken by cursor and editing sequences; sub-parameters have no count.
-    pub(in crate::emulator::input) fn count(&self) -> Option<u32> {
+    pub(super) fn count(&self) -> Option<u32> {
         self.get(0, 1, Some(1))
     }
 }

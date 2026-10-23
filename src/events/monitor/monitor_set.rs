@@ -1,10 +1,10 @@
 use super::MonitorTargetKind;
 use super::monitor_item::MonitorItem;
+use crate::deadline::DeadlineState;
 use crate::events::event_monitor_state::EventMonitorState;
 use crate::kernel::model_key::{ClientKey, HookMonitorKey, MonitorKey, SessionKey};
 use crate::mux::session::Sessions;
 use crate::runtime::DeadlineDispatchOrder;
-use crate::runtime::deadline_state::DeadlineState;
 use std::mem;
 
 /// The closed set of consumers that receive monitor changes at each report point.
@@ -18,7 +18,7 @@ pub enum MonitorRecipient {
 /// Mirrors `struct monitor_set` from tmux's `monitor.c`.
 ///
 /// Outside this module a set is named by its [`MonitorKey`]; what it owns and
-/// where it lives are this module's business. [`MonitorRegistry`](super::MonitorRegistry) holds the `Box`,
+/// where it lives are this module's business. The role's `EventMonitorState` stores it inline,
 /// and [`MonitorRef::remove`](super::MonitorRef::remove) releases the owner outside a registry borrow.
 pub struct MonitorSet {
     client: Option<ClientKey>,
@@ -91,18 +91,18 @@ impl MonitorSet {
         recipient: MonitorRecipient,
     ) -> MonitorKey {
         let deadline_order = deadlines.new_deadline_order();
-        let owner = Box::new(MonitorSet {
+        let owner = MonitorSet {
             client,
             session,
             recipient,
             items: MonitorItems::default(),
             deadline_order,
             generation: 0,
-        });
+        };
         monitors
             .registry()
             .borrow_mut()
-            .insert_monitor(owner)
+            .insert(owner)
     }
 
     /// Advances the all-target scan generation as in `monitor_check_all_panes()`/`monitor_check_all_windows()`.
@@ -190,9 +190,9 @@ pub fn monitor_create_client(
 #[cfg(test)]
 mod tests {
     use super::{DeadlineState, EventMonitorState, MonitorRecipient, MonitorSet, monitor_create_client};
+    use crate::deadline::{DeadlineKind, DeadlineOwner};
     use crate::kernel::model_key::ClientKey;
-    use crate::kernel::slots::GenerationalKey;
-    use crate::runtime::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner};
+    use crate::runtime::DeadlineDispatchOrder;
 
     #[test]
     fn target_sweep_forgets_values_across_the_nonzero_generation_boundary() {
@@ -230,7 +230,7 @@ mod tests {
             .registry();
         let mut registry = records.borrow_mut();
         let set = registry
-            .monitor_mut(monitor_key)
+            .get_mut(monitor_key)
             .expect("the monitor exists");
         set.generation = u32::MAX;
         let generation = set.next_generation();
@@ -311,7 +311,7 @@ mod tests {
             .borrow_mut();
         for (key, rank) in [(first, 2), (second, 3)] {
             let set: &mut MonitorSet = registry
-                .monitor_mut(key)
+                .get_mut(key)
                 .unwrap();
             assert_eq!(set.client, Some(client));
             assert_eq!(set.session, None);
@@ -346,13 +346,12 @@ mod tests {
             use super::super::super::{MonitorItem, MonitorItems, MonitorTargetKind};
             use crate::events::monitor::MonitorNotifyFlags;
             use crate::events::monitor::test_support::walked_names;
-            use crate::platform::bytes::c_string_bytes;
-            use std::ffi::CStr;
+            use crate::text::c_string_bytes;
 
             /// A subscription with just enough filled in to be ordered, found and replaced.
-            fn item(name: &CStr) -> MonitorItem {
+            fn item(name: &str) -> MonitorItem {
                 MonitorItem::new(
-                    c_string_bytes(name.to_bytes()).into(),
+                    c_string_bytes(name.as_bytes()).into(),
                     b"#{pane_dead}"
                         .as_slice()
                         .into(),
@@ -365,7 +364,7 @@ mod tests {
             #[test]
             fn subscriptions_are_walked_in_bytewise_name_order() {
                 let mut items = MonitorItems::default();
-                for name in [c"@b", c"@A", c"@a", c"@ab"] {
+                for name in ["@b", "@A", "@a", "@ab"] {
                     items.replace(item(name));
                 }
 
@@ -379,7 +378,7 @@ mod tests {
             #[test]
             fn a_repeated_name_replaces_the_subscription_it_had() {
                 let mut items = MonitorItems::default();
-                items.replace(item(c"@one"));
+                items.replace(item("@one"));
                 let me = items
                     .find(b"@one")
                     .expect("the subscription was just added");
@@ -395,7 +394,7 @@ mod tests {
                 }
                 assert_eq!(me.fire_count(), 7);
 
-                items.replace(item(c"@one"));
+                items.replace(item("@one"));
 
                 assert_eq!(
                     walked_names(&mut items),
@@ -411,7 +410,7 @@ mod tests {
             #[test]
             fn forgetting_a_name_leaves_the_others() {
                 let mut items = MonitorItems::default();
-                for name in [c"@one", c"@two"] {
+                for name in ["@one", "@two"] {
                     items.replace(item(name));
                 }
 
@@ -430,7 +429,7 @@ mod tests {
             #[test]
             fn teardown_hands_over_every_subscription_at_once() {
                 let mut items = MonitorItems::default();
-                for name in [c"@one", c"@two"] {
+                for name in ["@one", "@two"] {
                     items.replace(item(name));
                 }
 

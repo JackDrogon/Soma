@@ -18,8 +18,9 @@ use bstr::{BStr, BString};
 use std::rc::Rc;
 
 use crate::kernel::error::bytes::{ByteWriter, build_bytes};
-use crate::platform::bytes::{build_c_string, c_string_bytes};
+use crate::platform::bytes::built_bytes;
 use crate::platform::log::{LogBytes, log_get_level};
+use crate::text::c_string_bytes;
 
 use crate::command::table::CmdResult;
 use crate::kernel::queue_item::QueueFlow;
@@ -48,13 +49,13 @@ impl<'root> QueueItemHandle<'root> {
 
     /// Copies command inputs without widening the handle's storage fields beyond queue siblings.
     #[inline]
-    pub(in crate::command) fn command_borrow(self) -> CommandBorrow<'root> {
+    pub(crate) fn command_borrow(self) -> CommandBorrow<'root> {
         self.command
     }
 
     /// Copies the retained item identity without borrowing queue storage.
     #[inline]
-    pub(in crate::command) fn item_id(self) -> QueueItemId {
+    pub(crate) fn item_id(self) -> QueueItemId {
         self.id
     }
 
@@ -198,7 +199,7 @@ impl<'root> QueueItemHandle<'root> {
         if flags.contains(QueueStateFlags::NO_HOOKS) {
             return;
         }
-        let name = build_c_string(build);
+        let name = built_bytes(build);
         let command = &list.commands()[command_index];
         let arguments = command.args();
         let mut payload = NotificationData::new();
@@ -246,10 +247,7 @@ impl<'root> QueueItemHandle<'root> {
                 }
             }
         }
-        crate::server::event_dispatch::fire(
-            command_pack.server(),
-            Notification::custom(name.to_bytes(), payload),
-        );
+        crate::server::event_dispatch::fire(command_pack.server(), Notification::custom(&name, payload));
     }
 
     /// Clientless hooks may use the best session; attached clients keep their current session.
@@ -313,7 +311,7 @@ impl<'root> QueueItemHandle<'root> {
                 LogBytes::new(
                     entry
                         .name
-                        .to_bytes()
+                        .as_bytes()
                 ),
                 LogBytes::new(diagnostic(error).as_bytes()),
             );
@@ -379,7 +377,7 @@ impl<'root> QueueItemHandle<'root> {
                     command
                         .entry()
                         .name
-                        .to_bytes(),
+                        .as_bytes(),
                 );
             });
         }
@@ -628,7 +626,7 @@ pub(crate) mod tests {
         use crate::config::test_support::finish_loading;
         use crate::language::{ArgString, ArgValue};
         use crate::queue::cmdq_get_command;
-        use crate::runtime::{ModelLink, NativeEndpoint};
+        use crate::runtime::NativeEndpoint;
 
         /// Queues real argv bytes, with a same-group command that must be pruned after failure.
         fn assert_failure(
@@ -761,12 +759,7 @@ pub(crate) mod tests {
                         .get_mut(pane.model_key())
                         .unwrap()
                         .io_mut()
-                        .install_endpoint(NativeEndpoint::create(
-                            socket.into(),
-                            ModelLink::Pane(pane.id()),
-                            true,
-                            true,
-                        ));
+                        .install_endpoint(NativeEndpoint::create(socket.into(), true, true));
                 });
                 let session = client::test_support::session(core, b"buffers");
                 let link =
@@ -953,7 +946,7 @@ pub(crate) mod tests {
             let core = crate::app::core::test_support::shared_core();
             let key = core
                 .client_borrow()
-                .with_clients_mut(|clients| clients.insert_client(Box::new(Client::empty())));
+                .with_clients_mut(|clients| clients.insert_client(Client::empty()));
             for client in [Some(key), None] {
                 let mut items = crate::command::test_support::empty_command(&core).into_inner();
                 let mut item = items
@@ -1790,7 +1783,6 @@ pub(crate) mod tests {
     }
 
     pub(crate) mod completion_behavior_tests {
-        use std::ffi::CStr;
         use std::ptr;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1916,27 +1908,27 @@ pub(crate) mod tests {
         }
 
         /// A registry entry for a test command: no arguments, no targets.
-        const fn test_entry(name: &'static CStr) -> CommandSpec {
+        const fn test_entry(name: &'static str) -> CommandSpec {
             CommandSpec {
                 id: CommandId::AttachSession,
                 name,
-                description: c"",
+                description: "",
                 alias: None,
                 args: ArgumentParseSpec {
-                    template: c"",
+                    template: "",
                     lower: 0,
                     upper: 0,
                     cb: None,
                 },
-                usage: c"",
+                usage: "",
                 source: CommandTargetSpec::NONE,
                 target: CommandTargetSpec::NONE,
                 flags: CmdEntryFlags::empty(),
             }
         }
 
-        static DEFER_ENTRY: CommandSpec = test_entry(c"test-deferred");
-        static LATE_DEFER_ENTRY: CommandSpec = test_entry(c"test-late-deferred");
+        static DEFER_ENTRY: CommandSpec = test_entry("test-deferred");
+        static LATE_DEFER_ENTRY: CommandSpec = test_entry("test-late-deferred");
 
         fn defer_command(_command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
             assert!(ctx.defer_completion());
@@ -2354,21 +2346,21 @@ pub(crate) mod tests {
         const EXEC_RESULT_CHILD_ENV: &str = "SOMA_B5T3_CMDQ_EXEC_RESULT_CHILD";
         const EXEC_RESULT_CHILD_TEST: &str = "command::queue::queue_item_handle::tests::completion_behavior_tests::exec_results_steer_the_queue_child";
 
-        static NORMAL_ENTRY: CommandSpec = test_entry(c"test-normal");
-        static STOP_ENTRY: CommandSpec = test_entry(c"test-stop");
-        static ERROR_ENTRY: CommandSpec = test_entry(c"test-error");
-        static FOLLOWUP_ENTRY: CommandSpec = test_entry(c"test-followup");
-        static PRUNED_ENTRY: CommandSpec = test_entry(c"test-pruned");
-        static SURVIVOR_ENTRY: CommandSpec = test_entry(c"test-survivor");
-        static WAIT_ENTRY: CommandSpec = test_entry(c"test-wait");
+        static NORMAL_ENTRY: CommandSpec = test_entry("test-normal");
+        static STOP_ENTRY: CommandSpec = test_entry("test-stop");
+        static ERROR_ENTRY: CommandSpec = test_entry("test-error");
+        static FOLLOWUP_ENTRY: CommandSpec = test_entry("test-followup");
+        static PRUNED_ENTRY: CommandSpec = test_entry("test-pruned");
+        static SURVIVOR_ENTRY: CommandSpec = test_entry("test-survivor");
+        static WAIT_ENTRY: CommandSpec = test_entry("test-wait");
         static LATE_RECORD_ENTRY: CommandSpec = CommandSpec {
             args: ArgumentParseSpec {
-                template: c"",
+                template: "",
                 lower: 1,
                 upper: 1,
                 cb: None,
             },
-            ..test_entry(c"test-late-record")
+            ..test_entry("test-late-record")
         };
 
         fn late_recorded(core: &CoreState, label: &[u8]) -> QueueItemBatch {
@@ -2602,7 +2594,7 @@ pub(crate) mod tests {
         const TYPED_ERROR_CHILD_TEST: &str =
             "command::queue::queue_item_handle::tests::completion_behavior_tests::typed_failure_logged_child";
 
-        static TYPED_ERROR_ENTRY: CommandSpec = test_entry(c"test-typed-error");
+        static TYPED_ERROR_ENTRY: CommandSpec = test_entry("test-typed-error");
 
         fn typed_error(_command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
             let source = std::io::Error::from_raw_os_error(2);
@@ -2693,7 +2685,7 @@ pub(crate) mod tests {
         const REBIND_CHILD_ENV: &str = "SOMA_B5T2_CMDQ_REBIND_CHILD";
         const REBIND_CHILD_TEST: &str = "command::queue::queue_item_handle::tests::completion_behavior_tests::rebound_key_commands_run_while_queued_child";
 
-        static BOUND_ENTRY: CommandSpec = test_entry(c"test-bound");
+        static BOUND_ENTRY: CommandSpec = test_entry("test-bound");
 
         /// A key's command list is shared between the binding and the items
         /// queued from it: rebinding the key while they wait must neither
@@ -2723,7 +2715,7 @@ pub(crate) mod tests {
                 let clients = core.client_borrow();
                 {
                     let client = test_client(core);
-                    let table = c"cmdq-rebind";
+                    let table = "cmdq-rebind";
                     let key = crate::kernel::key::Key::from_char('q');
 
                     let mut list = CmdList::new(
@@ -2741,13 +2733,13 @@ pub(crate) mod tests {
                         .add(
                             core.format_borrow()
                                 .characters(),
-                            table.to_bytes(),
+                            table.as_bytes(),
                             key,
                             None,
                             false,
                             Some(list),
                         );
-                    let table_reference = KeyTableRef::lookup(clients.bindings(), table.to_bytes(), false)
+                    let table_reference = KeyTableRef::lookup(clients.bindings(), table.as_bytes(), false)
                         .expect("bound table exists");
                     let binding = table_reference
                         .table()
@@ -2763,7 +2755,7 @@ pub(crate) mod tests {
                         .add(
                             core.format_borrow()
                                 .characters(),
-                            table.to_bytes(),
+                            table.as_bytes(),
                             key,
                             None,
                             false,
@@ -2781,7 +2773,7 @@ pub(crate) mod tests {
                     assert_eq!(BOUND_RUNS.load(Ordering::SeqCst), 1);
                     assert_eq!(bound.strong_count(), 0, "the list went with its last item");
 
-                    crate::client::remove_key_table(clients, table.to_bytes());
+                    crate::client::remove_key_table(clients, table.as_bytes());
                     table_reference.release();
                     free_test_client(core, client);
                 }
@@ -2836,37 +2828,35 @@ pub(crate) mod tests {
                 .to_owned()
         }
 
-        static Q_B1: CommandSpec = test_entry(c"q-b1");
-        static Q_B2: CommandSpec = test_entry(c"q-b2");
-        static Q_OK1: CommandSpec = test_entry(c"q-ok1");
-        static Q_FAIL: CommandSpec = test_entry(c"q-fail");
-        static Q_OK2: CommandSpec = test_entry(c"q-ok2");
-        static Q_OK3: CommandSpec = test_entry(c"q-ok3");
-        static Q_STOP: CommandSpec = test_entry(c"q-stop");
-        static Q_AFTER_STOP: CommandSpec = test_entry(c"q-after-stop");
-        static Q_STATE_FIRST: CommandSpec = test_entry(c"q-state-first");
-        static Q_STATE_SECOND: CommandSpec = test_entry(c"q-state-second");
+        static Q_B1: CommandSpec = test_entry("q-b1");
+        static Q_B2: CommandSpec = test_entry("q-b2");
+        static Q_OK1: CommandSpec = test_entry("q-ok1");
+        static Q_FAIL: CommandSpec = test_entry("q-fail");
+        static Q_OK2: CommandSpec = test_entry("q-ok2");
+        static Q_OK3: CommandSpec = test_entry("q-ok3");
+        static Q_STOP: CommandSpec = test_entry("q-stop");
+        static Q_AFTER_STOP: CommandSpec = test_entry("q-after-stop");
+        static Q_STATE_FIRST: CommandSpec = test_entry("q-state-first");
+        static Q_STATE_SECOND: CommandSpec = test_entry("q-state-second");
         static Q_RECORD: CommandSpec = CommandSpec {
             args: ArgumentParseSpec {
-                template: c"",
+                template: "",
                 lower: 1,
                 upper: 1,
                 cb: None,
             },
-            ..test_entry(c"q-record")
+            ..test_entry("q-record")
         };
-        static Q_SPAWN: CommandSpec = test_entry(c"q-spawn");
-        static Q_WAIT: CommandSpec = test_entry(c"q-wait");
+        static Q_SPAWN: CommandSpec = test_entry("q-spawn");
+        static Q_WAIT: CommandSpec = test_entry("q-wait");
 
         /// Records the command's name; `q-fail` and `q-stop` end as named.
         fn record_command(command: &Command, _ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
             let name = command
                 .entry()
-                .name
-                .to_string_lossy()
-                .into_owned();
-            record(name.as_str());
-            match name.as_str() {
+                .name;
+            record(name);
+            match name {
                 "q-fail" => {
                     let error = Error::from(MuxError::PaneExited);
                     Err(error)
@@ -2881,9 +2871,7 @@ pub(crate) mod tests {
         fn record_state(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
             let name = command
                 .entry()
-                .name
-                .to_string_lossy()
-                .into_owned();
+                .name;
             // The production borrow panics if an event borrow survived dispatch.
             drop(
                 ctx.state()
@@ -3001,22 +2989,22 @@ pub(crate) mod tests {
             record(format!("insert_after returned {}", item_label(command, last)));
             clients
                 .admission()
-                .insert_after(last, recorded(command, c"q-d"));
+                .insert_after(last, recorded(command, "q-d"));
             let appended = clients
                 .admission()
-                .append(client_key, recorded(command, c"q-c"));
+                .append(client_key, recorded(command, "q-c"));
             record(format!("append returned {}", item_label(command, appended)));
             clients
                 .admission()
-                .insert_after(item, recorded(command, c"q-e"));
+                .insert_after(item, recorded(command, "q-e"));
             Ok(QueueFlow::Normal)
         }
 
-        fn recorded(command: CommandBorrow<'_>, label: &CStr) -> QueueItemBatch {
+        fn recorded(command: CommandBorrow<'_>, label: &str) -> QueueItemBatch {
             crate::command::test_support::synthetic_batch(
                 command.clients(),
                 &Q_RECORD,
-                &[label.to_bytes()],
+                &[label.as_bytes()],
                 None,
             )
         }
@@ -3104,7 +3092,7 @@ pub(crate) mod tests {
                     .append(Some(client), command_batch(core, &[&[&Q_SPAWN]]));
                 let appended = clients
                     .admission()
-                    .append(Some(client), recorded(command, c"q-x"));
+                    .append(Some(client), recorded(command, "q-x"));
                 record(format!("append returned {}", item_label(command, appended)));
                 next(Some(client));
 
@@ -3119,7 +3107,7 @@ pub(crate) mod tests {
                     .append(Some(client), waiting);
                 clients
                     .admission()
-                    .append(Some(client), recorded(command, c"q-after-wait"));
+                    .append(Some(client), recorded(command, "q-after-wait"));
                 next(Some(client));
                 record(format!(
                     "running while waiting {}",
@@ -3157,13 +3145,13 @@ pub(crate) mod tests {
                 // Each client, and the global queue, runs on its own.
                 clients
                     .admission()
-                    .append(Some(other), recorded(command, c"q-other"));
+                    .append(Some(other), recorded(command, "q-other"));
                 clients
                     .admission()
-                    .append(Some(client), recorded(command, c"q-mine"));
+                    .append(Some(client), recorded(command, "q-mine"));
                 clients
                     .admission()
-                    .append(None, recorded(command, c"q-global"));
+                    .append(None, recorded(command, "q-global"));
                 let pins = || {
                     clients.with_clients(|clients| {
                         (
@@ -3267,7 +3255,7 @@ pub(crate) mod tests {
             let client = test_client(&core);
             core.client_borrow()
                 .admission()
-                .append(Some(client), recorded(core.command_borrow(), c"q-pending"));
+                .append(Some(client), recorded(core.command_borrow(), "q-pending"));
             core.client_borrow()
                 .queue()
                 .remove_client_queue(client);

@@ -1,0 +1,8 @@
+per iteration                        p8a           p9a           p9b           p8b
+iterations                         19515         22468         22455         19486
+cycles:u                      7.1955e+05    6.6936e+05       6.7e+05    7.2095e+05
+instructions:u                2.8884e+06    2.5073e+06    2.5073e+06    2.8884e+06
+ls_bad_status2.stli_other:u    1.1554e+05    1.2433e+05    1.2387e+05    1.1706e+05
+branch-misses:u                   352.67        349.09        350.22        354.98
+de_dis_uop_queue_empty_di0:u        5507.1        4915.2        5346.1        4910.1
+== parse-long rc=0 cpu55=4permille (10/2067)

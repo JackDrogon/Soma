@@ -224,7 +224,7 @@ impl WaitCommand<'_, '_, '_> {
     }
 }
 
-pub(in crate::command) const CMD_WAIT_FOR_EXEC: CmdExec = cmd_wait_for_exec;
+pub(crate) const CMD_WAIT_FOR_EXEC: CmdExec = cmd_wait_for_exec;
 /// Port of `cmd_wait_for_exec()`: dispatches a parsed name in flag priority order.
 /// Event mode precedes regular list, wake, signal, lock, unlock and default wait.
 fn cmd_wait_for_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
@@ -330,9 +330,7 @@ mod tests {
                         .presentation()
                         .copy_line(pane, row);
                     match line {
-                        Some(line) => line
-                            .to_bytes()
-                            .to_vec(),
+                        Some(line) => line.to_vec(),
                         None => Vec::new(),
                     }
                 })

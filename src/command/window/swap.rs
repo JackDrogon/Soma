@@ -8,7 +8,7 @@ use crate::mux::MarkedTarget;
 use crate::server::window_resizes::WindowResizes;
 use crate::server::{ServerActions, session_groups, session_links};
 
-pub(in crate::command) const CMD_SWAP_WINDOW_EXEC: CmdExec = cmd_swap_window_exec;
+pub(crate) const CMD_SWAP_WINDOW_EXEC: CmdExec = cmd_swap_window_exec;
 /// Executes `swap-window`, port of `cmd_swap_window_exec()` in `cmd-swap-window.c`.
 /// Exchanges the windows held by `-s`/`-t` links and updates a source-linked mark; `-d` applies index
 /// selection before group synchronization, redraw, and size recalculation. Same-window targets do

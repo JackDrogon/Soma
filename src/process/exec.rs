@@ -2,9 +2,9 @@
 //! Child callers must exec or `_exit` without allocating, locking or dropping owners.
 #![allow(unsafe_code)]
 
-use std::ffi::CStr;
 use std::io;
 
+use super::exec_string::ExecString;
 use super::{ChildArgv, ChildEnvp};
 
 /// Ends a forked child at once: no atexit handlers, stdio flush or Rust destructors.
@@ -45,22 +45,32 @@ pub(crate) fn classify_execvp_search_error(error: &io::Error) -> SearchErrorActi
     SearchErrorAction::Return
 }
 
-/// Calls the one raw OS primitive after argv and envp are fully prepared.
+/// Prepares a pathname and replaces the current process using frozen argv and envp tables.
 ///
-/// The borrowed views retain immutable, NUL-terminated pointer tables and their strings.
-/// A post-fork caller must not allocate and must immediately `_exit` when
-/// this returns; an in-process replacement may report the returned errno.
-pub fn execve_prepared(pathname: &CStr, argv: ChildArgv<'_>, envp: ChildEnvp<'_>) -> i32 {
+/// The pathname stops at its first NUL. Allocates before exec; post-fork children instead
+/// use `PreparedExec`, whose entire image was frozen in the parent.
+pub fn execve_prepared(pathname: &[u8], argv: ChildArgv<'_>, envp: ChildEnvp<'_>) -> i32 {
+    let pathname = ExecString::new(pathname);
+    execve_image(&pathname, argv, envp)
+}
+
+/// Calls the raw OS primitive without allocation; a post-fork caller must immediately `_exit` on failure.
+pub(super) fn execve_image(pathname: &ExecString, argv: ChildArgv<'_>, envp: ChildEnvp<'_>) -> i32 {
     // SAFETY: the views borrow frozen, null-terminated tables and their backing strings;
     // pathname is NUL-terminated. execve is async-signal-safe, allocates no Rust storage and only
     // returns on failure; descriptor inheritance remains the caller's contract.
+    // Casting byte pointers to the ABI's character pointers changes neither layout nor string bytes.
     unsafe {
         nix::libc::execve(
-            pathname.as_ptr(),
+            pathname
+                .as_ptr()
+                .cast(),
             argv.entries()
-                .as_ptr(),
+                .as_ptr()
+                .cast(),
             envp.pointers()
-                .as_ptr(),
+                .as_ptr()
+                .cast(),
         )
     };
     io::Error::last_os_error()
@@ -73,24 +83,25 @@ mod tests {
     use crate::kernel::environment::Environment;
     use crate::process::{PreparedArgv, PreparedEnvironment};
 
-    use super::{SearchErrorAction, classify_execvp_search_error, execve_prepared};
+    use super::{ExecString, SearchErrorAction, classify_execvp_search_error, execve_image};
 
     mod given_prepared_tables {
-        use super::{Environment, PreparedArgv, PreparedEnvironment, execve_prepared};
+        use super::{Environment, ExecString, PreparedArgv, PreparedEnvironment, execve_image};
 
         /// Given valid argv/envp views, when exec cannot reach a program, then the raw OS errno is retained.
         #[test]
         fn failed_direct_attempts_preserve_os_errors() {
             // Given
-            let argv = PreparedArgv::from_words(&[c"program", c"raw-\xff"]);
+            let argv = PreparedArgv::from_words(&[b"program", b"raw-\xff"]);
             let environment = PreparedEnvironment::prepare(&Environment::default());
             for (pathname, expected) in [
-                (c"/dev/null/not-a-program", rustix::io::Errno::NOTDIR),
-                (c"", rustix::io::Errno::NOENT),
-                (c"/dev/null", rustix::io::Errno::ACCESS),
+                (b"/dev/null/not-a-program".as_slice(), rustix::io::Errno::NOTDIR),
+                (b"", rustix::io::Errno::NOENT),
+                (b"/dev/null", rustix::io::Errno::ACCESS),
             ] {
+                let image = ExecString::new(pathname);
                 // When
-                let errno = execve_prepared(pathname, argv.child_view(), environment.child_view());
+                let errno = execve_image(&image, argv.child_view(), environment.child_view());
                 // Then
                 assert_eq!(errno, expected.raw_os_error(), "pathname={pathname:?}");
                 assert_eq!(

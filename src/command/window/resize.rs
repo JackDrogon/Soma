@@ -9,7 +9,7 @@ use crate::language::Command;
 use crate::mux::window::{WINDOW_MAXIMUM, WINDOW_MINIMUM};
 use crate::server::window_resizes::{WindowResizes, default_window_size};
 
-pub(in crate::command) const CMD_RESIZE_WINDOW_EXEC: CmdExec = cmd_resize_window_exec;
+pub(crate) const CMD_RESIZE_WINDOW_EXEC: CmdExec = cmd_resize_window_exec;
 /// Executes `resize-window`, port of `cmd_resize_window_exec()` in `cmd-resize-window.c`.
 /// Validates adjustment and `-x`/`-y`, applies directional (`-LRUD`) or largest/smallest-client (`-A`/`-a`)
 /// sizing to `-t`, switches to manual window-size policy, and recalculates it. Numeric failures are reported.

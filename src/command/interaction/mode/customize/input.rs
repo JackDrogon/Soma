@@ -16,7 +16,7 @@ use crate::kernel::key::Key;
 use crate::kernel::model_key::ClientKey;
 use crate::kernel::target::ResolvedTarget;
 use crate::language::CmdListPrint;
-use crate::platform::bytes::build_c_string;
+use crate::platform::bytes::built_bytes;
 use crate::server::option_changes::OptionChanges;
 use crate::server::pane_mode::reset_pane;
 use crate::ui::mode::customize::customize_item::{
@@ -241,19 +241,12 @@ fn customize_change_key(
                         .array_key()
                         .is_some())
             {
-                let prompt = build_c_string(|out| {
+                let prompt = built_bytes(|out| {
                     out.bytes(b"Reset ");
                     out.bytes(item.name());
                     out.bytes(b" to default? ");
                 });
-                window_customize_confirm(
-                    command,
-                    context,
-                    client,
-                    prompt.to_bytes(),
-                    CustomizeChange::Reset,
-                    false,
-                );
+                window_customize_confirm(command, context, client, &prompt, CustomizeChange::Reset, false);
             }
         }
         68 => {
@@ -271,7 +264,7 @@ fn customize_change_key(
         }
         117 => {
             let Some(item) = item else { return true };
-            let prompt = build_c_string(|out| {
+            let prompt = built_bytes(|out| {
                 out.bytes(b"Unset ");
                 out.bytes(item.name());
                 if let Some(key) = item.array_key() {
@@ -281,7 +274,7 @@ fn customize_change_key(
                 }
                 out.bytes(b"? ");
             });
-            window_customize_confirm(command, context, client, prompt.to_bytes(), CustomizeChange::Unset, false);
+            window_customize_confirm(command, context, client, &prompt, CustomizeChange::Unset, false);
         }
         85 => {
             let tagged = tree.tagged_count();
@@ -585,7 +578,7 @@ fn set_option_prompt(
     } else {
         b""
     };
-    let prompt = build_c_string(|out| {
+    let prompt = built_bytes(|out| {
         out.bytes(b"(");
         out.bytes(item.name());
         if is_array {
@@ -606,7 +599,7 @@ fn set_option_prompt(
         data,
         option_prompt_row(data, item, scope, owner),
         TreePromptSpec {
-            message: prompt.to_bytes(),
+            message: &prompt,
             input: &option.value,
             kind: PromptKind::PROMPT_TYPE_COMMAND,
             flags: PromptFlags::NO_FORMAT,
@@ -661,7 +654,7 @@ fn window_customize_set_array_key(
     let key = item
         .array_key()
         .unwrap();
-    let prompt = build_c_string(|out| {
+    let prompt = built_bytes(|out| {
         out.bytes(b"(");
         out.bytes(item.name());
         out.bytes(b"[");
@@ -690,7 +683,7 @@ fn window_customize_set_array_key(
         data,
         row,
         TreePromptSpec {
-            message: prompt.to_bytes(),
+            message: &prompt,
             input: key,
             kind: PromptKind::PROMPT_TYPE_COMMAND,
             flags: PromptFlags::NO_FORMAT,
@@ -758,7 +751,7 @@ fn window_customize_set_environment(
         data,
         row,
         TreePromptSpec {
-            message: prompt.to_bytes(),
+            message: &prompt,
             input: &input,
             kind: PromptKind::PROMPT_TYPE_COMMAND,
             flags: PromptFlags::NO_FORMAT,
@@ -773,7 +766,7 @@ fn environment_prompt(
     scope: CustomizeScope,
     target: &ResolvedTarget,
     name: &[u8],
-) -> std::ffi::CString {
+) -> BString {
     let pane_base = if scope == CustomizeScope::Pane {
         let window = target
             .window
@@ -805,7 +798,7 @@ fn environment_prompt(
     } else {
         b""
     };
-    build_c_string(|out| {
+    built_bytes(|out| {
         out.bytes(b"(");
         out.bytes(name);
         out.bytes(space);
@@ -873,7 +866,7 @@ fn window_customize_set_key(
     };
     // Step 2: print before cloning callback identity; prompt creation runs after all binding-store borrows end.
     let key_name = key.name(clients.characters(), false);
-    let prompt = build_c_string(|out| {
+    let prompt = built_bytes(|out| {
         out.bytes(b"(");
         out.bytes(&key_name);
         out.bytes(b") ");
@@ -911,7 +904,7 @@ fn window_customize_set_key(
         data,
         row,
         TreePromptSpec {
-            message: prompt.to_bytes(),
+            message: &prompt,
             input,
             kind: PromptKind::PROMPT_TYPE_COMMAND,
             flags: PromptFlags::NO_FORMAT,

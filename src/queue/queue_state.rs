@@ -2,7 +2,7 @@ use crate::kernel::error::bytes::{ByteWriter, build_bytes};
 use crate::kernel::key_event::KeyEvent;
 use crate::kernel::mouse::MouseEvent;
 use crate::kernel::target::{FindFlags, ResolvedTarget};
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 use bstr::BString;
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::collections::BTreeMap;

@@ -1,0 +1,7 @@
+cargo nextest run --workspace --locked --lib -E 'test(/command::/) | test(/config::/) | test(/deep_stack/)' --status-level fail --final-status-level fail
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.21s
+────────────
+ Nextest run ID 4b724c6d-dcb5-479c-a5c8-fdfd3a99ccfb with nextest profile: default
+    Starting 462 tests across 1 binary (1953 tests skipped)
+────────────
+     Summary [   1.082s] 462 tests run: 462 passed, 1953 skipped

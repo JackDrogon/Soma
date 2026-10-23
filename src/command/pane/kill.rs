@@ -9,7 +9,7 @@ use crate::language::Command;
 use crate::server::{ServerActions, layout_fix};
 
 use bstr::BStr;
-pub(in crate::command) const CMD_KILL_PANE_EXEC: CmdExec = cmd_kill_pane_exec;
+pub(crate) const CMD_KILL_PANE_EXEC: CmdExec = cmd_kill_pane_exec;
 /// Executes `kill-pane`, port of `cmd_kill_pane_exec()` in `cmd-kill-pane.c`.
 /// Kills `-t` or, with `-a`, its window's other panes matching `-f`; reports `-f` without `-a` and no active pane.
 fn cmd_kill_pane_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {

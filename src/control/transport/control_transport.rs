@@ -10,12 +10,11 @@ use crate::events::monitor::{MonitorRef, monitor_create_client};
 use crate::kernel::client_flags::ClientFlags;
 use crate::kernel::error::{Error, Message};
 use crate::kernel::model_key::ClientKey;
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::log::LogBytes;
 use crate::runtime::IoContext;
-use crate::runtime::ModelLink;
 use crate::runtime::flow::ResourceEpoch;
-use crate::runtime::{EndpointEvent, begin_close_set, poll_close_set};
+use crate::runtime::{EndpointEvent, NativeEndpoint};
+use crate::text::c_string_bytes;
 
 use super::super::control_output_queue::{ControlOutputQueue, borrow_clients};
 use super::super::control_replies::ControlReplies;
@@ -227,14 +226,14 @@ fn endpoint_directions(core: ControlBorrow<'_>, key: ClientKey, source: Resource
 /// Endpoint lifecycle orchestration borrowing control state and one registered client key.
 /// Descriptors remain owned by client control state until the owning turn completes its close barrier.
 #[derive(Clone, Copy)]
-pub(in crate::control) struct ControlTransport<'a> {
+pub(crate) struct ControlTransport<'a> {
     core: ControlBorrow<'a>,
     client: ClientKey,
 }
 
 impl<'a> ControlTransport<'a> {
     /// Borrows transport orchestration without retaining descriptors or the client.
-    pub(in crate::control) fn new(core: ControlBorrow<'a>, client: ClientKey) -> Self {
+    pub(crate) fn new(core: ControlBorrow<'a>, client: ClientKey) -> Self {
         Self {
             core,
             client,
@@ -352,9 +351,9 @@ impl<'a> ControlTransport<'a> {
             .map(|endpoint| &mut **endpoint)
             .collect();
         let result = if lifecycle != ControlLifecycle::Closing {
-            begin_close_set(io.resources_mut(), &mut close_endpoints)
+            NativeEndpoint::begin_close_set(io.resources_mut(), &mut close_endpoints)
         } else {
-            poll_close_set(io.resources_mut(), &mut close_endpoints)
+            NativeEndpoint::poll_close_set(io.resources_mut(), &mut close_endpoints)
         };
         drop(close_endpoints);
         drop(borrowed);
@@ -390,7 +389,7 @@ impl<'a> ControlTransport<'a> {
     /// Commits pending transport work before encoding output or reporting EOF.
     /// Missing client/state is ignored. Immediate write failure requests exit before encoding;
     /// pending EOF requests exit afterwards, matching the deferred `control_error_callback()` path.
-    pub(in crate::control) fn dispatch(&self) {
+    pub(crate) fn dispatch(&self) {
         let (encode_requested, read_eof_pending) = {
             let clients = self
                 .core
@@ -510,15 +509,13 @@ impl<'a> ControlTransport<'a> {
         state.install_monitor(subscription);
         // Reading is enabled by `ready`. The owner pump opens and closes the
         // endpoints that exist; an unidentified direction simply has none.
-        let read_endpoint = stdin.map(|stdin| {
-            ControlEndpoint::new(stdin.release_ownership(), ModelLink::Control(self.client), false, true)
-        });
+        let read_endpoint = stdin.map(|stdin| ControlEndpoint::new(stdin.release_ownership(), false, true));
         let output = if control_control {
             read_endpoint
                 .as_ref()
                 .map_or(ControlOutput::Unavailable, |read| ControlOutput::Endpoint(read.clone()))
         } else if let Some(stdout) = stdout {
-            ControlOutput::from_descriptor(stdout.release_ownership(), ModelLink::Control(self.client))
+            ControlOutput::from_descriptor(stdout.release_ownership())
         } else {
             ControlOutput::Unavailable
         };
@@ -734,7 +731,7 @@ pub fn next_control_line(
         if text.is_empty() {
             return None;
         }
-        if let Some(response) = crate::runtime::probe::answer_request(
+        if let Some(response) = crate::resource_probe::answer_request(
             &text,
             || {
                 read.borrow_mut()
@@ -761,7 +758,7 @@ mod tests {
         use super::{ClientFlags, ControlEndpoint, ControlLifecycle, RoleDriver, test_core};
         use crate::app::test_support::connect_client;
         use crate::client::ClientView;
-        use crate::runtime::begin_close_set;
+        use crate::runtime::NativeEndpoint;
         use crate::runtime::witness::Descriptor;
         use std::io::{ErrorKind, Read};
         use std::os::unix::net::UnixStream;
@@ -908,7 +905,7 @@ mod tests {
             });
             assert!(crate::app::core::test_support::with_monitors_mut(&core, |monitors| {
                 monitors
-                    .monitor_mut(monitor)
+                    .get_mut(monitor)
                     .is_none()
             }));
             assert!(
@@ -932,7 +929,7 @@ mod tests {
                 .iter_mut()
                 .map(|endpoint| &mut **endpoint)
                 .collect();
-            begin_close_set(
+            NativeEndpoint::begin_close_set(
                 driver
                     .io_context()
                     .io()
@@ -1007,7 +1004,7 @@ mod tests {
     }
 
     mod immediate_output {
-        use super::super::{ClientFlags, ControlOutput, ModelLink};
+        use super::super::{ClientFlags, ControlOutput};
         use crate::app::core::test_support::test_core;
         use crate::client::test_support::register_test_client;
         use crate::control::test_support::queued_client;
@@ -1025,10 +1022,7 @@ mod tests {
                 .open("/dev/full")
                 .expect("full sink");
             let mut state = ControlState::new();
-            state.install_endpoints(
-                None,
-                ControlOutput::from_descriptor(sink.into(), ModelLink::Control(client)),
-            );
+            state.install_endpoints(None, ControlOutput::from_descriptor(sink.into()));
             assert!(
                 state
                     .endpoints()
@@ -1114,11 +1108,10 @@ mod tests {
         use super::super::next_control_line;
         use crate::app::core::test_support::test_core;
         use crate::app::driver::{RoleDriver, run_role};
+        use crate::app::test_support::receive_input;
         use crate::control::test_support::queued_client;
         use crate::control::transport::{ControlEndpoint, ControlOutput};
         use crate::kernel::client_flags::ClientFlags;
-        use crate::runtime::ModelLink;
-        use crate::runtime::test_support::receive_input;
 
         /// Given an empty control line and a partial tail, when lines are read, then exit is requested and the tail remains.
         #[test]
@@ -1131,7 +1124,7 @@ mod tests {
                 let root = core.shared_state();
                 let key = queued_client(&root);
                 let (socket, mut peer) = UnixStream::pair().expect("control socket");
-                let read = ControlEndpoint::new(socket.into(), ModelLink::Control(key), true, false);
+                let read = ControlEndpoint::new(socket.into(), true, false);
                 let mut driver = RoleDriver::start(core).expect("test driver");
                 receive_input(&mut driver, |edit| edit(&mut read.borrow_mut()), &mut peer, b"\npartial").await;
                 let store = root

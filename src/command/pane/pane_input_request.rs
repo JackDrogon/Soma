@@ -156,7 +156,7 @@ impl PaneInputRequest {
 }
 
 /// Converts the file protocol event without changing the pane-input callback's data or completion path.
-pub(in crate::command) fn on_file_input(
+pub(crate) fn on_file_input(
     command: CommandBorrow<'_>,
     request: &PaneInputRequest,
     _client: Option<ClientKey>,
@@ -199,7 +199,7 @@ mod tests {
     fn empty_pane(core: &CoreState) -> PaneKey {
         core.mux_borrow()
             .with_registry_mut(|registry| {
-                let mut pane = Box::new(Pane::empty());
+                let mut pane = Pane::empty();
                 pane.insert_flags(PaneFlags::EMPTY);
                 PaneRecordsMut::new(registry).create_pane(pane)
             })
@@ -231,7 +231,7 @@ mod tests {
                 let pane = core
                     .mux_borrow()
                     .with_registry_mut(|registry| {
-                        let pane = Box::new(Pane::empty());
+                        let pane = Pane::empty();
                         PaneRecordsMut::new(registry).create_pane(pane)
                     });
 
@@ -618,7 +618,7 @@ mod tests {
             let pane = core
                 .mux_borrow()
                 .with_registry_mut(|registry| {
-                    let mut pane = Box::new(Pane::empty());
+                    let mut pane = Pane::empty();
                     pane.insert_flags(PaneFlags::INPUTOFF);
                     PaneRecordsMut::new(registry).create_pane(pane)
                 });
@@ -646,9 +646,7 @@ mod tests {
             let core = crate::app::core::test_support::test_core();
             let pane = core
                 .mux_borrow()
-                .with_registry_mut(|registry| {
-                    PaneRecordsMut::new(registry).create_pane(Box::new(Pane::empty()))
-                });
+                .with_registry_mut(|registry| PaneRecordsMut::new(registry).create_pane(Pane::empty()));
 
             // When
             let result = send_key(core.command_borrow(), pane, application_key(Key::from_char('x')));
@@ -665,7 +663,7 @@ mod tests {
             let (pane, owner) = core
                 .mux_borrow()
                 .with_registry_mut(|registry| {
-                    let pane = PaneRecordsMut::new(registry).create_pane(Box::new(Pane::empty()));
+                    let pane = PaneRecordsMut::new(registry).create_pane(Pane::empty());
                     registry
                         .unpin_pane(pane)
                         .unwrap();

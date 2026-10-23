@@ -1,0 +1,33 @@
+[package]
+name = "soma-tmux-transport"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Transport of tmux's private client/server protocol: imsg framing, descriptor passing, peers, listener"
+readme = "README.md"
+publish = false
+
+# Its own unit tests run here (`cargo test -p soma-tmux-transport`); tests that need the role driver live beside it
+# in the app context (docs/transport-extraction-design.md §3.5).
+[lib]
+path = "src/lib.rs"
+bench = false
+
+[features]
+# Fixtures for other crates' unit tests; `soma-unit` enables it in `[dev-dependencies]` only, so ordinary builds never
+# compile them.
+test-support = ["soma-runtime/test-support"]
+
+[dependencies]
+soma-runtime.workspace = true
+soma-tmux-ipc.workspace = true
+log.workspace = true
+rustix.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+soma-runtime = { workspace = true, features = ["test-support"] }
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

@@ -18,14 +18,14 @@ use bstr::{BStr, BString};
 use std::io;
 
 /// Captured file-read completion state; only the optional selection client is pinned separately.
-pub(in crate::command) struct LoadBufferCompletion {
+pub(crate) struct LoadBufferCompletion {
     client: Option<ClientPin>,
     item: QueueItemId,
     name: Option<BString>,
 }
 
 /// Applies load-buffer's terminal file event at the original completion point.
-pub(in crate::command) fn on_file_load(
+pub(crate) fn on_file_load(
     command: CommandBorrow<'_>,
     completion: &mut LoadBufferCompletion,
     event: ClientFileEvent<'_>,
@@ -117,7 +117,7 @@ impl LoadBufferCompletion {
     }
 }
 
-pub(in crate::command) const CMD_LOAD_BUFFER_EXEC: CmdExec = cmd_load_buffer_exec;
+pub(crate) const CMD_LOAD_BUFFER_EXEC: CmdExec = cmd_load_buffer_exec;
 /// Executes `load-buffer`, port of `cmd_load_buffer_exec()` in `cmd-load-buffer.c`.
 /// Expands the path, reads asynchronously into `-b`, and with `-w` pins the `-t` client for selection
 /// output. Returns `Wait`; the file completion reports errors and continues the queue.
@@ -163,7 +163,7 @@ pub(crate) mod tests {
     use crate::language::CommandSpec;
 
     static TAIL: CommandSpec = CommandSpec {
-        name: c"test-load-tail",
+        name: "test-load-tail",
         ..crate::command::test_support::WAIT_ENTRY
     };
     pub(crate) static HANDLERS: &[(&CommandSpec, CmdExec)] = &[(&TAIL, |_, context| {

@@ -22,7 +22,7 @@ QUICK_CASES=(
 
 # Stage catalogue, in summary order. Quick stages always belong to the scope; --full adds the rest.
 QUICK_STAGES=(
-    fmt-check source-rules upstream-runner-tests tool-tests typecheck lint ipc-boundary cargo-build cargo-test
+    fmt-check source-rules upstream-runner-tests tool-tests typecheck lint ipc-boundary doc-check cargo-build cargo-test
     cli-smoke pty-32-facts lifecycle-contracts upstream-regress
 )
 FULL_STAGES=(
@@ -36,7 +36,7 @@ RUNTIME_STAGES=(
 )
 declare -A STAGE_GROUPS=(
     [static]="fmt-check source-rules upstream-runner-tests tool-tests"
-    [check]="typecheck lint ipc-boundary typecheck-probe"
+    [check]="typecheck lint ipc-boundary doc-check typecheck-probe"
     [test]="cargo-build cargo-test resource-probe"
     [runtime]="${RUNTIME_STAGES[*]}"
 )
@@ -301,6 +301,7 @@ if [[ $REPORT_ONLY == false ]]; then
         set_aside "$RUN_ROOT/ipc-boundary"
         run_stage ipc-boundary 230 just ipc-boundary --run-root "$RUN_ROOT/ipc-boundary" || :
     fi
+    selected doc-check && { run_stage doc-check 230 just doc-check || :; }
     if selected typecheck-probe; then
         run_stage typecheck-probe 230 /bin/bash -c "$WARNING_FREE" warning-free just typecheck-probe || :
     fi

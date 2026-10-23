@@ -323,7 +323,7 @@ mod tests {
                 let window = mux.with_registry_mut(|registry| {
                     registry
                         .window_registry_mut()
-                        .create_window(Box::new(window))
+                        .create_window(window)
                 });
                 let link = mux.with_registry_mut(|registry| {
                     registry
@@ -396,9 +396,9 @@ mod tests {
                         // Given
                         let mut values = vec![ArgValue::from(entry.name)];
                         if reversed {
-                            values.push(ArgValue::from(c"-r"));
+                            values.push(ArgValue::from("-r"));
                         }
-                        values.push(ArgValue::from(c"-O"));
+                        values.push(ArgValue::from("-O"));
                         values.push(ArgValue::String(ArgString::from(name)));
 
                         // When
@@ -408,10 +408,10 @@ mod tests {
                                 &mut values,
                                 entry
                                     .name
-                                    .to_bytes(),
+                                    .as_bytes(),
                                 entry
                                     .usage
-                                    .to_bytes(),
+                                    .as_bytes(),
                             )
                             .unwrap();
                         let order = sort_order_from_string(
@@ -420,13 +420,7 @@ mod tests {
                         );
 
                         // Then
-                        assert!(
-                            order == expected,
-                            "{}: {name:?}",
-                            entry
-                                .name
-                                .to_string_lossy()
-                        );
+                        assert!(order == expected, "{}: {name:?}", entry.name);
                         assert_eq!(args.flag_count(b'O'), 1);
                         assert_eq!(args.flag_count(b'r'), u32::from(reversed));
                     }
@@ -437,10 +431,10 @@ mod tests {
                         &mut [ArgValue::from(entry.name)],
                         entry
                             .name
-                            .to_bytes(),
+                            .as_bytes(),
                         entry
                             .usage
-                            .to_bytes(),
+                            .as_bytes(),
                     )
                     .unwrap();
                 assert_eq!(args.flag_count(b'O'), 0);
@@ -466,7 +460,7 @@ mod tests {
                         order
                             .name()
                             .unwrap()
-                            .to_bytes()
+                            .as_bytes()
                     ) == order
                 );
             }

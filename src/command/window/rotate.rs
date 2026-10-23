@@ -8,7 +8,7 @@ use crate::language::Command;
 use crate::server::ServerActions;
 use crate::server::layout_fix::resize_pane;
 
-pub(in crate::command) const CMD_ROTATE_WINDOW_EXEC: CmdExec = cmd_rotate_window_exec;
+pub(crate) const CMD_ROTATE_WINDOW_EXEC: CmdExec = cmd_rotate_window_exec;
 /// Executes `rotate-window`, port of `cmd_rotate_window_exec()` in `cmd-rotate-window.c`.
 /// Rotates pane order/geometry in `-t` downward (`-D`) or upward (default/`-U`), with `-Z` zoom handling.
 /// Commits each pane's cell/position before resize, follows the active selection, updates the queue

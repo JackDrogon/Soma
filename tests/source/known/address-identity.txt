@@ -1,0 +1,19 @@
+# Production code that names an object by its address (docs/slots-design.md §6). Shrink-only. Identity comes from typed
+# keys; an entry stays only where the address cannot change while it is used as a name. Reviewed by the lead (2026-10-22).
+
+# Jobs live in `HashMap<JobId, Box<Job>>`: the box never moves while the job exists.
+src/process/job.rs	pointer-format crate::log_debug!("free job {:p}: {}", self as *const Job, LogBytes::new(&self.command));
+src/process/job_launch.rs	pointer-format crate::log_debug!("run job {job_pointer:p}: {}, pid {process_id}", LogBytes::new(native_job.command()));
+src/process/job_registry.rs	pointer-format crate::log_debug!("free job {:p}: {}", job as *const Job, LogBytes::new(job.command()));
+src/process/job_registry.rs	pointer-format crate::log_debug!("job died {:p}: {}, pid {pid}", job, LogBytes::new(job.command()));
+# A queue item is named once, inside its own `Box`, before it is queued; the name is a string from then on.
+src/queue/queue_item.rs	pointer-format write!(text, "/{item_pointer:p}]");
+# Within one `screen_write_collect_trim` call: the lines name items of the same pass, nothing is compared later.
+src/emulator/screen/screen.rs	pointer-format "screen_write_collect_trim: {:p} {}-{} {} {}-{}",
+src/emulator/screen/screen.rs	pointer-format "screen_write_collect_trim: {:p} now {}-{}",
+src/emulator/screen/screen.rs	pointer-format "screen_write_collect_trim: {:p} now {}-{} ({:p}) and {}-{} ({:p})",
+# customize-mode tags: option entries and array items are boxed in the option store, definitions are static, and an
+# environment entry's name is a heap buffer that does not move with its map.
+src/ui/mode/customize/customize_options.rs	pointer-integer return ptr::from_ref(item).addr() as u64;
+src/ui/mode/customize/customize_options.rs	pointer-integer return ptr::from_ref(option).addr() as u64;
+src/ui/mode/customize/customize_mode_state.rs	pointer-integer .expose_provenance() as u64,

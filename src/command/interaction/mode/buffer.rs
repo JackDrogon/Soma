@@ -72,7 +72,7 @@ pub(crate) fn window_buffer_init(
                 .expect("-F has a value")
                 .to_vec(),
         ),
-        _ => BString::from(WINDOW_BUFFER_DEFAULT_FORMAT.to_bytes()),
+        _ => BString::from(WINDOW_BUFFER_DEFAULT_FORMAT),
     });
     state.set_key_format(match arguments {
         Some(arguments) if arguments.flag_count(b'K') != 0 => BString::new(
@@ -81,7 +81,7 @@ pub(crate) fn window_buffer_init(
                 .expect("-K has a value")
                 .to_vec(),
         ),
-        _ => BString::from(WINDOW_BUFFER_DEFAULT_KEY_FORMAT.to_bytes()),
+        _ => BString::from(WINDOW_BUFFER_DEFAULT_KEY_FORMAT),
     });
     state.set_command(match arguments {
         Some(arguments) if arguments.count() != 0 => BString::new(
@@ -90,7 +90,7 @@ pub(crate) fn window_buffer_init(
                 .expect("first argument exists")
                 .to_vec(),
         ),
-        _ => BString::from(WINDOW_BUFFER_DEFAULT_COMMAND.to_bytes()),
+        _ => BString::from(WINDOW_BUFFER_DEFAULT_COMMAND),
     });
     // Step 2: install and link the weak self-reference before zoom and the first build reenter the state.
     let state = context.install_state(state, false);
@@ -282,7 +282,7 @@ fn window_buffer_start_edit(
 }
 
 /// Applies editor output after latch cleanup, only to the original buffer instance; dead modes are never redrawn.
-pub(in crate::command) fn window_buffer_edit_close_cb(
+pub(crate) fn window_buffer_edit_close_cb(
     command: CommandBorrow<'_>,
     mut replacement: Vec<u8>,
     edit: BufferEditState,

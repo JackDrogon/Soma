@@ -10,16 +10,17 @@ use crate::format::format_single_from_target;
 use crate::kernel::client_flags::ClientFlags;
 use crate::kernel::error::{ClientError, ConfigError, Error, Result};
 use crate::kernel::model_key::{ClientKey, ClientPin, SourceFileId, SourceFileKey};
-use crate::kernel::owners::Owners;
 use crate::kernel::queue_item::QueueFlow;
 use crate::kernel::queue_item::QueueItemId;
+use crate::kernel::slots::SlotMap;
 use crate::language::CmdParseFlags;
 use crate::language::Command;
-use crate::platform::bytes::{build_c_string, c_string_bytes};
+use crate::platform::bytes::built_bytes;
 use crate::platform::glob::glob_matches;
 use crate::platform::log::LogBytes;
 use crate::queue::Continuation;
 use crate::queue::QueueItemBatch;
+use crate::text::c_string_bytes;
 
 use bstr::{BStr, BString};
 use std::cell::RefCell;
@@ -28,7 +29,7 @@ use std::io;
 /// Owned source-file operation spanning sequential file reads and the final queue callback.
 /// Mirrors `struct cmd_source_file_data`; retains its client until completion or disposal.
 /// `current` tracks the file being read, and `after` tracks the last inserted command to preserve file order.
-pub(in crate::command) struct SourceFileState {
+pub(crate) struct SourceFileState {
     item: QueueItemId,
     client: Option<ClientKey>,
     _client_pin: Option<ClientPin>,
@@ -43,7 +44,7 @@ pub(in crate::command) struct SourceFileState {
 /// Command-owned source completions, with no cross-repository effects during shutdown.
 #[derive(Default)]
 pub struct SourceFiles {
-    states: RefCell<Owners<SourceFileId, SourceFileCompletion>>,
+    states: RefCell<SlotMap<SourceFileId, SourceFileCompletion>>,
 }
 
 /// The read callback transfers its existing pin to explicit ownership at queue admission.
@@ -61,15 +62,15 @@ impl SourceFiles {
         let id = self
             .states
             .borrow_mut()
-            .insert(Box::new(SourceFileCompletion {
+            .insert(SourceFileCompletion {
                 data,
                 pin,
-            }));
+            });
         SourceFileKey::new(id)
     }
 
     /// Retires the key and returns its owner before any depth, output or client-release effects.
-    fn take(&self, token: SourceFileKey) -> Box<SourceFileCompletion> {
+    fn take(&self, token: SourceFileKey) -> SourceFileCompletion {
         self.states
             .borrow_mut()
             .remove(token.into_inner())
@@ -227,7 +228,7 @@ fn cmd_source_file_done(
 }
 
 /// Consumes source-file's pending state exactly once, at its terminal file event.
-pub(in crate::command) fn on_file_source(
+pub(crate) fn on_file_source(
     command: CommandBorrow<'_>,
     pending: &mut Option<SourceFileState>,
     event: ClientFileEvent<'_>,
@@ -334,19 +335,19 @@ impl SourceFileState {
                 continue;
             }
             // Absolute paths are used as given; relative paths join the quoted cwd.
-            // `%s` stopped at the first NUL, and so does the C string builder.
+            // `%s` stopped at the first NUL before joining the relative path.
             let pattern = if path.first() == Some(&b'/') {
-                build_c_string(|output| output.bytes(path))
+                built_bytes(|output| output.bytes(path))
             } else {
-                let relative = build_c_string(|output| output.bytes(path));
-                build_c_string(|output| {
+                let relative = c_string_bytes(path);
+                built_bytes(|output| {
                     output.bytes(cwd);
                     output.bytes(b"/");
-                    output.bytes(relative.as_bytes());
+                    output.bytes(relative);
                 })
             };
-            crate::log_debug!("cmd_source_file_exec: {}", LogBytes::new(pattern.as_bytes()));
-            if let Err(error) = self.append_glob_matches(pattern.as_bytes(), path)
+            crate::log_debug!("cmd_source_file_exec: {}", LogBytes::new(&pattern));
+            if let Err(error) = self.append_glob_matches(&pattern, path)
                 && !self
                     .flags
                     .contains(CmdParseFlags::QUIET)
@@ -377,7 +378,7 @@ impl SourceFileState {
 
 pub const CMD_SOURCE_FILE_DEPTH_LIMIT: usize = 50;
 
-pub(in crate::command) const CMD_SOURCE_FILE_EXEC: CmdExec = cmd_source_file_exec;
+pub(crate) const CMD_SOURCE_FILE_EXEC: CmdExec = cmd_source_file_exec;
 /// Port of `cmd_source_file_quote_for_glob()`: makes cwd bytes literal within a glob pattern.
 /// Stops at the first NUL, escapes ASCII punctuation except `/`, and preserves non-ASCII bytes unchanged.
 fn cmd_source_file_quote_for_glob(path: &[u8]) -> Vec<u8> {
@@ -486,10 +487,10 @@ pub(crate) mod tests {
                 let id = states
                     .states
                     .borrow_mut()
-                    .insert(Box::new(SourceFileCompletion {
+                    .insert(SourceFileCompletion {
                         data,
                         pin: Some(pin),
-                    }));
+                    });
                 let token = SourceFileKey::new(id);
                 let batch = QueueItemBatch::continuation(
                     b"cmd_source_file_complete_cb",
@@ -553,7 +554,7 @@ pub(crate) mod tests {
         use crate::config::test_support::finish_loading;
         use crate::kernel::client_flags::ClientFlags;
         use crate::kernel::error::Message;
-        use crate::platform::bytes::build_c_string;
+        use crate::platform::bytes::built_bytes;
 
         mod parse_options {
             use super::*;
@@ -696,7 +697,6 @@ pub(crate) mod tests {
                             lines
                                 .iter()
                                 .any(|line| line
-                                    .to_bytes()
                                     .windows(expected.len())
                                     .any(|bytes| bytes == expected.as_bytes())),
                             verbose || inherited_verbose,
@@ -965,7 +965,7 @@ pub(crate) mod tests {
                     files: Vec::new(),
                 };
                 let pattern = |suffix: &[u8]| {
-                    build_c_string(|out| {
+                    built_bytes(|out| {
                         out.bytes(
                             root.as_os_str()
                                 .as_bytes(),
@@ -977,7 +977,7 @@ pub(crate) mod tests {
                 // When
                 assert!(
                     state
-                        .append_glob_matches(pattern(b"*.conf").as_bytes(), b"*.conf")
+                        .append_glob_matches(&pattern(b"*.conf"), b"*.conf")
                         .is_ok()
                 );
                 // Then
@@ -994,7 +994,7 @@ pub(crate) mod tests {
                 assert_eq!(state.files, expected);
                 assert!(
                     state
-                        .append_glob_matches(pattern(b"literal\\*.txt").as_bytes(), b"literal\\*.txt")
+                        .append_glob_matches(&pattern(b"literal\\*.txt"), b"literal\\*.txt")
                         .is_ok()
                 );
                 assert_eq!(
@@ -1013,7 +1013,7 @@ pub(crate) mod tests {
                 assert_eq!(
                     {
                         state
-                            .append_glob_matches(pattern(b"missing*").as_bytes(), b"missing*")
+                            .append_glob_matches(&pattern(b"missing*"), b"missing*")
                             .unwrap_err()
                             .message()
                     },

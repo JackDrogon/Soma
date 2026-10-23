@@ -2,7 +2,7 @@ use crate::kernel::geometry::Size;
 use crate::kernel::model_key::{LayoutNodeKey, WindowKey};
 use crate::kernel::number::parse_percentage;
 use crate::mux::MuxBorrow;
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 
 use crate::config::options::OptionOwner;
 use crate::mux::layout::{LayoutResizeRules, LayoutTree, layout_print_tree};
@@ -719,18 +719,18 @@ mod tests {
         fn exact_names_win_over_ambiguous_prefixes() {
             // Given
             let cases = [
-                (c"main-horizontal", 2),
-                (c"main-horizontal-m", 3),
-                (c"main-h", -1),
-                (c"even-h", 0),
-                (c"t", 6),
-                (c"", -1),
-                (c"missing", -1),
+                ("main-horizontal", 2),
+                ("main-horizontal-m", 3),
+                ("main-h", -1),
+                ("even-h", 0),
+                ("t", 6),
+                ("", -1),
+                ("missing", -1),
             ];
             // When / Then
             for (name, expected) in cases {
                 let expected = if expected < 0 { None } else { Some(expected as usize) };
-                assert_eq!(preset_layout_index(name.to_bytes()), expected, "{name:?}");
+                assert_eq!(preset_layout_index(name.as_bytes()), expected, "{name:?}");
             }
         }
     }
@@ -861,7 +861,7 @@ mod tests {
         let core = crate::app::core::test_support::test_core();
         let key = core
             .mux_borrow()
-            .with_registry_mut(|registry| registry.insert_window(Box::new(window_empty())));
+            .with_registry_mut(|registry| registry.insert_window(window_empty()));
         for layout in 0..7 {
             set_select(core.server_borrow(), key, layout);
             assert_eq!(
@@ -889,7 +889,7 @@ mod tests {
                 window.set_last_layout(None);
                 registry
                     .window_registry_mut()
-                    .create_window(Box::new(window))
+                    .create_window(window)
             });
             assert_eq!(
                 mux.with_registry(|registry| registry

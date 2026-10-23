@@ -12,12 +12,13 @@ path = "../../src/unit.rs"
 bench = false
 
 [features]
-usdt-probes = ["dep:usdt"]
+usdt-probes = ["dep:usdt", "soma-runtime/usdt-probes"]
 
 [dependencies]
 bitflags.workspace = true
 bstr.workspace = true
 jiff.workspace = true
+log.workspace = true
 nix.workspace = true
 pure-rust-locales.workspace = true
 regex.workspace = true
@@ -29,10 +30,17 @@ tokio.workspace = true
 unicode-width.workspace = true
 usdt = { workspace = true, optional = true }
 xerror.workspace = true
+soma-slots.workspace = true
 soma-tmux-ipc.workspace = true
+soma-tmux-transport.workspace = true
+soma-runtime.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
+# Runtime fixtures for this crate's tests only; a dev-dependency feature never reaches an ordinary build.
+soma-runtime = { workspace = true, features = ["test-support"] }
+soma-slots = { workspace = true, features = ["test-support"] }
+soma-tmux-transport = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

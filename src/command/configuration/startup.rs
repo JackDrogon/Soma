@@ -7,8 +7,8 @@ use crate::kernel::error::{ConfigError, Error, Result};
 use crate::kernel::model_key::ClientKey;
 use crate::kernel::queue_item::QueueItemId;
 use crate::language::CmdParseFlags;
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::log::LogBytes;
+use crate::text::c_string_bytes;
 use bstr::BString;
 use std::ffi::OsStr;
 use std::fs::File;
@@ -126,22 +126,22 @@ pub(crate) mod tests {
 
     static CONFIG_DONE: crate::language::CommandSpec = crate::language::CommandSpec {
         id: crate::language::CommandId::AttachSession,
-        name: c"test-config-done",
-        description: c"",
+        name: "test-config-done",
+        description: "",
         alias: None,
         args: crate::language::ArgumentParseSpec {
-            template: c"",
+            template: "",
             lower: 0,
             upper: 0,
             cb: None,
         },
-        usage: c"",
+        usage: "",
         source: crate::language::CommandTargetSpec::NONE,
         target: crate::language::CommandTargetSpec::NONE,
         flags: crate::language::CmdEntryFlags::empty(),
     };
     static STARTUP_DONE: crate::language::CommandSpec = crate::language::CommandSpec {
-        name: c"test-startup-done",
+        name: "test-startup-done",
         ..CONFIG_DONE
     };
     pub(crate) static HANDLERS: &[(&crate::language::CommandSpec, CmdExec)] = &[
@@ -289,7 +289,7 @@ pub(crate) mod tests {
                     presentation
                         .copy_line(pane, 0)
                         .unwrap()
-                        .to_bytes(),
+                        .as_slice(),
                     b"startup #{session_name}"
                 );
                 assert_eq!(cmdq_next(core.command_borrow(), Some(client), &mut io), 1);

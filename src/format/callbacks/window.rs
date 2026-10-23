@@ -548,10 +548,10 @@ mod tests {
                         assert_eq!(registry.index_session(second), None);
                         let window = registry
                             .window_registry_mut()
-                            .create_window(Box::new(window));
+                            .create_window(window);
                         let unrelated = registry
                             .window_registry_mut()
-                            .create_window(Box::new(unrelated));
+                            .create_window(unrelated);
                         let skipped = registry
                             .winlinks_mut()
                             .add_winlink(first, 0)
@@ -610,7 +610,7 @@ mod tests {
                 .with_registry_mut(|registry| {
                     let window = registry
                         .window_registry_mut()
-                        .create_window(Box::new(window));
+                        .create_window(window);
                     let link = registry
                         .winlinks_mut()
                         .add_winlink(session, 0)

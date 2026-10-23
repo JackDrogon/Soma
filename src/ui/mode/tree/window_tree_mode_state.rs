@@ -27,10 +27,9 @@ use crate::ui::mode::{ModeCtx, ModeFreed, ModeKind, descriptor::WindowModeDescri
 use crate::ui::prompt::PromptFlags;
 use crate::ui::sort::{sort_get_panes_window, sort_get_winlinks_session};
 use bstr::{BStr, BString};
-use std::ffi::CStr;
 
 use crate::ui::mode::list::{
-    LinkSwap, ModePane, ModeTree, ModeTreeHelp, TreeItem, TreeMode, TreeNodeId, object_tag, tree_draw::TreeDraw,
+    LinkSwap, ModePane, ModeTree, ModeTreeHelp, ObjectTag, TreeItem, TreeMode, TreeNodeId, tree_draw::TreeDraw,
 };
 
 use super::window_tree_item::{WindowTreeItem, WindowTreeItemKind};
@@ -79,9 +78,9 @@ impl ModeStateScreen for WindowTreeModeState {
             .with_screen_slot(access)
     }
 }
-pub const WINDOW_TREE_DEFAULT_COMMAND: &CStr = c"switch-client -Zt '%%'";
-pub const WINDOW_TREE_DEFAULT_KEY_FORMAT: &CStr =
-    c"#{?#{e|<:#{line},10},#{line},#{e|<:#{line},36},M-#{a:#{e|+:97,#{e|-:#{line},10}}}}";
+pub const WINDOW_TREE_DEFAULT_COMMAND: &str = "switch-client -Zt '%%'";
+pub const WINDOW_TREE_DEFAULT_KEY_FORMAT: &str =
+    "#{?#{e|<:#{line},10},#{line},#{e|<:#{line},36},M-#{a:#{e|+:97,#{e|-:#{line},10}}}}";
 pub const WINDOW_TREE_MENU_ITEMS: [(&[u8], Key); 12] = [
     (b"Select", Key::from_char('\r')),
     (b"Expand", Key::RIGHT),
@@ -97,7 +96,7 @@ pub const WINDOW_TREE_MENU_ITEMS: [(&[u8], Key); 12] = [
     (b"Cancel", Key::from_char('q')),
 ];
 pub static WINDOW_TREE_MODE: WindowModeDescriptor =
-    WindowModeDescriptor::new(ModeKind::Tree, c"tree-mode", WindowPanesFlags::empty());
+    WindowModeDescriptor::new(ModeKind::Tree, "tree-mode", WindowPanesFlags::empty());
 pub(super) static WINDOW_TREE_ORDER_SEQUENCE: [SortOrder; 5] = [
     SortOrder::SORT_INDEX,
     SortOrder::SORT_NAME,
@@ -368,13 +367,11 @@ impl WindowTreeModeState {
         let node = tree.add(
             Some(parent),
             TreeItem::Tree(item),
-            ui.mux()
-                .with_registry(|registry| {
-                    let pane = target
-                        .pane
-                        .and_then(|key| registry.pane(key));
-                    pane.map_or(0, object_tag)
-                }),
+            ObjectTag::Pane(
+                target
+                    .pane
+                    .expect("resolved pane row"),
+            ),
             name.as_bytes(),
             Some(&text),
             true,
@@ -419,13 +416,11 @@ impl WindowTreeModeState {
         let node = tree.add(
             Some(parent),
             TreeItem::Tree(item),
-            ui.mux()
-                .with_registry(|registry| {
-                    let winlink = target
-                        .winlink
-                        .and_then(|key| registry.winlink(key));
-                    winlink.map_or(0, object_tag)
-                }),
+            ObjectTag::WinLink(
+                target
+                    .winlink
+                    .expect("resolved window row"),
+            ),
             name.as_bytes(),
             Some(&text),
             expanded,
@@ -511,13 +506,7 @@ impl WindowTreeModeState {
         let node = tree.add(
             None,
             TreeItem::Tree(item),
-            ui.mux()
-                .with_registry(|registry| {
-                    let session = target
-                        .session
-                        .and_then(|key| registry.session(key));
-                    session.map_or(0, object_tag)
-                }),
+            ObjectTag::Session(session),
             &name,
             Some(&text),
             self.r#type != WindowTreeItemKind::Session,
@@ -546,7 +535,7 @@ impl WindowTreeModeState {
         ui: UiBorrow<'_>,
         tree: &ModeTree,
         sort: &mut SortCriteria,
-        tag: &mut u64,
+        tag: &mut ObjectTag,
         filter: Option<&BStr>,
     ) {
         let mux = ui.mux();
@@ -605,16 +594,13 @@ impl WindowTreeModeState {
             match tag_kind {
                 WindowTreeItemKind::Session => target
                     .session
-                    .and_then(|key| registry.session(key))
-                    .map_or(0, object_tag),
+                    .map_or(ObjectTag::None, ObjectTag::Session),
                 WindowTreeItemKind::Window => target
                     .winlink
-                    .and_then(|key| registry.winlink(key))
-                    .map_or(0, object_tag),
+                    .map_or(ObjectTag::None, ObjectTag::WinLink),
                 WindowTreeItemKind::Pane => target
                     .pane
-                    .and_then(|key| registry.pane(key))
-                    .map_or(0, object_tag),
+                    .map_or(ObjectTag::None, ObjectTag::Pane),
                 WindowTreeItemKind::None => *tag,
             }
         });
@@ -1614,7 +1600,7 @@ impl TreeMode for WindowTreeModeState {
         context: &mut ModeCtx<'_>,
         tree: &ModeTree,
         sort: &mut SortCriteria,
-        tag: &mut u64,
+        tag: &mut ObjectTag,
         filter: Option<&BStr>,
     ) {
         let state = context.state::<WindowTreeModeState>();
@@ -1702,7 +1688,7 @@ impl TreeMode for WindowTreeModeState {
 /// Closes tree routing and releases its prompt, rows and screen outside the mode-state borrow.
 /// Port of `window_tree_free()`; delayed refreshes can no longer route to this mode.
 /// Returns the zoom the tree applied, for the caller to undo.
-pub(in crate::ui::mode) fn window_tree_mode_teardown(context: &mut ModeCtx<'_>) -> ModeFreed {
+pub(crate) fn window_tree_mode_teardown(context: &mut ModeCtx<'_>) -> ModeFreed {
     let tree = context
         .state::<WindowTreeModeState>()
         .borrow()
@@ -1713,7 +1699,7 @@ pub(in crate::ui::mode) fn window_tree_mode_teardown(context: &mut ModeCtx<'_>) 
 
 /// Resizes, rebuilds and redraws the hierarchy using a facade clone outside the state borrow.
 /// Port of `window_tree_resize()`.
-pub(in crate::ui::mode) fn window_tree_mode_resize(context: &mut ModeCtx<'_>, (sx, sy): (u32, u32)) {
+pub(crate) fn window_tree_mode_resize(context: &mut ModeCtx<'_>, (sx, sy): (u32, u32)) {
     let tree = context
         .state::<WindowTreeModeState>()
         .borrow()
@@ -1724,7 +1710,7 @@ pub(in crate::ui::mode) fn window_tree_mode_resize(context: &mut ModeCtx<'_>, (s
 
 /// Rebuilds the hierarchy, draws the current preview and schedules pane redraw.
 /// Port of `window_tree_update()`.
-pub(in crate::ui::mode) fn window_tree_mode_update(context: &mut ModeCtx<'_>) {
+pub(crate) fn window_tree_mode_update(context: &mut ModeCtx<'_>) {
     let state = context.state::<WindowTreeModeState>();
     let tree = state
         .borrow()
@@ -1769,6 +1755,121 @@ mod tests {
         use crate::emulator::test_support::input::PaneFixture;
         use crate::ui::mode::Modes;
         use crate::ui::mode::list::test_support;
+
+        /// Creates a complete hierarchy using the same process-free fixture as the selection tests.
+        fn hierarchy(core: &crate::app::core::CoreState, name: &[u8]) -> ResolvedTarget {
+            let server = core.server_borrow();
+            let session = super::registered_session(core, name);
+            let window = crate::server::window_lifecycle::create_window(server, 40, 12, 0, 0);
+            let pane = crate::server::pane_create::add_pane(server, window, None, 0, Default::default());
+            crate::server::layout_fix::init(server, window, pane);
+            let link = crate::server::session_links::attach(server, session, window, 0).unwrap();
+            core.mux_borrow()
+                .with_registry_mut(|registry| {
+                    registry
+                        .session_mut(session)
+                        .unwrap()
+                        .set_current_key(Some(link));
+                });
+            ResolvedTarget {
+                session: Some(session),
+                winlink: Some(link),
+                window: Some(window),
+                pane: Some(pane),
+                ..ResolvedTarget::ZEROED
+            }
+        }
+
+        /// Session, link and pane rows retain their state even when all three owner tables grow.
+        #[test]
+        fn expanded_and_tagged_rows_survive_owner_table_growth() {
+            use crate::ui::mode::list::mode_tree::TreeKeys;
+
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
+            for kind in [WindowTreeItemKind::Session, WindowTreeItemKind::Window, WindowTreeItemKind::Pane] {
+                let fixture = PaneFixture::new(0);
+                let core = fixture.core();
+                let target = hierarchy(core, b"stable-row");
+                let pane = target
+                    .pane
+                    .unwrap();
+                assert!(
+                    crate::command::interaction::mode::entry::ModeEntry::new(core.command_borrow()).set_pane(
+                        fixture.pane(),
+                        None,
+                        &WINDOW_TREE_MODE,
+                        None,
+                        Some(&target),
+                        None
+                    )
+                );
+                let (state, tree) = Modes::new(core.ui_borrow())
+                    .with_current(fixture.pane(), |context| {
+                        let state = context.state::<WindowTreeModeState>();
+                        let tree = state
+                            .borrow()
+                            .tree
+                            .clone();
+                        (state, tree)
+                    })
+                    .unwrap();
+                let row = WindowTreeItem {
+                    r#type: kind,
+                    session: target
+                        .session
+                        .unwrap(),
+                    winlink: (kind != WindowTreeItemKind::Session).then_some(0),
+                    pane: (kind == WindowTreeItemKind::Pane).then_some(pane),
+                };
+                let node = {
+                    let model = tree
+                        .model()
+                        .borrow();
+                    model
+                        .items()
+                        .snapshot_nodes()
+                        .into_iter()
+                        .find(|id| {
+                            model
+                                .item(*id)
+                                .itemdata()
+                                .tree()
+                                == row
+                        })
+                        .unwrap()
+                };
+                TreeKeys::new(&tree).toggle_tag(node, false);
+                // The next build defaults session/window rows to collapsed, so saved expansion is observable.
+                state
+                    .borrow_mut()
+                    .set_type(WindowTreeItemKind::Session);
+                for index in 0..64 {
+                    hierarchy(core, format!("growth-{index}").as_bytes());
+                }
+                tree.rebuild(core.ui_borrow());
+                let model = tree
+                    .model()
+                    .borrow();
+                let node = model
+                    .items()
+                    .snapshot_nodes()
+                    .into_iter()
+                    .find(|id| {
+                        model
+                            .item(*id)
+                            .itemdata()
+                            .tree()
+                            == row
+                    })
+                    .unwrap();
+                let item = model.item(node);
+                assert!(item.expanded(), "{kind:?} lost its expansion");
+                assert!(item.tagged(), "{kind:?} lost its tag");
+                drop(model);
+                crate::server::pane_mode::reset_pane(core.server_borrow(), fixture.pane());
+            }
+        }
 
         /// Given two window rows and their pane children, when swapping up and down, then only sibling windows move.
         #[test]
@@ -1845,13 +1946,7 @@ mod tests {
                         .clone()
                 })
                 .unwrap();
-            let tag = mux.with_registry(|registry| {
-                object_tag(
-                    registry
-                        .winlink(links[0])
-                        .unwrap(),
-                )
-            });
+            let tag = ObjectTag::WinLink(links[0]);
             assert!(tree.set_current(tag));
             // When / Then
             for (key, expected) in [('K', windows[0]), ('J', windows[1]), ('J', windows[1]), ('K', windows[0])] {

@@ -1,0 +1,1231 @@
+--- a/src/command/arg_string.rs
++++ b/src/command/arg_string.rs
+@@ -5,7 +5,7 @@
+ 
+ use bstr::BString;
+ 
+-const INLINE_CAPACITY: usize = 23;
++pub(crate) const INLINE_CAPACITY: usize = 23;
+ 
+ // Unused byte values are niches for Repr and the argument enums that wrap it.
+ #[derive(Clone, Copy)]
+@@ -83,20 +83,21 @@
+ pub struct ArgString(Repr);
+ 
+ impl ArgString {
+-    /// Copies a word prefix, using a fixed-width load when the source has a full inline window.
++    /// Writes a word prefix in place, using a fixed-width load when the source has a full inline window.
+     /// Bytes beyond `length` may be copied but are never part of the word. `length` must fit `source`.
+-    // An opaque return keeps callers moving all 24 bytes together instead of splitting the 7-byte tail.
++    // Keep window stores opaque to callers, without returning a temporary for them to move.
+     #[inline(never)]
+-    pub(crate) fn from_window(source: &[u8], length: usize) -> Self {
++    pub(crate) fn write_window(&mut self, source: &[u8], length: usize) {
+         if length <= INLINE_CAPACITY
+             && let Some(window) = source.first_chunk::<INLINE_CAPACITY>()
+         {
+-            return Self(Repr::Inline(Inline {
++            *self = Self(Repr::Inline(Inline {
+                 bytes: *window,
+                 len: INLINE_LENGTHS[length],
+             }));
++            return;
+         }
+-        Self::from(&source[..length])
++        *self = Self::from(&source[..length]);
+     }
+ 
+     /// Borrows the word's raw bytes, excluding any initialized inline slack.
+@@ -300,9 +301,13 @@
+                         .map(|index| [0, 0xff, 0x80, b'x', b' '][index % 5])
+                         .collect();
+                     let source = &bytes[offset..];
+-                    let word = ArgString::from_window(source, length);
++                    let mut word = ArgString::default();
++                    word.write_window(source, length);
+                     assert_eq!(word, ArgString::from(&source[..length]), "length {length}, slack {slack}");
+                     assert_eq!(matches!(word.0, Repr::Inline(_)), length <= 23);
++                    word.write_window(b"replacement with shared storage", 31);
++                    word.write_window(source, length);
++                    assert_eq!(word.as_slice(), &source[..length]);
+                 }
+             }
+         }
+--- a/src/command/parser/lexer.rs
++++ b/src/command/parser/lexer.rs
+@@ -11,9 +11,9 @@
+ use bstr::BString;
+ use smallvec::SmallVec;
+ 
++use super::tree::{ByteArena, RawWord};
+ use crate::app::core::CoreState;
+ use crate::app::log::LogBytes;
+-use crate::command::arguments::ArgString;
+ use crate::error::CommandError;
+ use crate::platform::account;
+ use crate::platform::bytes::c_string_bytes;
+@@ -37,16 +37,16 @@
+     Elif,
+     Endif,
+     /// A `#{}` format right after a `%` keyword.
+-    Format(ArgString),
+-    Word(ArgString),
++    Format(RawWord),
++    Word(RawWord),
+     /// A `NAME=value` word.
+-    Assignment(ArgString),
++    Assignment(RawWord),
+ }
+ 
+ impl Token {
+     /// A lexed word: an assignment when it is `NAME=value` with a valid variable name.
+-    fn word(word: ArgString) -> Self {
+-        if is_assignment(&word) {
++    fn word(word: RawWord, bytes: &ByteArena) -> Self {
++        if is_assignment(bytes.word(&word)) {
+             Token::Assignment(word)
+         } else {
+             Token::Word(word)
+@@ -92,18 +92,12 @@
+ 
+ impl FileInput {
+     pub(super) fn new(file: File) -> Self {
+-        FileInput {
+-            reader: BufReader::new(file),
+-            position: 0,
+-            pushed_back: Vec::new(),
+-            at_end: false,
+-        }
++        Self::from_reader(BufReader::new(file))
+     }
+ 
+-    #[cfg(test)]
+-    pub(super) fn with_capacity(file: File, capacity: usize) -> Self {
++    pub(super) fn from_reader(reader: BufReader<File>) -> Self {
+         FileInput {
+-            reader: BufReader::with_capacity(capacity, file),
++            reader,
+             position: 0,
+             pushed_back: Vec::new(),
+             at_end: false,
+@@ -465,8 +459,9 @@
+ pub(super) struct Lexer<'a, S> {
+     source: S,
+     blocks: BlockCache,
+-    /// Reused while assembling words, keywords and formats; emitted tokens own their bytes.
++    /// Reused while assembling words, keywords and formats; emitted tokens index the byte arena.
+     scratch: Vec<u8>,
++    pub(super) bytes: ByteArena,
+     /// Where `$NAME` and `~` find their values.
+     core: &'a CoreState,
+     /// The line being read.
+@@ -484,10 +479,15 @@
+ impl<'a, S: CharacterSource> Lexer<'a, S> {
+     /// Reads `source` from `line` on.
+     pub(super) fn new(source: S, core: &'a CoreState, line: u32) -> Self {
++        let mut bytes = ByteArena::default();
++        if let Some(length) = source.buffer_length() {
++            bytes.reserve(length);
++        }
+         Lexer {
+             source,
+             blocks: BlockCache::default(),
+             scratch: Vec::new(),
++            bytes,
+             core,
+             line,
+             condition: false,
+@@ -565,7 +565,7 @@
+                 _ => {
+                     return self
+                         .read_word(character, 0)
+-                        .map(Token::word);
++                        .map(|word| Token::word(word, &self.bytes));
+                 }
+             }
+         }
+@@ -583,7 +583,7 @@
+             .consume(length);
+     }
+ 
+-    /// Plain words own a copy of the source slice, without first copying through scratch.
++    /// Plain words store the source slice without first copying through scratch.
+     fn read_plain_word(&mut self) -> Option<Result<Token, Rejected>> {
+         if self.escapes != 0 {
+             return None;
+@@ -613,7 +613,7 @@
+                 .consume(1);
+             return Some(
+                 self.read_word(first, length)
+-                    .map(Token::word),
++                    .map(|word| Token::word(word, &self.bytes)),
+             );
+         }
+ 
+@@ -635,14 +635,22 @@
+         };
+         let cut = nul.min(length);
+         let assignment = equals < cut && is_assignment_name(&word[..equals]);
+-        let word = ArgString::from_window(bytes, cut);
++        let word = self
++            .bytes
++            .append(&bytes[..cut]);
+         match delimiter {
+             Some(b' ' | b'\t') => crate::log_debug!("yylex_token: end at WS"),
+             Some(b'\n') => crate::log_debug!("yylex_token: end at EOL"),
+             Some(byte) => crate::log_debug!("yylex_token: end at {}", LogBytes(&[byte])),
+             None => crate::log_debug!("yylex_token: end at EOF"),
+         }
+-        crate::log_debug!("yylex_token: {}", LogBytes(&word));
++        crate::log_debug!(
++            "yylex_token: {}",
++            LogBytes(
++                self.bytes
++                    .word(&word)
++            )
++        );
+         self.source
+             .consume(length);
+         Some(Ok(if assignment {
+@@ -700,18 +708,21 @@
+         }
+         self.source
+             .push_back(character);
+-        let word = truncated_at_nul(&self.scratch);
+-        crate::log_debug!("yylex_get_word: {}", LogBytes(&word));
++        let word = c_string_bytes(&self.scratch);
++        crate::log_debug!("yylex_get_word: {}", LogBytes(word));
+ 
+         // Step 2: Classify its NUL-cut bytes, keeping the keyword's format context.
+         let is_number = word
+             .iter()
+             .all(|&byte| byte == b'%' || byte.is_ascii_digit());
+         if is_number {
+-            return Ok(Token::Word(word));
++            return Ok(Token::Word(
++                self.bytes
++                    .append(word),
++            ));
+         }
+         self.condition = true;
+-        match word.as_slice() {
++        match word {
+             b"%hidden" => Ok(Token::Hidden),
+             b"%if" => Ok(Token::If),
+             b"%else" => Ok(Token::Else),
+@@ -722,7 +733,7 @@
+     }
+ 
+     /// The rest of a `#{` format, braces balanced; it may not span lines.
+-    fn read_format(&mut self) -> Result<ArgString, Rejected> {
++    fn read_format(&mut self) -> Result<RawWord, Rejected> {
+         // Step 1: Assemble a balanced format without crossing an uncontinued newline.
+         self.scratch
+             .clear();
+@@ -759,17 +770,19 @@
+             self.scratch
+                 .push(character);
+         }
+-        // Step 2: Copy the C-string payload into an independent token.
+-        let format = truncated_at_nul(&self.scratch);
+-        crate::log_debug!("yylex_format: {}", LogBytes(&format));
+-        Ok(format)
++        // Step 2: Store the C-string payload independently of the reusable scratch.
++        let format = c_string_bytes(&self.scratch);
++        crate::log_debug!("yylex_format: {}", LogBytes(format));
++        Ok(self
++            .bytes
++            .append(format))
+     }
+ 
+     /// One word starting with `first`, with its quotes removed and its
+     /// escapes, `~` and `$` expanded. An unquoted blank, newline, `;` or `}`
+     /// ends it; inside quotes a newline is kept and a following comment line
+     /// is skipped.
+-    fn read_word(&mut self, first: u8, plain_prefix: usize) -> Result<ArgString, Rejected> {
++    fn read_word(&mut self, first: u8, plain_prefix: usize) -> Result<RawWord, Rejected> {
+         // Step 1: Assemble the expanded word, keeping quote and continuation boundaries on the byte path.
+         self.scratch
+             .clear();
+@@ -880,9 +893,11 @@
+         // Step 2: Return the delimiter and emit only the bytes before the first NUL.
+         self.source
+             .push_back(character);
+-        let token = truncated_at_nul(&self.scratch);
+-        crate::log_debug!("yylex_token: {}", LogBytes(&token));
+-        Ok(token)
++        let token = c_string_bytes(&self.scratch);
++        crate::log_debug!("yylex_token: {}", LogBytes(token));
++        Ok(self
++            .bytes
++            .append(token))
+     }
+ 
+     /// After a newline inside quotes: skips the next line's indent and, if it
+@@ -1118,11 +1133,6 @@
+             .all(|&byte| is_variable_byte(byte, false))
+ }
+ 
+-/// A lexed word as the C string the parser kept: its bytes up to the first NUL.
+-fn truncated_at_nul(bytes: &[u8]) -> ArgString {
+-    ArgString::from_window(bytes, c_string_bytes(bytes).len())
+-}
+-
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -1130,8 +1140,18 @@
+ 
+     fn assert_word(lexer: &mut Lexer<'_, impl CharacterSource>, expected: &[u8], assignment: bool) {
+         match lexer.next_token() {
+-            Ok(Token::Word(word)) if !assignment => assert_eq!(word.as_slice(), expected),
+-            Ok(Token::Assignment(word)) if assignment => assert_eq!(word.as_slice(), expected),
++            Ok(Token::Word(word)) if !assignment => assert_eq!(
++                lexer
++                    .bytes
++                    .word(&word),
++                expected
++            ),
++            Ok(Token::Assignment(word)) if assignment => assert_eq!(
++                lexer
++                    .bytes
++                    .word(&word),
++                expected
++            ),
+             _ => panic!("expected word {}, assignment {assignment}", expected.escape_ascii()),
+         }
+     }
+@@ -1141,8 +1161,8 @@
+     fn byte_tokens() {
+         let core = crate::app::core::test_support::test_core();
+         for (source, tokens) in [
+-            (b"a;tail".as_slice(), vec![(Token::Word(ArgString::from(b"a")), 17), (Token::Semicolon, 17)]),
+-            (b"a}tail", vec![(Token::Word(ArgString::from(b"a")), 17), (Token::CloseBrace, 17)]),
++            (b"a;tail".as_slice(), vec![(Token::Word(RawWord::Short(0..1)), 17), (Token::Semicolon, 17)]),
++            (b"a}tail", vec![(Token::Word(RawWord::Short(0..1)), 17), (Token::CloseBrace, 17)]),
+             (
+                 b" \t{ } ;\ntail",
+                 vec![
+@@ -1152,13 +1172,13 @@
+                     (Token::Newline, 17),
+                 ],
+             ),
+-            (b"a\\\n;tail", vec![(Token::Word(ArgString::from(b"a")), 18), (Token::Semicolon, 18)]),
++            (b"a\\\n;tail", vec![(Token::Word(RawWord::Short(0..1)), 18), (Token::Semicolon, 18)]),
+             (
+                 b"a\r\n;tail",
+-                vec![(Token::Word(ArgString::from(b"a")), 17), (Token::Newline, 17), (Token::Semicolon, 18)],
++                vec![(Token::Word(RawWord::Short(0..1)), 17), (Token::Newline, 17), (Token::Semicolon, 18)],
+             ),
+-            (b"\r;tail", vec![(Token::Word(ArgString::from(b"\r")), 17), (Token::Semicolon, 17)]),
+-            (b"\\; ;tail", vec![(Token::Word(ArgString::from(b";")), 17), (Token::Semicolon, 17)]),
++            (b"\r;tail", vec![(Token::Word(RawWord::Short(0..1)), 17), (Token::Semicolon, 17)]),
++            (b"\\; ;tail", vec![(Token::Word(RawWord::Short(0..1)), 17), (Token::Semicolon, 17)]),
+         ] {
+             let mut lexer = Lexer::new(BufferInput::new(source), &core, 17);
+             for (token, line) in tokens {
+@@ -1523,7 +1543,14 @@
+                             Token::Word(right) | Token::Assignment(right) | Token::Format(right),
+                         ) = (&buffered, &filed)
+                         {
+-                            assert_eq!(left.as_slice(), right.as_slice(), "{case}, token {index}");
++                            assert_eq!(
++                                buffer
++                                    .bytes
++                                    .word(left),
++                                file.bytes
++                                    .word(right),
++                                "{case}, token {index}"
++                            );
+                         }
+                         if buffered == Token::End {
+                             return;
+--- a/src/command/parser/grammar.rs
++++ b/src/command/parser/grammar.rs
+@@ -14,9 +14,8 @@
+ use smallvec::{SmallVec, smallvec};
+ 
+ use super::lexer::{CharacterSource, Lexer, Rejected, Token};
+-use super::tree::{ParseArgument, ParseCommand, ParseTree};
++use super::tree::{ParseArgument, ParseCommand, ParseTree, RawWord};
+ use super::{CmdParseFlags, Context};
+-use crate::command::arguments::ArgValue;
+ use crate::error::{CommandError, Error};
+ use crate::format::format_true;
+ use crate::platform::bytes::c_string_bytes;
+@@ -85,6 +84,11 @@
+         match self.read_input() {
+             Ok(root) => {
+                 let mut tree = mem::take(&mut self.tree);
++                tree.bytes = mem::take(
++                    &mut self
++                        .lexer
++                        .bytes,
++                );
+                 tree.root = root;
+                 Ok(tree)
+             }
+@@ -120,6 +124,7 @@
+ 
+ /// An open list's pending suffix and arena checkpoint. Discarding a branch or clearing a `;` list
+ /// also releases its finished words and blocks; no retained range points past this checkpoint.
++/// Expanded byte storage is append-only: discarded ranges need no individual cleanup.
+ #[derive(Clone, Copy)]
+ struct CommandScope {
+     pending: usize,
+@@ -305,14 +310,18 @@
+         };
+         let variable = mem::take(variable);
+         self.shift()?;
+-        self.assign(&variable, true)?;
++        self.assign(variable, true)?;
+         self.reduce_to(start);
+         Ok(())
+     }
+ 
+     /// Sets `NAME=value` in the global environment unless parsing only or
+     /// inside an `%if` that is not taken at every level.
+-    fn assign(&mut self, variable: &[u8], hidden: bool) -> Result<(), ParseAbort> {
++    fn assign(&mut self, variable: RawWord, hidden: bool) -> Result<(), ParseAbort> {
++        let variable = self
++            .lexer
++            .bytes
++            .word(&variable);
+         if variable.len() > MAX_ENVIRONMENT_LEN {
+             return Err(self.abort(CommandError::SyntaxEnvironmentTooLong));
+         }
+@@ -384,7 +393,11 @@
+         self.shift()?;
+         let expanded = self
+             .context
+-            .expand_format(&format);
++            .expand_format(
++                self.lexer
++                    .bytes
++                    .word(&format),
++            );
+         self.reduce_to(start);
+         Ok(format_true(c_string_bytes(&expanded)))
+     }
+@@ -596,7 +609,7 @@
+             match commands {
+                 ReadCommands::Stored(block) => parser
+                     .pending_words
+-                    .push(ParseArgument::Commands(block)),
++                    .push(ParseArgument::commands(block)),
+                 ReadCommands::Pending(_) => self.add_condition(parser),
+             }
+         }
+@@ -615,7 +628,7 @@
+                         parser.shift()?;
+                         parser
+                             .pending_words
+-                            .push(ParseArgument::Value(ArgValue::String(word)));
++                            .push(ParseArgument::Word(word));
+                         continue;
+                     }
+                     Token::OpenBrace => {
+@@ -662,7 +675,7 @@
+                 Token::Assignment(variable) => {
+                     let variable = mem::take(variable);
+                     parser.shift()?;
+-                    parser.assign(&variable, false)?;
++                    parser.assign(variable, false)?;
+                     // An assignment followed by no command name is a command
+                     // of its own, with no words.
+                     if !matches!(parser.peek(), Token::Word(_)) {
+@@ -690,7 +703,7 @@
+             );
+             parser
+                 .pending_words
+-                .push(ParseArgument::Value(ArgValue::String(name)));
++                .push(ParseArgument::Word(name));
+         }
+     }
+ 
+@@ -923,7 +936,7 @@
+             for capacity in [Some(1), Some(2), Some(3), Some(7), None] {
+                 let file = File::open(&path).expect("scratch file");
+                 let source = match capacity {
+-                    Some(capacity) => FileInput::with_capacity(file, capacity),
++                    Some(capacity) => FileInput::from_reader(std::io::BufReader::with_capacity(capacity, file)),
+                     None => FileInput::new(file),
+                 };
+                 let mut parser = Parser::new(source, &context);
+@@ -958,17 +971,21 @@
+                                 .len(),
+                             "{case}"
+                         );
+-                        for (left, right) in left
++                        for (left_argument, right_argument) in left
+                             .arguments
+                             .iter()
+                             .zip(&right.arguments)
+                         {
+-                            match (left, right) {
+-                                (
+-                                    ParseArgument::Value(ArgValue::String(left)),
+-                                    ParseArgument::Value(ArgValue::String(right)),
+-                                ) => {
+-                                    assert_eq!(left, right, "{case}");
++                            match (left_argument, right_argument) {
++                                (ParseArgument::Word(left_word), ParseArgument::Word(right_word)) => {
++                                    assert_eq!(
++                                        left.bytes
++                                            .word(left_word),
++                                        right
++                                            .bytes
++                                            .word(right_word),
++                                        "{case}"
++                                    );
+                                 }
+                                 (ParseArgument::Commands(left), ParseArgument::Commands(right)) => {
+                                     assert_eq!(left, right, "{case}");
+@@ -1019,10 +1036,14 @@
+                 .iter()
+                 .zip(words)
+             {
+-                let ParseArgument::Value(ArgValue::String(word)) = argument else {
++                let ParseArgument::Word(word) = argument else {
+                     panic!("word retained");
+                 };
+-                assert_eq!(word.as_slice(), expected);
++                assert_eq!(
++                    tree.bytes
++                        .word(word),
++                    expected
++                );
+             }
+         }
+     }
+@@ -1048,10 +1069,14 @@
+             .iter()
+             .zip([b"cmd".as_slice(), b"B=2", b"C", b"D=4", b"ajoined"])
+         {
+-            let ParseArgument::Value(ArgValue::String(word)) = argument else {
++            let ParseArgument::Word(word) = argument else {
+                 panic!("word retained")
+             };
+-            assert_eq!(word.as_slice(), expected);
++            assert_eq!(
++                tree.bytes
++                    .word(word),
++                expected
++            );
+         }
+         let environment = core
+             .global_environment()
+@@ -1117,7 +1142,19 @@
+                     .is_ok_and(|token| token == Token::Newline)
+             );
+             assert_eq!(parser.line(), 17);
+-            assert!(parser.lexer.next_token().is_ok_and(|token| token == Token::Word(crate::command::arguments::ArgString::from(b"next"))));
++            let Ok(Token::Word(word)) = parser
++                .lexer
++                .next_token()
++            else {
++                panic!("next word retained");
++            };
++            assert_eq!(
++                parser
++                    .lexer
++                    .bytes
++                    .word(&word),
++                b"next"
++            );
+             assert_eq!(parser.line(), 18);
+         }
+     }
+@@ -1220,10 +1257,14 @@
+                     5..7,
+                     "rejected branches do not leave storage after the tail"
+                 );
+-                let ParseArgument::Value(ArgValue::String(last)) = &tree.arguments[6] else {
++                let ParseArgument::Word(last) = &tree.arguments[6] else {
+                     panic!("last word retained");
+                 };
+-                assert_eq!(last.as_slice(), b"after");
++                assert_eq!(
++                    tree.bytes
++                        .word(last),
++                    b"after"
++                );
+             }
+         }
+ 
+@@ -1247,10 +1288,14 @@
+             );
+             assert_eq!(tree.root, 0..2);
+             for (index, expected) in [(1, b"before".as_slice()), (3, b"after")] {
+-                let ParseArgument::Value(ArgValue::String(word)) = &tree.arguments[index] else {
++                let ParseArgument::Word(word) = &tree.arguments[index] else {
+                     panic!("only commands surrounding the condition remain");
+                 };
+-                assert_eq!(word.as_slice(), expected);
++                assert_eq!(
++                    tree.bytes
++                        .word(word),
++                    expected
++                );
+             }
+         }
+     }
+--- a/src/command/parser/tree.rs
++++ b/src/command/parser/tree.rs
+@@ -9,6 +9,7 @@
+ use super::lexer::Source;
+ use super::{CmdParseFlags, Context};
+ use crate::app::log::LogBytes;
++use crate::command::arg_string::INLINE_CAPACITY;
+ use crate::command::arguments::{ArgString, ArgValue};
+ use crate::command::cmd::{CmdList, CmdListPrint, Command, cmd_get_alias};
+ use crate::command::command_queues::CommandQueues;
+@@ -21,6 +22,111 @@
+     pub(super) commands: Vec<ParseCommand>,
+     pub(super) arguments: Vec<ParseArgument>,
+     pub(super) root: Range<usize>,
++    pub(super) bytes: ByteArena,
++    /// Only argv input can supply lists that have already been built.
++    built_lists: Vec<Option<Rc<CmdList>>>,
++}
++
++/// Expanded words, append-only even when the grammar discards a branch.
++/// Long words already own their final shared storage; only short words enter the byte arena.
++#[derive(Default)]
++pub(super) struct ByteArena {
++    short: Vec<u8>,
++    shared: Vec<Option<ArgString>>,
++    /// Count all expanded bytes to retain the original offset bound, including long words.
++    length: u32,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub(super) enum RawWord {
++    Short(Range<u32>),
++    Shared(u32),
++}
++
++impl Default for RawWord {
++    fn default() -> Self {
++        Self::Short(0..0)
++    }
++}
++
++impl ByteArena {
++    pub(super) fn reserve(&mut self, length: usize) {
++        self.short
++            .reserve(length);
++    }
++
++    /// Checks the new bound before appending or relocating any offsets.
++    fn checked_end(start: usize, length: usize) -> Option<u32> {
++        u32::try_from(start.checked_add(length)?).ok()
++    }
++
++    fn end_offset(&self, length: usize) -> u32 {
++        Self::checked_end(self.length as usize, length)
++            .unwrap_or_else(|| crate::fatalx!("parser byte arena exceeds u32 offsets"))
++    }
++
++    pub(super) fn append(&mut self, bytes: &[u8]) -> RawWord {
++        self.length = self.end_offset(bytes.len());
++        if bytes.len() > INLINE_CAPACITY {
++            // The byte bound also bounds this table: every entry accounts for at least 24 bytes.
++            let index = self
++                .shared
++                .len() as u32;
++            self.shared
++                .push(Some(ArgString::from(bytes)));
++            return RawWord::Shared(index);
++        }
++        let start = self
++            .short
++            .len() as u32;
++        self.short
++            .extend_from_slice(bytes);
++        RawWord::Short(start..start + bytes.len() as u32)
++    }
++
++    fn append_arena(&mut self, other: &mut Self) -> (u32, u32) {
++        self.length = self.end_offset(other.length as usize);
++        let offset = self
++            .short
++            .len() as u32;
++        let shared_offset = self
++            .shared
++            .len() as u32;
++        self.short
++            .append(&mut other.short);
++        self.shared
++            .append(&mut other.shared);
++        (offset, shared_offset)
++    }
++
++    pub(super) fn word(&self, word: &RawWord) -> &[u8] {
++        match word {
++            RawWord::Short(range) => &self.short[wide_range(range)],
++            RawWord::Shared(index) => self.shared[*index as usize]
++                .as_ref()
++                .expect("a word is borrowed before building")
++                .as_slice(),
++        }
++    }
++
++    fn materialize(&mut self, word: &RawWord, destination: &mut ArgString) {
++        match word {
++            RawWord::Short(range) => {
++                // Keep readable following words as slack for the fixed 23-byte window load.
++                destination
++                    .write_window(&self.short[range.start as usize..], (range.end - range.start) as usize);
++            }
++            RawWord::Shared(index) => {
++                *destination = self.shared[*index as usize]
++                    .take()
++                    .expect("each shared word is moved once");
++            }
++        }
++    }
++}
++
++pub(super) fn wide_range(range: &Range<u32>) -> Range<usize> {
++    range.start as usize..range.end as usize
+ }
+ 
+ /// One command as the grammar read it, before its name is looked up.
+@@ -36,10 +142,20 @@
+     /// A slot whose value the builder has moved out.
+     #[default]
+     Empty,
+-    /// A word or an already-built command list ([`CmdList::from_arguments`]).
+-    Value(ArgValue),
++    /// A short word to materialize, or the index of a long word's final storage.
++    Word(RawWord),
++    /// An already-built command list in the side table ([`CmdList::from_arguments`]).
++    Built(usize),
+     /// A `{ }` block, built into a command list along with its command.
+-    Commands(Range<usize>),
++    Commands(Range<u32>),
++}
++
++impl ParseArgument {
++    pub(super) fn commands(range: Range<usize>) -> Self {
++        let end = u32::try_from(range.end)
++            .unwrap_or_else(|_| crate::fatalx!("parser command arena exceeds u32 offsets"));
++        Self::Commands(range.start as u32..end)
++    }
+ }
+ 
+ impl ParseCommand {
+@@ -70,13 +186,21 @@
+                         }
+                     }
+                     if !end || !word.is_empty() {
++                        let word = tree
++                            .bytes
++                            .append(&word);
+                         tree.arguments
+-                            .push(ParseArgument::Value(ArgValue::String(ArgString::from(word))));
++                            .push(ParseArgument::Word(word));
+                     }
+                 }
+                 ArgValue::Commands(list) => {
++                    let index = tree
++                        .built_lists
++                        .len();
++                    tree.built_lists
++                        .push(Some(Rc::clone(list)));
+                     tree.arguments
+-                        .push(ParseArgument::Value(ArgValue::Commands(Rc::clone(list))));
++                        .push(ParseArgument::Built(index));
+                 }
+                 ArgValue::None => crate::fatalx!("unknown argument type"),
+             }
+@@ -112,6 +236,24 @@
+         let word_offset = self
+             .arguments
+             .len();
++        let (byte_offset, shared_offset) = self
++            .bytes
++            .append_arena(&mut alias.bytes);
++        let built_offset = self
++            .built_lists
++            .len();
++        let command_end = command_offset
++            .checked_add(
++                alias
++                    .commands
++                    .len(),
++            )
++            .and_then(|end| u32::try_from(end).ok())
++            .unwrap_or_else(|| crate::fatalx!("parser command arena exceeds u32 offsets"));
++        let command_offset32 = command_end
++            - alias
++                .commands
++                .len() as u32;
+         for command in &mut alias.commands {
+             command
+                 .words
+@@ -121,9 +263,18 @@
+                 .end += word_offset;
+         }
+         for argument in &mut alias.arguments {
+-            if let ParseArgument::Commands(block) = argument {
+-                block.start += command_offset;
+-                block.end += command_offset;
++            match argument {
++                ParseArgument::Word(RawWord::Short(word)) => {
++                    word.start += byte_offset;
++                    word.end += byte_offset;
++                }
++                ParseArgument::Word(RawWord::Shared(index)) => *index += shared_offset,
++                ParseArgument::Commands(block) => {
++                    block.start += command_offset32;
++                    block.end += command_offset32;
++                }
++                ParseArgument::Built(index) => *index += built_offset,
++                ParseArgument::Empty => {}
+             }
+         }
+         let Range {
+@@ -135,6 +286,8 @@
+             .append(&mut alias.commands);
+         self.arguments
+             .append(&mut alias.arguments);
++        self.built_lists
++            .append(&mut alias.built_lists);
+ 
+         // Step 2: only the last top-level command receives extra words. Usually its words are the tail;
+         // keep the splice correct even if storage after that command was not part of the selected root.
+@@ -177,26 +330,32 @@
+                 continue;
+             };
+             match argument {
+-                ParseArgument::Value(ArgValue::String(string)) => {
++                ParseArgument::Word(word) => {
+                     crate::log_debug!(
+                         "{} {command_index}:{argument_index}: {}",
+                         LogBytes(&prefix),
+-                        LogBytes(string)
++                        LogBytes(
++                            self.bytes
++                                .word(word)
++                        )
+                     );
+                 }
+                 ParseArgument::Commands(block) => {
+                     let prefix_len = prefix.len();
+                     write!(prefix, " {command_index}:{argument_index}").expect("writing to a Vec succeeds");
+-                    frames.push(LogFrame::new(&self.commands[block.clone()], prefix_len));
++                    frames.push(LogFrame::new(&self.commands[wide_range(block)], prefix_len));
+                 }
+-                ParseArgument::Value(ArgValue::Commands(list)) => {
++                ParseArgument::Built(index) => {
++                    let list = self.built_lists[*index]
++                        .as_ref()
++                        .expect("logging precedes building");
+                     crate::log_debug!(
+                         "{} {command_index}:{argument_index}: {}",
+                         LogBytes(&prefix),
+                         LogBytes(&list.print(CmdListPrint::empty()))
+                     );
+                 }
+-                ParseArgument::Empty | ParseArgument::Value(ArgValue::None) => {
++                ParseArgument::Empty => {
+                     unreachable!("logging precedes building each list")
+                 }
+             }
+@@ -385,12 +544,16 @@
+             .contains(CmdParseFlags::NO_ALIAS)
+         {
+             // A command without a name word builds to nothing.
+-            let Some(ParseArgument::Value(ArgValue::String(name))) = self
++            let Some(ParseArgument::Word(name)) = self
+                 .tree
+                 .arguments[words.clone()]
+             .first() else {
+                 return Ok(());
+             };
++            let name = self
++                .tree
++                .bytes
++                .word(name);
+             if let Some(alias) = cmd_get_alias(context.core, name) {
+                 crate::log_debug!(
+                     "cmd_parse_expand_alias: {} alias {} = {}",
+@@ -535,10 +698,28 @@
+             .by_ref()
+         {
+             match &mut tree.arguments[index] {
+-                ParseArgument::Value(value) => self
++                ParseArgument::Word(word) => {
++                    // Initialize the final slot before the opaque constructor writes its payload.
++                    self.values
++                        .push(ArgValue::String(ArgString::default()));
++                    let ArgValue::String(destination) = self
++                        .values
++                        .last_mut()
++                        .expect("just pushed a string")
++                    else {
++                        unreachable!("the new slot is a string");
++                    };
++                    tree.bytes
++                        .materialize(word, destination);
++                }
++                ParseArgument::Built(index) => self
+                     .values
+-                    .push(mem::take(value)),
+-                ParseArgument::Commands(block) => return Some(mem::take(block)),
++                    .push(ArgValue::Commands(
++                        tree.built_lists[*index]
++                            .take()
++                            .expect("each already-built list is moved once"),
++                    )),
++                ParseArgument::Commands(block) => return Some(wide_range(block)),
+                 ParseArgument::Empty => unreachable!("each raw word is built once"),
+             }
+         }
+@@ -624,19 +805,116 @@
+     use crate::command::parser::CommandParseInput;
+     use crate::error::Message;
+ 
+-    /// Given niche-packed words, when wrapped for the arena, then values stay 24 bytes and tokens stay 32.
++    /// Given arena words and side-table lists, when wrapped, then raw slots have no drop glue.
+     #[test]
+     fn value_layout() {
+         eprintln!(
+-            "TRACE sizes ParseArgument={} ArgValue={} CommandBuilder={} ListBuilder={}",
++            "TRACE sizes ParseArgument={} Token={} ArgValue={} CommandBuilder={} ListBuilder={}",
+             size_of::<ParseArgument>(),
++            size_of::<super::super::lexer::Token>(),
+             size_of::<ArgValue>(),
+             size_of::<CommandBuilder>(),
+             size_of::<ListBuilder>(),
+         );
+-        assert_eq!(size_of::<ParseArgument>(), 24);
++        assert_eq!(size_of::<ParseArgument>(), 16);
+         assert_eq!(size_of::<ArgValue>(), 24);
+-        assert_eq!(size_of::<super::super::lexer::Token>(), 32);
++        assert_eq!(size_of::<super::super::lexer::Token>(), 16);
++        assert!(!mem::needs_drop::<ParseArgument>());
++        assert!(!mem::needs_drop::<super::super::lexer::Token>());
++    }
++
++    fn word(tree: &mut ParseTree, bytes: &[u8]) -> ParseArgument {
++        ParseArgument::Word(
++            tree.bytes
++                .append(bytes),
++        )
++    }
++
++    /// Given the byte-offset bound, when computing an append, then the final valid offset fits and overflow rejects.
++    #[test]
++    fn byte_bound() {
++        let limit = u32::MAX as usize;
++        assert_eq!(ByteArena::checked_end(limit - 1, 1), Some(u32::MAX));
++        assert_eq!(ByteArena::checked_end(limit, 0), Some(u32::MAX));
++        assert_eq!(ByteArena::checked_end(limit, 1), None);
++        assert_eq!(ByteArena::checked_end(usize::MAX, 1), None);
++    }
++
++    /// Given adjacent arena words, when materialized from suffixes, then window slack never enters the value.
++    #[test]
++    fn materialization() {
++        let mut arena = ByteArena::default();
++        let mut words = Vec::new();
++        for length in 0..=64 {
++            let bytes = vec![0x80; length];
++            words.push((arena.append(&bytes), bytes));
++        }
++        assert_eq!(
++            arena
++                .short
++                .len(),
++            (0..=INLINE_CAPACITY).sum()
++        );
++        assert_eq!(
++            arena
++                .shared
++                .len(),
++            64 - INLINE_CAPACITY
++        );
++        for (word, bytes) in words {
++            let storage = arena
++                .word(&word)
++                .as_ptr();
++            let mut value = ArgString::default();
++            arena.materialize(&word, &mut value);
++            assert_eq!(value.as_slice(), bytes);
++            let cloned = value.clone();
++            if bytes.len() > 23 {
++                assert_eq!(value.as_ptr(), storage, "long storage is moved, not copied");
++                assert_eq!(cloned.as_ptr(), value.as_ptr());
++            }
++        }
++        let mut alias = ByteArena::default();
++        let mut alias_words = [alias.append(b"tail"), alias.append(&[0xff; 24])];
++        let storage = alias
++            .word(&alias_words[1])
++            .as_ptr();
++        let (byte_offset, shared_offset) = arena.append_arena(&mut alias);
++        for word in &mut alias_words {
++            match word {
++                RawWord::Short(range) => {
++                    range.start += byte_offset;
++                    range.end += byte_offset;
++                }
++                RawWord::Shared(index) => *index += shared_offset,
++            }
++        }
++        for (word, bytes) in alias_words
++            .iter()
++            .zip([b"tail".as_slice(), &[0xff; 24]])
++        {
++            assert_eq!(arena.word(word), bytes);
++            let mut value = ArgString::default();
++            arena.materialize(word, &mut value);
++            assert_eq!(value.as_slice(), bytes);
++            if bytes.len() > INLINE_CAPACITY {
++                assert_eq!(value.as_ptr(), storage);
++            }
++        }
++    }
++
++    /// Given already-built argv strings, when split, then their bytes are not re-lexed or NUL-truncated.
++    #[test]
++    fn argv_bytes() {
++        let core = crate::app::core::test_support::test_core();
++        let values = [ArgValue::from(c"send-keys"), ArgValue::String(ArgString::from(b"before\0after"))];
++        let list = CmdList::from_arguments(&core, &values, None).unwrap();
++        assert_eq!(
++            list.commands()[0]
++                .args()
++                .string(0),
++            Some(bstr::BStr::new(b"before\0after"))
++        );
+     }
+ 
+     /// Given arena values around a raw block, when collected in stages, then order and shared identity survive.
+@@ -645,17 +923,17 @@
+         let core = crate::app::core::test_support::test_core();
+         let block = Rc::new(CmdList::new(&core));
+         let long = ArgString::from(vec![0xff; 24]);
+-        let storage = long.as_ptr();
+-        let mut tree = ParseTree {
+-            arguments: vec![
+-                ParseArgument::Value(ArgValue::from(c"12345678901234567890123")),
+-                ParseArgument::Value(ArgValue::String(long)),
+-                ParseArgument::Value(ArgValue::Commands(Rc::clone(&block))),
+-                ParseArgument::Commands(7..9),
+-                ParseArgument::Value(ArgValue::from(c"tail")),
++        let mut tree = ParseTree::split_arguments(
++            &[
++                ArgValue::from(c"12345678901234567890123"),
++                ArgValue::String(long),
++                ArgValue::Commands(Rc::clone(&block)),
++                ArgValue::from(c"tail"),
+             ],
+-            ..Default::default()
+-        };
++            0,
++        );
++        tree.arguments
++            .insert(3, ParseArgument::commands(7..9));
+         let mut command = CommandBuilder {
+             words: 0..5,
+             values: Vec::new(),
+@@ -669,13 +947,7 @@
+             3
+         );
+         assert_eq!(command.values[0].string(), Some(bstr::BStr::new(b"12345678901234567890123")));
+-        assert_eq!(
+-            command.values[1]
+-                .string()
+-                .unwrap()
+-                .as_ptr(),
+-            storage
+-        );
++        assert_eq!(command.values[1].string(), Some(bstr::BStr::new(&[0xff; 24])));
+         let ArgValue::Commands(retained) = &command.values[2] else {
+             panic!("already-built block retained");
+         };
+@@ -761,6 +1033,42 @@
+         use super::*;
+         use crate::app::core::CoreState;
+ 
++        /// Given separate argv side tables, when alias storage is spliced, then both shared lists keep identity.
++        #[test]
++        fn built_alias() {
++            let core = crate::app::core::test_support::test_core();
++            let first = Rc::new(CmdList::new(&core));
++            let second = Rc::new(CmdList::new(&core));
++            let mut tree =
++                ParseTree::split_arguments(&[ArgValue::from(c"pin"), ArgValue::Commands(Rc::clone(&second))], 7);
++            let alias = ParseTree::split_arguments(
++                &[
++                    ArgValue::from(c"if-shell"),
++                    ArgValue::from(c"-F"),
++                    ArgValue::from(c"1"),
++                    ArgValue::Commands(Rc::clone(&first)),
++                ],
++                7,
++            );
++            tree.root = tree.splice_alias(alias, 1..2);
++            let input = CommandParseInput {
++                flags: CmdParseFlags::NO_ALIAS,
++                ..Default::default()
++            };
++            let mut context = Context::new(&core, &input);
++            let list = context
++                .build(tree)
++                .unwrap();
++            let args = list.commands()[0].args();
++            for (index, expected) in [(1, &first), (2, &second)] {
++                let Some(ArgValue::Commands(actual)) = args.value(index) else {
++                    panic!("already-built list retained");
++                };
++                assert!(Rc::ptr_eq(actual, expected));
++                assert_eq!(Rc::strong_count(expected), 2);
++            }
++        }
++
+         fn set_alias(core: &CoreState, alias: &[u8]) {
+             let definition = crate::config::options::OptionDef::find(b"command-alias").unwrap();
+             let mut options = core
+@@ -772,6 +1080,48 @@
+                 .unwrap();
+         }
+ 
++        /// Given long words in both parses, when alias indices are rebased, then final values keep their storage.
++        #[test]
++        fn shared_alias() {
++            let core = crate::app::core::test_support::test_core();
++            let input = CommandParseInput {
++                flags: CmdParseFlags::NO_ALIAS,
++                ..Default::default()
++            };
++            let mut context = Context::new(&core, &input);
++            let mut tree = context
++                .parse(Source::buffer(b"pin caller-word-with-shared-storage"))
++                .unwrap();
++            let alias = context
++                .parse(Source::buffer(b"send-keys alias-word-with-shared-storage"))
++                .unwrap();
++            let storage = |tree: &ParseTree| {
++                let ParseArgument::Word(word) = &tree.arguments[1] else {
++                    panic!("a long argument is retained");
++                };
++                tree.bytes
++                    .word(word)
++                    .as_ptr()
++            };
++            let caller_storage = storage(&tree);
++            let alias_storage = storage(&alias);
++            tree.root = tree.splice_alias(alias, 1..2);
++            let list = context
++                .build(tree)
++                .unwrap();
++            let args = list.commands()[0].args();
++            for (index, bytes, storage) in [
++                (0, b"alias-word-with-shared-storage".as_slice(), alias_storage),
++                (1, b"caller-word-with-shared-storage".as_slice(), caller_storage),
++            ] {
++                let value = args
++                    .string(index)
++                    .unwrap();
++                assert_eq!(value, bytes);
++                assert_eq!(value.as_ptr(), storage);
++            }
++        }
++
+         /// Given alias and caller blocks, when spliced at the tail or relocated, then both keep their own edges.
+         #[test]
+         fn splice() {
+@@ -808,9 +1158,10 @@
+                 );
+                 if relocate {
+                     // Exercise the fallback with valid, unreferenced storage after the last command.
++                    let unused = word(&mut alias, b"unused");
+                     alias
+                         .arguments
+-                        .push(ParseArgument::Value(ArgValue::String(ArgString::from(b"unused"))));
++                        .push(unused);
+                 }
+                 tree.root = tree.splice_alias(
+                     alias,
+@@ -1155,20 +1506,24 @@
+         }
+ 
+         fn raw_tree() -> ParseTree {
+-            let mut tree = ParseTree {
+-                commands: vec![ParseCommand::new(1, 0..1)],
+-                arguments: vec![ParseArgument::Value(ArgValue::String(ArgString::from(b"send-keys")))],
+-                root: 0..1,
+-            };
++            let mut tree = ParseTree::default();
++            let leaf = word(&mut tree, b"send-keys");
++            tree.commands
++                .push(ParseCommand::new(1, 0..1));
++            tree.arguments
++                .push(leaf);
++            tree.root = 0..1;
+             for _ in 0..10_000 {
+                 let start = tree
+                     .arguments
+                     .len();
++                let name = word(&mut tree, b"bind-key");
++                let key = word(&mut tree, b"x");
+                 tree.arguments
+                     .extend([
+-                        ParseArgument::Value(ArgValue::String(ArgString::from(b"bind-key"))),
+-                        ParseArgument::Value(ArgValue::String(ArgString::from(b"x"))),
+-                        ParseArgument::Commands(
++                        name,
++                        key,
++                        ParseArgument::commands(
+                             tree.root
+                                 .clone(),
+                         ),
+@@ -1220,7 +1575,7 @@
+                     else {
+                         panic!("each raw parent retains its block");
+                     };
+-                    range = block.clone();
++                    range = wide_range(block);
+                 }
+                 assert_eq!(commands.commands[range.start].words, 0..1);
+                 eprintln!("TRACE raw construct after");
+--- a/benches/parser/descent.rs
++++ b/benches/parser/descent.rs
+@@ -1,6 +1,6 @@
+ // Private parser child: return the owned tree so Criterion can destroy it after stopping the timer.
+ 
+-use super::tree::ParseArgument;
++use super::tree::{ParseArgument, wide_range};
+ use super::*;
+ 
+ /// Exact, non-rendered AST comparison, used only by untimed preflight.
+@@ -89,15 +89,20 @@
+                     .clone()]
+                 {
+                     match argument {
+-                        ParseArgument::Value(ArgValue::String(text)) => nodes.push(Node::Text(text.to_vec())),
++                        ParseArgument::Word(text) => nodes.push(Node::Text(
++                            tree.bytes
++                                .word(text)
++                                .to_vec(),
++                        )),
+                         ParseArgument::Commands(block) => {
++                            let block = wide_range(block);
+                             nodes.push(Node::Block(depth + 1, block.len()));
+-                            pending.push((block.clone(), depth + 1));
++                            pending.push((block, depth + 1));
+                         }
+-                        ParseArgument::Value(ArgValue::Commands(_)) => {
++                        ParseArgument::Built(_) => {
+                             unreachable!("buffer parsing does not hold CmdList")
+                         }
+-                        ParseArgument::Empty | ParseArgument::Value(ArgValue::None) => {
++                        ParseArgument::Empty => {
+                             unreachable!("preflight precedes building")
+                         }
+                     }

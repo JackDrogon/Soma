@@ -10,7 +10,8 @@
 | Linux 专用探测：前台进程名、cwd、终端尺寸等                                                   | `osdep_linux.rs`                          |
 | BSD `getopt(3)` 兼容 `GetOpt`（`start_argument` 接纳 argv cluster，`next_opt` 解析选项）           | `get_opt.rs`                              |
 | 程序名（`getprogname`）与信号号的 tmux 十进制 fallback 名字（`sig2name`）                     | `process_name.rs`                         |
-| 整条消息构建（`build_bytes`、`build_c_string`、`built_bytes`）与 OS 错误文本（`error_text`）；整条组装缓冲 `ByteWriter` | `bytes/building.rs`；`bytes/byte_writer.rs` |
+| 整条消息构建（`build_bytes`、`built_bytes`，后者按 C 字符串在首个 NUL 截断）与 OS 错误文本（`error_text`）；整条组装缓冲 `ByteWriter` | `bytes/building.rs`；`bytes/byte_writer.rs` |
+| libc `system(3)`（lock 命令；保留 libc 的 SIGCHLD/INT/QUIT 处理），C 字符串只在此当场构造 | `system.rs` |
 | 原始字节标准流输出；平台路径（`PATH_*`）                                                      | `stdio.rs`；`defaults.rs`                 |
 | C 浮点常量解析与十六进制 nearest-even 舍入（入口仍为 `platform::{parse_c_float,hex_float_magnitude}`） | `float.rs`（私有）                        |
 | source-file 文件系统 glob：raw bytes、slash 保留与字节排序（`glob_matches`；无 root 重导出）  | `glob.rs`                                 |

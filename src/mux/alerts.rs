@@ -1,11 +1,11 @@
 use crate::config::options::OptionOwner;
+use crate::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
 use crate::kernel::invalidation::Invalidation;
 use crate::kernel::model_key::{SessionKey, WinLinkKey, WindowKey};
 use crate::kernel::option_choices::AlertAction;
 use crate::mux::options::OptionViews;
 use crate::mux::window::{WinLink, WinLinkFlags, WindowFlags};
 use crate::mux::{MuxBorrow, MuxEffect, MuxEffects, MuxNotice};
-use crate::runtime::{DeadlineKind, DeadlineOwner, DueDeadline};
 use smallvec::SmallVec;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -443,7 +443,6 @@ impl<'a> Alerts<'a> {
 mod tests {
     use super::*;
     use crate::app::core::CoreState;
-    use crate::kernel::slots::GenerationalKey;
 
     /// Queueing and rearming alerts reuse the role rank without allocating a second order.
     #[test]

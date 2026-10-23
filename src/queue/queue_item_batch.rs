@@ -1,9 +1,9 @@
 use super::queue_item::{QueueItem, QueueItemKind};
 use crate::kernel::error::Error;
 use crate::language::CmdList;
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::log::LogBytes;
 use crate::queue::{Continuation, QueueState};
+use crate::text::c_string_bytes;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
@@ -71,7 +71,7 @@ pub fn cmdq_get_command(list: Rc<CmdList>, state: Option<Rc<QueueState>>) -> Que
             command
                 .entry()
                 .name
-                .to_bytes(),
+                .as_bytes(),
             QueueItemKind::Command {
                 list: Rc::clone(&list),
                 index,

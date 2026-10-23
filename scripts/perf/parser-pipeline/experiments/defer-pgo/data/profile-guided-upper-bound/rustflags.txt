@@ -1,0 +1,1 @@
+-Cforce-frame-pointers=yes -Clink-arg=-fuse-ld=lld -Clink-arg=-Wl,--no-rosegment -Ctarget-cpu=native -L /home/linuxbrew/.linuxbrew/lib -Clink-arg=-Wl,-rpath,/home/linuxbrew/.linuxbrew/lib

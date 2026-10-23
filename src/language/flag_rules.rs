@@ -1,5 +1,3 @@
-use std::ffi::CStr;
-
 /// Compiled template rules shared by the command registry, replacing `args_parse_flags()`'s lookup.
 /// Only ASCII alphanumeric flags reach these raw-byte masks; the first template occurrence wins.
 #[derive(Clone, Copy)]
@@ -27,8 +25,8 @@ impl FlagRules {
 
     /// Compiles a static template without allocation, preserving `args_parse_flags()`'s first-match rule.
     /// Non-alphanumeric template bytes do not become flags; colons affect only the preceding occurrence.
-    pub(crate) const fn new(template: &CStr) -> Self {
-        let template = template.to_bytes();
+    pub(crate) const fn new(template: &str) -> Self {
+        let template = template.as_bytes();
         let mut rules = Self {
             known: 0,
             takes_value: 0,

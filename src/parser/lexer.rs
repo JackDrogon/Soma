@@ -17,8 +17,8 @@ use crate::kernel::environment::Environment;
 use crate::kernel::error::CommandError;
 use crate::language::{ArgString, ArgValue};
 use crate::platform::account;
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::log::LogBytes;
+use crate::text::c_string_bytes;
 use crate::text::utf8::Utf8Char;
 
 /// A token of the command language; word payloads are appended to the grammar's pending stack.

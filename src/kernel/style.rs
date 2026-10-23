@@ -710,7 +710,7 @@ pub fn merge_style(cell: &mut Cell, style: Style) -> Style {
 mod tests {
     use super::super::test_support::style_links;
     use super::*;
-    use std::ffi::{CStr, CString};
+    use bstr::BString;
 
     fn base_cell() -> Cell {
         Cell {
@@ -734,37 +734,38 @@ mod tests {
 
     /// `style_parse` over a style set from `base`: whether it was accepted, and
     /// the style afterwards.
-    fn parse_on(base: Cell, text: &CStr) -> (bool, Style) {
+    fn parse_on(base: Cell, text: &[u8]) -> (bool, Style) {
         let mut sy = Style::from(base);
         let links = style_links();
         let accepted = sy
-            .parse(&links, base, text.to_bytes())
+            .parse(&links, base, text)
             .is_ok();
         (accepted, sy)
     }
 
-    fn parse_style(text: &CStr) -> (bool, Style) {
+    fn parse_style(text: &[u8]) -> (bool, Style) {
         parse_on(base_cell(), text)
     }
 
-    fn parse(text: &CStr) -> Option<Style> {
+    fn parse(text: &[u8]) -> Option<Style> {
         let (accepted, sy) = parse_style(text);
         accepted.then_some(sy)
     }
 
-    fn parse_plain(text: &CStr) -> Option<Style> {
+    fn parse_plain(text: &[u8]) -> Option<Style> {
         let (accepted, sy) = parse_on(plain_cell(), text);
         accepted.then_some(sy)
     }
 
     /// Renders a style that carries no `link=`, which needs no role store.
-    fn to_text(sy: Style) -> CString {
-        CString::new(sy.to_bytes(&style_links())).expect("a style prints no NUL")
+    fn to_text(sy: Style) -> BString {
+        sy.to_bytes(&style_links())
+            .into()
     }
 
-    fn parse_colour(text: &CStr) -> Option<Style> {
+    fn parse_colour(text: &[u8]) -> Option<Style> {
         let mut sy = Style::default();
-        sy.parse_colour(base_cell(), text.to_bytes())
+        sy.parse_colour(base_cell(), text)
             .is_ok()
             .then_some(sy)
     }
@@ -871,7 +872,7 @@ mod tests {
 
     #[test]
     fn parses_cell_and_fill_colours() {
-        let sy = parse(c"fg=red,bg=colour100,us=#123456,fill=brightred").expect("valid style");
+        let sy = parse(b"fg=red,bg=colour100,us=#123456,fill=brightred").expect("valid style");
         assert_eq!(
             sy.cell
                 .foreground,
@@ -888,12 +889,12 @@ mod tests {
             Colour::Rgb(0x12, 0x34, 0x56)
         );
         assert_eq!(sy.fill, Colour::Bright(AnsiColour::Red));
-        assert_eq!(to_text(sy).as_c_str(), c"fill=brightred,fg=red,bg=colour100,us=#123456");
+        assert_eq!(to_text(sy).as_slice(), b"fill=brightred,fg=red,bg=colour100,us=#123456");
     }
 
     #[test]
     fn default_means_the_base_colour_and_terminal_does_not() {
-        let sy = parse(c"fg=default,bg=terminal").expect("valid style");
+        let sy = parse(b"fg=default,bg=terminal").expect("valid style");
         assert_eq!(
             sy.cell
                 .foreground,
@@ -904,7 +905,7 @@ mod tests {
                 .background,
             Colour::Terminal
         );
-        let sy = parse(c"fg=red default").expect("valid style");
+        let sy = parse(b"fg=red default").expect("valid style");
         assert_eq!(
             (
                 sy.cell
@@ -918,9 +919,9 @@ mod tests {
 
     #[test]
     fn rejects_unknown_colours_and_keeps_the_style() {
-        assert!(parse(c"fg=nosuchcolour").is_none());
-        assert!(parse(c"fill=colour256").is_none());
-        let (accepted, sy) = parse_style(c"bg=red,fg=bad");
+        assert!(parse(b"fg=nosuchcolour").is_none());
+        assert!(parse(b"fill=colour256").is_none());
+        let (accepted, sy) = parse_style(b"bg=red,fg=bad");
         assert!(!accepted);
         assert_eq!(
             sy.cell
@@ -932,116 +933,116 @@ mod tests {
 
     #[test]
     fn colour_options_can_be_empty() {
-        let sy = parse_colour(c"").expect("empty is allowed");
+        let sy = parse_colour(b"").expect("empty is allowed");
         assert_eq!(
             sy.cell
                 .foreground,
             Colour::Unset
         );
 
-        let sy = parse_colour(c"brightgreen").expect("valid colour");
+        let sy = parse_colour(b"brightgreen").expect("valid colour");
         assert_eq!(
             sy.cell
                 .foreground,
             Colour::Bright(AnsiColour::Green)
         );
         assert_eq!(
-            parse_colour(c"default").map(|sy| sy
+            parse_colour(b"default").map(|sy| sy
                 .cell
                 .foreground),
             Some(base_cell().foreground)
         );
         assert_eq!(
-            parse_colour(c"terminal").map(|sy| sy
+            parse_colour(b"terminal").map(|sy| sy
                 .cell
                 .foreground),
             Some(Colour::Terminal)
         );
-        assert!(parse_colour(c"none").is_none());
+        assert!(parse_colour(b"none").is_none());
     }
 
     #[test]
     fn directive_keywords_set_their_fields() {
-        let plain = |text: &CStr| parse_plain(text).unwrap_or_else(|| panic!("{text:?} is valid"));
+        let plain = |text: &[u8]| parse_plain(text).unwrap_or_else(|| panic!("{text:?} is valid"));
         for (text, align) in [
-            (c"align=left", Align::Left),
-            (c"align=centre", Align::Centre),
-            (c"align=right", Align::Right),
-            (c"ALIGN=Absolute-Centre", Align::AbsoluteCentre),
-            (c"align=right noalign", Align::Default),
+            (b"align=left".as_slice(), Align::Left),
+            (b"align=centre", Align::Centre),
+            (b"align=right", Align::Right),
+            (b"ALIGN=Absolute-Centre", Align::AbsoluteCentre),
+            (b"align=right noalign", Align::Default),
         ] {
             assert_eq!(plain(text).align, align, "{text:?}");
         }
         for (text, list) in [
-            (c"list=on", List::On),
-            (c"list=focus", List::Focus),
-            (c"list=left-marker", List::LeftMarker),
-            (c"list=right-marker", List::RightMarker),
-            (c"list=on nolist", List::Off),
+            (b"list=on".as_slice(), List::On),
+            (b"list=focus", List::Focus),
+            (b"list=left-marker", List::LeftMarker),
+            (b"list=right-marker", List::RightMarker),
+            (b"list=on nolist", List::Off),
         ] {
             assert_eq!(plain(text).list, list, "{text:?}");
         }
         for (text, range_type, argument) in [
-            (c"range=left", RangeType::Left, 0),
-            (c"range=right", RangeType::Right, 0),
-            (c"range=control|9", RangeType::Control, 9),
-            (c"range=pane|%7", RangeType::Pane, 7),
-            (c"range=window|3", RangeType::Window, 3),
-            (c"range=session|$2", RangeType::Session, 2),
-            (c"range=user|name", RangeType::User, 0),
-            (c"range=window|3 norange", RangeType::None, 0),
+            (b"range=left".as_slice(), RangeType::Left, 0),
+            (b"range=right", RangeType::Right, 0),
+            (b"range=control|9", RangeType::Control, 9),
+            (b"range=pane|%7", RangeType::Pane, 7),
+            (b"range=window|3", RangeType::Window, 3),
+            (b"range=session|$2", RangeType::Session, 2),
+            (b"range=user|name", RangeType::User, 0),
+            (b"range=window|3 norange", RangeType::None, 0),
         ] {
             let sy = plain(text);
             assert_eq!((sy.range_type, sy.range_argument), (range_type, argument), "{text:?}");
         }
         for (text, default_type) in [
-            (c"push-default", DefaultType::Push),
-            (c"pop-default", DefaultType::Pop),
-            (c"set-default", DefaultType::Set),
+            (b"push-default".as_slice(), DefaultType::Push),
+            (b"pop-default", DefaultType::Pop),
+            (b"set-default", DefaultType::Set),
         ] {
             assert_eq!(plain(text).default_type, default_type, "{text:?}");
         }
-        assert!(plain(c"ignore").ignore);
-        assert!(!plain(c"ignore noignore").ignore);
+        assert!(plain(b"ignore").ignore);
+        assert!(!plain(b"ignore noignore").ignore);
     }
 
     #[test]
     fn directives_print_as_they_parse() {
         for (text, printed) in [
-            (c"", c"default"),
-            (c"align=left", c"align=left"),
-            (c"align=CENTRE", c"align=centre"),
-            (c"align=right", c"align=right"),
-            (c"align=absolute-centre", c"align=absolute-centre"),
-            (c"list=on", c"list=on"),
-            (c"list=focus", c"list=focus"),
-            (c"list=left-marker", c"list=left-marker"),
-            (c"list=right-marker", c"list=right-marker"),
-            (c"range=left", c"range=left"),
-            (c"range=right", c"range=right"),
-            (c"range=pane|%7", c"range=pane|%7"),
-            (c"range=window|3", c"range=window|3"),
-            (c"range=session|$4294967295", c"range=session|$4294967295"),
-            (c"range=user|name", c"range=user|name"),
-            (c"push-default", c"push-default"),
-            (c"pop-default", c"pop-default"),
-            (c"set-default", c"set-default"),
-            (c"dim=30", c"dim=30%"),
-            (c"dim=100%", c"dim=100%"),
-            (c"width=10", c"width=10"),
-            (c"width=0", c"width=0"),
-            (c"width=50%", c"width=50%"),
-            (c"pad=0", c"pad=0"),
-            (c"pad=3", c"pad=3"),
-            (c"ignore", c"default"),
+            (b"".as_slice(), b"default".as_slice()),
+            (b"align=left", b"align=left"),
+            (b"align=CENTRE", b"align=centre"),
+            (b"align=right", b"align=right"),
+            (b"align=absolute-centre", b"align=absolute-centre"),
+            (b"list=on", b"list=on"),
+            (b"list=focus", b"list=focus"),
+            (b"list=left-marker", b"list=left-marker"),
+            (b"list=right-marker", b"list=right-marker"),
+            (b"range=left", b"range=left"),
+            (b"range=right", b"range=right"),
+            (b"range=pane|%7", b"range=pane|%7"),
+            (b"range=window|3", b"range=window|3"),
+            (b"range=session|$4294967295", b"range=session|$4294967295"),
+            (b"range=user|name", b"range=user|name"),
+            (b"push-default", b"push-default"),
+            (b"pop-default", b"pop-default"),
+            (b"set-default", b"set-default"),
+            (b"dim=30", b"dim=30%"),
+            (b"dim=100%", b"dim=100%"),
+            (b"width=10", b"width=10"),
+            (b"width=0", b"width=0"),
+            (b"width=50%", b"width=50%"),
+            (b"pad=0", b"pad=0"),
+            (b"pad=3", b"pad=3"),
+            (b"ignore", b"default"),
             (
-                c"pad=1 width=2 fg=red dim=5 set-default align=right range=left list=on",
-                c"list=on,range=left,align=right,set-default,dim=5%,fg=red,width=2,pad=1",
+                b"pad=1 width=2 fg=red dim=5 set-default align=right range=left list=on",
+                b"list=on,range=left,align=right,set-default,dim=5%,fg=red,width=2,pad=1",
             ),
         ] {
             let sy = parse_plain(text).unwrap_or_else(|| panic!("{text:?} is valid"));
             let first = to_text(sy);
-            assert_eq!(first.as_c_str(), printed, "{text:?}");
+            assert_eq!(first.as_slice(), printed, "{text:?}");
             let again = parse_plain(&first).unwrap_or_else(|| panic!("{first:?} parses back"));
             assert_eq!(to_text(again), first, "{text:?} round trip");
         }
@@ -1050,22 +1051,22 @@ mod tests {
     #[test]
     fn control_ranges_print_the_last_list_name() {
         // tmux reuses one name variable and a control range does not set it.
-        assert_eq!(to_text(parse_plain(c"range=control|3").unwrap()).as_c_str(), c"range=");
+        assert_eq!(to_text(parse_plain(b"range=control|3").unwrap()).as_slice(), b"range=");
         assert_eq!(
-            to_text(parse_plain(c"list=focus range=control|3").unwrap()).as_c_str(),
-            c"list=focus,range=focus"
+            to_text(parse_plain(b"list=focus range=control|3").unwrap()).as_slice(),
+            b"list=focus,range=focus"
         );
     }
 
     #[test]
     fn user_range_names_keep_fifteen_bytes() {
-        let sy = parse_plain(c"range=user|abcdefghijklmnopqrstuvwxyz").expect("valid style");
+        let sy = parse_plain(b"range=user|abcdefghijklmnopqrstuvwxyz").expect("valid style");
         assert_eq!(
             sy.range_string
                 .as_bytes(),
             b"abcdefghijklmno"
         );
-        assert_eq!(to_text(sy).as_c_str(), c"range=user|abcdefghijklmno");
+        assert_eq!(to_text(sy).as_slice(), b"range=user|abcdefghijklmno");
         assert_eq!(RangeString::truncated(b"fifteen bytes!!").as_bytes(), b"fifteen bytes!!");
         assert_eq!(RangeString::truncated(b""), RangeString::default());
         // Equality compares names only, whatever was cut to reach them.
@@ -1074,11 +1075,11 @@ mod tests {
 
     #[test]
     fn counts_beyond_a_c_int_read_as_unset() {
-        let plain = |text: &CStr| parse_plain(text).unwrap_or_else(|| panic!("{text:?} is valid"));
-        assert_eq!(plain(c"width=2147483647").width, Some(2_147_483_647));
-        assert_eq!(plain(c"width=2147483648").width, None);
-        assert_eq!(plain(c"pad=4294967295").pad, None);
-        assert_eq!(to_text(plain(c"width=4294967295 pad=4294967295")).as_c_str(), c"default");
+        let plain = |text: &[u8]| parse_plain(text).unwrap_or_else(|| panic!("{text:?} is valid"));
+        assert_eq!(plain(b"width=2147483647").width, Some(2_147_483_647));
+        assert_eq!(plain(b"width=2147483648").width, None);
+        assert_eq!(plain(b"pad=4294967295").pad, None);
+        assert_eq!(to_text(plain(b"width=4294967295 pad=4294967295")).as_slice(), b"default");
     }
 
     /// Given a busy style, when later directives fail, then every style field is
@@ -1177,31 +1178,31 @@ mod tests {
     #[test]
     fn rejects_malformed_directives_and_keeps_the_style() {
         for text in [
-            c"align=middle",
-            c"align=",
-            c"list=off",
-            c"range=pane|7",
-            c"range=pane|%",
-            c"range=pane|",
-            c"range=session|2",
-            c"range=control|10",
-            c"range=control",
-            c"range=left|1",
-            c"range=user",
-            c"range=window|x",
-            c"dim=101",
-            c"dim=-1",
-            c"width=101%",
-            c"width=%",
-            c"width=4294967296",
-            c"pad=x",
-            c"nosuchattribute",
+            b"align=middle".as_slice(),
+            b"align=",
+            b"list=off",
+            b"range=pane|7",
+            b"range=pane|%",
+            b"range=pane|",
+            b"range=session|2",
+            b"range=control|10",
+            b"range=control",
+            b"range=left|1",
+            b"range=user",
+            b"range=window|x",
+            b"dim=101",
+            b"dim=-1",
+            b"width=101%",
+            b"width=%",
+            b"width=4294967296",
+            b"pad=x",
+            b"nosuchattribute",
         ] {
             let (accepted, sy) = parse_on(plain_cell(), text);
             assert!(!accepted, "{text:?} is rejected");
-            assert_eq!(to_text(sy).as_c_str(), c"default", "{text:?} leaves the style");
+            assert_eq!(to_text(sy).as_slice(), b"default", "{text:?} leaves the style");
         }
-        let (accepted, sy) = parse_on(plain_cell(), c"align=left,list=bogus");
+        let (accepted, sy) = parse_on(plain_cell(), b"align=left,list=bogus");
         assert!(!accepted);
         assert_eq!(sy.align, Align::Default, "a failed parse undoes earlier directives");
     }
@@ -1217,7 +1218,7 @@ mod tests {
                 .foreground,
             base.foreground
         );
-        assert_eq!(to_text(Style::default()).as_c_str(), c"us=black");
+        assert_eq!(to_text(Style::default()).as_slice(), b"us=black");
     }
 
     // The byte parser replaced the C2Rust translation (`strcasecmp` chains over

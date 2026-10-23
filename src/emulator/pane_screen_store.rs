@@ -156,8 +156,7 @@ impl PaneScreenStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernel::CompanionError;
-    use crate::kernel::slots::GenerationalKey;
+    use soma_slots::CompanionError;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     /// Screen allocation and metadata stay with their generation through retirement and slot reuse.

@@ -14,7 +14,7 @@ use crate::mux::layout::custom::layout_dump;
 use crate::mux::layout::preset_layout_index;
 use crate::server::window_resizes::WindowResizes;
 
-pub(in crate::command) const CMD_SELECT_LAYOUT_EXEC: CmdExec = cmd_select_layout_exec;
+pub(crate) const CMD_SELECT_LAYOUT_EXEC: CmdExec = cmd_select_layout_exec;
 
 /// Executes `select-layout`, `next-layout`, and `previous-layout`, port of `cmd_select_layout_exec()`
 /// in `cmd-select-layout.c`. Unzooms `-t`, snapshots the old layout, then cycles (`-n`/`-p`), spreads

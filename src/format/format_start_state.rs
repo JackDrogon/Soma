@@ -84,7 +84,6 @@ impl FormatStartState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernel::slots::GenerationalKey;
     use std::mem::needs_drop;
 
     fn job(slot: u32) -> FormatJobKey {

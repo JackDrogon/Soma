@@ -1,8 +1,8 @@
 use super::InputTerminator;
+use crate::deadline::InputDeadlineOwner;
 use crate::kernel::model_key::ClientKey;
 use crate::platform::get_timer;
-use crate::runtime::InputDeadlineOwner;
-use std::ffi::CString;
+use bstr::BString;
 
 /// Terminal palette query, clipboard query or deferred-reply identity from tmux `input_request_type`.
 /// Associated constants define the supported values; only queued replies own a reply payload.
@@ -45,7 +45,7 @@ impl InputRequestId {
 
 /// One parser-owned terminal query or delayed reply, mirroring tmux `struct input_request`.
 /// Client-linked queries hold registry identity, not the client; only queued replies own payload bytes.
-pub(in crate::emulator::input) struct InputRequest {
+pub(crate) struct InputRequest {
     client: Option<ClientKey>,
     request_type: InputRequestKind,
     created_at: u64,
@@ -58,14 +58,14 @@ pub(in crate::emulator::input) struct InputRequest {
     /// from `input_request_reply`, whose data belongs to its caller, so it
     /// leaves this empty and nothing here can release the wrong payload.
     ///
-    /// [`CString`] holds exactly the bytes `xvasprintf` used to produce.
-    reply: Option<CString>,
+    /// The owned bytes end at the first NUL, as `xvasprintf`'s result did.
+    reply: Option<BString>,
 }
 
 impl InputRequest {
     /// Creates tmux `input_make_request()`'s initial request state, timestamped at construction.
     /// Client identity, selection index and any owned reply are filled by the dispatch path later.
-    pub(in crate::emulator::input) fn new(request_type: InputRequestKind) -> Self {
+    pub(crate) fn new(request_type: InputRequestKind) -> Self {
         Self {
             client: None,
             request_type,
@@ -112,23 +112,23 @@ impl InputRequest {
     }
 
     /// Takes the queued reply so it cannot be sent twice.
-    pub(crate) fn take_reply(&mut self) -> Option<CString> {
+    pub(crate) fn take_reply(&mut self) -> Option<BString> {
         self.reply
             .take()
     }
 
     /// Stores the complete reply held behind earlier requests.
-    pub(crate) fn set_reply(&mut self, reply: Option<CString>) {
+    pub(crate) fn set_reply(&mut self, reply: Option<BString>) {
         self.reply = reply;
     }
 
     /// Uses the request timer's strict cutoff: equality remains live.
-    pub(in crate::emulator::input) fn is_expired(&self, expired_before: u64) -> bool {
+    pub(crate) fn is_expired(&self, expired_before: u64) -> bool {
         self.created_at < expired_before
     }
 
     /// Whether this request holds an ordered reply instead of awaiting an outer-terminal answer.
-    pub(in crate::emulator::input) fn is_queued(&self) -> bool {
+    pub(crate) fn is_queued(&self) -> bool {
         self.request_type == InputRequestKind::INPUT_REQUEST_QUEUE
     }
 }

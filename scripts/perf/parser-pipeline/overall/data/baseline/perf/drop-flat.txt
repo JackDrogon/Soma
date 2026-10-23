@@ -1,0 +1,16 @@
+    12.30%  [.] <parser::command::parser::grammar::Parser>::peek                                                                                    -      -            
+     9.37%  [.] __memcmp_avx2_movbe                                                                                                                 -      -            
+     8.67%  [.] <parser::command::parser::Context>::build                                                                                           -      -            
+     6.85%  [.] <parser::command::parser::lexer::Lexer>::read_continued_character                                                                   -      -            
+     6.81%  [.] _int_malloc                                                                                                                         -      -            
+     6.44%  [.] <parser::command::parser::Context>::parse                                                                                           -      -            
+     4.82%  [.] _int_free_merge_chunk                                                                                                               -      -            
+     4.58%  [.] <parser::command::cmd::CmdList>::drain_commands                                                                                     -      -            
+     3.87%  [.] <parser::command::arguments::ArgumentParseSpec>::parse                                                                              -      -            
+     3.69%  [.] parser::command::cmd::cmd_find                                                                                                      -      -            
+     3.01%  [.] cfree@GLIBC_2.2.5                                                                                                                   -      -            
+     2.66%  [.] __libc_malloc2                                                                                                                      -      -            
+     2.40%  [.] _int_free_chunk                                                                                                                     -      -            
+     2.24%  [.] unlink_chunk.isra.0                                                                                                                 -      -            
+     1.89%  [.] __memmove_avx_unaligned_erms                                                                                                        -      -            
+     1.57%  [.] malloc                                                                                                                              -      -            

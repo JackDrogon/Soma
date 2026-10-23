@@ -36,10 +36,16 @@ pub fn window_pane_endpoint_event(
             EndpointEvent::Output => {
                 #[cfg(feature = "usdt-probes")]
                 crate::runtime::trace::pane_output_consumed(|| {
+                    use crate::kernel::slots::Key;
+
                     let resource = source.resource();
                     (
-                        resource.slot(),
-                        resource.generation(),
+                        resource
+                            .data()
+                            .slot(),
+                        resource
+                            .data()
+                            .generation(),
                         source
                             .epoch()
                             .get(),

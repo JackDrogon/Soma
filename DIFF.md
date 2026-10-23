@@ -490,3 +490,37 @@ bwrap 私有 server 中另运行普通 `-C capture-pane -p -t a:0 -S 0 -E 2`，�
 `DIFF_B_CAPTURE\nraw-\xc3\xa9\nEND_B`，命令退出 0、stderr 为空；该检查只证明本次普通输出相同，不是极端边界回归通过。
 原始 control stdout、binary 哈希与运行限制见
 `_ref/progress/ddd-architecture/evidence/diff-md-audit/draft-b.md` 的“本轮验证记录”。
+
+## choose-tree 删除自身所在 window 后 server 不再退出
+
+**授权日期：2026-10-22（用户：“记录在DIFF中，并且fix掉”）。状态：已实现。** 纠正固定 C 与旧 Soma 共有的崩溃；这是有意偏离
+固定 tmux `95c1c3d7` 的用户可见变化。
+
+### 原行为
+
+在 choose-tree 里对承载该 mode 的 window（或包含它的 session，或 tagged 集合包含它）按 `x`/`X` 并确认 `y`：kill 在同一次按键里
+释放了 mode（`mode_tree_free`），`window-tree.c:1454–1458` 的 `window_tree_key` 随后仍调用 `mode_tree_get_current(data->data)` 读取
+已释放的 mode 数据。固定 C 的 server 因此退出，其他 session 与 window 一并丢失，后续命令报 `no server running`；
+旧 Soma 在同一点读取已清空的树行，`TreeItem::tree` 的 `unreachable!` 使 server panic。只删除别的 window 不触发。
+
+### 新行为
+
+`src/command/interaction/mode/tree.rs::window_tree_mode_key` 在共享输入处理返回后检查该 mode 是否仍存活；已在本次按键中关闭时立即
+返回，不再读取树行、绘制或 reset pane。window 照常被删除，server 存活，session 的其他 window 与 client 不受影响。
+
+### 范围与限制
+
+只改 choose-tree 的按键分派在 mode 已关闭后的去向；kill 的目标、确认提示、renumber、通知顺序与删除别的对象的行为不变。
+删除 pane 走延迟关闭屏障，不在按键中同步释放 mode，原本就不触发。
+
+### 验证
+
+- 单测 `command::interaction::mode::entry::tests::zoom::choose_tree_killing_its_own_window_stops_key_dispatch` 与
+  `…::choose_tree_killing_tagged_windows_including_its_own_stops_key_dispatch`：去掉修复时两者都以原 `unreachable!` panic 失败，
+  恢复后通过（`_ref/progress/slots-redesign/evidence/r6-choose-tree-self-kill/mutation-red.log`、`green.log`）。
+  删除包含自身的 session 走同一检查，未单独测试。
+- 真实 PTY：`tests/e2e/check-lifecycle-contracts.py` 的 `choose-tree-kill-own-window`（attached client、`choose-tree -wN`、`x`、`y`），
+  Soma 通过并只剩另一 window。
+- 固定 C 的崩溃：R6 复审在 bwrap 私有 server 中双边复现，server 日志保存在同一 evidence 目录（`tmux-server-23.log` 为 C，
+  `tmux-server-5.log` 为修复前 Soma）；同一 lifecycle 脚本对固定 C 运行时，此前 113 个观察点与 Soma 逐项一致，到本场景的 `y`
+  时报 `server exited unexpectedly`（`c-lifecycle-contracts.stderr`、`{c,soma}-lifecycle-observations.json`）。

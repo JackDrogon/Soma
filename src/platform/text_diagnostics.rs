@@ -4,7 +4,8 @@
 use crate::kernel::packed_char::{CharacterTable, PackedUtf8Char};
 use crate::kernel::utf8::{self, TextDiagnostics};
 use crate::platform::log::LogBytes;
-use crate::text::utf8::{Utf8Char, Utf8DecodeStatus, until_nul};
+use crate::text::c_string_bytes;
+use crate::text::utf8::{Utf8Char, Utf8DecodeStatus};
 use crate::text::vis::VisFlags;
 use crate::text::width::WidthTable;
 use bstr::BString;
@@ -19,9 +20,9 @@ impl TextDiagnostics for PlatformTextDiagnostics {
     #[inline]
     fn log_registry(bytes: &[u8], index: u32, added: bool) {
         if added {
-            crate::log_debug!("utf8_put_item: added {} = {}", LogBytes::new(until_nul(bytes)), index);
+            crate::log_debug!("utf8_put_item: added {} = {}", LogBytes::new(c_string_bytes(bytes)), index);
         } else {
-            crate::log_debug!("utf8_put_item: found {} = {}", LogBytes::new(until_nul(bytes)), index);
+            crate::log_debug!("utf8_put_item: found {} = {}", LogBytes::new(c_string_bytes(bytes)), index);
         }
     }
 
@@ -31,7 +32,7 @@ impl TextDiagnostics for PlatformTextDiagnostics {
             "utf8_from_data: ({} {} {}) -> {:08x}",
             width,
             bytes.len(),
-            LogBytes::new(until_nul(bytes)),
+            LogBytes::new(c_string_bytes(bytes)),
             packed
         );
     }
@@ -43,7 +44,7 @@ impl TextDiagnostics for PlatformTextDiagnostics {
             packed,
             width,
             bytes.len(),
-            LogBytes::new(until_nul(bytes))
+            LogBytes::new(c_string_bytes(bytes))
         );
     }
 
@@ -54,7 +55,7 @@ impl TextDiagnostics for PlatformTextDiagnostics {
 
     #[inline]
     fn log_character(bytes: &[u8], codepoint: u32) {
-        crate::log_debug!("UTF-8 {} is U+{:06X}", LogBytes::new(until_nul(bytes)), codepoint);
+        crate::log_debug!("UTF-8 {} is U+{:06X}", LogBytes::new(c_string_bytes(bytes)), codepoint);
     }
 
     #[inline]

@@ -6,8 +6,8 @@
 //! the ASCII ones: tmux runs with a UTF-8 `LC_CTYPE`, where no byte above 0x7f
 //! is graphic, so the old `<ctype.h>` lookups reduce to these ranges.
 
+use crate::text::c_string_bytes;
 use bitflags::bitflags;
-use core::ffi::CStr;
 
 bitflags! {
     /// OpenBSD `vis(3)` encoding rules; flags combine without changing their fixed bit values.
@@ -169,7 +169,7 @@ pub(crate) fn vis_into(out: &mut Vec<u8>, c: u8, flags: VisFlags, next: u8) {
 /// written length. The C quirk that a one-byte buffer reports 0 is kept.
 #[must_use]
 pub fn strnvis(src: &[u8], size: usize, flags: VisFlags) -> (Vec<u8>, usize) {
-    let src = CStr::from_bytes_until_nul(src).map_or(src, CStr::to_bytes);
+    let src = c_string_bytes(src);
     // `end` is where the terminator goes; a zero size has no room even for it.
     let end = size.checked_sub(1);
     let mut out = Vec::new();

@@ -14,6 +14,7 @@ bench = false
 soma-kernel.workspace = true
 soma-platform.workspace = true
 soma-language.workspace = true
+soma-text.workspace = true
 bitflags.workspace = true
 bstr.workspace = true
 smallvec.workspace = true

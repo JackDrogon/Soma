@@ -18,4 +18,4 @@ server 侧每个 client 连接收到的 tmux 私有协议帧在这里分发（cr
 
 - 每帧在本帧内同步处理完，不排队、不插入事件循环轮次。
 - 底层（client、server、command）只收已解码的值；新增入站消息只在这里加分支，不把 `MessageType` 带进底层。
-- `&mut Peers` 只作显式参数，由 driver 拆借传入（`src/tmux_transport/AGENTS.md`）。
+- `&mut Peers` 只作显式参数，由 driver 拆借传入（`crates/soma-tmux-transport/AGENTS.md`）。

@@ -1,0 +1,7 @@
+per iteration                        p6a           p8a           p8b           p6b
+iterations                           699           700           698           703
+cycles:u                      1.9623e+07    1.9605e+07    1.9697e+07    1.9522e+07
+instructions:u                6.5327e+07    6.5327e+07    6.5327e+07    6.5327e+07
+ls_bad_status2.stli_other:u    1.2341e+06     1.241e+06    1.2282e+06    1.2332e+06
+de_dis_uop_queue_empty_di0:u    1.0494e+06    9.9849e+05    1.0186e+06    1.0121e+06
+op_cache_hit_miss.op_cache_miss:u    8.0392e+05    6.8597e+05    6.9382e+05    8.0394e+05

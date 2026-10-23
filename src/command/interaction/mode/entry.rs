@@ -534,6 +534,86 @@ mod tests {
             });
         }
 
+        /// Confirming `x` on choose-tree's own window kills it, which closes the tree inside the key; dispatch then
+        /// stops instead of reading the closed tree's rows (C reads the freed mode data and the server dies;
+        /// DIFF.md).
+        #[test]
+        fn choose_tree_killing_its_own_window_stops_key_dispatch() {
+            assert_tree_kills_its_own_window(&['x', 'y']);
+        }
+
+        /// The same holds when the confirmed `X` kills a tagged set that includes the tree's own window.
+        #[test]
+        fn choose_tree_killing_tagged_windows_including_its_own_stops_key_dispatch() {
+            assert_tree_kills_its_own_window(&['t', 'X', 'y']);
+        }
+
+        /// Sends `keys` to `choose-tree -wN` on the fixture window; they must kill that window while a second
+        /// window keeps the session alive.
+        fn assert_tree_kills_its_own_window(keys: &[char]) {
+            use crate::kernel::key::Key;
+            use crate::ui::mode::descriptor::ModeKeyArgs;
+
+            with_mode_command(b"choose-tree -wN", |entered| {
+                let core = entered.core;
+                let session = core
+                    .client_borrow()
+                    .with_clients(|clients| {
+                        clients
+                            .client(entered.client)
+                            .unwrap()
+                            .session_key()
+                    })
+                    .unwrap();
+                let (other, _, _) = crate::mux::test_support::split_window(core, 80, 24);
+                crate::server::session_links::attach(core.server_borrow(), session, other, 1).unwrap();
+                // The fixture pins its windows; once linked, the session link alone owns them, as in a server.
+                core.mux_borrow()
+                    .with_registry_mut(|registry| {
+                        for window in [entered.window, other] {
+                            registry
+                                .unpin_window(window)
+                                .unwrap();
+                        }
+                    });
+                for &key in keys {
+                    Modes::new(
+                        entered
+                            .core
+                            .ui_borrow(),
+                    )
+                    .with_current(entered.pane, |context| {
+                        crate::command::interaction::mode::tree::window_tree_mode_key(
+                            entered
+                                .core
+                                .command_borrow(),
+                            context,
+                            ModeKeyArgs {
+                                client: Some(entered.client),
+                                key: Key::from_char(key),
+                                mouse: None,
+                            },
+                        );
+                    })
+                    .expect("choose-tree is current until the kill is confirmed");
+                }
+                let (killed_alive, other_alive) = core
+                    .mux_borrow()
+                    .with_registry(|registry| {
+                        (
+                            registry
+                                .window(entered.window)
+                                .is_some(),
+                            registry
+                                .window(other)
+                                .is_some(),
+                        )
+                    });
+                assert!(!killed_alive, "the confirmed kill removed the tree's own window");
+                assert!(other_alive, "the session keeps its other window");
+            });
+        }
+
         /// C `mode_tree_zoom()` zooms under `-Z`; `mode_tree_free()` undoes it before the exit notifications.
         #[test]
         fn choose_tree_zoom_wraps_entry_and_exit() {

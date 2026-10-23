@@ -1,9 +1,9 @@
 use super::glyphs::WINDOW_CLOCK_TABLE;
+use crate::deadline::{DeadlineKind, DeadlineOwner, DeadlineState, DueDeadline};
 use crate::emulator::screen::Screen;
 use crate::emulator::screen_write::ScreenWriter;
 use crate::kernel::colour::Colour;
-use crate::runtime::deadline_state::DeadlineState;
-use crate::runtime::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DueDeadline};
+use crate::runtime::DeadlineDispatchOrder;
 use crate::ui::UiBorrow;
 use crate::ui::mode::panes::WindowPanesFlags;
 
@@ -93,7 +93,7 @@ impl ClockMode {
     }
 }
 pub static WINDOW_CLOCK_MODE: WindowModeDescriptor =
-    WindowModeDescriptor::new(ModeKind::Clock, c"clock-mode", WindowPanesFlags::empty());
+    WindowModeDescriptor::new(ModeKind::Clock, "clock-mode", WindowPanesFlags::empty());
 /// Routes a clock deadline only when its kind and owner match this exact mode identity.
 /// Removed modes and mismatched deadlines are ignored without touching a replacement mode.
 pub fn window_clock_handle_deadline(ui: UiBorrow<'_>, id: ModeId, due: DueDeadline) {
@@ -138,7 +138,7 @@ fn window_clock_dispatch_deadline(context: &mut ModeCtx<'_>) {
 }
 /// Cancels all deadlines owned by this mode before freeing its screen.
 /// Port of `window_clock_free()`.
-pub(in crate::ui::mode) fn window_clock_teardown(context: &mut ModeCtx<'_>) {
+pub(crate) fn window_clock_teardown(context: &mut ModeCtx<'_>) {
     let state = context.state::<ClockMode>();
     let mut data = state.borrow_mut();
     let mux = context
@@ -152,7 +152,7 @@ pub(in crate::ui::mode) fn window_clock_teardown(context: &mut ModeCtx<'_>) {
 
 /// Resizes the clock screen, releases its borrow, then redraws using current time/options.
 /// Port of `window_clock_resize()`.
-pub(in crate::ui::mode) fn window_clock_resize(context: &mut ModeCtx<'_>, (sx, sy): (u32, u32)) {
+pub(crate) fn window_clock_resize(context: &mut ModeCtx<'_>, (sx, sy): (u32, u32)) {
     {
         let state = context.state::<ClockMode>();
         state
@@ -195,12 +195,12 @@ pub fn window_clock_draw_screen(context: &mut ModeCtx<'_>) {
 /// Twelve-hour styles append the fixed AM/PM suffix used by `window_clock_draw_screen()`.
 fn window_clock_text(calendar: Calendar, locale: TimeLocale, style: i32) -> Vec<u8> {
     let format = match style {
-        0 => c"%l:%M ",
-        2 => c"%l:%M:%S ",
-        3 => c"%H:%M:%S",
-        _ => c"%H:%M",
+        0 => "%l:%M ",
+        2 => "%l:%M:%S ",
+        3 => "%H:%M:%S",
+        _ => "%H:%M",
     };
-    let mut text = calendar.format_clock(format.to_bytes(), locale);
+    let mut text = calendar.format_clock(format.as_bytes(), locale);
     if style == 0 || style == 2 {
         text.extend_from_slice(if calendar.hour() >= 12 { b"PM" } else { b"AM" });
     }
@@ -277,10 +277,9 @@ fn window_clock_draw_glyphs(ctx: &mut ScreenWriter<'_>, text: &[u8], colour: Col
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::deadline::ModeInstance;
     use crate::emulator::screen::ScreenMode;
     use crate::kernel::model_key::PaneKey;
-    use crate::kernel::slots::GenerationalKey;
-    use crate::runtime::ModeInstance;
     use std::rc::Rc;
     use tokio::runtime::{Builder, Runtime};
 
@@ -585,20 +584,12 @@ mod tests {
             .pop_due(at, cutoff)
             .unwrap();
         assert_eq!(due.owner, first.deadline_owner());
-        assert_eq!(
-            due.revision
-                .get(),
-            3
-        );
+        assert_eq!(crate::runtime::test_support::revision(due.revision), 3);
         let due = records
             .pop_due(at, cutoff)
             .unwrap();
         assert_eq!(due.owner, second.deadline_owner());
-        assert_eq!(
-            due.revision
-                .get(),
-            1
-        );
+        assert_eq!(crate::runtime::test_support::revision(due.revision), 1);
         assert_eq!(records.pop_due(at, cutoff), None);
     }
 }

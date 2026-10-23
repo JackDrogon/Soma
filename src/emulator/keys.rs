@@ -14,7 +14,8 @@ use crate::kernel::packed_char::PackedUtf8Char;
 use crate::kernel::pane_id::PaneId;
 use crate::platform::log::LogBytes;
 use crate::platform::text_diagnostics::{LoggedCharacterTable, character_to_wide};
-use crate::text::utf8::{Utf8Char, until_nul};
+use crate::text::c_string_bytes;
+use crate::text::utf8::Utf8Char;
 
 /// The largest parameter the legacy mouse encoding carries in one byte.
 const MOUSE_PARAM_MAX: u32 = 0xff;
@@ -453,7 +454,7 @@ struct InputKeyOutput<'a>(&'a mut dyn FnMut(&[u8]));
 impl InputKeyOutput<'_> {
     /// Writes `bytes`, logged as written by `writer`.
     fn write(&mut self, writer: &str, bytes: &[u8]) {
-        crate::log_debug!("{writer}: {}", LogBytes::new(until_nul(bytes)));
+        crate::log_debug!("{writer}: {}", LogBytes::new(c_string_bytes(bytes)));
         (self.0)(bytes);
     }
 }
@@ -855,7 +856,7 @@ fn input_key_mouse(
     let Some(sequence) = mouse_sequence(mode, mouse, x, y) else {
         return;
     };
-    crate::log_debug!("writing mouse {} to {}", LogBytes::new(until_nul(&sequence)), pane_id,);
+    crate::log_debug!("writing mouse {} to {}", LogBytes::new(c_string_bytes(&sequence)), pane_id,);
     output.write("input_key_mouse", &sequence);
 }
 
@@ -1188,8 +1189,8 @@ mod tests {
                     let mut global_options = globals
                         .global_options()
                         .borrow_mut();
-                    for name in [c"backspace", c"extended-keys-format"] {
-                        let definition = OptionDef::find(name.to_bytes()).expect("key option is in the schema");
+                    for name in ["backspace", "extended-keys-format"] {
+                        let definition = OptionDef::find(name.as_bytes()).expect("key option is in the schema");
                         global_options.set_default(definition, None);
                     }
                 }

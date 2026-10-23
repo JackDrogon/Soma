@@ -1,5 +1,5 @@
+use crate::deadline::{DeadlineOwner, ModeInstance};
 use crate::kernel::model_key::PaneKey;
-use crate::runtime::{DeadlineOwner, ModeInstance};
 
 /// Non-owning identity of a pane's mode instance, distinct from the reusable mode descriptor.
 /// The instance component keeps deadlines for an old entry separate from later entries in the same pane.

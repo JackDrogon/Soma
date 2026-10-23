@@ -8,7 +8,7 @@ use bstr::BString;
 
 use crate::config::key_bindings::KeyTableRef;
 pub use crate::kernel::key::Key;
-pub(in crate::command) const CMD_UNBIND_KEY_EXEC: CmdExec = cmd_unbind_key_exec;
+pub(crate) const CMD_UNBIND_KEY_EXEC: CmdExec = cmd_unbind_key_exec;
 /// Executes `unbind-key`, port of `cmd_unbind_key_exec()` in `cmd-unbind-key.c`.
 /// Removes a key or `-a` table from `-T`, root (`-n`), or prefix. Invalid combinations, keys, and
 /// required tables fail even with `-q`, which suppresses reporting rather than changing the result.

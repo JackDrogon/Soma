@@ -47,7 +47,7 @@ pub(super) fn format_cb_start_command(ft: &mut FormatTree) -> Option<BString> {
 }
 /// Port of `format_cb_start_command_list()`; produces `#{pane_start_command_list}` as single-quoted arguments.
 /// Returns `None` without a target pane; no arguments produces an empty value.
-pub(in crate::format) fn format_cb_start_command_list(ft: &mut FormatTree) -> Option<BString> {
+pub(crate) fn format_cb_start_command_list(ft: &mut FormatTree) -> Option<BString> {
     with_pane_process(ft, |_, pane| {
         join_start_command_arguments(
             pane.process()
@@ -58,7 +58,7 @@ pub(in crate::format) fn format_cb_start_command_list(ft: &mut FormatTree) -> Op
 
 /// Joins startup arguments using tmux's single-quote escaping and one space between arguments.
 /// Preserves argument bytes and order; an empty argument list yields an empty value.
-pub(in crate::format) fn join_start_command_arguments(arguments: &[BString]) -> BString {
+pub(crate) fn join_start_command_arguments(arguments: &[BString]) -> BString {
     if arguments.is_empty() {
         return literal_value(b"");
     }
@@ -621,7 +621,7 @@ pub(super) fn format_cb_pane_mode(ft: &mut FormatTree) -> Option<BString> {
     Some(literal_value(
         summary
             .name?
-            .to_bytes(),
+            .as_bytes(),
     ))
 }
 /// Port of `format_cb_pane_pid()`; produces `#{pane_pid}` as the first pane process's decimal PID.
@@ -903,7 +903,7 @@ mod tests {
         use crate::ui::mode::panes::WindowPanesFlags;
 
         static MODE: ModeFixture =
-            ModeFixture::new(&MODE, c"hidden-status", WindowPanesFlags::HIDE_PANE_STATUS, |_, ()| {});
+            ModeFixture::new(&MODE, "hidden-status", WindowPanesFlags::HIDE_PANE_STATUS, |_, ()| {});
         let fixture = crate::emulator::test_support::input::PaneFixture::new(0);
         let core = fixture.core();
         let ui = core.ui_borrow();
@@ -967,7 +967,7 @@ mod tests {
         fn unregistered_process_reads_keep_empty_pane_defaults() {
             let core = crate::app::core::test_support::test_core();
             let mux = core.mux_borrow();
-            let pane = mux.with_registry_mut(|registry| registry.insert_pane(Box::new(Pane::empty())));
+            let pane = mux.with_registry_mut(|registry| registry.insert_pane(Pane::empty()));
             let mut tree = tree(&core);
             tree.defaults_by_key(None, None, None, Some(pane));
             assert_eq!(mux.with_pane_process(pane, |_| ()), None);
@@ -1182,7 +1182,7 @@ mod tests {
             let key = core
                 .mux_borrow()
                 .with_registry_and_pane_process_mut(|registry, processes| {
-                    let key = registry.insert_pane(Box::new(pane));
+                    let key = registry.insert_pane(pane);
                     use crate::process::PaneProcessRecord;
                     let mut record = PaneProcessRecord::default();
                     record
@@ -1240,7 +1240,7 @@ mod tests {
                 let key = core
                     .mux_borrow()
                     .with_registry_and_pane_process_mut(|registry, processes| {
-                        let key = registry.insert_pane(Box::new(pane));
+                        let key = registry.insert_pane(pane);
                         record
                             .process_mut()
                             .set_argv(vec![BString::from(b"/usr/bin/raw-\xff")]);

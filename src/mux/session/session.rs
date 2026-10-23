@@ -10,8 +10,8 @@ use crate::kernel::environment::Environment;
 use crate::kernel::model_key::{SessionKey, WinLinkKey};
 use crate::kernel::mux_id::SessionId;
 use crate::mux::window::{WinLink, WinLinkMap, WinLinkStack};
-use crate::platform::bytes::c_string_bytes;
 use crate::runtime::DeadlineDispatchOrder;
+use crate::text::c_string_bytes;
 
 /// Wall-clock samples for session creation, attachment and activity, retaining subsecond ordering.
 /// Replaces the `struct timeval` fields in tmux's `struct session`; lock scheduling is separate.
@@ -53,7 +53,7 @@ bitflags::bitflags! {
 
 impl Session {
     /// Installs the preallocated lock dispatch rank before lock scheduling begins.
-    pub(in crate::mux) fn initialize_lock(&mut self, order: DeadlineDispatchOrder) {
+    pub(crate) fn initialize_lock(&mut self, order: DeadlineDispatchOrder) {
         self.lock_deadline_order = Some(order);
     }
 
@@ -370,10 +370,10 @@ pub(super) mod tests {
     use super::{BStr, BString, OptionOwner, OptionStore, Session, SessionId, SessionTime, Termios};
     use crate::app::core::test_support::test_core;
     use crate::config::options::{OptionDef, OptionScope};
+    use crate::deadline::{DeadlineKind, DeadlineOwner};
     use crate::mux::session::SessionInit;
     use crate::mux::test_support::RegisteredSession;
     use crate::platform::pty::open_pty;
-    use crate::runtime::{DeadlineKind, DeadlineOwner};
     use rustix::termios::{ControlModes, InputModes, LocalModes, OutputModes, SpecialCodeIndex, tcgetattr};
 
     mod registration {
@@ -891,7 +891,7 @@ pub(super) mod tests {
                 .assign_current(None);
             registry.remove_winlink(link_key)
         });
-        drop(owner.expect("deferred winlink owner disappeared"));
+        assert!(owner.is_some(), "deferred winlink owner disappeared");
         mux.with_registry(|registry| {
             let session = registry
                 .session(fixture.key())

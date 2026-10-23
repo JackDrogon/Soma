@@ -1,14 +1,11 @@
 //! Process companions attached to pane identities issued by the model registry.
 
 use super::{PaneIo, PaneProcess};
+use crate::kernel::CompanionSlots;
 use crate::kernel::model_key::PaneKey;
-use crate::kernel::{CompanionError, CompanionSlots};
 
-/// O(1) companion storage; never issues pane keys or retains model pins.
-#[derive(Default)]
-pub struct PaneProcessRegistry {
-    records: CompanionSlots<PaneKey, PaneProcessRecord>,
-}
+/// Process companions of panes: O(1) storage that never issues pane keys or retains model pins.
+pub type PaneProcessRegistry = CompanionSlots<PaneKey, PaneProcessRecord>;
 
 /// Same-slot process ownership, retired only when the corresponding model storage is reclaimed.
 #[derive(Default)]
@@ -40,51 +37,13 @@ impl PaneProcessRecord {
     }
 }
 
-impl PaneProcessRegistry {
-    /// Attaches a record to an issued identity, rejecting duplicate or still-occupied generations.
-    pub fn register(
-        &mut self,
-        key: PaneKey,
-        record: PaneProcessRecord,
-    ) -> std::result::Result<(), CompanionError> {
-        self.records
-            .register(key, record)
-    }
-
-    /// Borrows only the matching pane generation; removed or stale identities yield `None`.
-    pub fn get(&self, key: PaneKey) -> Option<&PaneProcessRecord> {
-        self.records
-            .get(key)
-    }
-
-    /// Mutably borrows only the matching pane generation; removed or stale identities yield `None`.
-    pub fn get_mut(&mut self, key: PaneKey) -> Option<&mut PaneProcessRecord> {
-        self.records
-            .get_mut(key)
-    }
-
-    /// Borrows distinct companions in the model issuer's slot order for a joint close barrier.
-    /// Callers still check model membership; this does not publish companion-only identities.
-    pub fn iter_mut(&mut self) -> impl Iterator<Item = (PaneKey, &mut PaneProcessRecord)> {
-        self.records
-            .iter_mut()
-    }
-
-    /// Transfers a matching generation's record out for destruction after store borrows end.
-    pub fn take(&mut self, key: PaneKey) -> Option<PaneProcessRecord> {
-        self.records
-            .take(key)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{PaneProcessRecord, PaneProcessRegistry};
-    use crate::kernel::CompanionError;
     use crate::kernel::model_key::PaneKey;
     use crate::kernel::queue_item::QueueItemId;
-    use crate::kernel::slots::GenerationalKey;
     use bstr::{BStr, BString};
+    use soma_slots::CompanionError;
 
     /// Defaults and owned bytes survive registration/take; stale generations cannot read or replace a record.
     #[test]

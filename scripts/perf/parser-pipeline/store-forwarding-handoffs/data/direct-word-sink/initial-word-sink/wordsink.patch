@@ -1,0 +1,811 @@
+--- a/src/command/arg_string.rs
++++ b/src/command/arg_string.rs
+@@ -85,18 +85,28 @@
+ impl ArgString {
+     /// Copies a word prefix, using a fixed-width load when the source has a full inline window.
+     /// Bytes beyond `length` may be copied but are never part of the word. `length` must fit `source`.
+-    // An opaque return keeps callers moving all 24 bytes together instead of splitting the 7-byte tail.
++    #[allow(dead_code)] // The lexer uses the destination form; by-value callers share its construction rule.
+     #[inline(never)]
+     pub(crate) fn from_window(source: &[u8], length: usize) -> Self {
++        let mut word = Self::default();
++        Self::from_window_into(source, length, &mut word);
++        word
++    }
++
++    /// Replaces a word in its final slot, with the same readable-window contract as [`Self::from_window`].
++    // Keep the piecewise stores behind a call, without a caller-side copy of the completed word.
++    #[inline(never)]
++    pub(crate) fn from_window_into(source: &[u8], length: usize, word: &mut Self) {
+         if length <= INLINE_CAPACITY
+             && let Some(window) = source.first_chunk::<INLINE_CAPACITY>()
+         {
+-            return Self(Repr::Inline(Inline {
++            *word = Self(Repr::Inline(Inline {
+                 bytes: *window,
+                 len: INLINE_LENGTHS[length],
+             }));
++            return;
+         }
+-        Self::from(&source[..length])
++        *word = Self::from(&source[..length]);
+     }
+ 
+     /// Borrows the word's raw bytes, excluding any initialized inline slack.
+@@ -303,6 +313,9 @@
+                     let word = ArgString::from_window(source, length);
+                     assert_eq!(word, ArgString::from(&source[..length]), "length {length}, slack {slack}");
+                     assert_eq!(matches!(word.0, Repr::Inline(_)), length <= 23);
++                    let mut slot = ArgString::default();
++                    ArgString::from_window_into(source, length, &mut slot);
++                    assert_eq!(slot, word, "length {length}, slack {slack}");
+                 }
+             }
+         }
+@@ -337,4 +350,19 @@
+             }
+         }
+     }
++
++    /// Given a shared destination, when overwritten by any window length, then the old ownership is released.
++    #[test]
++    fn replace() {
++        let source = [0xff; 64];
++        for length in 0..=64 {
++            let old = Rc::<[u8]>::from(b"previous shared word longer than inline".as_slice());
++            let mut slot = ArgString(Repr::Shared(Rc::clone(&old)));
++            ArgString::from_window_into(&source, length, &mut slot);
++            assert_eq!(slot.as_slice(), &source[..length]);
++            assert_eq!(Rc::strong_count(&old), 1);
++            ArgString::from_window_into(b"", 0, &mut slot);
++            assert!(slot.is_empty());
++        }
++    }
+ }
+--- a/src/command/parser/lexer.rs
++++ b/src/command/parser/lexer.rs
+@@ -11,15 +11,16 @@
+ use bstr::BString;
+ use smallvec::SmallVec;
+ 
++use super::tree::ParseArgument;
+ use crate::app::core::CoreState;
+ use crate::app::log::LogBytes;
+-use crate::command::arguments::ArgString;
++use crate::command::arguments::{ArgString, ArgValue};
+ use crate::error::CommandError;
+ use crate::platform::account;
+ use crate::platform::bytes::c_string_bytes;
+ use crate::terminal::utf8::Utf8Char;
+ 
+-/// A token of the command language.
++/// A token of the command language; word payloads are appended to the grammar's pending stack.
+ #[derive(PartialEq, Eq)]
+ pub(super) enum Token {
+     /// A newline, or the end of input the first time it is read.
+@@ -37,19 +38,19 @@
+     Elif,
+     Endif,
+     /// A `#{}` format right after a `%` keyword.
+-    Format(ArgString),
+-    Word(ArgString),
++    Format,
++    Word,
+     /// A `NAME=value` word.
+-    Assignment(ArgString),
++    Assignment,
+ }
+ 
+ impl Token {
+     /// A lexed word: an assignment when it is `NAME=value` with a valid variable name.
+-    fn word(word: ArgString) -> Self {
+-        if is_assignment(&word) {
+-            Token::Assignment(word)
++    fn word(word: &[u8]) -> Self {
++        if is_assignment(word) {
++            Token::Assignment
+         } else {
+-            Token::Word(word)
++            Token::Word
+         }
+     }
+ }
+@@ -460,7 +461,7 @@
+ pub(super) struct Lexer<'a, S> {
+     source: S,
+     blocks: BlockCache,
+-    /// Reused while assembling words, keywords and formats; emitted tokens own their bytes.
++    /// Reused while assembling words, keywords and formats; pending words own their bytes.
+     scratch: Vec<u8>,
+     /// Where `$NAME` and `~` find their values.
+     core: &'a CoreState,
+@@ -497,8 +498,8 @@
+         self.line
+     }
+ 
+-    /// The next token.
+-    pub(super) fn next_token(&mut self) -> Result<Token, Rejected> {
++    /// The next token, appending exactly one payload for a word, assignment or format.
++    pub(super) fn next_token(&mut self, words: &mut Vec<ParseArgument>) -> Result<Token, Rejected> {
+         // Step 1: Advance a pending line and take the preceding keyword's format context.
+         if self.end_of_line {
+             self.line += 1;
+@@ -508,7 +509,7 @@
+         // Step 2: Skip blanks and comments, then read the next token.
+         loop {
+             self.skip_plain_run(ByteClass::Blanks);
+-            if let Some(token) = self.read_plain_word() {
++            if let Some(token) = self.read_plain_word(words) {
+                 return token;
+             }
+             let Some(mut character) = self.read_continued_character() else {
+@@ -543,9 +544,7 @@
+                     // A comment, unless it starts a `%if` format.
+                     let mut next = self.read_continued_character();
+                     if condition && next == Some(b'{') {
+-                        return self
+-                            .read_format()
+-                            .map(Token::Format);
++                        return self.read_format(words);
+                     }
+                     while next.is_some() && next != Some(b'\n') {
+                         self.skip_plain_run(ByteClass::CommentPlain);
+@@ -556,11 +555,9 @@
+                         return Ok(Token::Newline);
+                     }
+                 }
+-                b'%' => return self.read_keyword(),
++                b'%' => return self.read_keyword(words),
+                 _ => {
+-                    return self
+-                        .read_word(character, 0)
+-                        .map(Token::word);
++                    return self.read_word(character, 0, words);
+                 }
+             }
+         }
+@@ -579,7 +576,7 @@
+     }
+ 
+     /// Plain words own a copy of the source slice, without first copying through scratch.
+-    fn read_plain_word(&mut self) -> Option<Result<Token, Rejected>> {
++    fn read_plain_word(&mut self, words: &mut Vec<ParseArgument>) -> Option<Result<Token, Rejected>> {
+         if self.escapes != 0 {
+             return None;
+         }
+@@ -606,10 +603,7 @@
+             // Keep the scanned prefix so a long fallback never reclassifies its earlier blocks.
+             self.source
+                 .consume(1);
+-            return Some(
+-                self.read_word(first, length)
+-                    .map(Token::word),
+-            );
++            return Some(self.read_word(first, length, words));
+         }
+ 
+         // A word crossing into the next block is rare; scan it instead of keeping older masks.
+@@ -630,21 +624,17 @@
+         };
+         let cut = nul.min(length);
+         let assignment = equals < cut && is_assignment_name(&word[..equals]);
+-        let word = ArgString::from_window(bytes, cut);
++        let word = append_word(words, bytes, cut);
+         match delimiter {
+             Some(b' ' | b'\t') => crate::log_debug!("yylex_token: end at WS"),
+             Some(b'\n') => crate::log_debug!("yylex_token: end at EOL"),
+             Some(byte) => crate::log_debug!("yylex_token: end at {}", LogBytes(&[byte])),
+             None => crate::log_debug!("yylex_token: end at EOF"),
+         }
+-        crate::log_debug!("yylex_token: {}", LogBytes(&word));
++        crate::log_debug!("yylex_token: {}", LogBytes(word));
+         self.source
+             .consume(length);
+-        Some(Ok(if assignment {
+-            Token::Assignment(word)
+-        } else {
+-            Token::Word(word)
+-        }))
++        Some(Ok(if assignment { Token::Assignment } else { Token::Word }))
+     }
+ 
+     /// The next character with line continuations removed: a newline after
+@@ -678,7 +668,7 @@
+ 
+     /// A `%` word, everything up to whitespace: a number, or a keyword after
+     /// which `#{` starts a format.
+-    fn read_keyword(&mut self) -> Result<Token, Rejected> {
++    fn read_keyword(&mut self, words: &mut Vec<ParseArgument>) -> Result<Token, Rejected> {
+         // Step 1: Assemble the keyword in the reusable token buffer.
+         self.scratch
+             .clear();
+@@ -695,18 +685,19 @@
+         }
+         self.source
+             .push_back(character);
+-        let word = truncated_at_nul(&self.scratch);
+-        crate::log_debug!("yylex_get_word: {}", LogBytes(&word));
++        let word = c_string_bytes(&self.scratch);
++        crate::log_debug!("yylex_get_word: {}", LogBytes(word));
+ 
+         // Step 2: Classify its NUL-cut bytes, keeping the keyword's format context.
+         let is_number = word
+             .iter()
+             .all(|&byte| byte == b'%' || byte.is_ascii_digit());
+         if is_number {
+-            return Ok(Token::Word(word));
++            append_word(words, &self.scratch, word.len());
++            return Ok(Token::Word);
+         }
+         self.condition = true;
+-        match word.as_slice() {
++        match word {
+             b"%hidden" => Ok(Token::Hidden),
+             b"%if" => Ok(Token::If),
+             b"%else" => Ok(Token::Else),
+@@ -717,7 +708,7 @@
+     }
+ 
+     /// The rest of a `#{` format, braces balanced; it may not span lines.
+-    fn read_format(&mut self) -> Result<ArgString, Rejected> {
++    fn read_format(&mut self, words: &mut Vec<ParseArgument>) -> Result<Token, Rejected> {
+         // Step 1: Assemble a balanced format without crossing an uncontinued newline.
+         self.scratch
+             .clear();
+@@ -754,17 +745,22 @@
+             self.scratch
+                 .push(character);
+         }
+-        // Step 2: Copy the C-string payload into an independent token.
+-        let format = truncated_at_nul(&self.scratch);
+-        crate::log_debug!("yylex_format: {}", LogBytes(&format));
+-        Ok(format)
++        // Step 2: Copy the C-string payload into its pending slot.
++        let format = append_word(words, &self.scratch, c_string_bytes(&self.scratch).len());
++        crate::log_debug!("yylex_format: {}", LogBytes(format));
++        Ok(Token::Format)
+     }
+ 
+     /// One word starting with `first`, with its quotes removed and its
+     /// escapes, `~` and `$` expanded. An unquoted blank, newline, `;` or `}`
+     /// ends it; inside quotes a newline is kept and a following comment line
+     /// is skipped.
+-    fn read_word(&mut self, first: u8, plain_prefix: usize) -> Result<ArgString, Rejected> {
++    fn read_word(
++        &mut self,
++        first: u8,
++        plain_prefix: usize,
++        words: &mut Vec<ParseArgument>,
++    ) -> Result<Token, Rejected> {
+         // Step 1: Assemble the expanded word, keeping quote and continuation boundaries on the byte path.
+         self.scratch
+             .clear();
+@@ -875,8 +871,10 @@
+         // Step 2: Return the delimiter and emit only the bytes before the first NUL.
+         self.source
+             .push_back(character);
+-        let token = truncated_at_nul(&self.scratch);
+-        crate::log_debug!("yylex_token: {}", LogBytes(&token));
++        let bytes = c_string_bytes(&self.scratch);
++        let token = Token::word(bytes);
++        let word = append_word(words, &self.scratch, bytes.len());
++        crate::log_debug!("yylex_token: {}", LogBytes(word));
+         Ok(token)
+     }
+ 
+@@ -1113,9 +1111,14 @@
+             .all(|&byte| is_variable_byte(byte, false))
+ }
+ 
+-/// A lexed word as the C string the parser kept: its bytes up to the first NUL.
+-fn truncated_at_nul(bytes: &[u8]) -> ArgString {
+-    ArgString::from_window(bytes, c_string_bytes(bytes).len())
++/// Constructs directly in the pending slot: returning a word first would reload its piecewise stores.
++fn append_word<'a>(words: &'a mut Vec<ParseArgument>, bytes: &[u8], length: usize) -> &'a mut ArgString {
++    words.push(ParseArgument::Value(ArgValue::String(ArgString::default())));
++    let Some(ParseArgument::Value(ArgValue::String(word))) = words.last_mut() else {
++        unreachable!("the appended slot is a string");
++    };
++    ArgString::from_window_into(bytes, length, word);
++    word
+ }
+ 
+ #[cfg(test)]
+@@ -1124,11 +1127,17 @@
+     use crate::error::{Error, Message};
+ 
+     fn assert_word(lexer: &mut Lexer<'_, impl CharacterSource>, expected: &[u8], assignment: bool) {
+-        match lexer.next_token() {
+-            Ok(Token::Word(word)) if !assignment => assert_eq!(word.as_slice(), expected),
+-            Ok(Token::Assignment(word)) if assignment => assert_eq!(word.as_slice(), expected),
++        let mut words = Vec::new();
++        match lexer.next_token(&mut words) {
++            Ok(Token::Word) if !assignment => {}
++            Ok(Token::Assignment) if assignment => {}
+             _ => panic!("expected word {}, assignment {assignment}", expected.escape_ascii()),
+         }
++        assert_eq!(words.len(), 1);
++        let ParseArgument::Value(ArgValue::String(word)) = &words[0] else {
++            panic!("expected string payload");
++        };
++        assert_eq!(word.as_slice(), expected);
+     }
+ 
+     /// Given adjacent words, blanks and continuations, when punctuation is read, then only its byte is consumed.
+@@ -1136,34 +1145,44 @@
+     fn byte_tokens() {
+         let core = crate::app::core::test_support::test_core();
+         for (source, tokens) in [
+-            (b"a;tail".as_slice(), vec![(Token::Word(ArgString::from(b"a")), 17), (Token::Semicolon, 17)]),
+-            (b"a}tail", vec![(Token::Word(ArgString::from(b"a")), 17), (Token::CloseBrace, 17)]),
++            (b"a;tail".as_slice(), vec![(Token::Word, 17, b"a".as_slice()), (Token::Semicolon, 17, b"")]),
++            (b"a}tail", vec![(Token::Word, 17, b"a".as_slice()), (Token::CloseBrace, 17, b"")]),
+             (
+                 b" \t{ } ;\ntail",
+                 vec![
+-                    (Token::OpenBrace, 17),
+-                    (Token::CloseBrace, 17),
+-                    (Token::Semicolon, 17),
+-                    (Token::Newline, 17),
++                    (Token::OpenBrace, 17, b""),
++                    (Token::CloseBrace, 17, b""),
++                    (Token::Semicolon, 17, b""),
++                    (Token::Newline, 17, b""),
+                 ],
+             ),
+-            (b"a\\\n;tail", vec![(Token::Word(ArgString::from(b"a")), 18), (Token::Semicolon, 18)]),
++            (b"a\\\n;tail", vec![(Token::Word, 18, b"a"), (Token::Semicolon, 18, b"")]),
+             (
+                 b"a\r\n;tail",
+-                vec![(Token::Word(ArgString::from(b"a")), 17), (Token::Newline, 17), (Token::Semicolon, 18)],
++                vec![(Token::Word, 17, b"a"), (Token::Newline, 17, b""), (Token::Semicolon, 18, b"")],
+             ),
+-            (b"\r;tail", vec![(Token::Word(ArgString::from(b"\r")), 17), (Token::Semicolon, 17)]),
+-            (b"\\; ;tail", vec![(Token::Word(ArgString::from(b";")), 17), (Token::Semicolon, 17)]),
++            (b"\r;tail", vec![(Token::Word, 17, b"\r"), (Token::Semicolon, 17, b"")]),
++            (b"\\; ;tail", vec![(Token::Word, 17, b";"), (Token::Semicolon, 17, b"")]),
+         ] {
+             let mut lexer = Lexer::new(BufferInput::new(source), &core, 17);
+-            for (token, line) in tokens {
++            for (token, line, expected) in tokens {
++                let mut words = Vec::new();
+                 assert!(
+                     lexer
+-                        .next_token()
++                        .next_token(&mut words)
+                         .is_ok_and(|actual| actual == token),
+                     "{}",
+                     source.escape_ascii()
+                 );
++                if token == Token::Word {
++                    assert_eq!(words.len(), 1);
++                    let ParseArgument::Value(ArgValue::String(word)) = &words[0] else {
++                        panic!("expected string payload");
++                    };
++                    assert_eq!(word.as_slice(), expected);
++                } else {
++                    assert!(words.is_empty());
++                }
+                 assert_eq!(lexer.line(), line);
+             }
+             let line = lexer.line() + u32::from(lexer.end_of_line);
+@@ -1171,12 +1190,12 @@
+             assert_eq!(lexer.line(), line);
+             assert!(
+                 lexer
+-                    .next_token()
++                    .next_token(&mut Vec::new())
+                     .is_ok_and(|token| token == Token::Newline)
+             );
+             assert!(
+                 lexer
+-                    .next_token()
++                    .next_token(&mut Vec::new())
+                     .is_ok_and(|token| token == Token::End)
+             );
+             assert_eq!(lexer.line(), line);
+@@ -1242,19 +1261,19 @@
+                 };
+                 assert!(
+                     lexer
+-                        .next_token()
++                        .next_token(&mut Vec::new())
+                         .is_ok_and(|token| token == expected)
+                 );
+                 if matches!(suffix, b";" | b"}" | b"\n") {
+                     assert!(
+                         lexer
+-                            .next_token()
++                            .next_token(&mut Vec::new())
+                             .is_ok_and(|token| token == Token::Newline)
+                     );
+                 }
+                 assert!(
+                     lexer
+-                        .next_token()
++                        .next_token(&mut Vec::new())
+                         .is_ok_and(|token| token == Token::End)
+                 );
+                 assert_eq!(lexer.line(), if suffix == b"\n" { 18 } else { 17 });
+@@ -1353,7 +1372,7 @@
+                 if !separator.is_empty() {
+                     assert!(
+                         lexer
+-                            .next_token()
++                            .next_token(&mut Vec::new())
+                             .is_ok_and(|token| token == Token::Newline)
+                     );
+                 }
+@@ -1365,7 +1384,7 @@
+                 };
+                 assert!(
+                     lexer
+-                        .next_token()
++                        .next_token(&mut Vec::new())
+                         .is_ok_and(|token| token == expected)
+                 );
+                 assert_word(&mut lexer, b"after", false);
+@@ -1401,7 +1420,7 @@
+             .push_back(Some(b';'));
+         assert!(
+             lexer
+-                .next_token()
++                .next_token(&mut Vec::new())
+                 .is_ok_and(|token| token == Token::Semicolon)
+         );
+         assert_word(&mut lexer, b"tail", false);
+@@ -1503,8 +1522,10 @@
+             let mut buffer = Lexer::new(BufferInput::new(contents), core, 17);
+             let mut file = Lexer::new(input, core, 17);
+             for index in 0..contents.len() + 3 {
+-                let buffered = buffer.next_token();
+-                let filed = file.next_token();
++                let mut left = Vec::new();
++                let mut right = Vec::new();
++                let buffered = buffer.next_token(&mut left);
++                let filed = file.next_token(&mut right);
+                 assert_eq!(buffer.line(), file.line(), "{case}, token {index}");
+                 match (buffered, filed) {
+                     (Ok(buffered), Ok(filed)) => {
+@@ -1513,12 +1534,18 @@
+                             mem::discriminant(&filed),
+                             "{case}, token {index}"
+                         );
+-                        if let (
+-                            Token::Word(left) | Token::Assignment(left) | Token::Format(left),
+-                            Token::Word(right) | Token::Assignment(right) | Token::Format(right),
+-                        ) = (&buffered, &filed)
+-                        {
++                        if matches!(buffered, Token::Word | Token::Assignment | Token::Format) {
++                            assert_eq!(left.len(), 1);
++                            assert_eq!(right.len(), 1);
++                            let ParseArgument::Value(ArgValue::String(left)) = &left[0] else {
++                                panic!("expected buffer string payload");
++                            };
++                            let ParseArgument::Value(ArgValue::String(right)) = &right[0] else {
++                                panic!("expected file string payload");
++                            };
+                             assert_eq!(left.as_slice(), right.as_slice(), "{case}, token {index}");
++                        } else {
++                            assert!(left.is_empty() && right.is_empty());
+                         }
+                         if buffered == Token::End {
+                             return;
+@@ -1653,7 +1680,7 @@
+                     assert_word(&mut lexer, b"\xff", false);
+                     assert!(
+                         lexer
+-                            .next_token()
++                            .next_token(&mut Vec::new())
+                             .is_ok_and(|token| token == Token::Newline)
+                     );
+                 }
+--- a/src/command/parser/grammar.rs
++++ b/src/command/parser/grammar.rs
+@@ -16,7 +16,7 @@
+ use super::lexer::{CharacterSource, Lexer, Rejected, Token};
+ use super::tree::{ParseArgument, ParseCommand, ParseTree};
+ use super::{CmdParseFlags, Context};
+-use crate::command::arguments::ArgValue;
++use crate::command::arguments::{ArgString, ArgValue};
+ use crate::error::{CommandError, Error};
+ use crate::format::format_true;
+ use crate::platform::bytes::c_string_bytes;
+@@ -44,6 +44,7 @@
+     scopes: SmallVec<[bool; 16]>,
+     tree: ParseTree,
+     /// Open constructs own suffixes; children drain theirs before their parent resumes.
++    /// A word lookahead owns the tail until shifted into its command or popped for a grammar action.
+     pending_words: Vec<ParseArgument>,
+     pending_commands: Vec<ParseCommand>,
+ }
+@@ -192,8 +193,7 @@
+     // Most looks find the token already read, so they must not pay for the lexer's stack frame.
+     #[inline]
+     fn peek(&mut self) -> &mut Token {
+-        // Leave a token in place once read: moving it out and back on every look reloads a value the
+-        // lexer has just stored piecewise, which stalls store-to-load forwarding.
++        // Repeated looks must not ask the lexer to append the same word again.
+         if self
+             .lookahead
+             .is_none()
+@@ -215,7 +215,7 @@
+     fn read_token(&mut self) -> Token {
+         match self
+             .lexer
+-            .next_token()
++            .next_token(&mut self.pending_words)
+         {
+             Ok(token) => token,
+             Err(Rejected(diagnostic)) => {
+@@ -236,6 +236,17 @@
+         self.push()
+     }
+ 
++    /// Takes a word lookahead's payload for an action rather than retaining it as a command argument.
++    fn take_word(&mut self) -> ArgString {
++        let Some(ParseArgument::Value(ArgValue::String(word))) = self
++            .pending_words
++            .pop()
++        else {
++            unreachable!("a word lookahead owns the pending tail");
++        };
++        word
++    }
++
+     /// Takes `wanted` as the next token, or stops at the one there.
+     fn expect(&mut self, wanted: Token) -> Result<(), ParseAbort> {
+         if *self.peek() != wanted {
+@@ -300,10 +311,10 @@
+     fn hidden_assignment(&mut self) -> Result<(), ParseAbort> {
+         let start = self.stack_height;
+         self.shift()?;
+-        let Token::Assignment(variable) = self.peek() else {
++        let Token::Assignment = self.peek() else {
+             return Err(self.syntax_error());
+         };
+-        let variable = mem::take(variable);
++        let variable = self.take_word();
+         self.shift()?;
+         self.assign(&variable, true)?;
+         self.reduce_to(start);
+@@ -377,10 +388,10 @@
+     fn keyword_condition(&mut self) -> Result<bool, ParseAbort> {
+         let start = self.stack_height;
+         self.shift()?;
+-        let (Token::Format(format) | Token::Word(format)) = self.peek() else {
++        let (Token::Format | Token::Word) = self.peek() else {
+             return Err(self.syntax_error());
+         };
+-        let format = mem::take(format);
++        let format = self.take_word();
+         self.shift()?;
+         let expanded = self
+             .context
+@@ -485,7 +496,7 @@
+                     };
+                     return Ok(Step::Enter(frame));
+                 }
+-                Token::Word(_) | Token::Assignment(_) => {
++                Token::Word | Token::Assignment => {
+                     return Ok(Step::Enter(Frame::Commands(Commands::new(start, parser))));
+                 }
+                 // An empty statement.
+@@ -514,7 +525,7 @@
+         }
+         let token = parser.peek();
+         let starts_statement =
+-            matches!(token, Token::Newline | Token::Word(_) | Token::Assignment(_) | Token::Hidden | Token::If);
++            matches!(token, Token::Newline | Token::Word | Token::Assignment | Token::Hidden | Token::If);
+         match self.kind {
+             StatementsKind::Input | StatementsKind::Branch(Branch::Elif) => starts_statement,
+             StatementsKind::Block => true,
+@@ -610,12 +621,8 @@
+             // Step 2: collect words until the first non-word token, storing children before parent words.
+             if let Some(word_start) = self.word_start {
+                 match parser.peek() {
+-                    Token::Word(word) | Token::Assignment(word) => {
+-                        let word = mem::take(word);
++                    Token::Word | Token::Assignment => {
+                         parser.shift()?;
+-                        parser
+-                            .pending_words
+-                            .push(ParseArgument::Value(ArgValue::String(word)));
+                         continue;
+                     }
+                     Token::OpenBrace => {
+@@ -648,7 +655,7 @@
+                     return Ok(Step::Leave(ReadCommands::Pending(self.commands)));
+                 }
+                 parser.shift()?;
+-                if !matches!(parser.peek(), Token::If | Token::Word(_) | Token::Assignment(_)) {
++                if !matches!(parser.peek(), Token::If | Token::Word | Token::Assignment) {
+                     parser.reduce_to(self.start);
+                     continue;
+                 }
+@@ -659,13 +666,13 @@
+                     let held = parser.if_open()?;
+                     return Ok(Step::Enter(Frame::Condition(Condition::one_line(held, start, parser))));
+                 }
+-                Token::Assignment(variable) => {
+-                    let variable = mem::take(variable);
++                Token::Assignment => {
++                    let variable = parser.take_word();
+                     parser.shift()?;
+                     parser.assign(&variable, false)?;
+                     // An assignment followed by no command name is a command
+                     // of its own, with no words.
+-                    if !matches!(parser.peek(), Token::Word(_)) {
++                    if !matches!(parser.peek(), Token::Word) {
+                         let end = parser
+                             .tree
+                             .arguments
+@@ -678,19 +685,17 @@
+                 // No assignment before the command name: an empty rule.
+                 _ => parser.push()?,
+             }
+-            let Token::Word(name) = parser.peek() else {
++            let Token::Word = parser.peek() else {
+                 return Err(parser.syntax_error());
+             };
+-            let name = mem::take(name);
+             parser.shift()?;
++            // The lexer already appended the command name; this command owns it and its following words.
+             self.word_start = Some(
+                 parser
+                     .pending_words
+-                    .len(),
++                    .len()
++                    - 1,
+             );
+-            parser
+-                .pending_words
+-                .push(ParseArgument::Value(ArgValue::String(name)));
+         }
+     }
+ 
+@@ -1288,11 +1293,22 @@
+             assert!(
+                 parser
+                     .lexer
+-                    .next_token()
++                    .next_token(&mut parser.pending_words)
+                     .is_ok_and(|token| token == Token::Newline)
+             );
+             assert_eq!(parser.line(), 17);
+-            assert!(parser.lexer.next_token().is_ok_and(|token| token == Token::Word(crate::command::arguments::ArgString::from(b"next"))));
++            assert!(
++                parser
++                    .lexer
++                    .next_token(&mut parser.pending_words)
++                    .is_ok_and(|token| token == Token::Word)
++            );
++            assert_eq!(
++                parser
++                    .take_word()
++                    .as_slice(),
++                b"next"
++            );
+             assert_eq!(parser.line(), 18);
+         }
+     }
+@@ -1694,4 +1710,98 @@
+             }
+         }
+     }
++
++    /// Given a word lookahead, when peeked repeatedly or command storage is discarded, then its tail stays intact.
++    #[test]
++    fn lookahead_tail() {
++        let core = crate::app::core::test_support::test_core();
++        let input = CommandParseInput::default();
++        let context = Context::new(&core, &input);
++        let mut parser = Parser::new(BufferInput::new(b"cmd A=1"), &context);
++        let scope = CommandScope::new(&parser);
++        for _ in 0..3 {
++            assert!(matches!(parser.peek(), Token::Word));
++            assert_eq!(
++                parser
++                    .pending_words
++                    .len(),
++                1
++            );
++        }
++        parser
++            .shift()
++            .ok()
++            .expect("name shifted");
++        assert!(matches!(parser.peek(), Token::Assignment));
++        scope.discard(&mut parser);
++        assert_eq!(
++            parser
++                .pending_words
++                .len(),
++            2
++        );
++        assert_eq!(
++            parser
++                .take_word()
++                .as_slice(),
++            b"A=1"
++        );
++        parser
++            .shift()
++            .ok()
++            .expect("assignment shifted");
++        assert!(matches!(parser.peek(), Token::Newline));
++        assert_eq!(
++            parser
++                .pending_words
++                .len(),
++            1
++        );
++        let ParseArgument::Value(ArgValue::String(name)) = &parser.pending_words[0] else {
++            panic!("command name retained");
++        };
++        assert_eq!(name.as_slice(), b"cmd");
++    }
++
++    /// Given a word rejected after a keyword or assignment, when parsing aborts, then its payload remains at the tail.
++    #[test]
++    fn rejected_tail() {
++        let core = crate::app::core::test_support::test_core();
++        let input = CommandParseInput::default();
++        let context = Context::new(&core, &input);
++        for (source, token, expected) in [
++            (b"%hidden word".as_slice(), Token::Word, b"word".as_slice()),
++            (b"%if A=1", Token::Assignment, b"A=1"),
++            (b"A=1 B=2", Token::Assignment, b"B=2"),
++            (b"%if 1 cmd %else #{1}", Token::Format, b"#{1}"),
++        ] {
++            let mut parser = Parser::new(BufferInput::new(source), &context);
++            assert_eq!(
++                parser
++                    .parse()
++                    .err()
++                    .expect("syntax error")
++                    .message(),
++                b"syntax error"
++            );
++            assert!(
++                parser
++                    .lookahead
++                    .as_ref()
++                    .is_some_and(|lookahead| *lookahead == token)
++            );
++            assert_eq!(
++                parser
++                    .pending_words
++                    .len(),
++                1
++            );
++            assert_eq!(
++                parser
++                    .take_word()
++                    .as_slice(),
++                expected
++            );
++        }
++    }
+ }
+--- a/src/command/parser/tree.rs
++++ b/src/command/parser/tree.rs
+@@ -631,7 +631,7 @@
+     use crate::command::parser::CommandParseInput;
+     use crate::error::Message;
+ 
+-    /// Given niche-packed words, when wrapped for the arena, then values stay 24 bytes and tokens stay 32.
++    /// Given niche-packed words and payload-free tokens, when wrapped, then values stay 24 bytes and lookahead is one.
+     #[test]
+     fn value_layout() {
+         eprintln!(
+@@ -643,7 +643,8 @@
+         );
+         assert_eq!(size_of::<ParseArgument>(), 24);
+         assert_eq!(size_of::<ArgValue>(), 24);
+-        assert_eq!(size_of::<super::super::lexer::Token>(), 32);
++        assert_eq!(size_of::<super::super::lexer::Token>(), 1);
++        assert_eq!(size_of::<Option<super::super::lexer::Token>>(), 1);
+     }
+ 
+     /// Given arena values around a raw block, when collected in stages, then order and shared identity survive.

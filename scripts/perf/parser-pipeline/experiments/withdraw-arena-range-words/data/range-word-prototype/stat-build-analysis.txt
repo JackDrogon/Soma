@@ -1,0 +1,11 @@
+# /data/Work/JackDrogon/Code/Soma/_ref/progress/cmd-pipeline-perf/evidence/p14-a3/stat-build: 8 blocks, 1 excluded (sibling limit 50.0 permille)
+metric                                         n    change                95% CI  block sd  A1/A2 sd
+branch-misses:u                                7    +0.91%      [+0.48%, +1.35%]     0.47%     0.84%
+context-switches                               1  +137.96%                   n/a      nan%    38.35%
+cycles:u                                       7    -1.18%      [-1.85%, -0.51%]     0.73%     0.59%
+de_dis_uop_queue_empty_di0:u                   7   +15.50%    [+12.66%, +18.42%]     2.70%     3.78%
+instructions:u                                 7    -2.17%      [-2.17%, -2.17%]     0.00%     0.00%
+ls_bad_status2.stli_other:u                    7   -16.51%    [-17.36%, -15.65%]     1.11%     0.97%
+page-faults                                    2   +70.23% [-100.00%, +1606837234.48%]   178.76%   111.92%
+task-clock                                     7    -1.28%      [-2.09%, -0.47%]     0.88%     0.66%
+excluded block-1: sibling 99.9 permille > 50.0

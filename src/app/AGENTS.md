@@ -34,14 +34,15 @@ turn 循环。
 - `clean_name`/`check_name` 在 `src/kernel/name.rs`：多上下文共享 tmux 命名策略，不属于纯文本工具。
 - `CoreState` 只装配标记的 mux 状态；UI 与 format 直接访问 mux，不实现标记端口。
 
-- 区分两类 I/O：endpoint（`src/runtime/native_endpoint/`）与 peer
+- 区分两类 I/O：endpoint（`crates/soma-runtime/src/native_endpoint/`）与 peer
   socket（`tmux_transport/peer_link.rs::PeerLink`）都**融合进角色 core**，没有 task 持有它们；waker
   只携带身份并入队（`EndpointReadyQueue`），由 core 在 turn 中服务。只有 listener 等少数 transport
   是经 `try_spawn_io_task` 受监管的 task，结果通过 channel（如 `AcceptedInput`）回到
   core。不要把融合资源改成独立 task，也不要反过来。
 - 每类 dispatch
   都有配额（`*_DISPATCH_QUANTUM`），保证单个来源不饿死其他来源；新增事件源要走同样的有界 turn。
-- peer turn 按 read → 每帧 version → 同步 dispatcher → 消息/剩余 FD 释放 → write → bad drained 后 `None`；dispatcher 前 take target，返回后只恢复同 epoch 存活 peer 并重查 client identity。wire/IO、bad/terminal、outbox 与资源退役步骤由 `tmux_transport::Peers` 拥有；`IoState` 按值持有它（声明在 `resources` 之前），端点函数只经 `RoleDriver::io_context_and_peers` 拆借得到 `&mut Peers` 参数。
+- peer turn 按 read → 每帧 version → 同步 dispatcher → 消息/剩余 FD 释放 → write → bad drained 后 `None`；帧交给持有该 peer sender 的一方
+  （`PeerHolder`：`CoreState::installed_client_role` 的 peer 或 `ClientRegistry::client_with_peer`），无人持有即 client 已丢失、删除 peer，每次派发后重查。wire/IO、bad/terminal、outbox 与资源退役步骤由 `tmux_transport::Peers` 拥有；`IoState` 按值持有它（声明在 `resources` 之前），端点函数只经 `RoleDriver::io_context_and_peers` 拆借得到 `&mut Peers` 参数。
 - `RoleDriver::process_turn` 保持 outbox → wait → signal → bounded peer → retire → IO → retire → outbox；`run_process` 在原点执行角色 maintenance。`flush_peer` 与 `shutdown_peers` 的等待、错误传播和 owner 通知也归 driver，不新增反向端口；`Peers` 仅提供数据与 IO 步骤。单 peer flush 保留 missing/terminal-with-output 的 `BrokenPipe` 与 process exit 可留输出成功，shutdown half-close 失败只通知 owner。
 - endpoint 读入的是原始字节，直接追加到 owner 消费的 `ingress`；不在这里解码 UTF-8
   或裁剪内容。描述符以 `OwnedFd`/`Descriptor` 持有，owner 保留 endpoint 句柄直到关闭完成。

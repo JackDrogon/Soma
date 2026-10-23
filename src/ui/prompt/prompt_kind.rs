@@ -1,5 +1,3 @@
-use core::ffi::CStr;
-
 /// Prompt purpose and history discriminator, mirroring tmux's `enum prompt_type`.
 /// Only command and search kinds address history; invalid kinds never index its storage.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -21,12 +19,12 @@ impl PromptKind {
 
     /// Maps known kinds to upstream format/history names, using `unknown` for other encoded values.
     /// Port of `prompt_type_string()`.
-    pub fn name(self) -> &'static CStr {
+    pub fn name(self) -> &'static str {
         match self {
-            Self::PROMPT_TYPE_COMMAND => c"command",
-            Self::PROMPT_TYPE_SEARCH => c"search",
-            Self::PROMPT_TYPE_INVALID => c"invalid",
-            _ => c"unknown",
+            Self::PROMPT_TYPE_COMMAND => "command",
+            Self::PROMPT_TYPE_SEARCH => "search",
+            Self::PROMPT_TYPE_INVALID => "invalid",
+            _ => "unknown",
         }
     }
 
@@ -83,19 +81,19 @@ mod tests {
             assert_eq!(
                 PromptKind::PROMPT_TYPE_COMMAND
                     .name()
-                    .to_bytes(),
+                    .as_bytes(),
                 b"command"
             );
             assert_eq!(
                 PromptKind::PROMPT_TYPE_SEARCH
                     .name()
-                    .to_bytes(),
+                    .as_bytes(),
                 b"search"
             );
             assert_eq!(
                 PromptKind::PROMPT_TYPE_INVALID
                     .name()
-                    .to_bytes(),
+                    .as_bytes(),
                 b"invalid"
             );
         }

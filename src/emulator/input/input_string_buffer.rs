@@ -1,4 +1,4 @@
-use std::ffi::CStr;
+use crate::text::c_string_bytes;
 
 use super::parser::INPUT_BUF_START;
 
@@ -7,42 +7,39 @@ use super::parser::INPUT_BUF_START;
 ///
 /// tmux doubles the allocation from `INPUT_BUF_START` and refuses a byte once
 /// the next size would pass `input-buffer-size`. The logical space is independent
-/// of Vec's capacity, and the payload stays NUL-terminated for C-string handlers.
-pub(super) struct InputStringBuffer {
+/// of Vec's capacity; the C terminator's reserved slot still counts toward the limit.
+pub(crate) struct InputStringBuffer {
     bytes: Vec<u8>,
     space: usize,
 }
 
 impl Default for InputStringBuffer {
     fn default() -> Self {
-        let mut bytes = Vec::with_capacity(INPUT_BUF_START);
-        bytes.push(0);
         Self {
-            bytes,
+            bytes: Vec::with_capacity(INPUT_BUF_START),
             space: INPUT_BUF_START,
         }
     }
 }
 
 impl InputStringBuffer {
-    /// Payload length in bytes, excluding the maintained trailing NUL but including embedded NULs.
+    /// Payload length in bytes, including embedded NULs.
     #[inline]
     pub(super) fn len(&self) -> usize {
         self.bytes
             .len()
-            - 1
     }
 
     /// The whole payload, including any NUL a DCS carried.
     #[inline]
     pub(super) fn as_bytes(&self) -> &[u8] {
-        &self.bytes[..self.len()]
+        &self.bytes
     }
 
     /// The payload ending at the first NUL a DCS carried; only DCS can hold one.
     #[inline]
-    pub(super) fn as_c_str(&self) -> &CStr {
-        CStr::from_bytes_until_nul(&self.bytes).expect("the payload is NUL-terminated")
+    pub(super) fn text_bytes(&self) -> &[u8] {
+        c_string_bytes(&self.bytes)
     }
 
     /// Appends `byte`, or returns false when doubling the space would pass `limit`.
@@ -55,10 +52,8 @@ impl InputStringBuffer {
             }
             self.space = available;
         }
-        let terminator = self.len();
-        self.bytes[terminator] = byte;
         self.bytes
-            .push(0);
+            .push(byte);
         true
     }
 
@@ -66,8 +61,6 @@ impl InputStringBuffer {
     pub(super) fn clear(&mut self) {
         self.bytes
             .clear();
-        self.bytes
-            .push(0);
     }
 
     /// Ground restores the initial space; every string state clears before collecting.
@@ -99,13 +92,7 @@ mod tests {
             // Then
             assert!(!string.push(b'y', INPUT_BUF_DEFAULT_SIZE), "default buffer exceeded one MiB");
             assert_eq!(string.len(), 1_048_575, "refused byte changed the payload");
-            assert_eq!(
-                string
-                    .as_c_str()
-                    .to_bytes(),
-                string.as_bytes(),
-                "the final NUL was lost"
-            );
+            assert_eq!(string.text_bytes(), string.as_bytes(), "the final NUL was lost");
         }
 
         /// Given initial space, when doubling would exceed the limit, then the payload stops before its NUL.
@@ -121,13 +108,7 @@ mod tests {
             // Then
             assert!(!accepted, "growth exceeded the configured allocation bound");
             assert_eq!(string.len(), INPUT_BUF_START - 1, "a refused byte changed the payload");
-            assert_eq!(
-                string
-                    .as_c_str()
-                    .to_bytes(),
-                string.as_bytes(),
-                "the final NUL was lost"
-            );
+            assert_eq!(string.text_bytes(), string.as_bytes(), "the final NUL was lost");
         }
 
         /// Given a DCS containing a NUL, when read as bytes or a C string, then only the latter truncates.
@@ -140,9 +121,7 @@ mod tests {
             }
             // When
             let bytes = string.as_bytes();
-            let text = string
-                .as_c_str()
-                .to_bytes();
+            let text = string.text_bytes();
             // Then
             assert_eq!(bytes, b"a\0\xff", "DCS bytes were truncated");
             assert_eq!(text, b"a", "C-string dispatch did not stop at its first NUL");

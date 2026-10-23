@@ -10,10 +10,10 @@ use crate::kernel::model_key::{ClientKey, ClientPin, SessionKey};
 use crate::kernel::target::ResolvedTarget;
 use crate::mux::SessionChoice;
 use crate::platform::PATH_BSHELL;
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::log::LogBytes;
 use crate::platform::shell::checkshell;
 use crate::queue::cmdq_get_error;
+use crate::text::c_string_bytes;
 use bstr::{BStr, BString};
 use soma_tmux_ipc::{Outgoing, message};
 
@@ -242,7 +242,7 @@ impl<'a> ClientView<'a> {
             .at(owner)
             .string(b"default-shell");
         if !checkshell(&shell) {
-            shell = BString::from(PATH_BSHELL.to_bytes());
+            shell = BString::from(PATH_BSHELL.as_bytes());
         }
         let outgoing = message::Exec {
             command,
@@ -535,7 +535,7 @@ mod tests {
             let core = crate::app::core::test_support::test_core();
             let key = core
                 .client_borrow()
-                .with_clients_mut(|clients| clients.insert_client(Box::new(client)));
+                .with_clients_mut(|clients| clients.insert_client(client));
 
             // When / Then
             crate::server::client_terminal::open(core.server_borrow(), key).unwrap();
@@ -552,7 +552,7 @@ mod tests {
             let core = crate::app::core::test_support::test_core();
             let key = core
                 .client_borrow()
-                .with_clients_mut(|clients| clients.insert_client(Box::new(client)));
+                .with_clients_mut(|clients| clients.insert_client(client));
 
             // When / Then
             let error = crate::server::client_terminal::open(core.server_borrow(), key).unwrap_err();
@@ -571,7 +571,7 @@ mod tests {
             let key = core
                 .client_borrow()
                 .with_clients_mut(|clients| {
-                    let key = clients.insert_client(Box::new(Client::empty()));
+                    let key = clients.insert_client(Client::empty());
                     let client = clients
                         .client_mut(key)
                         .expect("new client disappeared");
@@ -1160,7 +1160,7 @@ mod tests {
         let core = crate::app::core::test_support::test_core();
         let key = core
             .client_borrow()
-            .with_clients_mut(|clients| clients.insert_client(Box::new(Client::empty())));
+            .with_clients_mut(|clients| clients.insert_client(Client::empty()));
 
         let error = crate::server::client_terminal::open(core.server_borrow(), key)
             .expect_err("non-terminal client opened");
@@ -1180,7 +1180,7 @@ mod tests {
             .set_ttyname(BString::from("/dev/tty"));
         let key = core
             .client_borrow()
-            .with_clients_mut(|clients| clients.insert_client(Box::new(client)));
+            .with_clients_mut(|clients| clients.insert_client(client));
 
         let error = crate::server::client_terminal::open(core.server_borrow(), key).unwrap_err();
 

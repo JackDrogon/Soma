@@ -4,15 +4,6 @@ pub(crate) const fn is_printable_ascii(byte: u8) -> bool {
     matches!(byte, 0x20..=0x7e)
 }
 
-/// The byte prefix printed by a C string, without its first NUL.
-#[inline]
-pub fn until_nul(bytes: &[u8]) -> &[u8] {
-    bytes
-        .split(|&byte| byte == 0)
-        .next()
-        .unwrap_or_default()
-}
-
 /// C `isspace` in the C and UTF-8 locales tmux runs under. Unlike
 /// [`u8::is_ascii_whitespace`] it includes the vertical tab.
 #[inline]

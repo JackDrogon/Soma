@@ -9,7 +9,7 @@ use crate::language::catalogue::client::CMD_SUSPEND_CLIENT_ENTRY;
 use crate::server::ServerActions;
 use std::ptr;
 
-pub(in crate::command) const CMD_DETACH_CLIENT_EXEC: CmdExec = cmd_detach_client_exec;
+pub(crate) const CMD_DETACH_CLIENT_EXEC: CmdExec = cmd_detach_client_exec;
 /// Executes `detach-client` and `suspend-client`, port of `cmd_detach_client_exec()` in `cmd-detach-client.c`.
 /// Uses `-t`, `-s`, or `-a` to select clients, `-P` for detach-and-kill, and `-E` for shell replacement.
 /// Read-only clients may detach only themselves; detaching the target/session stops the current queue.

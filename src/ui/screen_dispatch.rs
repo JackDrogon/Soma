@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
+use crate::deadline::{DeadlineKind, DeadlineOwner};
 use crate::emulator::drawing_context::{ClientRoute, DrawingContext, DrawingTarget, RedrawRoute};
 use crate::emulator::pane_screens::ScreenFlags;
 use crate::emulator::screen::ScreenMode;
@@ -20,7 +21,6 @@ use crate::kernel::model_key::{ClientKey, PaneKey, WindowKey};
 use crate::kernel::pane_id::PaneId;
 use crate::mux::window::Panes;
 use crate::mux::window::visible::window_visible_ranges;
-use crate::runtime::{DeadlineKind, DeadlineOwner};
 use crate::tty::dispatch::{position_is_visible, project_ranges};
 use crate::tty::{PreparedTtyDispatch, client_ready};
 use crate::ui::UiBorrow;

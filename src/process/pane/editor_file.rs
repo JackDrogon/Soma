@@ -1,6 +1,6 @@
 //! Temporary-file ownership for a pane editor, independent of result delivery or cancellation.
 
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 use bstr::BString;
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;

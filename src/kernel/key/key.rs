@@ -2,7 +2,7 @@
 use super::key_names::{modified_key_name, parse_key};
 use crate::kernel::packed_char::CharacterTable;
 use crate::kernel::utf8::TextDiagnostics;
-use crate::text::utf8::until_nul;
+use crate::text::c_string_bytes;
 use crate::text::width::WidthTable;
 use bstr::BString;
 
@@ -327,7 +327,7 @@ impl Key {
         characters: &CharacterTable<D>,
         name: &[u8],
     ) -> Option<Key> {
-        parse_key(widths, characters, until_nul(name))
+        parse_key(widths, characters, c_string_bytes(name))
     }
 
     /// Prints tmux's byte name with optional flag letters. Port of `key_string_lookup_key()`.
@@ -340,7 +340,7 @@ impl Key {
     pub fn name<D: TextDiagnostics>(self, characters: &CharacterTable<D>, with_flags: bool) -> BString {
         let mut name = if self.has(KeyModifiers::LITERAL) {
             // C printed the low byte as a C string, so a literal NUL printed nothing.
-            BString::from(until_nul(&[self.bits() as u8]))
+            BString::from(c_string_bytes(&[self.bits() as u8]))
         } else {
             modified_key_name(characters, self)
         };

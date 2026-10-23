@@ -1,7 +1,7 @@
 use crate::kernel::client_flags::ClientFlags;
 use crate::platform::log::LogBytes;
 use crate::tty::term::{TermCaps, TermFlags};
-use std::ffi::{CStr, CString};
+use bstr::BString;
 
 bitflags::bitflags! {
     /// Terminal features indexed by the fixed tmux feature table order.
@@ -15,20 +15,20 @@ bitflags::bitflags! {
 /// A terminal feature: the capabilities and flags a terminal gains when it is
 /// known to support the feature (tmux `struct tty_feature`).
 pub(super) struct TermFeature {
-    name: &'static CStr,
+    name: &'static str,
     /// `terminal-overrides` style entries applied with the feature.
-    capabilities: &'static [&'static CStr],
+    capabilities: &'static [&'static str],
     flags: TermFlags,
 }
 
 impl TermFeature {
     /// The canonical name used in feature lists and application logs.
-    pub(super) fn name(&self) -> &'static CStr {
+    pub(super) fn name(&self) -> &'static str {
         self.name
     }
 
     /// The terminal overrides supplied by this feature.
-    pub(super) fn capabilities(&self) -> &'static [&'static CStr] {
+    pub(super) fn capabilities(&self) -> &'static [&'static str] {
         self.capabilities
     }
 
@@ -39,147 +39,146 @@ impl TermFeature {
 }
 
 // The 256-colour `setaf`/`setab` that both the `256` and `RGB` features add.
-const SETAB_256: &CStr = c"setab=\\E[%?%p1%{8}%<%t4%p1%d%e%p1%{16}%<%t10%p1%{8}%-%d%e48;5;%p1%d%;m";
-const SETAF_256: &CStr = c"setaf=\\E[%?%p1%{8}%<%t3%p1%d%e%p1%{16}%<%t9%p1%{8}%-%d%e38;5;%p1%d%;m";
+const SETAB_256: &str = "setab=\\E[%?%p1%{8}%<%t4%p1%d%e%p1%{16}%<%t10%p1%{8}%-%d%e48;5;%p1%d%;m";
+const SETAF_256: &str = "setaf=\\E[%?%p1%{8}%<%t3%p1%d%e%p1%{16}%<%t9%p1%{8}%-%d%e38;5;%p1%d%;m";
 
 /// Every function key removed, so the terminal's own keys are not used.
-const IGNORE_FUNCTION_KEYS: [&CStr; 64] = [
-    c"kf0@", c"kf1@", c"kf2@", c"kf3@", c"kf4@", c"kf5@", c"kf6@", c"kf7@", c"kf8@", c"kf9@", c"kf10@",
-    c"kf11@", c"kf12@", c"kf13@", c"kf14@", c"kf15@", c"kf16@", c"kf17@", c"kf18@", c"kf19@", c"kf20@",
-    c"kf21@", c"kf22@", c"kf23@", c"kf24@", c"kf25@", c"kf26@", c"kf27@", c"kf28@", c"kf29@", c"kf30@",
-    c"kf31@", c"kf32@", c"kf33@", c"kf34@", c"kf35@", c"kf36@", c"kf37@", c"kf38@", c"kf39@", c"kf40@",
-    c"kf41@", c"kf42@", c"kf43@", c"kf44@", c"kf45@", c"kf46@", c"kf47@", c"kf48@", c"kf49@", c"kf50@",
-    c"kf51@", c"kf52@", c"kf53@", c"kf54@", c"kf55@", c"kf56@", c"kf57@", c"kf58@", c"kf59@", c"kf60@",
-    c"kf61@", c"kf62@", c"kf63@",
+const IGNORE_FUNCTION_KEYS: [&str; 64] = [
+    "kf0@", "kf1@", "kf2@", "kf3@", "kf4@", "kf5@", "kf6@", "kf7@", "kf8@", "kf9@", "kf10@", "kf11@", "kf12@",
+    "kf13@", "kf14@", "kf15@", "kf16@", "kf17@", "kf18@", "kf19@", "kf20@", "kf21@", "kf22@", "kf23@", "kf24@",
+    "kf25@", "kf26@", "kf27@", "kf28@", "kf29@", "kf30@", "kf31@", "kf32@", "kf33@", "kf34@", "kf35@", "kf36@",
+    "kf37@", "kf38@", "kf39@", "kf40@", "kf41@", "kf42@", "kf43@", "kf44@", "kf45@", "kf46@", "kf47@", "kf48@",
+    "kf49@", "kf50@", "kf51@", "kf52@", "kf53@", "kf54@", "kf55@", "kf56@", "kf57@", "kf58@", "kf59@", "kf60@",
+    "kf61@", "kf62@", "kf63@",
 ];
 
 /// Every feature. A feature set (client `term_features`, `applied_features`)
 /// holds bit `i` for `TERM_FEATURES[i]`, so the order is part of that encoding.
 pub(super) static TERM_FEATURES: [TermFeature; 23] = [
     TermFeature {
-        name: c"256",
-        capabilities: &[c"AX", SETAB_256, SETAF_256],
+        name: "256",
+        capabilities: &["AX", SETAB_256, SETAF_256],
         flags: TermFlags::COLOURS_256,
     },
     TermFeature {
-        name: c"appesc",
-        capabilities: &[c"Enesc=\\E[?7727h", c"Dsesc=\\E[?7727l"],
+        name: "appesc",
+        capabilities: &["Enesc=\\E[?7727h", "Dsesc=\\E[?7727l"],
         flags: TermFlags::empty(),
     },
     TermFeature {
-        name: c"bpaste",
-        capabilities: &[c"Enbp=\\E[?2004h", c"Dsbp=\\E[?2004l"],
+        name: "bpaste",
+        capabilities: &["Enbp=\\E[?2004h", "Dsbp=\\E[?2004l"],
         flags: TermFlags::empty(),
     },
     TermFeature {
-        name: c"ccolour",
-        capabilities: &[c"Cs=\\E]12;%p1%s\\a", c"Cr=\\E]112\\a"],
+        name: "ccolour",
+        capabilities: &["Cs=\\E]12;%p1%s\\a", "Cr=\\E]112\\a"],
         flags: TermFlags::empty(),
     },
     TermFeature {
-        name: c"clipboard",
-        capabilities: &[c"Ms=\\E]52;%p1%s;%p2%s\\a"],
+        name: "clipboard",
+        capabilities: &["Ms=\\E]52;%p1%s;%p2%s\\a"],
         flags: TermFlags::empty(),
     },
     TermFeature {
-        name: c"hyperlinks",
-        capabilities: &[c"Hls=\\E]8;%?%p1%l%tid=%p1%s%;;%p2%s\\E\\\\"],
+        name: "hyperlinks",
+        capabilities: &["Hls=\\E]8;%?%p1%l%tid=%p1%s%;;%p2%s\\E\\\\"],
         flags: TermFlags::empty(),
     },
     TermFeature {
-        name: c"cstyle",
-        capabilities: &[c"Ss=\\E[%p1%d q", c"Se=\\E[2 q"],
+        name: "cstyle",
+        capabilities: &["Ss=\\E[%p1%d q", "Se=\\E[2 q"],
         flags: TermFlags::NO_REPLACE,
     },
     TermFeature {
-        name: c"extkeys",
-        capabilities: &[c"Eneks=\\E[>4;2m", c"Dseks=\\E[>4m"],
+        name: "extkeys",
+        capabilities: &["Eneks=\\E[>4;2m", "Dseks=\\E[>4m"],
         flags: TermFlags::empty(),
     },
     TermFeature {
-        name: c"focus",
-        capabilities: &[c"Enfcs=\\E[?1004h", c"Dsfcs=\\E[?1004l"],
+        name: "focus",
+        capabilities: &["Enfcs=\\E[?1004h", "Dsfcs=\\E[?1004l"],
         flags: TermFlags::empty(),
     },
     TermFeature {
-        name: c"ignorefkeys",
+        name: "ignorefkeys",
         capabilities: &IGNORE_FUNCTION_KEYS,
         flags: TermFlags::empty(),
     },
     TermFeature {
-        name: c"margins",
-        capabilities: &[c"Enmg=\\E[?69h", c"Dsmg=\\E[?69l", c"Clmg=\\E[s", c"Cmg=\\E[%i%p1%d;%p2%ds"],
+        name: "margins",
+        capabilities: &["Enmg=\\E[?69h", "Dsmg=\\E[?69l", "Clmg=\\E[s", "Cmg=\\E[%i%p1%d;%p2%ds"],
         flags: TermFlags::DECSLRM,
     },
     TermFeature {
-        name: c"mouse",
-        capabilities: &[c"kmous=\\E[M"],
+        name: "mouse",
+        capabilities: &["kmous=\\E[M"],
         flags: TermFlags::empty(),
     },
     TermFeature {
-        name: c"osc7",
-        capabilities: &[c"Swd=\\E]7;", c"fsl=\\a"],
+        name: "osc7",
+        capabilities: &["Swd=\\E]7;", "fsl=\\a"],
         flags: TermFlags::empty(),
     },
     TermFeature {
-        name: c"overline",
-        capabilities: &[c"Smol=\\E[53m"],
+        name: "overline",
+        capabilities: &["Smol=\\E[53m"],
         flags: TermFlags::empty(),
     },
     TermFeature {
-        name: c"progressbar",
-        capabilities: &[c"Spb=\\E]9;4;%p1%d;%p2%d\\E\\\\"],
+        name: "progressbar",
+        capabilities: &["Spb=\\E]9;4;%p1%d;%p2%d\\E\\\\"],
         flags: TermFlags::empty(),
     },
     TermFeature {
-        name: c"rectfill",
-        capabilities: &[c"Rect"],
+        name: "rectfill",
+        capabilities: &["Rect"],
         flags: TermFlags::DECFRA,
     },
     TermFeature {
-        name: c"RGB",
+        name: "RGB",
         capabilities: &[
-            c"AX",
-            c"setrgbf=\\E[38;2;%p1%d;%p2%d;%p3%dm",
-            c"setrgbb=\\E[48;2;%p1%d;%p2%d;%p3%dm",
+            "AX",
+            "setrgbf=\\E[38;2;%p1%d;%p2%d;%p3%dm",
+            "setrgbb=\\E[48;2;%p1%d;%p2%d;%p3%dm",
             SETAB_256,
             SETAF_256,
         ],
         flags: TermFlags::COLOURS_256.union(TermFlags::RGB_COLOURS),
     },
     TermFeature {
-        name: c"sixel",
-        capabilities: &[c"Sxl"],
+        name: "sixel",
+        capabilities: &["Sxl"],
         flags: TermFlags::SIXEL,
     },
     TermFeature {
-        name: c"strikethrough",
-        capabilities: &[c"smxx=\\E[9m"],
+        name: "strikethrough",
+        capabilities: &["smxx=\\E[9m"],
         flags: TermFlags::empty(),
     },
     TermFeature {
-        name: c"sync",
-        capabilities: &[c"Sync=\\E[?2026%?%p1%{1}%-%tl%eh%;"],
+        name: "sync",
+        capabilities: &["Sync=\\E[?2026%?%p1%{1}%-%tl%eh%;"],
         flags: TermFlags::empty(),
     },
     TermFeature {
-        name: c"title",
-        capabilities: &[c"tsl=\\E]0;", c"fsl=\\a"],
+        name: "title",
+        capabilities: &["tsl=\\E]0;", "fsl=\\a"],
         flags: TermFlags::empty(),
     },
     TermFeature {
-        name: c"usstyle",
+        name: "usstyle",
         capabilities: &[
-            c"Smulx=\\E[4::%p1%dm",
-            c"Setulc=\\E[58::2::%p1%{65536}%/%d::%p1%{256}%/%{255}%&%d::%p1%{255}%&%d%;m",
-            c"Setulc1=\\E[58::5::%p1%dm",
-            c"ol=\\E[59m",
+            "Smulx=\\E[4::%p1%dm",
+            "Setulc=\\E[58::2::%p1%{65536}%/%d::%p1%{256}%/%{255}%&%d::%p1%{255}%&%d%;m",
+            "Setulc1=\\E[58::5::%p1%dm",
+            "ol=\\E[59m",
         ],
         flags: TermFlags::empty(),
     },
     // No capabilities: applying it marks the client as UTF-8.
     TermFeature {
-        name: c"utf8",
+        name: "utf8",
         capabilities: &[],
         flags: TermFlags::empty(),
     },
@@ -193,57 +192,57 @@ pub(super) fn feature_bit(index: usize) -> TerminalFeatures {
 
 /// Features a terminal is known to support, by the name it reports.
 struct DefaultFeatures {
-    name: &'static CStr,
+    name: &'static str,
     /// Oldest version with these features; 0 for every version.
     version: u32,
-    features: &'static CStr,
+    features: &'static str,
 }
 
 static DEFAULT_FEATURES: [DefaultFeatures; 9] = [
     DefaultFeatures {
-        name: c"mintty",
+        name: "mintty",
         version: 0,
-        features: c"256,RGB,bpaste,clipboard,mouse,strikethrough,title,appesc,ccolour,cstyle,extkeys,margins,overline,usstyle",
+        features: "256,RGB,bpaste,clipboard,mouse,strikethrough,title,appesc,ccolour,cstyle,extkeys,margins,overline,usstyle",
     },
     DefaultFeatures {
-        name: c"tmux",
+        name: "tmux",
         version: 0,
-        features: c"256,RGB,bpaste,clipboard,mouse,strikethrough,title,ccolour,cstyle,extkeys,focus,overline,usstyle,hyperlinks,progressbar",
+        features: "256,RGB,bpaste,clipboard,mouse,strikethrough,title,ccolour,cstyle,extkeys,focus,overline,usstyle,hyperlinks,progressbar",
     },
     DefaultFeatures {
-        name: c"rxvt-unicode",
+        name: "rxvt-unicode",
         version: 0,
-        features: c"256,bpaste,ccolour,cstyle,mouse,title,ignorefkeys",
+        features: "256,bpaste,ccolour,cstyle,mouse,title,ignorefkeys",
     },
     DefaultFeatures {
-        name: c"iTerm2",
+        name: "iTerm2",
         version: 0,
-        features: c"256,RGB,bpaste,clipboard,mouse,strikethrough,title,cstyle,extkeys,margins,usstyle,sync,osc7,hyperlinks,progressbar",
+        features: "256,RGB,bpaste,clipboard,mouse,strikethrough,title,cstyle,extkeys,margins,usstyle,sync,osc7,hyperlinks,progressbar",
     },
     DefaultFeatures {
-        name: c"foot",
+        name: "foot",
         version: 0,
-        features: c"256,RGB,bpaste,clipboard,mouse,strikethrough,title,ccolour,cstyle,extkeys,usstyle,sync,osc7,hyperlinks",
+        features: "256,RGB,bpaste,clipboard,mouse,strikethrough,title,ccolour,cstyle,extkeys,usstyle,sync,osc7,hyperlinks",
     },
     DefaultFeatures {
-        name: c"WezTerm",
+        name: "WezTerm",
         version: 0,
-        features: c"256,RGB,bpaste,clipboard,mouse,strikethrough,title,ccolour,cstyle,extkeys,focus,hyperlinks,margins,usstyle",
+        features: "256,RGB,bpaste,clipboard,mouse,strikethrough,title,ccolour,cstyle,extkeys,focus,hyperlinks,margins,usstyle",
     },
     DefaultFeatures {
-        name: c"ghostty",
+        name: "ghostty",
         version: 0,
-        features: c"256,RGB,bpaste,clipboard,mouse,strikethrough,title,ccolour,cstyle,extkeys,focus,margins,overline,hyperlinks,osc7,sync,usstyle,progressbar",
+        features: "256,RGB,bpaste,clipboard,mouse,strikethrough,title,ccolour,cstyle,extkeys,focus,margins,overline,hyperlinks,osc7,sync,usstyle,progressbar",
     },
     DefaultFeatures {
-        name: c"Rio",
+        name: "Rio",
         version: 0,
-        features: c"256,RGB,bpaste,clipboard,mouse,strikethrough,title,ccolour,cstyle,focus,overline,hyperlinks,osc7,sync,usstyle,progressbar",
+        features: "256,RGB,bpaste,clipboard,mouse,strikethrough,title,ccolour,cstyle,focus,overline,hyperlinks,osc7,sync,usstyle,progressbar",
     },
     DefaultFeatures {
-        name: c"XTerm",
+        name: "XTerm",
         version: 0,
-        features: c"256,RGB,bpaste,clipboard,mouse,strikethrough,title,ccolour,cstyle,extkeys,focus",
+        features: "256,RGB,bpaste,clipboard,mouse,strikethrough,title,ccolour,cstyle,extkeys,focus",
     },
 ];
 
@@ -268,7 +267,7 @@ pub fn tty_parse_features(
             .position(|feature| {
                 feature
                     .name
-                    .to_bytes()
+                    .as_bytes()
                     .eq_ignore_ascii_case(name)
             })
         else {
@@ -278,7 +277,7 @@ pub fn tty_parse_features(
         let feature_name = LogBytes::new(
             TERM_FEATURES[index]
                 .name
-                .to_bytes(),
+                .as_bytes(),
         );
         let bit = feature_bit(index);
         if remove {
@@ -299,7 +298,7 @@ pub fn tty_parse_features(
 }
 /// The names of the features in `features`, comma separated.
 #[must_use]
-pub fn tty_get_features(features: TerminalFeatures) -> CString {
+pub fn tty_get_features(features: TerminalFeatures) -> BString {
     let names: Vec<&[u8]> = TERM_FEATURES
         .iter()
         .enumerate()
@@ -307,10 +306,12 @@ pub fn tty_get_features(features: TerminalFeatures) -> CString {
         .map(|(_, feature)| {
             feature
                 .name
-                .to_bytes()
+                .as_bytes()
         })
         .collect();
-    CString::new(names.join(&b","[..])).expect("feature names contain no NUL")
+    names
+        .join(&b","[..])
+        .into()
 }
 /// Whether the terminal has feature `name` (`#{client_termfeatures}` style
 /// queries): applied, or already given everything the feature would add.
@@ -326,7 +327,7 @@ pub fn tty_feature_present(term: &TermCaps, client_flags: ClientFlags, name: &[u
         .position(|feature| {
             feature
                 .name
-                .to_bytes()
+                .as_bytes()
                 == name
         })
     else {
@@ -359,7 +360,7 @@ pub fn tty_feature_present(term: &TermCaps, client_flags: ClientFlags, name: &[u
         .capabilities
         .iter()
         .all(|capability| {
-            let entry = capability.to_bytes();
+            let entry = capability.as_bytes();
             let capability_name = entry
                 .split(|&byte| byte == b'=')
                 .next()
@@ -380,7 +381,7 @@ pub(crate) fn default_features(
         .filter(|entry| {
             entry
                 .name
-                .to_bytes()
+                .as_bytes()
                 == name
         })
     {
@@ -388,7 +389,7 @@ pub(crate) fn default_features(
             tty_parse_features(
                 entry
                     .features
-                    .to_bytes(),
+                    .as_bytes(),
                 b",",
                 enabled,
                 Some(disabled),
@@ -418,7 +419,7 @@ mod tests {
             tty_parse_features(names, b",", &mut enabled, None);
             // Then
             assert_eq!(enabled, TerminalFeatures::ALL);
-            assert_eq!(super::super::tty_get_features(enabled).to_bytes(), names);
+            assert_eq!(super::super::tty_get_features(enabled), names);
             for (index, name) in names
                 .split(|byte| *byte == b',')
                 .enumerate()
@@ -436,7 +437,7 @@ mod tests {
             .position(|feature| {
                 feature
                     .name
-                    .to_bytes()
+                    .as_bytes()
                     == name.as_bytes()
             })
             .unwrap();

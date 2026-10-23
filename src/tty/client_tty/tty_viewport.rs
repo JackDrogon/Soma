@@ -183,7 +183,6 @@ mod tests {
 
     mod panning {
         use super::*;
-        use crate::kernel::slots::GenerationalKey;
 
         /// Given explicit pan beyond the current window, when updated, then status rows and window bounds clamp it.
         #[test]
@@ -320,8 +319,6 @@ mod tests {
 
     #[test]
     fn cursor_following_preserves_horizontal_and_vertical_rules() {
-        use crate::kernel::slots::GenerationalKey;
-
         let window = WindowKey::from_parts(1, 1).unwrap();
         let previous_window = WindowKey::from_parts(2, 1).unwrap();
         for (cursor, expected) in [

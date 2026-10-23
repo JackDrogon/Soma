@@ -21,9 +21,9 @@ CONST = re.compile(r"^(?:pub(?:\([^)]*\))?\s+)?const\s+([A-Z][A-Z0-9_]*)\s*:", r
 
 
 def main():
-    root = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "src")
+    roots = [pathlib.Path(argument) for argument in sys.argv[1:]] or [pathlib.Path("src")]
     definitions = collections.defaultdict(list)
-    for path in sorted(root.rglob("*.rs")):
+    for path in sorted(path for root in roots for path in root.rglob("*.rs")):
         text = TEST_MODULE.split(path.read_text(encoding="utf-8"), maxsplit=1)[0]
         for match in CONST.finditer(text):
             line = text.count("\n", 0, match.start()) + 1

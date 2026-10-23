@@ -13,4 +13,4 @@ pub mod split;
 pub mod swap;
 
 pub(crate) use pane_input_request::PaneInputRequest;
-pub(in crate::command) use pane_input_request::on_file_input;
+pub(crate) use pane_input_request::on_file_input;

@@ -1,11 +1,11 @@
 use super::ServerBorrow;
+use crate::deadline::{DeadlineKind, DeadlineOwner};
 use crate::emulator::input::{Suspend, input_parse_buffer};
 use crate::emulator::input_effects::{InputEffect, InputEffects};
 use crate::emulator::input_notifications::InputNotice;
 use crate::emulator::pane_facts::PaneFacts;
 use crate::kernel::model_key::PaneKey;
 use crate::mux::window::Panes;
-use crate::runtime::{DeadlineKind, DeadlineOwner};
 use crate::server::ServerActions;
 use crate::server::input_effects;
 use crate::server::layout_fix::fix_panes;

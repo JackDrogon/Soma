@@ -1,0 +1,121 @@
+file	csv_row
+arena-reservation/stat-load/p3c.base.csv	# started on Tue Oct  6 01:13:22 2026
+arena-reservation/stat-load/p3c.base.csv	
+arena-reservation/stat-load/p3c.base.csv	231.48,msec,task-clock,231479418,100.00,,
+arena-reservation/stat-load/p3c.base.csv	13258,,page-faults,231479418,100.00,,
+arena-reservation/stat-load/p3c.base.csv	583644848,,cycles:u,231479418,100.00,,
+arena-reservation/stat-load/p3c.base.csv	194989456,,cycles:k,231479418,100.00,,
+arena-reservation/stat-load/p3c.base.csv	1470837677,,instructions:u,231479418,100.00,,
+arena-reservation/stat-load/p3c.base.csv	1535954,,branch-misses:u,231479418,100.00,,
+arena-reservation/stat-load/p3c.base.csv	13877291,,L1-dcache-load-misses:u,231479418,100.00,,
+arena-reservation/stat-load/p3c.base.csv	16,,probe_parser:ctxparse_p3c,231479418,100.00,,
+arena-reservation/stat-load/p3c.run.csv	# started on Tue Oct  6 01:13:22 2026
+arena-reservation/stat-load/p3c.run.csv	
+arena-reservation/stat-load/p3c.run.csv	4127.70,msec,task-clock,4127697343,100.00,,
+arena-reservation/stat-load/p3c.run.csv	13272,,page-faults,4127697343,100.00,,
+arena-reservation/stat-load/p3c.run.csv	13885463930,,cycles:u,4127697343,100.00,,
+arena-reservation/stat-load/p3c.run.csv	294194818,,cycles:k,4127697343,100.00,,
+arena-reservation/stat-load/p3c.run.csv	36528365803,,instructions:u,4127697343,100.00,,
+arena-reservation/stat-load/p3c.run.csv	34534087,,branch-misses:u,4127697343,100.00,,
+arena-reservation/stat-load/p3c.run.csv	215637145,,L1-dcache-load-misses:u,4127697343,100.00,,
+arena-reservation/stat-load/p3c.run.csv	235,,probe_parser:ctxparse_p3c,4127697343,100.00,,
+arena-reservation/stat-load/v1.base.csv	# started on Tue Oct  6 01:13:27 2026
+arena-reservation/stat-load/v1.base.csv	
+arena-reservation/stat-load/v1.base.csv	230.39,msec,task-clock,230393156,100.00,,
+arena-reservation/stat-load/v1.base.csv	13265,,page-faults,230393156,100.00,,
+arena-reservation/stat-load/v1.base.csv	583642859,,cycles:u,230393156,100.00,,
+arena-reservation/stat-load/v1.base.csv	203915636,,cycles:k,230393156,100.00,,
+arena-reservation/stat-load/v1.base.csv	1470758632,,instructions:u,230393156,100.00,,
+arena-reservation/stat-load/v1.base.csv	1572439,,branch-misses:u,230393156,100.00,,
+arena-reservation/stat-load/v1.base.csv	13846101,,L1-dcache-load-misses:u,230393156,100.00,,
+arena-reservation/stat-load/v1.base.csv	16,,probe_parser:ctxparse_v1,230393156,100.00,,
+arena-reservation/stat-load/v1.run.csv	# started on Tue Oct  6 01:13:27 2026
+arena-reservation/stat-load/v1.run.csv	
+arena-reservation/stat-load/v1.run.csv	4140.91,msec,task-clock,4140913349,100.00,,
+arena-reservation/stat-load/v1.run.csv	13272,,page-faults,4140913349,100.00,,
+arena-reservation/stat-load/v1.run.csv	13960668722,,cycles:u,4140913349,100.00,,
+arena-reservation/stat-load/v1.run.csv	277750981,,cycles:k,4140913349,100.00,,
+arena-reservation/stat-load/v1.run.csv	36067845867,,instructions:u,4140913349,100.00,,
+arena-reservation/stat-load/v1.run.csv	35655025,,branch-misses:u,4140913349,100.00,,
+arena-reservation/stat-load/v1.run.csv	218903465,,L1-dcache-load-misses:u,4140913349,100.00,,
+arena-reservation/stat-load/v1.run.csv	232,,probe_parser:ctxparse_v1,4140913349,100.00,,
+arena-reservation/stat-load/v2.base.csv	# started on Tue Oct  6 01:13:32 2026
+arena-reservation/stat-load/v2.base.csv	
+arena-reservation/stat-load/v2.base.csv	229.71,msec,task-clock,229710659,100.00,,
+arena-reservation/stat-load/v2.base.csv	13265,,page-faults,229710659,100.00,,
+arena-reservation/stat-load/v2.base.csv	575639161,,cycles:u,229710659,100.00,,
+arena-reservation/stat-load/v2.base.csv	193359142,,cycles:k,229710659,100.00,,
+arena-reservation/stat-load/v2.base.csv	1469721781,,instructions:u,229710659,100.00,,
+arena-reservation/stat-load/v2.base.csv	1587270,,branch-misses:u,229710659,100.00,,
+arena-reservation/stat-load/v2.base.csv	14156942,,L1-dcache-load-misses:u,229710659,100.00,,
+arena-reservation/stat-load/v2.base.csv	16,,probe_parser:ctxparse_v2,229710659,100.00,,
+arena-reservation/stat-load/v2.run.csv	# started on Tue Oct  6 01:13:32 2026
+arena-reservation/stat-load/v2.run.csv	
+arena-reservation/stat-load/v2.run.csv	4148.28,msec,task-clock,4148277101,100.00,,
+arena-reservation/stat-load/v2.run.csv	13264,,page-faults,4148277101,100.00,,
+arena-reservation/stat-load/v2.run.csv	13978106505,,cycles:u,4148277101,100.00,,
+arena-reservation/stat-load/v2.run.csv	290146257,,cycles:k,4148277101,100.00,,
+arena-reservation/stat-load/v2.run.csv	37376381406,,instructions:u,4148277101,100.00,,
+arena-reservation/stat-load/v2.run.csv	36419185,,branch-misses:u,4148277101,100.00,,
+arena-reservation/stat-load/v2.run.csv	184904957,,L1-dcache-load-misses:u,4148277101,100.00,,
+arena-reservation/stat-load/v2.run.csv	241,,probe_parser:ctxparse_v2,4148277101,100.00,,
+arena-reservation/stat-parse/p3c.base.csv	# started on Tue Oct  6 01:11:37 2026
+arena-reservation/stat-parse/p3c.base.csv	
+arena-reservation/stat-parse/p3c.base.csv	227.32,msec,task-clock,227319354,100.00,,
+arena-reservation/stat-parse/p3c.base.csv	13257,,page-faults,227319354,100.00,,
+arena-reservation/stat-parse/p3c.base.csv	571520032,,cycles:u,227319354,100.00,,
+arena-reservation/stat-parse/p3c.base.csv	193749435,,cycles:k,227319354,100.00,,
+arena-reservation/stat-parse/p3c.base.csv	1470758178,,instructions:u,227319354,100.00,,
+arena-reservation/stat-parse/p3c.base.csv	1559311,,branch-misses:u,227319354,100.00,,
+arena-reservation/stat-parse/p3c.base.csv	13852015,,L1-dcache-load-misses:u,227319354,100.00,,
+arena-reservation/stat-parse/p3c.base.csv	16,,probe_parser:ctxparse_p3c,227319354,100.00,,
+arena-reservation/stat-parse/p3c.run.csv	# started on Tue Oct  6 01:11:37 2026
+arena-reservation/stat-parse/p3c.run.csv	
+arena-reservation/stat-parse/p3c.run.csv	3980.96,msec,task-clock,3980959990,100.00,,
+arena-reservation/stat-parse/p3c.run.csv	13279,,page-faults,3980959990,100.00,,
+arena-reservation/stat-parse/p3c.run.csv	13413968296,,cycles:u,3980959990,100.00,,
+arena-reservation/stat-parse/p3c.run.csv	275122508,,cycles:k,3980959990,100.00,,
+arena-reservation/stat-parse/p3c.run.csv	39212375369,,instructions:u,3980959990,100.00,,
+arena-reservation/stat-parse/p3c.run.csv	42104198,,branch-misses:u,3980959990,100.00,,
+arena-reservation/stat-parse/p3c.run.csv	156820120,,L1-dcache-load-misses:u,3980959990,100.00,,
+arena-reservation/stat-parse/p3c.run.csv	428,,probe_parser:ctxparse_p3c,3980959990,100.00,,
+arena-reservation/stat-parse/v1.base.csv	# started on Tue Oct  6 01:11:41 2026
+arena-reservation/stat-parse/v1.base.csv	
+arena-reservation/stat-parse/v1.base.csv	229.08,msec,task-clock,229083755,100.00,,
+arena-reservation/stat-parse/v1.base.csv	13263,,page-faults,229083755,100.00,,
+arena-reservation/stat-parse/v1.base.csv	580375636,,cycles:u,229083755,100.00,,
+arena-reservation/stat-parse/v1.base.csv	194529341,,cycles:k,229083755,100.00,,
+arena-reservation/stat-parse/v1.base.csv	1470756717,,instructions:u,229083755,100.00,,
+arena-reservation/stat-parse/v1.base.csv	1582907,,branch-misses:u,229083755,100.00,,
+arena-reservation/stat-parse/v1.base.csv	13868563,,L1-dcache-load-misses:u,229083755,100.00,,
+arena-reservation/stat-parse/v1.base.csv	16,,probe_parser:ctxparse_v1,229083755,100.00,,
+arena-reservation/stat-parse/v1.run.csv	# started on Tue Oct  6 01:11:42 2026
+arena-reservation/stat-parse/v1.run.csv	
+arena-reservation/stat-parse/v1.run.csv	4324.05,msec,task-clock,4324048135,100.00,,
+arena-reservation/stat-parse/v1.run.csv	13275,,page-faults,4324048135,100.00,,
+arena-reservation/stat-parse/v1.run.csv	14583317837,,cycles:u,4324048135,100.00,,
+arena-reservation/stat-parse/v1.run.csv	280498069,,cycles:k,4324048135,100.00,,
+arena-reservation/stat-parse/v1.run.csv	42500196176,,instructions:u,4324048135,100.00,,
+arena-reservation/stat-parse/v1.run.csv	47577853,,branch-misses:u,4324048135,100.00,,
+arena-reservation/stat-parse/v1.run.csv	165416759,,L1-dcache-load-misses:u,4324048135,100.00,,
+arena-reservation/stat-parse/v1.run.csv	464,,probe_parser:ctxparse_v1,4324048135,100.00,,
+arena-reservation/stat-parse/v2.base.csv	# started on Tue Oct  6 01:11:47 2026
+arena-reservation/stat-parse/v2.base.csv	
+arena-reservation/stat-parse/v2.base.csv	226.32,msec,task-clock,226324795,100.00,,
+arena-reservation/stat-parse/v2.base.csv	13258,,page-faults,226324795,100.00,,
+arena-reservation/stat-parse/v2.base.csv	574735751,,cycles:u,226324795,100.00,,
+arena-reservation/stat-parse/v2.base.csv	197647324,,cycles:k,226324795,100.00,,
+arena-reservation/stat-parse/v2.base.csv	1469722481,,instructions:u,226324795,100.00,,
+arena-reservation/stat-parse/v2.base.csv	1580836,,branch-misses:u,226324795,100.00,,
+arena-reservation/stat-parse/v2.base.csv	13576339,,L1-dcache-load-misses:u,226324795,100.00,,
+arena-reservation/stat-parse/v2.base.csv	16,,probe_parser:ctxparse_v2,226324795,100.00,,
+arena-reservation/stat-parse/v2.run.csv	# started on Tue Oct  6 01:11:47 2026
+arena-reservation/stat-parse/v2.run.csv	
+arena-reservation/stat-parse/v2.run.csv	4194.81,msec,task-clock,4194806357,100.00,,
+arena-reservation/stat-parse/v2.run.csv	13266,,page-faults,4194806357,100.00,,
+arena-reservation/stat-parse/v2.run.csv	14148643503,,cycles:u,4194806357,100.00,,
+arena-reservation/stat-parse/v2.run.csv	275631521,,cycles:k,4194806357,100.00,,
+arena-reservation/stat-parse/v2.run.csv	43026638091,,instructions:u,4194806357,100.00,,
+arena-reservation/stat-parse/v2.run.csv	45575091,,branch-misses:u,4194806357,100.00,,
+arena-reservation/stat-parse/v2.run.csv	130068715,,L1-dcache-load-misses:u,4194806357,100.00,,
+arena-reservation/stat-parse/v2.run.csv	471,,probe_parser:ctxparse_v2,4194806357,100.00,,

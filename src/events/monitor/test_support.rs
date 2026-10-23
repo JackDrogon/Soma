@@ -42,7 +42,7 @@ pub(crate) fn registry_turn() -> RegistryTurn {
     }
 }
 
-pub(in crate::events) fn visited(core: &CoreState, payload: &NotificationData) -> Vec<(BString, Vec<u8>)> {
+pub(crate) fn visited(core: &CoreState, payload: &NotificationData) -> Vec<(BString, Vec<u8>)> {
     let mut items = Vec::new();
     for field in payload.public_fields() {
         items.push((

@@ -17,12 +17,11 @@ use crate::command::target::options::{SelectedOptionStore, scope_from_flags, sco
 use crate::config::options::{OPTIONS_TABLE, OptionEntry, OptionFlags, OptionName, OptionScope};
 use crate::kernel::error::{Code, ConfigError, Error, OptionName as ErrorOptionName};
 
-use crate::platform::bytes::build_c_string;
-use std::ffi::CStr;
+use crate::text::c_string_bytes;
 use std::ptr;
-pub const SHOW_OPTIONS_TEMPLATE: &CStr = c"#{?option_value_only,#{option_value},#{option_name}#{?option_has_array_key,[#{option_array_key}],}#{?option_is_parent,*,}#{?option_has_value, #{?option_is_string,#{q/a:option_value},#{option_value}},}}";
-pub const SHOW_HOOKS_MONITOR_TEMPLATE: &CStr = c"#{option_name}:#{hook_monitor_target}:#{hook_monitor_format}";
-pub(in crate::command) const CMD_SHOW_OPTIONS_EXEC: CmdExec = cmd_show_options_exec;
+pub const SHOW_OPTIONS_TEMPLATE: &str = "#{?option_value_only,#{option_value},#{option_name}#{?option_has_array_key,[#{option_array_key}],}#{?option_is_parent,*,}#{?option_has_value, #{?option_is_string,#{q/a:option_value},#{option_value}},}}";
+pub const SHOW_HOOKS_MONITOR_TEMPLATE: &str = "#{option_name}:#{hook_monitor_target}:#{hook_monitor_format}";
+pub(crate) const CMD_SHOW_OPTIONS_EXEC: CmdExec = cmd_show_options_exec;
 
 /// Owned option display snapshot, including array/inheritance markers and optional hook-monitor data.
 /// Separates borrowed option storage from format expansion and client output that can re-enter state.
@@ -83,8 +82,7 @@ fn cmd_show_options_snapshot(
     });
     let is_user = definition.is_none();
     if let Some(array_key) = array_key {
-        let key = build_c_string(|value| value.bytes(array_key));
-        let value = entry.to_bytes(characters, Some(key.to_bytes()), false);
+        let value = entry.to_bytes(characters, Some(c_string_bytes(array_key)), false);
         return vec![shown_option(entry, value, Some(array_key.into()), parent, is_hook, is_user, true)];
     }
     if !entry.is_array() {
@@ -94,8 +92,7 @@ fn cmd_show_options_snapshot(
     let mut snapshot = Vec::new();
     for item in entry.array_items() {
         let key = item.key();
-        let key_string = build_c_string(|value| value.bytes(&key));
-        let value = entry.to_bytes(characters, Some(key_string.to_bytes()), false);
+        let value = entry.to_bytes(characters, Some(c_string_bytes(&key)), false);
         snapshot.push(shown_option(entry, value, Some(key), parent, is_hook, is_user, true));
     }
     if snapshot.is_empty() {
@@ -386,7 +383,7 @@ fn cmd_show_options_print(
     };
     let template = arguments
         .get(b'F')
-        .unwrap_or_else(|| bstr::BStr::new(default_template.to_bytes()));
+        .unwrap_or_else(|| bstr::BStr::new(default_template.as_bytes()));
     if option.is_array
         && !option.has_value
         && arguments

@@ -5,16 +5,16 @@ use crate::format::format_single_from_target;
 use crate::kernel::error::{Error, MuxError};
 use crate::kernel::name::check_name;
 use crate::mux::session::Sessions;
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::text_diagnostics::clean_name;
 use crate::server::ServerActions;
+use crate::text::c_string_bytes;
 use bstr::BString;
 
 use crate::command::table::{CmdExec, CmdResult};
 use crate::kernel::queue_item::QueueFlow;
 use crate::language::Command;
 
-pub(in crate::command) const CMD_RENAME_SESSION_EXEC: CmdExec = cmd_rename_session_exec;
+pub(crate) const CMD_RENAME_SESSION_EXEC: CmdExec = cmd_rename_session_exec;
 /// Executes `rename-session`, port of `cmd_rename_session_exec()` in `cmd-rename-session.c`.
 /// Expands/validates the new name for `-t`, rejects duplicates, reindexes the renamed session, then
 /// updates status and emits old/new-name notification. An unchanged cleaned name does nothing.

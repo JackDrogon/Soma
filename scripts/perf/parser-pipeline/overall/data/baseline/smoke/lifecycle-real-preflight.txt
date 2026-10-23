@@ -1,0 +1,4 @@
+logging=production disabled-log checks, no logfile
+flags=PARSE_ONLY|NO_ALIAS
+TRACE real preflight default-bindings308 source_bytes=33413 commands=958 print_bytes=37231 copy_commands=958 unique_final_release=true
+TRACE real preflight synthetic10k source_bytes=945590 commands=26632 print_bytes=1032467 copy_commands=26632 unique_final_release=true

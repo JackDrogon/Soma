@@ -1,9 +1,9 @@
 use super::ScreenWriter;
+use crate::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
 use crate::emulator::screen::ScreenMode;
 use crate::emulator::writer_borrow::WriterBorrow;
 use crate::kernel::model_key::PaneKey;
 use crate::kernel::pane_id::PaneId;
-use crate::runtime::{DeadlineKind, DeadlineOwner, DueDeadline};
 
 /// Ends synchronized output on a pane and draws the lines it held back.
 pub fn screen_write_stop_sync(borrow: WriterBorrow<'_>, key: PaneKey) {

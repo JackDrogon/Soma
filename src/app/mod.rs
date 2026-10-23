@@ -4,6 +4,7 @@ pub(crate) mod core;
 mod core_owner;
 pub(crate) use core_owner::CoreOwner;
 pub(crate) mod driver;
+pub(crate) mod endpoint_owner;
 pub(crate) mod resource_census;
 
 pub mod main;

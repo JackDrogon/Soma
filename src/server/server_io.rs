@@ -91,7 +91,7 @@ impl<'a> ServerIo<'a> {
         // Step 1: startup commits only after admission; failed attempts skip output and stop.
         match lifecycle.prepare_start() {
             Ok(Some((transport, commit))) => {
-                let metadata = TaskMetadata::new(commit.source(), IoTaskKind::TtyActive);
+                let metadata = TaskMetadata::new(commit.source(), IoTaskKind::ChunkedWriter);
                 let task = TtyTask::Active(transport);
                 if IoContext::try_spawn_io_task(lifecycle.resources_mut(), tasks, metadata, task.run()).is_err()
                 {
@@ -110,7 +110,7 @@ impl<'a> ServerIo<'a> {
                 intent,
                 task,
             } => {
-                let metadata = TaskMetadata::new(source, IoTaskKind::TtyRestore);
+                let metadata = TaskMetadata::new(source, IoTaskKind::QuiesceTask);
                 let task = TtyTask::Restore(*task);
                 if IoContext::try_spawn_io_task(lifecycle.resources_mut(), tasks, metadata, task.run()).is_ok() {
                     lifecycle.commit_restore(intent);

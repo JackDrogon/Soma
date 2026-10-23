@@ -4,16 +4,16 @@ use crate::language::{ArgumentParseSpec, CmdEntryFlags, CommandId, CommandSpec, 
 
 pub static CMD_ATTACH_SESSION_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::AttachSession,
-    name: c"attach-session",
-    description: c"Attach to an existing session.",
-    alias: Some(c"attach"),
+    name: "attach-session",
+    description: "Attach to an existing session.",
+    alias: Some("attach"),
     args: ArgumentParseSpec {
-        template: c"c:dEf:rt:x",
+        template: "c:dEf:rt:x",
         lower: 0,
         upper: 0,
         cb: None,
     },
-    usage: c"[-dErx] [-c working-directory] [-f flags] [-t target-session]",
+    usage: "[-dErx] [-c working-directory] [-f flags] [-t target-session]",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec::NONE,
     flags: CmdEntryFlags::START_SERVER.union(CmdEntryFlags::READ_ONLY),
@@ -21,11 +21,11 @@ pub static CMD_ATTACH_SESSION_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_HAS_SESSION_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::HasSession,
-    name: c"has-session",
-    description: c"Check whether a session exists.",
-    alias: Some(c"has"),
+    name: "has-session",
+    description: "Check whether a session exists.",
+    alias: Some("has"),
     args: ArgumentParseSpec {
-        template: c"t:",
+        template: "t:",
         lower: 0,
         upper: 0,
         cb: None,
@@ -42,16 +42,16 @@ pub static CMD_HAS_SESSION_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_KILL_SESSION_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::KillSession,
-    name: c"kill-session",
-    description: c"Destroy one or more sessions.",
+    name: "kill-session",
+    description: "Destroy one or more sessions.",
     alias: None,
     args: ArgumentParseSpec {
-        template: c"aCgf:t:",
+        template: "aCgf:t:",
         lower: 0,
         upper: 0,
         cb: None,
     },
-    usage: c"[-aCg] [-f filter] [-t target-session]",
+    usage: "[-aCg] [-f filter] [-t target-session]",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec {
         flag: Some(b't'),
@@ -63,16 +63,16 @@ pub static CMD_KILL_SESSION_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_LIST_SESSIONS_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::ListSessions,
-    name: c"list-sessions",
-    description: c"List sessions and their state.",
-    alias: Some(c"ls"),
+    name: "list-sessions",
+    description: "List sessions and their state.",
+    alias: Some("ls"),
     args: ArgumentParseSpec {
-        template: c"F:f:O:r",
+        template: "F:f:O:r",
         lower: 0,
         upper: 0,
         cb: None,
     },
-    usage: c"[-r] [-F format] [-f filter] [-O order]",
+    usage: "[-r] [-F format] [-f filter] [-O order]",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec::NONE,
     flags: CmdEntryFlags::AFTER_HOOK,
@@ -80,16 +80,16 @@ pub static CMD_LIST_SESSIONS_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_NEW_SESSION_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::NewSession,
-    name: c"new-session",
-    description: c"Create a new session.",
-    alias: Some(c"new"),
+    name: "new-session",
+    description: "Create a new session.",
+    alias: Some("new"),
     args: ArgumentParseSpec {
-        template: c"Ac:dDe:EF:f:n:Ps:t:x:Xy:",
+        template: "Ac:dDe:EF:f:n:Ps:t:x:Xy:",
         lower: 0,
         upper: u32::MAX,
         cb: None,
     },
-    usage: c"[-AdDEPX] [-c start-directory] [-e environment] [-F format] [-f flags] [-n window-name] [-s session-name] [-t target-session] [-x width] [-y height] [shell-command [argument ...]]",
+    usage: "[-AdDEPX] [-c start-directory] [-e environment] [-F format] [-f flags] [-n window-name] [-s session-name] [-t target-session] [-x width] [-y height] [shell-command [argument ...]]",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec {
         flag: Some(b't'),
@@ -101,16 +101,16 @@ pub static CMD_NEW_SESSION_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_RENAME_SESSION_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::RenameSession,
-    name: c"rename-session",
-    description: c"Rename a session.",
-    alias: Some(c"rename"),
+    name: "rename-session",
+    description: "Rename a session.",
+    alias: Some("rename"),
     args: ArgumentParseSpec {
-        template: c"t:",
+        template: "t:",
         lower: 1,
         upper: 1,
         cb: None,
     },
-    usage: c"[-t target-session] new-name",
+    usage: "[-t target-session] new-name",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec {
         flag: Some(b't'),

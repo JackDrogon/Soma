@@ -4,7 +4,7 @@ use crate::kernel::colour::{Colour, ThemeColour};
 use crate::kernel::model_key::ClientKey;
 use crate::kernel::theme::ClientTheme;
 use crate::process::ProcessIo;
-use crate::tmux_transport::{AcceptedConnection, PeerSender, PeerTarget, Peers};
+use crate::tmux_transport::{AcceptedConnection, PeerSender, Peers};
 use jiff::Timestamp;
 use std::os::fd::OwnedFd;
 
@@ -31,11 +31,10 @@ pub fn create_client(
     peers: &mut Peers,
     io: &mut ProcessIo<'_>,
 ) -> ClientKey {
-    server_client_create_inner(core, |client_key| {
-        let dispatch = PeerTarget::ServerClient(client_key);
+    // The client keeps the peer's sender; that is how the driver routes the peer's frames to this client.
+    server_client_create_inner(core, || {
         let peer = peers.add_peer(
             connection,
-            dispatch,
             io.io()
                 .resources_mut(),
         );
@@ -47,21 +46,21 @@ pub fn create_client(
     })
 }
 
-/// Ports `server_client_create()` initialization, publishing the registry
-/// identity/owner pin before peer registration can refer to it. Then captures
-/// peer credentials, allocates ordered deadlines and installs root key-table
-/// ownership, initial timestamps and focus without terminal I/O.
+/// Ports `server_client_create()` initialization: publishes the registry identity and owner pin, registers the
+/// peer and keeps its sender -- the driver routes the peer's frames to the client holding it -- then captures
+/// peer credentials, allocates ordered deadlines and installs root key-table ownership, initial timestamps and
+/// focus without terminal I/O.
 fn server_client_create_inner(
     core: ClientBorrow<'_>,
-    add_peer: impl FnOnce(ClientKey) -> (PeerSender, (u32, u32)),
+    add_peer: impl FnOnce() -> (PeerSender, (u32, u32)),
 ) -> ClientKey {
-    let client_key = core.with_clients_mut(|clients| clients.insert_client(Box::new(Client::empty())));
+    let client_key = core.with_clients_mut(|clients| clients.insert_client(Client::empty()));
     let [repeat_order, click_order, exit_order] = [(); 3].map(|()| {
         core.mux()
             .deadlines()
             .new_deadline_order()
     });
-    let (peer, (peer_uid, peer_gid)) = add_peer(client_key);
+    let (peer, (peer_uid, peer_gid)) = add_peer();
     let creation_time = Timestamp::now();
     let key_table = KeyTableRef::lookup(core.bindings(), b"root", true).expect("root key table should exist");
     core.with_clients_mut(|clients| {
@@ -100,7 +99,7 @@ fn server_client_create_inner(
                 .set_key_table(key_table)
                 .is_none()
         );
-        crate::log_debug!("new client {client:p}");
+        crate::log_debug!("new client {client_key:#x}");
     });
     client_key
 }
@@ -125,7 +124,7 @@ mod tests {
     /// C server-client.c:400,408 frees TTY before final unref; Rust currently waits for close before Closed.
     #[test]
     fn repeated_terminal_loss_waits_for_native_close_before_closed_notice_and_reclaim() {
-        use crate::runtime::{ModelLink, UnregisteredResource};
+        use crate::runtime::UnregisteredResource;
         use std::cell::Cell;
         use std::io::Read;
         use std::os::unix::net::UnixStream;
@@ -149,7 +148,7 @@ mod tests {
             let io = io.io();
             let resource = io
                 .resources_mut()
-                .try_register(UnregisteredResource::fd(terminal.into()), ModelLink::Role)
+                .try_register(UnregisteredResource::fd(terminal.into()))
                 .unwrap();
             (
                 io.resources()
@@ -762,8 +761,6 @@ mod tests {
 
     mod creation {
         use super::*;
-        use std::cell::Cell;
-        use std::panic::{AssertUnwindSafe, catch_unwind};
 
         /// Given an inherited blocking socket, when registered, then it becomes nonblocking and owns a client pin.
         #[test]
@@ -814,38 +811,35 @@ mod tests {
             );
         }
 
-        /// Given a peer factory, when a client is created, then identity is published before peer registration.
+        /// Given a peer factory, when a client is created, then the client keeps that peer's sender -- the driver
+        /// routes the peer's frames by it -- and is published in dispatch order with its owner pin.
         #[test]
-        fn identity_precedes_peer_registration() {
+        fn the_new_client_keeps_its_peer() {
             // Given
+            let runtime = crate::runtime::build_current_thread().unwrap();
+            let _entered = runtime.enter();
             let core = crate::app::core::test_support::test_core();
             let clients = core.client_borrow();
-            let registered = Cell::new(None);
+            let mut peers = Peers::new(std::sync::Arc::default());
+            let mut resources = crate::runtime::IoResources::default();
+            let sender = crate::tmux_transport::test_support::closed_sender(&mut peers, &mut resources);
+            let peer_id = sender.id();
 
             // When
-            let result = catch_unwind(AssertUnwindSafe(|| {
-                server_client_create_inner(clients, |key| {
-                    assert!(
-                        clients.with_clients(|clients| clients
-                            .client(key)
-                            .is_some()),
-                        "peer saw no client"
-                    );
-                    registered.set(Some(key));
-                    panic!("stop before registering a real peer");
-                });
-            }));
+            let key = server_client_create_inner(clients, || (sender, (0, 0)));
 
             // Then
-            assert!(result.is_err(), "fixture unexpectedly registered a real peer");
-            let key = registered
-                .get()
-                .expect("peer registration did not run");
+            let held = clients.with_clients(|clients| {
+                clients
+                    .client(key)
+                    .and_then(Client::peer_id)
+            });
+            assert_eq!(held, Some(peer_id), "the client does not hold its peer");
             assert_eq!(clients.with_clients(|clients| clients.client_pins(key)), Some(1), "owner pin missing");
             assert_eq!(
                 clients.with_clients(|clients| clients.client_keys()),
                 [key],
-                "the registered client must already be in dispatch order"
+                "the new client is not in dispatch order"
             );
         }
     }

@@ -6,7 +6,7 @@ use crate::emulator::screen_write::ScreenWriter;
 use crate::kernel::option_choices::{CursorStyleChoice, ExtendedKeys};
 
 /// DEC mode numbers are decoded once; aliases share their screen operation.
-pub(in crate::emulator::input) enum DecMode {
+pub(crate) enum DecMode {
     Flag(ScreenMode),
     Columns132,
     Origin,
@@ -49,7 +49,7 @@ impl From<u32> for DecMode {
 }
 
 /// DECRQM wire states; this implementation has no permanently set mode.
-pub(in crate::emulator::input) enum ModeState {
+pub(crate) enum ModeState {
     Unknown = 0,
     Set = 1,
     Reset = 2,
@@ -63,14 +63,14 @@ impl From<bool> for ModeState {
 }
 
 /// ANSI and DEC mode operations on the screen; the screen remains the flag owner.
-pub(in crate::emulator::input) struct InputModes<'a> {
+pub(crate) struct InputModes<'a> {
     input: InputBorrow<'a>,
     parser: &'a mut InputParser,
 }
 
 impl<'a> InputModes<'a> {
     /// Borrows parser mode parameters for synchronous updates on the parser's started writer.
-    pub(in crate::emulator::input) fn new(input: InputBorrow<'a>, parser: &'a mut InputParser) -> Self {
+    pub(crate) fn new(input: InputBorrow<'a>, parser: &'a mut InputParser) -> Self {
         Self {
             input,
             parser,
@@ -78,7 +78,7 @@ impl<'a> InputModes<'a> {
     }
 
     /// CSI > 4 ; Pv m: the extended key mode, if `extended-keys` allows one.
-    pub(in crate::emulator::input) fn csi_dispatch_modset(&mut self, writer: &mut ScreenWriter<'_>) {
+    pub(crate) fn csi_dispatch_modset(&mut self, writer: &mut ScreenWriter<'_>) {
         if self
             .parser
             .params()
@@ -108,11 +108,7 @@ impl<'a> InputModes<'a> {
     }
 
     /// The DECRQM answer for a decoded private mode.
-    pub(in crate::emulator::input) fn private_mode_state(
-        &mut self,
-        writer: &mut ScreenWriter<'_>,
-        mode: DecMode,
-    ) -> ModeState {
+    pub(crate) fn private_mode_state(&mut self, writer: &mut ScreenWriter<'_>, mode: DecMode) -> ModeState {
         let screen = writer.screen();
         let flag = match mode {
             DecMode::Flag(flag) | DecMode::Mouse(flag) => flag,
@@ -171,7 +167,7 @@ impl<'a> InputModes<'a> {
     }
 
     /// SM/RM share their mode list; mode 34 reverses cursor visibility.
-    pub(in crate::emulator::input) fn set_ansi_modes(&mut self, writer: &mut ScreenWriter<'_>, enabled: bool) {
+    pub(crate) fn set_ansi_modes(&mut self, writer: &mut ScreenWriter<'_>, enabled: bool) {
         let count = self
             .parser
             .params()
@@ -201,7 +197,7 @@ impl<'a> InputModes<'a> {
     /// DECSET/DECRST use the same decoded operations, including reset-only mouse highlighting.
     /// Port of `input_csi_dispatch_sm_private()` and `input_csi_dispatch_rm_private()`;
     /// operations remain in parameter order, with writer release around reentrant theme lookup.
-    pub(in crate::emulator::input) fn set_private_modes(
+    pub(crate) fn set_private_modes(
         &mut self,
         writer: &mut ScreenWriter<'_>,
         enabled: bool,

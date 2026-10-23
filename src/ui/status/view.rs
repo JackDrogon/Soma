@@ -1,4 +1,5 @@
 use crate::config::options::OptionOwner;
+use crate::deadline::{DeadlineKind, DeadlineOwner};
 use crate::emulator::screen::Screen;
 use crate::emulator::screen_write::ScreenWriter;
 use crate::format::format_draw;
@@ -15,7 +16,6 @@ use crate::kernel::model_key::{ClientKey, SessionKey};
 use crate::kernel::mouse::{MouseEvent, mouse_button};
 use crate::kernel::style::{Align, Style};
 use crate::kernel::style_line::StyleLine;
-use crate::runtime::{DeadlineKind, DeadlineOwner};
 use crate::tty::TtyFlags;
 use crate::ui::UiBorrow;
 use crate::ui::prompt::{
@@ -23,8 +23,6 @@ use crate::ui::prompt::{
     PromptKeyAction, PromptKeyResult, options::PromptOptions, prompt_update_input,
 };
 use crate::ui::status::prompt_spec::StatusPromptSpec;
-use std::ffi::CStr;
-use std::ptr;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -596,10 +594,10 @@ impl<'a> StatusView<'a> {
                 {
                     client.request_redraw_of(ClientFlags::REDRAW_STATUS);
                 }
-                Some((session, view.status_deadline_order(), ptr::from_ref(client) as usize))
+                Some((session, view.status_deadline_order()))
             })
             .expect("status timer client disappeared");
-        let Some((session, order, address)) = state else { return };
+        let Some((session, order)) = state else { return };
         let interval = self
             .ui
             .formats()
@@ -616,7 +614,7 @@ impl<'a> StatusView<'a> {
                     Instant::now() + Duration::from_secs(interval as u64),
                 );
         }
-        crate::log_debug!("client 0x{:x}, status interval {}", address, interval as i32);
+        crate::log_debug!("client {client_key:#x}, status interval {}", interval as i32);
     }
 
     /// Computes message geometry without holding a client borrow during style expansion.
@@ -887,16 +885,12 @@ impl<'a> StatusView<'a> {
         };
         let options = PromptOptions {
             target: target.copied(),
-            prompt: message.map_or_else(Default::default, |message| {
-                message
-                    .to_bytes()
-                    .into()
-            }),
-            input: input.map_or_else(Default::default, |input| {
-                input
-                    .to_bytes()
-                    .into()
-            }),
+            prompt: message
+                .unwrap_or_default()
+                .into(),
+            input: input
+                .unwrap_or_default()
+                .into(),
             kind: prompt_kind,
             flags,
             continuation: Some(continuation),
@@ -944,13 +938,13 @@ impl<'a> StatusView<'a> {
     /// Expands input without a client borrow, then updates the current prompt.
     /// Port of `status_prompt_update()`; absent clients/prompts do nothing and absent text means empty bytes.
     /// Format callbacks may replace the prompt; commits to the then-current prompt and requests status redraw.
-    pub fn update_prompt(&self, client_key: ClientKey, message: Option<&CStr>, input: Option<&CStr>) {
+    pub fn update_prompt(&self, client_key: ClientKey, message: Option<&[u8]>, input: Option<&[u8]>) {
         let target = self
             .ui
             .with_client_view_mut(client_key, |view| {
                 let prompt = view.prompt_mut()?;
                 let target = prompt.update_target();
-                prompt.set_message(message.map_or(b"".as_slice(), CStr::to_bytes));
+                prompt.set_message(message.unwrap_or_default());
                 Some(target)
             })
             .flatten();
@@ -960,7 +954,7 @@ impl<'a> StatusView<'a> {
                 .formats(),
             &target,
             no_format,
-            input.map_or(b"".as_slice(), CStr::to_bytes),
+            input.unwrap_or_default(),
         );
         self.ui
             .with_client_and_view_mut(client_key, |client, view| {
@@ -1533,8 +1527,8 @@ mod tests {
                 client,
                 StatusPromptSpec {
                     target: None,
-                    message: Some(c"Search: "),
-                    input: Some(c"initial"),
+                    message: Some(b"Search: "),
+                    input: Some(b"initial"),
                     flags: PromptFlags::INCREMENTAL,
                     kind: crate::ui::prompt::PromptKind::PROMPT_TYPE_SEARCH,
                 },
@@ -1597,7 +1591,7 @@ mod tests {
                     client,
                     StatusPromptSpec {
                         target: None,
-                        message: Some(c"Accept: "),
+                        message: Some(b"Accept: "),
                         input: None,
                         flags: PromptFlags::SINGLE | PromptFlags::ACCEPT | PromptFlags::INCREMENTAL,
                         kind: crate::ui::prompt::PromptKind::PROMPT_TYPE_COMMAND,
@@ -1665,7 +1659,7 @@ mod tests {
                 client,
                 StatusPromptSpec {
                     target: None,
-                    message: Some(c"Input: "),
+                    message: Some(b"Input: "),
                     input: None,
                     flags: PromptFlags::empty(),
                     kind: crate::ui::prompt::PromptKind::PROMPT_TYPE_COMMAND,
@@ -1740,7 +1734,7 @@ mod tests {
                     client,
                     StatusPromptSpec {
                         target: None,
-                        message: Some(c"Input: "),
+                        message: Some(b"Input: "),
                         input: None,
                         flags: PromptFlags::empty(),
                         kind: crate::ui::prompt::PromptKind::PROMPT_TYPE_COMMAND,
@@ -1749,8 +1743,8 @@ mod tests {
                     None,
                 );
                 assert_eq!(accept, PromptAutoAccept::Skip);
-                let initial = std::ffi::CString::new(input.unwrap_or_default()).unwrap();
-                StatusView::new(ui).update_prompt(client, Some(c"Input: "), Some(&initial));
+                let initial = input.unwrap_or_default();
+                StatusView::new(ui).update_prompt(client, Some(b"Input: "), Some(initial));
 
                 // When
                 let key = Key::from_char(if input.is_some() { '\r' } else { '\u{1b}' });
@@ -1806,7 +1800,7 @@ mod tests {
                 client,
                 StatusPromptSpec {
                     target: None,
-                    message: Some(c"Input: "),
+                    message: Some(b"Input: "),
                     input: None,
                     flags: PromptFlags::empty(),
                     kind: crate::ui::prompt::PromptKind::PROMPT_TYPE_COMMAND,
@@ -1871,7 +1865,7 @@ mod tests {
                 client,
                 StatusPromptSpec {
                     target: None,
-                    message: Some(c"Input: "),
+                    message: Some(b"Input: "),
                     input: None,
                     flags: PromptFlags::empty(),
                     kind: crate::ui::prompt::PromptKind::PROMPT_TYPE_COMMAND,

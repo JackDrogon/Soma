@@ -326,7 +326,7 @@ pub(super) fn format_cb_client_created(tree: &mut FormatTree) -> Option<i64> {
 /// Port of `format_cb_client_mode_format()`; produces `#{client_mode_format}` as the client mode template.
 /// Needs no target and shares the template with the mode descriptor.
 pub(super) fn format_cb_client_mode_format(_tree: &mut FormatTree) -> Option<BString> {
-    Some(literal_value(WINDOW_CLIENT_DEFAULT_FORMAT.to_bytes()))
+    Some(literal_value(WINDOW_CLIENT_DEFAULT_FORMAT.as_bytes()))
 }
 
 #[cfg(test)]
@@ -339,7 +339,7 @@ mod tests {
         let core = crate::app::core::test_support::test_core();
         let client = core
             .client_borrow()
-            .with_clients_mut(|clients| clients.insert_client(Box::new(Client::empty())));
+            .with_clients_mut(|clients| clients.insert_client(Client::empty()));
         let mut tree = crate::format::test_support::tree(&core);
         tree.defaults_by_key(Some(client), None, None, None);
         assert_eq!(format_cb_client_termname(&mut tree), None);

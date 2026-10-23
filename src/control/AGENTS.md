@@ -3,7 +3,7 @@
 ## 概览
 
 tmux control mode（`-C`/`-CC`）的公开文本协议：命令行读入、回复分帧、pane 输出与异步通知。与
-`src/tmux_transport/` 的私有 imsg 无关，这里的输出格式本身就是兼容性契约。
+`crates/soma-tmux-transport/` 的私有 imsg 无关，这里的输出格式本身就是兼容性契约。
 
 ## 文件地图
 
@@ -26,7 +26,7 @@ tmux control mode（`-C`/`-CC`）的公开文本协议：命令行读入、回�
 | `ControlOutput`、`ImmediateControlOutput`、`ControlEndpoint`：描述符分类、即时输出失败封装与共享 endpoint 所有权 | `transport/control_output.rs`、`transport/control_endpoint.rs` |
 | transport 模块装配 | `transport/mod.rs` |
 
-描述符 I/O 经 `src/runtime/native_endpoint/`；上游对照 `control.c`、`control-notify.c` 与
+描述符 I/O 经 `crates/soma-runtime/src/native_endpoint/`；上游对照 `control.c`、`control-notify.c` 与
 `regress/control-client-sanity.sh`。
 
 ## 局部约束

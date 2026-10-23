@@ -1,5 +1,5 @@
 use crate::command::target::{FindFlags, TargetKind};
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 
 /// Attachment options shared by attach-session and new-session's existing-session branch.
 #[derive(Clone, Copy, Default)]

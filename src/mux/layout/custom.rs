@@ -19,8 +19,8 @@ use crate::mux::ModelRegistry;
 use crate::mux::layout::LayoutTree;
 use crate::mux::mux_state::MuxState;
 pub use crate::mux::window::LayoutCellKind;
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::json::{self, Node};
+use crate::text::c_string_bytes;
 
 use crate::mux::layout::layout_print_tree;
 use crate::mux::window::{
@@ -1519,7 +1519,6 @@ mod tests {
 
     use crate::app::core::test_support::test_core;
     use crate::events::{Events, probe};
-    use crate::kernel::slots::GenerationalKey;
     use crate::mux::layout::test_support::split_window;
     use crate::mux::window::Windows;
 
@@ -1735,7 +1734,7 @@ mod tests {
         use std::collections::BTreeMap;
 
         use crate::kernel::error::Message;
-        use crate::kernel::slots::GenerationalKey;
+        use crate::kernel::slots::Key;
 
         use super::super::{
             CustomLayout, LayoutParseContext, LayoutTree, LegacyLayoutParser, parse_checksum_header,
@@ -1965,11 +1964,24 @@ mod tests {
                     .tree
                     .geometry(applied);
                 assert_eq!(geometry.sx, 80);
-                for slot in applied.slot() + 1..=applied.slot() + 3 {
+                for slot in applied
+                    .data()
+                    .slot()
+                    + 1
+                    ..=applied
+                        .data()
+                        .slot()
+                        + 3
+                {
                     let next = context
                         .tree
                         .create(None);
-                    assert_eq!(next.slot(), slot, "all candidate slots must be reusable");
+                    assert_eq!(
+                        next.data()
+                            .slot(),
+                        slot,
+                        "all candidate slots must be reusable"
+                    );
                 }
             }
         }
@@ -2420,7 +2432,7 @@ mod tests {
 
         static RESIZING_MODE: ModeFixture = {
             let mut mode =
-                ModeFixture::new(&RESIZING_MODE, c"resizing", WindowPanesFlags::empty(), test_mode_free);
+                ModeFixture::new(&RESIZING_MODE, "resizing", WindowPanesFlags::empty(), test_mode_free);
             mode.set_resize(Some(record_resize));
             mode
         };

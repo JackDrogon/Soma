@@ -10,13 +10,13 @@ use crate::mux::alerts::Alerts;
 use crate::mux::session::Sessions;
 use crate::mux::window::Panes;
 use crate::mux::window::{PaneFlags, ScrollbarMode, ScrollbarPosition};
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::log::LogBytes;
 use crate::server::ServerActions;
 use crate::server::ServerSessions;
 use crate::server::layout_fix::fix_panes;
 use crate::server::pane_create::pane_scrollbar_style;
 use crate::server::window_resizes::WindowResizes;
+use crate::text::c_string_bytes;
 use crate::ui::redraw::ScreenRedraw;
 use crate::ui::redraw::WindowBorder;
 use crate::ui::status::view::StatusView;
@@ -449,9 +449,9 @@ mod tests {
         use crate::client::test_support::{
             install_status_deadline_orders, register_test_client, register_test_client_with_session, session,
         };
+        use crate::deadline::{DeadlineKind, DeadlineOwner};
         use crate::events::{Events, probe};
         use crate::kernel::client_flags::ClientFlags;
-        use crate::runtime::{DeadlineKind, DeadlineOwner};
         use std::cell::Cell;
         use std::rc::Rc;
 
@@ -1253,7 +1253,7 @@ mod tests {
                 .client_borrow()
                 .with_clients_mut(|clients| {
                     (0..3)
-                        .map(|_| clients.insert_client(Box::new(Client::empty())))
+                        .map(|_| clients.insert_client(Client::empty()))
                         .collect::<Vec<_>>()
                 });
             let mut visited = Vec::new();
@@ -1265,7 +1265,7 @@ mod tests {
                     core.client_borrow()
                         .with_clients_mut(|clients| {
                             assert!(clients.detach_client(client_keys[1]), "second client remains active");
-                            clients.insert_client(Box::new(Client::empty()));
+                            clients.insert_client(Client::empty());
                         });
                 }
             });
@@ -1293,7 +1293,7 @@ mod tests {
                 Default::default(),
             );
             mux.with_registry_mut(|registry| {
-                let key = registry.insert_window(Box::new(window));
+                let key = registry.insert_window(window);
                 registry
                     .window_mut(key)
                     .unwrap()

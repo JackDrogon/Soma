@@ -4,12 +4,14 @@
 # -> move the test into the definition file -> production observation of the same fact) and none fit without weakening
 # an assertion or changing which layer the test exercises. Remove an entry as soon as a production observation exists.
 
-# Boundary states production cannot reach in a test: a generation one short of exhaustion (natural advance is ~2^32
-# reuses), a write sequence at u64::MAX, and Calendar inputs for several fixed locales (the only production constructor
-# reads process-wide LC_* variables).
-src/kernel/slots/generational_slots.rs	item	impl<T> Slot<T> {
-src/kernel/slots/generational_slots.rs	item	pub(crate) fn slots_mut(&mut self) -> &mut Vec<Slot<T>> {
-src/runtime/flow/write_protocol.rs	item	pub(crate) const fn new(sequence: u64) -> Self {
+# Boundary states production cannot reach in a test: a write sequence at u64::MAX, and Calendar inputs for several fixed
+# locales (the only production constructor reads process-wide LC_* variables). (The slot-generation accessors were
+# removed in runtime-extraction R1: the exhaustion test now lives in the slots' own file and sets the field directly.)
+crates/soma-runtime/src/flow/write_protocol.rs	item	pub(crate) const fn new(sequence: u64) -> Self {
+
+# Test-only key fabrication generated into each consumer by `key_type!` (docs/slots-design.md §2.1): the macro emits it
+# under the consumer's own `cfg(test)`, so production code of every key type cannot forge keys.
+crates/soma-slots/src/key.rs	item	impl $name {
 src/platform/time_locale.rs	item	pub(crate) fn new(locale: Locale) -> Self {
 
 # Lifecycle witness: the emulator fixture counts every issued input owner, including orphaned registrations no pane

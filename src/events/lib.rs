@@ -4,6 +4,7 @@
 
 use soma_client::client;
 use soma_config::config;
+use soma_deadline::deadline;
 use soma_emulator::emulator;
 use soma_format::format;
 use soma_kernel::kernel;
@@ -13,7 +14,8 @@ use soma_parser::parser;
 use soma_platform::platform;
 use soma_platform::{fatalx, log_debug};
 use soma_queue::queue;
-use soma_runtime::runtime;
+use soma_runtime as runtime;
+use soma_text::text;
 
 #[path = "mod.rs"]
 pub mod events;

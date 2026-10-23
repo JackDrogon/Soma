@@ -1,5 +1,68 @@
+use std::io::Write;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::time::Duration;
+
+use crate::app::driver::RoleDriver;
+use crate::runtime::NativeEndpoint;
+
+type EndpointEdit<'a> = &'a mut (dyn FnMut(&mut NativeEndpoint) + 'a);
+
+/// Read fixture bytes through a real peer and the ordinary endpoint service, without routing owner callbacks.
+pub(crate) async fn receive_input(
+    driver: &mut RoleDriver,
+    mut with_endpoint: impl FnMut(EndpointEdit<'_>),
+    peer: &mut UnixStream,
+    bytes: &[u8],
+) {
+    let mut expected_length = bytes.len();
+    with_endpoint(&mut |endpoint| {
+        expected_length += endpoint
+            .ingress()
+            .len()
+    });
+    peer.write_all(bytes)
+        .expect("fixture input");
+    with_endpoint(&mut |endpoint| {
+        let mut io = driver.io_context();
+        let (resources, ready) = io
+            .io()
+            .resources_and_endpoint_ready();
+        endpoint.open(resources, ready);
+    });
+    for _ in 0..16 {
+        let mut received = 0;
+        with_endpoint(&mut |endpoint| {
+            received = endpoint
+                .ingress()
+                .len()
+        });
+        if received == expected_length {
+            return;
+        }
+        tokio::time::timeout(Duration::from_millis(250), driver.wait_for_progress())
+            .await
+            .expect("fixture endpoint made no progress")
+            .expect("fixture endpoint progress");
+        driver.dispatch_endpoint_turn(|_, source| {
+            with_endpoint(&mut |endpoint| {
+                if endpoint.is_source(source) {
+                    let _ = endpoint.service();
+                }
+            });
+        });
+    }
+    with_endpoint(&mut |endpoint| {
+        assert_eq!(
+            endpoint
+                .ingress()
+                .len(),
+            expected_length,
+            "fixture input was not read"
+        );
+    });
+}
 
 /// Completes one production terminal-input protocol step with command dispatch between prepare and drain.
 pub(crate) fn terminal_input_next(
@@ -29,10 +92,9 @@ pub(crate) fn terminal_input_next(
 
 /// An inactive switch continuation for fixtures that need an owner but no input policy.
 pub(crate) fn inert_prompt_continuation() -> crate::ui::prompt::PromptContinuation {
-    use crate::kernel::slots::GenerationalKey;
     crate::ui::prompt::PromptContinuation::Switch(crate::ui::mode::id::ModeId::new(
         crate::kernel::model_key::PaneKey::from_parts(1, 1).expect("nonzero fixture generation"),
-        crate::runtime::ModeInstance::new(1).expect("nonzero fixture instance"),
+        crate::deadline::ModeInstance::new(1).expect("nonzero fixture instance"),
     ))
 }
 
@@ -72,10 +134,7 @@ pub(crate) fn connect_client(
     driver: &mut super::driver::RoleDriver,
     fd: std::os::fd::OwnedFd,
 ) -> crate::kernel::model_key::ClientKey {
-    let (mut io, peers) = driver.io_context_and_peers();
-    let key = crate::client::create_client_from_fd(core.client_borrow(), fd, peers, io.process_io());
-    crate::server::client_lifecycle::initialize_view(core.server_borrow(), key);
-    key
+    super::role::server::adopt_client_socket(core, driver, fd)
 }
 
 /// A driver I/O owner constructed around an isolated production role root.

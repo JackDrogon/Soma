@@ -155,13 +155,13 @@ fn prompt_format_tree<'tree>(
     let flag_names = prompt
         .flags
         .format_names();
-    tree.add(b"prompt_flags", |message| message.bytes(flag_names.as_bytes()));
+    tree.add(b"prompt_flags", |message| message.bytes(&flag_names));
     tree.add(b"prompt_type", |message| {
         message.bytes(
             prompt
                 .r#type
                 .name()
-                .to_bytes(),
+                .as_bytes(),
         )
     });
     if prompt

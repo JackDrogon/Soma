@@ -68,7 +68,7 @@ mod tests {
                 );
                 let mut windows = Vec::new();
                 for link in [first, second] {
-                    let key = registry.insert_window(Box::new(window_empty()));
+                    let key = registry.insert_window(window_empty());
                     let window = registry
                         .window_mut(key)
                         .unwrap();

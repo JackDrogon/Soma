@@ -12,7 +12,7 @@ use crate::kernel::target::ResolvedTarget;
 use crate::mux::mux_state::MuxState;
 use crate::platform::text_diagnostics::LoggedCharacterTable;
 use crate::ui::UiBorrow;
-use crate::ui::mode::list::{TreeItem, TreeNodeId};
+use crate::ui::mode::list::{ObjectTag, TreeItem, TreeNodeId};
 use bstr::{BStr, BString};
 use std::{ptr, rc::Rc};
 
@@ -323,7 +323,7 @@ impl<'a> CustomizeOptions<'a> {
                 .add(
                     Some(top),
                     TreeItem::Customize(Rc::from(item)),
-                    array_item.tag,
+                    ObjectTag::Value(array_item.tag),
                     &display_name,
                     Some(&text),
                     true,
@@ -503,7 +503,7 @@ impl<'a> CustomizeOptions<'a> {
             .add(
                 Some(top),
                 TreeItem::Customize(Rc::from(item)),
-                option.tag,
+                ObjectTag::Value(option.tag),
                 &option.name,
                 expanded_text
                     .as_ref()
@@ -534,7 +534,7 @@ impl<'a> CustomizeOptions<'a> {
         let top = self
             .mode
             .tree()
-            .add(None, TreeItem::None, tag, title, None, false);
+            .add(None, TreeItem::None, ObjectTag::Value(tag), title, None, false);
         self.mode
             .tree()
             .disable_tag(top);

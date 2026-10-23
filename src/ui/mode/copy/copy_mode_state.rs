@@ -26,7 +26,6 @@ use crate::runtime::DeadlineDispatchOrder;
 use crate::text::utf8::Utf8Char;
 use crate::ui::mode::{id::ModeId, state::ModeStateScreen};
 use bstr::BString;
-use std::ffi::CString;
 use std::rc::Rc;
 
 /// A copy-owned screen, shared read-only while pane output re-enters mode formats.
@@ -903,7 +902,7 @@ impl CopyModeState {
         &self.backing
     }
     /// Shares the same backing screen without retaining a state borrow; release before any backing write.
-    pub(in crate::ui) fn backing_screen(&self) -> Rc<Screen> {
+    pub(crate) fn backing_screen(&self) -> Rc<Screen> {
         self.backing
             .snapshot()
     }
@@ -2093,7 +2092,7 @@ impl CopyModeState {
     /// Returns `None` when extraction collects no nonpadding cells; collected empty cells still produce a value.
     /// Does not mutate mode state.
     /// State portion of `window_copy_get_word()`.
-    pub(super) fn word_at(&self, word_separators: &[u8], grid: &Grid, x: u32, y: u32) -> Option<CString> {
+    pub(super) fn word_at(&self, word_separators: &[u8], grid: &Grid, x: u32, y: u32) -> Option<BString> {
         let row = self.visible_row(grid, y);
         format_grid_word(word_separators, grid, x, row)
     }
@@ -2101,14 +2100,14 @@ impl CopyModeState {
     /// Extract a viewport-relative row through its last used cell, preserving tabs and skipping padding.
     /// Returns `None` when no nonpadding cell is collected; collected empty cells still produce a value.
     /// Does not change state. State portion of `window_copy_get_line()`.
-    pub(super) fn line_at(&self, grid: &Grid, y: u32) -> Option<CString> {
+    pub(super) fn line_at(&self, grid: &Grid, y: u32) -> Option<BString> {
         grid.line_text(self.visible_row(grid, y))
     }
 
     /// Read a live-screen-row hyperlink using `pane_screen`'s link table, not the scrolled viewport offset.
     /// Returns `None` for absent link storage, missing links or unusable padding; backs over padding to its character.
     /// State portion of `window_copy_get_hyperlink()`.
-    pub(super) fn hyperlink_at(&self, grid: &Grid, pane_screen: &Screen, x: u32, y: u32) -> Option<CString> {
+    pub(super) fn hyperlink_at(&self, grid: &Grid, pane_screen: &Screen, x: u32, y: u32) -> Option<BString> {
         grid.hyperlink_uri(x, grid.history_size() + y, pane_screen.hyperlinks()?)
     }
 
@@ -2624,11 +2623,11 @@ mod tests {
             let word = state
                 .word_at(b"- ", &grid, 1, 0)
                 .unwrap();
-            assert_eq!(word.as_bytes(), b"one");
+            assert_eq!(word.as_slice(), b"one");
             let word = state
                 .word_at(b" ", &grid, 1, 0)
                 .unwrap();
-            assert_eq!(word.as_bytes(), b"one-two");
+            assert_eq!(word.as_slice(), b"one-two");
         }
     }
 

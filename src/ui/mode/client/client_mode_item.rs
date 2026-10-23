@@ -322,7 +322,7 @@ impl ClientModeItem {
             .iter()
             .take(height as usize)
         {
-            let format = crate::platform::bytes::c_string_bytes(line);
+            let format = crate::text::c_string_bytes(line);
             let expanded = ft.expand(format);
             ui.with_writer(|borrow| {
                 draw.write(borrow, |writer| {

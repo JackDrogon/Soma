@@ -58,7 +58,7 @@ pub fn clear_prompt(server: ServerBorrow<'_>, key: PaneKey) {
             PanePromptNotification::Closed,
             key,
             kind.name()
-                .to_bytes(),
+                .as_bytes(),
         );
         crate::server::event_dispatch::fire(server, notification);
     }

@@ -35,7 +35,7 @@ use crate::platform::log::LogBytes;
 use crate::kernel::error::bytes::build_bytes;
 use crate::kernel::key::Key;
 use crate::kernel::key::KeyModifiers;
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 
 /// Result of local prompt editing, separating completed edits from operations requiring owner orchestration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -307,7 +307,7 @@ impl Prompt {
                 .index = None;
             formats.defaults_by_key(None, None, None, None);
         }
-        let input_bytes = crate::platform::bytes::c_string_bytes(&options.input);
+        let input_bytes = c_string_bytes(&options.input);
         let input = if options
             .flags
             .contains(PromptFlags::NO_FORMAT)

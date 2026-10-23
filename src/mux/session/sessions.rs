@@ -5,6 +5,7 @@ use rustix::termios::Termios;
 use tokio::time::Instant;
 
 use crate::config::options::{OptionOwner, OptionStore};
+use crate::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
 use crate::kernel::DeferredFree;
 use crate::kernel::environment::Environment;
 use crate::kernel::error::{MuxError, Result, WinLinkIndexFormat};
@@ -15,9 +16,8 @@ use crate::mux::MuxBorrow;
 use crate::mux::options::OptionViews;
 use crate::mux::sort::sort_get_sessions;
 use crate::mux::window::{CurrentLinkChange, WinLinkFlags, WinLinkMap, Windows};
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::log::{LogBytes, log_enabled};
-use crate::runtime::{DeadlineKind, DeadlineOwner, DueDeadline};
+use crate::text::c_string_bytes;
 
 use super::{Session, SessionTime};
 
@@ -134,7 +134,7 @@ impl<'a> Sessions<'a> {
             }
         };
         // Step 2: bind storage without publishing its name or sampling creation time yet.
-        let mut owner = Box::new(Session::create(init, id, name, SessionTime::default()));
+        let mut owner = Session::create(init, id, name, SessionTime::default());
         owner.initialize_lock(lock_order);
         input.with_registry_mut(|registry| {
             let key = registry.insert_session(owner);
@@ -235,7 +235,7 @@ impl<'a> Sessions<'a> {
 
     /// Rechecks pins at the turn boundary and transfers the reclaimable owner to its lifecycle use case.
     /// Port of `session_free()`; stale keys or newly acquired pins leave storage untouched.
-    pub fn take_reclaimable_session(&self, key: SessionKey) -> Option<Box<Session>> {
+    pub fn take_reclaimable_session(&self, key: SessionKey) -> Option<Session> {
         let logging = log_enabled();
         let entry = self
             .input
@@ -721,12 +721,12 @@ mod tests {
 
     use crate::app::role::server::tests::message::global_options_guard;
     use crate::config::options::OptionStore;
+    use crate::deadline::{DeadlineKind, DeadlineOwner, Deadlines};
     use crate::kernel::mux_id::SessionId;
-    use crate::kernel::slots::GenerationalKey;
+    use crate::kernel::slots::Key;
     use crate::mux::session::fixtures::register_session;
     use crate::mux::session::tests::{RegisteredSession, insert_session};
     use crate::mux::test_support::{quiet_window, session_init};
-    use crate::runtime::{DeadlineKind, DeadlineOwner, Deadlines};
     use crate::server::session_links;
 
     use super::*;
@@ -843,7 +843,7 @@ mod tests {
                         .adjacent_winlink(session, true, false),
                     None
                 );
-                let window = Box::new(crate::mux::window::test_support::window_empty());
+                let window = crate::mux::window::test_support::window_empty();
                 let window_key = registry.insert_window(window);
                 registry
                     .window_mut(window_key)
@@ -1790,8 +1790,22 @@ mod tests {
             .unwrap();
         drop(old_owner);
         let replacement_key = insert_session(core, 1);
-        assert_eq!(replacement_key.slot(), old_key.slot());
-        assert_ne!(replacement_key.generation(), old_key.generation());
+        assert_eq!(
+            replacement_key
+                .data()
+                .slot(),
+            old_key
+                .data()
+                .slot()
+        );
+        assert_ne!(
+            replacement_key
+                .data()
+                .generation(),
+            old_key
+                .data()
+                .generation()
+        );
 
         assert!(mux.with_registry(|registry| {
             registry

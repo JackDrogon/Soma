@@ -216,7 +216,6 @@ impl QueueStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernel::slots::GenerationalKey;
     use crate::queue::{ItemLifecycle, QueueItemKind, QueueState};
     use std::rc::Rc;
 

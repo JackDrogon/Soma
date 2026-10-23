@@ -26,13 +26,13 @@ use std::rc::{Rc, Weak};
 use super::tree_draw::TreeDraw;
 use super::tree_help::TreeHelp;
 use super::tree_model::{ModeTreeLine, ModeTreeState, SwapDirection, TreeModel, TreeSearch, WeakTreeModel};
-use super::{LinkSwap, ModePane, ModeTreeHelp, ModeTreePreviewMode, TreeItem, TreeMode, TreeNodeId};
+use super::{LinkSwap, ModePane, ModeTreeHelp, ModeTreePreviewMode, ObjectTag, TreeItem, TreeMode, TreeNodeId};
 
 /// Copyable dispatch table for one `TreeMode`, replacing tmux's mode-tree callback pointers.
 /// Contains no mode-state references; callbacks reacquire state through their context.
 #[derive(Clone, Copy)]
 pub struct TreeModeCallbacks {
-    pub build: fn(&mut ModeCtx<'_>, &ModeTree, &mut SortCriteria, &mut u64, Option<&BStr>),
+    pub build: fn(&mut ModeCtx<'_>, &ModeTree, &mut SortCriteria, &mut ObjectTag, Option<&BStr>),
     pub draw: fn(&mut ModeCtx<'_>, &ModeTree, TreeItem, &mut TreeDraw<'_>, u32, u32),
     pub has_preview: bool,
     pub search: fn(&mut ModeCtx<'_>, &ModeTree, TreeItem, &BStr, i32) -> Option<i32>,
@@ -636,7 +636,7 @@ impl ModeTree {
         &self,
         parent: Option<TreeNodeId>,
         itemdata: TreeItem,
-        tag: u64,
+        tag: ObjectTag,
         name: &[u8],
         text: Option<&[u8]>,
         expanded: bool,
@@ -790,7 +790,7 @@ impl ModeTree {
 
     /// Expands a visible tagged row and rebuilds if its expansion changed.
     /// Port of `mode_tree_expand()`; absent or hidden tags leave the tree unchanged.
-    pub fn expand(&self, ui: UiBorrow<'_>, tag: u64) {
+    pub fn expand(&self, ui: UiBorrow<'_>, tag: ObjectTag) {
         if self
             .0
             .expand(tag)
@@ -801,7 +801,7 @@ impl ModeTree {
 
     /// Selects a visible tag and scrolls to it, returning whether it was found.
     /// Port of `mode_tree_set_current()`; a missing tag clamps selection only if rows remain.
-    pub fn set_current(&self, tag: u64) -> bool {
+    pub fn set_current(&self, tag: ObjectTag) -> bool {
         self.0
             .set_current(tag)
     }
@@ -938,7 +938,7 @@ impl ModeTree {
 
     /// Completes `mode_tree_build()` after old payload release, assigning visible rows before layout callbacks.
     /// Callbacks run outside state borrows; selection restoration follows preview height resolution.
-    fn finish_rebuild(&self, ui: UiBorrow<'_>, roots: &[TreeNodeId], mut selected_object: u64) {
+    fn finish_rebuild(&self, ui: UiBorrow<'_>, roots: &[TreeNodeId], mut selected_object: ObjectTag) {
         self.build_lines(ui, roots, 0);
         let has_preview = self
             .0
@@ -1289,7 +1289,7 @@ mod tests {
     }
 
     mod tree_items {
-        use super::super::{ModeTree, TreeItem};
+        use super::super::{ModeTree, ObjectTag, TreeItem};
         use crate::ui::mode::list::test_support;
         use crate::ui::mode::list::tree_model::TreeItems;
 
@@ -1304,11 +1304,11 @@ mod tests {
                         // Given
                         let mut items = TreeItems::default();
                         if let Some(expanded) = saved {
-                            items.add(None, TreeItem::None, 7, b"row", None, expanded);
+                            items.add(None, TreeItem::None, ObjectTag::Value(7), b"row", None, expanded);
                             items.begin_rebuild();
                         }
                         // When
-                        let row = items.add(None, TreeItem::None, 7, b"row", None, requested);
+                        let row = items.add(None, TreeItem::None, ObjectTag::Value(7), b"row", None, requested);
                         let (_, expanded, _, _) = items.push_line(row, 0, true, 1);
                         // Then
                         assert_eq!(expanded, saved.unwrap_or(requested), "saved={saved:?}, request={requested}");
@@ -1324,7 +1324,7 @@ mod tests {
             fn tree() -> ModeTree {
                 let tree = test_support::tree();
                 for tag in 0..3 {
-                    let node = tree.add(None, TreeItem::None, tag, b"node", None, false);
+                    let node = tree.add(None, TreeItem::None, ObjectTag::Value(tag), b"node", None, false);
                     tree.0
                         .borrow_mut()
                         .items_mut()
@@ -1514,7 +1514,7 @@ mod tests {
     }
 
     use super::super::test_support;
-    use super::{ModeId, TreeItem};
+    use super::{ModeId, ObjectTag, TreeItem};
     use crate::config::options::OptionOwner;
     use crate::kernel::model_key::PaneKey;
     use crate::kernel::style::Align;
@@ -1523,7 +1523,6 @@ mod tests {
         use super::*;
         use crate::emulator::grid::GridStringFlags;
         use crate::emulator::test_support::input::PaneFixture;
-        use crate::kernel::slots::GenerationalKey;
 
         /// Given open and closed parents, when rendered, then numeric expansion formats keep the +/- glyphs.
         #[test]
@@ -1539,12 +1538,12 @@ mod tests {
             let ui = core.ui_borrow();
             for expanded in [false, true] {
                 let tree = test_support::tree();
-                let parent = tree.add(None, TreeItem::None, 1, b"root", None, expanded);
-                tree.add(Some(parent), TreeItem::None, 2, b"child", None, true);
+                let parent = tree.add(None, TreeItem::None, ObjectTag::Value(1), b"root", None, expanded);
+                tree.add(Some(parent), TreeItem::None, ObjectTag::Value(2), b"child", None, true);
                 tree.build_lines(ui, &[parent], 0);
                 tree.with_screen_mut(|screen| screen.init(ui.screen_resources(), 30, 2, 0));
                 tree.0
-                    .prepare_rebuilt_geometry(&mut 0);
+                    .prepare_rebuilt_geometry(&mut ObjectTag::Value(0));
                 // When
                 tree.draw_frame(ui, PaneKey::from_parts(1, 1).unwrap(), OptionOwner::GlobalWindow);
                 // Then
@@ -1559,7 +1558,11 @@ mod tests {
                         .any(|bytes| bytes == branch),
                     "expanded={expanded}, row={row:?}"
                 );
-                assert_eq!(tree.set_current(2), expanded, "hidden children must not be selectable");
+                assert_eq!(
+                    tree.set_current(ObjectTag::Value(2)),
+                    expanded,
+                    "hidden children must not be selectable"
+                );
             }
         }
 
@@ -1577,14 +1580,14 @@ mod tests {
             let ui = core.ui_borrow();
             for align in [Align::Default, Align::Right] {
                 let tree = test_support::tree();
-                let short = tree.add(None, TreeItem::None, 1, b"a", None, true);
-                let long = tree.add(None, TreeItem::None, 2, b"longer", None, true);
+                let short = tree.add(None, TreeItem::None, ObjectTag::Value(1), b"a", None, true);
+                let long = tree.add(None, TreeItem::None, ObjectTag::Value(2), b"longer", None, true);
                 tree.align(short, align);
                 tree.align(long, align);
                 tree.build_lines(ui, &[short, long], 0);
                 tree.with_screen_mut(|screen| screen.init(ui.screen_resources(), 30, 2, 0));
                 tree.0
-                    .prepare_rebuilt_geometry(&mut 0);
+                    .prepare_rebuilt_geometry(&mut ObjectTag::Value(0));
                 // When
                 tree.draw_frame(ui, PaneKey::from_parts(1, 1).unwrap(), OptionOwner::GlobalWindow);
                 // Then
@@ -1622,18 +1625,18 @@ mod tests {
             let core = fixture.core();
             let ui = core.ui_borrow();
             let tree = test_support::tree();
-            let parent = tree.add(None, TreeItem::None, 1, b"parent", None, true);
-            let child = tree.add(Some(parent), TreeItem::None, 2, b"child", None, true);
+            let parent = tree.add(None, TreeItem::None, ObjectTag::Value(1), b"parent", None, true);
+            let child = tree.add(Some(parent), TreeItem::None, ObjectTag::Value(2), b"child", None, true);
             tree.draw_as_parent(child);
             tree.build_lines(ui, &[parent], 0);
-            tree.set_current(2);
+            tree.set_current(ObjectTag::Value(2));
             tree.with_screen_mut(|screen| screen.init(ui.screen_resources(), 40, 12, 0));
             tree.0
                 .cycle_preview();
             tree.0
                 .cycle_preview();
             tree.0
-                .prepare_rebuilt_geometry(&mut 0);
+                .prepare_rebuilt_geometry(&mut ObjectTag::Value(0));
             // When
             tree.draw_frame(ui, PaneKey::from_parts(1, 1).unwrap(), OptionOwner::GlobalWindow);
             // Then
@@ -1659,8 +1662,7 @@ mod tests {
 
     mod routing {
         use super::*;
-        use crate::kernel::slots::GenerationalKey;
-        use crate::runtime::ModeInstance;
+        use crate::deadline::ModeInstance;
 
         /// Given an expired mode identity and borrowed screen storage, when routing a callback,
         /// then dispatch does not borrow the storage or invoke the callback.

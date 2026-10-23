@@ -5,7 +5,7 @@ use crate::events::Notification;
 use crate::format::{FormatBorrow, FormatTree};
 use crate::kernel::model_key::ClientKey;
 use crate::kernel::theme::ClientTheme;
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 use crate::tty::{TtyCode, TtyFlags, TtyOutputCommand};
 use bstr::BString;
 
@@ -37,7 +37,7 @@ pub(crate) fn set_title(server: ServerBorrow<'_>, key: ClientKey) {
         };
         clients
             .output()
-            .send(key, TtyOutputCommand::Status(TtyCode::TTYC_TSL, terminal_title.as_bytes()));
+            .send(key, TtyOutputCommand::Status(TtyCode::TTYC_TSL, &terminal_title));
     });
 }
 
@@ -154,7 +154,6 @@ mod tests {
         client_flags::ClientFlags,
         colour::{Colour, ThemeColour},
     };
-    use crate::platform::bytes::build_c_string;
     use bstr::BStr;
 
     /// C format.c:1699 prints raw identify features even when tty-features.c:437 records an explicit exclusion.
@@ -243,11 +242,11 @@ mod tests {
             assert_eq!(clients.with_clients(|clients| clients.client_pins(key)), Some(1));
             let title = with_appearance(&core, key, |appearance| {
                 let title = appearance.set_title(expanded);
-                build_c_string(|message| message.bytes(title))
+                BString::from(c_string_bytes(title))
             });
             clients
                 .output()
-                .send(key, TtyOutputCommand::Status(TtyCode::TTYC_TSL, title.as_bytes()));
+                .send(key, TtyOutputCommand::Status(TtyCode::TTYC_TSL, &title));
             assert_eq!(tty_bytes(&core, key), b"[title-client-\xff]");
             clients.with_clients(|clients| {
                 assert_eq!(clients.client_pins(key), Some(1));
@@ -317,7 +316,7 @@ mod tests {
                 .set_string(
                     colour
                         .option_name(ClientTheme::THEME_DARK)
-                        .to_bytes(),
+                        .as_bytes(),
                     template.as_bytes(),
                     false,
                 );
@@ -343,7 +342,7 @@ mod tests {
                 .set_string(
                     colour
                         .option_name(ClientTheme::THEME_DARK)
-                        .to_bytes(),
+                        .as_bytes(),
                     value,
                     false,
                 );

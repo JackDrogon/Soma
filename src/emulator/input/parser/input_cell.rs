@@ -3,7 +3,7 @@ use crate::kernel::cell::Cell;
 /// The cell printed text takes its attributes from, and the character-set
 /// state (tmux `struct input_cell`).
 #[derive(Clone, Copy, Default)]
-pub(in crate::emulator::input) struct InputCell {
+pub(crate) struct InputCell {
     pub cell: Cell,
     /// SO switched to G1; SI goes back to G0 (tmux `set`).
     pub shifted_out: bool,
@@ -16,7 +16,7 @@ pub(in crate::emulator::input) struct InputCell {
 impl InputCell {
     /// Whether the set currently shifted in draws lines.
     #[inline]
-    pub(in crate::emulator::input) fn line_drawing(&self) -> bool {
+    pub(crate) fn line_drawing(&self) -> bool {
         if self.shifted_out {
             self.g1_line_drawing
         } else {

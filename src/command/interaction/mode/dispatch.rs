@@ -153,7 +153,7 @@ mod tests {
                 None,
                 Some(&mut arguments)
             ));
-            for (keys, expected) in [(0, c"copy-mode"), (1, c"copy-mode-vi")] {
+            for (keys, expected) in [(0, "copy-mode"), (1, "copy-mode-vi")] {
                 core.mux_borrow()
                     .with_registry_mut(|registry| {
                         let window = registry

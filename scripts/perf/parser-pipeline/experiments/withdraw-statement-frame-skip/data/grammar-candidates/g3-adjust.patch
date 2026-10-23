@@ -1,0 +1,281 @@
+--- /data/Work/JackDrogon/Code/Soma/_ref/tmp/pin/lines9/src/command/parser/grammar.rs	2026-10-06 14:23:41.204699832 +0800
++++ /data/Work/JackDrogon/Code/Soma/_ref/tmp/pin/gram/src/command/parser/grammar.rs	2026-10-06 15:03:43.688947918 +0800
+@@ -102,9 +102,15 @@
+         let input = Statements::new(StatementsKind::Input, self.stack_height, self);
+         let mut frames: SmallVec<[Frame; 8]> = smallvec![Frame::Statements(input)];
+         let mut ended = None;
++        let mut suspended = None;
+         while let Some(frame) = frames.last_mut() {
+-            match frame.step(self, ended.take())? {
+-                Step::Enter(inner) => frames.push(inner),
++            match frame.step(self, ended.take(), &mut suspended)? {
++                Step::Enter(inner) => {
++                    if let Some(commands) = suspended.take() {
++                        frames.push(Frame::Commands(commands));
++                    }
++                    frames.push(inner);
++                }
+                 Step::Leave(commands) => {
+                     frames.pop();
+                     ended = Some(commands);
+@@ -411,9 +417,10 @@
+         &mut self,
+         parser: &mut Parser<'_, impl CharacterSource>,
+         ended: Option<ReadCommands>,
++        suspended: &mut Option<Commands>,
+     ) -> Result<Step, ParseAbort> {
+         match self {
+-            Frame::Statements(statements) => statements.step(parser, ended),
++            Frame::Statements(statements) => statements.step(parser, ended, suspended),
+             Frame::Commands(commands) => commands.step(parser, ended),
+             Frame::Condition(condition) => condition.step(parser, ended),
+         }
+@@ -456,43 +463,52 @@
+         &mut self,
+         parser: &mut Parser<'_, impl CharacterSource>,
+         ended: Option<ReadCommands>,
++        suspended: &mut Option<Commands>,
+     ) -> Result<Step, ParseAbort> {
+         // Step 1: accept the completed statement only in a taken scope.
+-        if let Some(ended) = ended {
+-            let ReadCommands::Pending(commands) = ended else {
+-                unreachable!("a statement leaves its commands pending");
+-            };
+-            if !parser.in_taken_scope() {
+-                commands.discard(parser);
+-            }
+-            if self.end_statement(parser)? {
+-                return Ok(self.leave(parser));
+-            }
++        if ended.is_some()
++            && let Some(step) = self.finish_statement(parser, ended)?
++        {
++            return Ok(step);
+         }
+         // Step 2: read statements until this list's delimiter.
+         while self.continues(parser) {
+             let start = parser.stack_height;
+-            match parser.peek() {
+-                Token::Hidden => parser.hidden_assignment()?,
++            let commands = match parser.peek() {
++                Token::Hidden => {
++                    parser.hidden_assignment()?;
++                    None
++                }
+                 Token::If => {
+                     let held = parser.if_open()?;
+                     // On its own line the `%if` is the statement; otherwise it
+                     // opens the statement's `;` list.
+-                    let frame = if *parser.peek() == Token::Newline {
+-                        Frame::Condition(Condition::multi_line(held, start, parser))
+-                    } else {
+-                        Frame::Commands(Commands::opening(held, start, parser))
+-                    };
+-                    return Ok(Step::Enter(frame));
+-                }
+-                Token::Word(_) | Token::Assignment(_) => {
+-                    return Ok(Step::Enter(Frame::Commands(Commands::new(start, parser))));
++                    if *parser.peek() == Token::Newline {
++                        return Ok(Step::Enter(Frame::Condition(Condition::multi_line(held, start, parser))));
++                    }
++                    Some(Commands::opening(held, start, parser))
+                 }
++                Token::Word(_) | Token::Assignment(_) => Some(Commands::new(start, parser)),
+                 // An empty statement.
+-                _ => parser.push()?,
+-            }
+-            if self.end_statement(parser)? {
+-                return Ok(self.leave(parser));
++                _ => {
++                    parser.push()?;
++                    None
++                }
++            };
++            // Plain lists finish locally; only a nested construct needs heap-stack continuation state.
++            let ended = if let Some(mut commands) = commands {
++                match commands.step(parser, None)? {
++                    Step::Enter(inner) => {
++                        *suspended = Some(commands);
++                        return Ok(Step::Enter(inner));
++                    }
++                    Step::Leave(ended) => Some(ended),
++                }
++            } else {
++                None
++            };
++            if let Some(step) = self.finish_statement(parser, ended)? {
++                return Ok(step);
+             }
+         }
+         // Step 3: only the input consumes EOF; blocks and branches leave their enclosing delimiter.
+@@ -506,6 +522,26 @@
+         Ok(self.leave(parser))
+     }
+ 
++    /// Both locally completed and resumed lists commit at the same statement boundary.
++    fn finish_statement(
++        &mut self,
++        parser: &mut Parser<'_, impl CharacterSource>,
++        ended: Option<ReadCommands>,
++    ) -> Result<Option<Step>, ParseAbort> {
++        if let Some(ended) = ended {
++            let ReadCommands::Pending(commands) = ended else {
++                unreachable!("a statement leaves its commands pending");
++            };
++            if !parser.in_taken_scope() {
++                commands.discard(parser);
++            }
++        }
++        if self.end_statement(parser)? {
++            return Ok(Some(self.leave(parser)));
++        }
++        Ok(None)
++    }
++
+     /// Whether another statement follows. A block or branch has at least one,
+     /// which may be empty.
+     fn continues(&self, parser: &mut Parser<'_, impl CharacterSource>) -> bool {
+@@ -842,6 +878,143 @@
+     use crate::environment::Environment;
+     use crate::error::Message;
+ 
++    /// Given plain statements and blocks at every argument position, when lists suspend and resume,
++    /// then child storage precedes each contiguous parent range and empty or assignment statements add nothing.
++    #[test]
++    fn mixed() {
++        let core = crate::app::core::test_support::test_core();
++        let input = CommandParseInput {
++            flags: CmdParseFlags::PARSE_ONLY,
++            ..Default::default()
++        };
++        let context = Context::new(&core, &input);
++        let mut parser = Parser::new(BufferInput::new(
++            b"plain a; next b\ncmd { head h } before { mid { leaf l } } after { end e }\ntail z\n\n%hidden H=1\nA=1\n",
++        ), &context);
++        let tree = parser
++            .parse()
++            .unwrap();
++        assert_eq!(tree.root, 4..8);
++        let ranges: Vec<_> = tree
++            .commands
++            .iter()
++            .map(|command| {
++                command
++                    .words
++                    .clone()
++            })
++            .collect();
++        assert_eq!(ranges, [4..6, 6..8, 8..10, 10..12, 0..2, 2..4, 12..18, 18..20]);
++        for (index, expected) in [(9, 1..2), (13, 0..1), (15, 2..3), (17, 3..4)] {
++            let ParseArgument::Commands(block) = &tree.arguments[index] else {
++                panic!("block retained")
++            };
++            assert_eq!(*block, expected);
++        }
++        let words: Vec<_> = tree
++            .arguments
++            .iter()
++            .filter_map(|argument| match argument {
++                ParseArgument::Value(ArgValue::String(word)) => Some(word.as_slice()),
++                _ => None,
++            })
++            .collect();
++        assert_eq!(
++            words,
++            [
++                b"plain".as_slice(),
++                b"a",
++                b"next",
++                b"b",
++                b"head",
++                b"h",
++                b"leaf",
++                b"l",
++                b"mid",
++                b"end",
++                b"e",
++                b"cmd",
++                b"before",
++                b"after",
++                b"tail",
++                b"z"
++            ]
++        );
++        assert!(
++            parser
++                .pending_words
++                .is_empty()
++        );
++        assert!(
++            parser
++                .pending_commands
++                .is_empty()
++        );
++    }
++
++    /// Given taken and rejected inline or multiline branches with nested blocks, when statements finish,
++    /// then only the chosen words and commands survive and rejected assignments have no effects.
++    #[test]
++    fn branches() {
++        for branch in [
++            b"%if 1 cmd { child x } tail %elif 1 cmd { bad { leaf x } } %else cmd { bad x } %endif".as_slice(),
++            b"%if 0 cmd { bad { leaf x } } %elif 1 cmd { child x } tail %else cmd { bad x } %endif",
++            b"%if 0 cmd { bad { leaf x } } %elif 0 cmd bad %else cmd { child x } tail %endif",
++            b"%if 1\ncmd { child x } tail\n%elif 1\ncmd { bad { leaf x } }\n%else\ncmd { bad x }\n%endif",
++            b"%if 0\n%hidden H=bad\nA=bad\ncmd { bad { leaf x } }\n%elif 1\ncmd { child x } tail\n%else\ncmd { bad x }\n%endif",
++            b"%if 0\ncmd { bad { leaf x } }\n%elif 0\ncmd bad\n%else\ncmd { child x } tail\n%endif",
++        ] {
++            let core = crate::app::core::test_support::test_core();
++            let input = CommandParseInput::default();
++            let context = Context::new(&core, &input);
++            let source = [b"before p\n".as_slice(), branch, b"\nafter z"].concat();
++            let mut parser = Parser::new(BufferInput::new(&source), &context);
++            let tree = parser.parse().unwrap();
++            assert_eq!(tree.root, 1..4);
++            let ranges: Vec<_> = tree.commands.iter().map(|command| command.words.clone()).collect();
++            assert_eq!(ranges, [2..4, 0..2, 4..7, 7..9]);
++            assert_eq!(tree.arguments.len(), 9);
++            let ParseArgument::Commands(block) = &tree.arguments[5] else { panic!("chosen block retained") };
++            assert_eq!(*block, 0..1);
++            assert!(parser.pending_words.is_empty());
++            assert!(parser.scopes.is_empty());
++            let environment = core.global_environment().borrow();
++            assert!(environment.find(b"H").is_none());
++            assert!(environment.find(b"A").is_none());
++        }
++    }
++
++    /// Given invalid delimiters after a plain or suspended statement, when parsing stops,
++    /// then the offending lookahead and its located line remain unchanged.
++    #[test]
++    fn delimiters() {
++        let core = crate::app::core::test_support::test_core();
++        let input = CommandParseInput {
++            file: Some(BString::from("f.conf")),
++            line: 17,
++            ..Default::default()
++        };
++        let context = Context::new(&core, &input);
++        for (source, line, close) in [
++            (b"cmd a\n}".as_slice(), 18, true),
++            (b"cmd { child x }\n}", 18, true),
++            (b"cmd a \\\n b }", 18, true),
++            (b"{ child x }", 17, false),
++        ] {
++            let mut parser = Parser::new(BufferInput::new(source), &context);
++            let error = parser
++                .parse()
++                .err()
++                .expect("invalid delimiter");
++            assert_eq!(error.message(), format!("f.conf:{line}: syntax error").as_bytes());
++            assert_eq!(parser.line(), line);
++            assert!(matches!(parser.lookahead, Some(Token::CloseBrace)) == close);
++            if !close {
++                assert!(matches!(parser.lookahead, Some(Token::OpenBrace)));
++            }
++        }
++    }
++
+     /// Given plain and fallback words around block and stack boundaries, when parsed from buffers or
+     /// differently chunked files, then raw trees, diagnostics, final lines and stack heights are identical.
+     #[test]

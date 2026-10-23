@@ -1,4 +1,3 @@
-use std::ffi::CStr;
 use std::rc::Rc;
 
 use bstr::BString;
@@ -17,10 +16,10 @@ use crate::language::Command;
 use crate::platform::json;
 use crate::ui::status::status_message_set;
 
-pub const DISPLAY_MESSAGE_TEMPLATE: &CStr =
-    c"[#{session_name}] #{window_index}:#{window_name}, current pane #{pane_index} - (%H:%M %d-%b-%y)";
+pub const DISPLAY_MESSAGE_TEMPLATE: &str =
+    "[#{session_name}] #{window_index}:#{window_name}, current pane #{pane_index} - (%H:%M %d-%b-%y)";
 
-pub(in crate::command) const CMD_DISPLAY_MESSAGE_EXEC: CmdExec = cmd_display_message_exec;
+pub(crate) const CMD_DISPLAY_MESSAGE_EXEC: CmdExec = cmd_display_message_exec;
 /// What C's `cmdq_print` printed for a format key with no value: the tree
 /// passed NULL to `%s`, which this platform's `printf` renders as `(null)`. An
 /// empty value is a value and stays empty.
@@ -61,7 +60,7 @@ fn cmd_display_message_exec(cmd: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResul
         match arguments.get(b'F') {
             Some(template) => template,
             None if arguments.flag_count(b'j') != 0 => b"",
-            None => DISPLAY_MESSAGE_TEMPLATE.to_bytes(),
+            None => DISPLAY_MESSAGE_TEMPLATE.as_bytes(),
         }
     };
     let command = ctx.command_borrow();
@@ -321,7 +320,7 @@ mod tests {
                     .map(|row| {
                         grid.line_text(row)
                             .unwrap_or_default()
-                            .into_bytes()
+                            .to_vec()
                     })
                     .collect::<Vec<_>>()
             });
@@ -369,12 +368,12 @@ mod tests {
         use crate::command::target::{FindFlags, FindState};
         use crate::command::test_support::parse_command;
         use crate::config::options::{OPTIONS_TABLE, OptionScope};
+        use crate::deadline::{DeadlineKind, DeadlineOwner};
         use crate::kernel::client_flags::ClientFlags;
         use crate::language::CmdList;
         use crate::language::{ArgString, ArgValue};
         use crate::queue::cmdq_get_command;
         use crate::queue::{QueueState, QueueStateFlags};
-        use crate::runtime::{DeadlineKind, DeadlineOwner};
         use crate::server::set_client_session;
         use crate::tty::TtyFlags;
         use std::rc::Rc;

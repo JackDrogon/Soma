@@ -22,10 +22,10 @@ use crate::parser::context::{BuildReply, BuildStep, Builder, Context as ParseCon
 use crate::parser::grammar::{GrammarState, GrammarStep, Parser};
 use crate::parser::lexer::Source;
 use crate::parser::parse_tree::ParseTree;
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::log::LogBytes;
 use crate::platform::text_diagnostics::LoggedCharacterTable;
 use crate::queue::{QueueOwner, QueueState, QueueStateFlags};
+use crate::text::c_string_bytes;
 use bstr::BString;
 use std::cell::Cell as ValueCell;
 use std::rc::Rc;
@@ -1145,16 +1145,16 @@ pub(crate) mod tests {
 
             static ENTRY: CommandSpec = CommandSpec {
                 id: CommandId::AttachSession,
-                name: c"test-running-hook",
-                description: c"",
+                name: "test-running-hook",
+                description: "",
                 alias: None,
                 args: ArgumentParseSpec {
-                    template: c"",
+                    template: "",
                     lower: 0,
                     upper: 0,
                     cb: None,
                 },
-                usage: c"",
+                usage: "",
                 source: CommandTargetSpec::NONE,
                 target: CommandTargetSpec::NONE,
                 flags: CmdEntryFlags::empty(),
@@ -1872,16 +1872,16 @@ pub(crate) mod tests {
 
         static ENTRY: CommandSpec = CommandSpec {
             id: CommandId::AttachSession,
-            name: c"test-hook-order",
-            description: c"",
+            name: "test-hook-order",
+            description: "",
             alias: None,
             args: ArgumentParseSpec {
-                template: c"c:s:t:",
+                template: "c:s:t:",
                 lower: 0,
                 upper: 0,
                 cb: None,
             },
-            usage: c"",
+            usage: "",
             source: CommandTargetSpec {
                 flag: Some(b's'),
                 r#type: TargetKind::Pane,
@@ -2124,9 +2124,9 @@ pub(crate) mod tests {
         }
 
         static COMPLETION_TAIL: CommandSpec = CommandSpec {
-            name: c"test-hook-completion-tail",
+            name: "test-hook-completion-tail",
             args: ArgumentParseSpec {
-                template: c"",
+                template: "",
                 lower: 3,
                 upper: 3,
                 cb: None,
@@ -2584,7 +2584,6 @@ pub(crate) mod tests {
     }
 
     pub(crate) mod reentrant_hook {
-        use std::ffi::CStr;
         use std::rc::Rc;
 
         use crate::app::driver::{RoleDriver, run_role};
@@ -2598,14 +2597,14 @@ pub(crate) mod tests {
 
         use crate::events::{Events, Notification, NotificationData, probe};
 
-        const EVENT: &CStr = c"pane-killing-hook-test";
+        const EVENT: &str = "pane-killing-hook-test";
 
         static KILL: CommandSpec = CommandSpec {
-            name: c"test-hook-kill",
+            name: "test-hook-kill",
             ..crate::command::test_support::WAIT_ENTRY
         };
         static FOLLOWUP: CommandSpec = CommandSpec {
-            name: c"test-hook-followup",
+            name: "test-hook-followup",
             ..KILL
         };
         pub(crate) static HANDLERS: &[(&CommandSpec, CmdExec)] = &[
@@ -2689,7 +2688,7 @@ pub(crate) mod tests {
                         .dispatch(),
                 );
                 let before = events.add_sink(
-                    EVENT.to_bytes(),
+                    EVENT.as_bytes(),
                     probe::sink({
                         let log = Rc::clone(&log);
                         move |notification| {
@@ -2707,7 +2706,7 @@ pub(crate) mod tests {
                     }),
                 );
                 events.add_sink(
-                    EVENT.to_bytes(),
+                    EVENT.as_bytes(),
                     probe::sink({
                         let log = Rc::clone(&log);
                         move |context| {
@@ -2727,7 +2726,7 @@ pub(crate) mod tests {
                     }),
                 );
                 let after = events.add_sink(
-                    EVENT.to_bytes(),
+                    EVENT.as_bytes(),
                     probe::sink({
                         let log = Rc::clone(&log);
                         move |notification| {
@@ -2742,7 +2741,7 @@ pub(crate) mod tests {
                 payload.set_pane_key(mux, b"pane", pane_key);
                 crate::server::event_dispatch::fire(
                     core.server_borrow(),
-                    Notification::custom(EVENT.to_bytes(), payload),
+                    Notification::custom(EVENT.as_bytes(), payload),
                 );
                 record_trace(&log, "caller-after-fire");
                 assert_eq!(cmdq_next(core.command_borrow(), None, &mut driver.io_context()), 2);

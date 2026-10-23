@@ -1,0 +1,919 @@
+--- stream-base/src/command/parser/grammar.rs	2026-10-06 21:44:00.000000000 +0800
++++ stream/src/command/parser/grammar.rs	2026-10-06 22:28:19.203856067 +0800
+@@ -10,13 +10,15 @@
+ 
+ use std::mem;
+ use std::ops::Range;
++use std::rc::Rc;
+ 
+ use smallvec::{SmallVec, smallvec};
+ 
+ use super::lexer::{CharacterSource, Lexer, Rejected, Token};
+-use super::tree::{ParseArgument, ParseCommand, ParseTree};
++use super::tree::{BuiltList, ParseArgument, ParseCommand, ParseTree, StreamCheckpoint, Streaming};
+ use super::{CmdParseFlags, Context};
+-use crate::command::arguments::ArgValue;
++use crate::command::arguments::{ArgString, ArgValue};
++use crate::command::cmd::CmdList;
+ use crate::error::{CommandError, Error};
+ use crate::format::format_true;
+ use crate::platform::bytes::c_string_bytes;
+@@ -46,15 +48,24 @@
+     /// Open constructs own suffixes; children drain theirs before their parent resumes.
+     pending_words: Vec<ParseArgument>,
+     pending_commands: Vec<ParseCommand>,
++    streaming: Option<Streaming<'a>>,
+ }
+ 
+ impl<'a, S: CharacterSource> Parser<'a, S> {
+     /// Reads `source` from the context's line on.
+     pub(super) fn new(source: S, context: &'a Context<'a>) -> Self {
++        Self::with_streaming(source, context, false)
++    }
++
++    pub(super) fn new_streaming(source: S, context: &'a Context<'a>) -> Self {
++        Self::with_streaming(source, context, true)
++    }
++
++    fn with_streaming(source: S, context: &'a Context<'a>, streaming: bool) -> Self {
+         // Each arena regrowth copies everything stored so far. A buffer's size predicts how many commands
+         // and words it holds, so reserve from it up front; file input grows as it is read.
+         let mut tree = ParseTree::default();
+-        if let Some(length) = source.buffer_length() {
++        if !streaming && let Some(length) = source.buffer_length() {
+             tree.commands
+                 .reserve(length / 32);
+             tree.arguments
+@@ -71,6 +82,7 @@
+             tree,
+             pending_words: Vec::new(),
+             pending_commands: Vec::new(),
++            streaming: streaming.then(|| Streaming::new(context)),
+         }
+     }
+ 
+@@ -83,11 +95,12 @@
+     /// The commands of the whole input, or its first diagnostic.
+     pub(super) fn parse(&mut self) -> crate::error::Result<ParseTree> {
+         match self.read_input() {
+-            Ok(root) => {
++            Ok(ReadCommands::Stored(root)) => {
+                 let mut tree = mem::take(&mut self.tree);
+                 tree.root = root;
+                 Ok(tree)
+             }
++            Ok(_) => unreachable!("raw parsing stores its root in the tree"),
+             // Every path that stops the parse records a diagnostic first.
+             Err(ParseAbort) => Err(self
+                 .error
+@@ -96,8 +109,23 @@
+         }
+     }
+ 
++    /// Publish only after the main grammar succeeds, so source errors retain the lexer cursor.
++    pub(super) fn parse_built(&mut self) -> (crate::error::Result<Rc<CmdList>>, u32) {
++        match self.read_input() {
++            Ok(ReadCommands::Built(root)) => root.publish(self.line()),
++            Ok(_) => unreachable!("streaming finishes its root list"),
++            Err(ParseAbort) => (
++                Err(self
++                    .error
++                    .take()
++                    .expect("a stopped parse has a diagnostic")),
++                self.line(),
++            ),
++        }
++    }
++
+     /// Runs the innermost frame until the input frame ends.
+-    fn read_input(&mut self) -> Result<Range<usize>, ParseAbort> {
++    fn read_input(&mut self) -> Result<ReadCommands, ParseAbort> {
+         // Configuration rarely nests more than a few levels.
+         let input = Statements::new(StatementsKind::Input, self.stack_height, self);
+         let mut frames: SmallVec<[Frame; 8]> = smallvec![Frame::Statements(input)];
+@@ -111,10 +139,7 @@
+                 }
+             }
+         }
+-        let Some(ReadCommands::Stored(root)) = ended else {
+-            unreachable!("the input frame stores its root list");
+-        };
+-        Ok(root)
++        Ok(ended.expect("the input frame finishes its root list"))
+     }
+ }
+ 
+@@ -125,10 +150,11 @@
+     pending: usize,
+     commands: usize,
+     arguments: usize,
++    streaming: Option<StreamCheckpoint>,
+ }
+ 
+ impl CommandScope {
+-    fn new(parser: &Parser<'_, impl CharacterSource>) -> Self {
++    fn new(parser: &mut Parser<'_, impl CharacterSource>) -> Self {
+         Self {
+             pending: parser
+                 .pending_commands
+@@ -141,10 +167,22 @@
+                 .tree
+                 .arguments
+                 .len(),
++            streaming: parser
++                .streaming
++                .as_mut()
++                .map(Streaming::checkpoint),
+         }
+     }
+ 
+     fn discard(self, parser: &mut Parser<'_, impl CharacterSource>) {
++        if let Some(checkpoint) = self.streaming {
++            parser
++                .streaming
++                .as_mut()
++                .expect("streaming scope")
++                .discard(checkpoint);
++            return;
++        }
+         parser
+             .pending_commands
+             .truncate(self.pending);
+@@ -184,10 +222,33 @@
+ enum ReadCommands {
+     Pending(CommandScope),
+     Stored(Range<usize>),
++    Built(BuiltList),
+ }
+ 
+ /// Tokens and tmux's parser stack.
+ impl<S: CharacterSource> Parser<'_, S> {
++    fn word_count(&self) -> usize {
++        match &self.streaming {
++            Some(streaming) => streaming
++                .words
++                .len(),
++            None => self
++                .pending_words
++                .len(),
++        }
++    }
++
++    fn add_word(&mut self, word: ArgString) {
++        match &mut self.streaming {
++            Some(streaming) => streaming
++                .words
++                .push(ArgValue::String(word)),
++            None => self
++                .pending_words
++                .push(ParseArgument::Value(ArgValue::String(word))),
++        }
++    }
++
+     /// The next token, read the first time the parser looks at it.
+     // Most looks find the token already read, so they must not pay for the lexer's stack frame.
+     #[inline]
+@@ -443,7 +504,12 @@
+ }
+ 
+ impl Statements {
+-    fn new(kind: StatementsKind, start: usize, parser: &Parser<'_, impl CharacterSource>) -> Self {
++    fn new(kind: StatementsKind, start: usize, parser: &mut Parser<'_, impl CharacterSource>) -> Self {
++        if !matches!(kind, StatementsKind::Branch(_))
++            && let Some(streaming) = &mut parser.streaming
++        {
++            streaming.enter_list();
++        }
+         Statements {
+             kind,
+             start,
+@@ -540,6 +606,11 @@
+     }
+ 
+     fn leave(&self, parser: &mut Parser<'_, impl CharacterSource>) -> Step {
++        if !matches!(self.kind, StatementsKind::Branch(_))
++            && let Some(streaming) = &mut parser.streaming
++        {
++            return Step::Leave(ReadCommands::Built(streaming.leave_list()));
++        }
+         let commands = match self.kind {
+             StatementsKind::Branch(_) => ReadCommands::Pending(self.commands),
+             StatementsKind::Input | StatementsKind::Block => ReadCommands::Stored(
+@@ -566,7 +637,7 @@
+ }
+ 
+ impl Commands {
+-    fn new(start: usize, parser: &Parser<'_, impl CharacterSource>) -> Self {
++    fn new(start: usize, parser: &mut Parser<'_, impl CharacterSource>) -> Self {
+         Commands {
+             start,
+             started: false,
+@@ -577,7 +648,7 @@
+     }
+ 
+     /// A statement's list that opens with the one-line `%if` it read.
+-    fn opening(held: bool, start: usize, parser: &Parser<'_, impl CharacterSource>) -> Self {
++    fn opening(held: bool, start: usize, parser: &mut Parser<'_, impl CharacterSource>) -> Self {
+         Commands {
+             opening: Some(held),
+             ..Self::new(start, parser)
+@@ -597,6 +668,11 @@
+                 ReadCommands::Stored(block) => parser
+                     .pending_words
+                     .push(ParseArgument::Commands(block)),
++                ReadCommands::Built(block) => parser
++                    .streaming
++                    .as_mut()
++                    .expect("streaming block")
++                    .add_block(block),
+                 ReadCommands::Pending(_) => self.add_condition(parser),
+             }
+         }
+@@ -613,9 +689,7 @@
+                     Token::Word(word) | Token::Assignment(word) => {
+                         let word = mem::take(word);
+                         parser.shift()?;
+-                        parser
+-                            .pending_words
+-                            .push(ParseArgument::Value(ArgValue::String(word)));
++                        parser.add_word(word);
+                         continue;
+                     }
+                     Token::OpenBrace => {
+@@ -626,19 +700,7 @@
+                     }
+                     _ => {
+                         self.word_start = None;
+-                        // The command is on the line of the token after it.
+-                        let line = parser.line();
+-                        let arguments = &mut parser
+-                            .tree
+-                            .arguments;
+-                        let start = arguments.len();
+-                        arguments.extend(
+-                            parser
+-                                .pending_words
+-                                .drain(word_start..),
+-                        );
+-                        let command = ParseCommand::new(line, start..arguments.len());
+-                        self.add_command(parser, command);
++                        self.finish_command(parser, word_start);
+                     }
+                 }
+             }
+@@ -683,15 +745,44 @@
+             };
+             let name = mem::take(name);
+             parser.shift()?;
+-            self.word_start = Some(
+-                parser
+-                    .pending_words
+-                    .len(),
+-            );
++            self.word_start = Some(parser.word_count());
++            parser.add_word(name);
++        }
++    }
++
++    // Keep collection in the grammar's hot loop and the finish transaction out of its stack frame.
++    #[inline(never)]
++    fn finish_command(&mut self, parser: &mut Parser<'_, impl CharacterSource>, word_start: usize) {
++        let line = parser.line();
++        if parser
++            .streaming
++            .is_some()
++        {
++            parser.reduce_to(self.start);
++            self.started = true;
++            let taken = parser.in_taken_scope();
++            let streaming = parser
++                .streaming
++                .as_mut()
++                .expect("streaming command");
++            streaming.finish_command(word_start, line);
++            if !taken {
++                self.commands
++                    .discard(parser);
++            }
++            return;
++        }
++        let arguments = &mut parser
++            .tree
++            .arguments;
++        let start = arguments.len();
++        arguments.extend(
+             parser
+                 .pending_words
+-                .push(ParseArgument::Value(ArgValue::String(name)));
+-        }
++                .drain(word_start..),
++        );
++        let command = ParseCommand::new(line, start..arguments.len());
++        self.add_command(parser, command);
+     }
+ 
+     /// Adds a command. One that is empty (an assignment) or outside a taken
+@@ -745,7 +836,7 @@
+ 
+ impl Condition {
+     /// An `%if` on its own line, whose branches are statements.
+-    fn multi_line(held: bool, start: usize, parser: &Parser<'_, impl CharacterSource>) -> Self {
++    fn multi_line(held: bool, start: usize, parser: &mut Parser<'_, impl CharacterSource>) -> Self {
+         Condition {
+             multi_line: true,
+             ..Self::one_line(held, start, parser)
+@@ -753,7 +844,7 @@
+     }
+ 
+     /// An `%if` in a `;` list, whose branches are `;` lists.
+-    fn one_line(held: bool, start: usize, parser: &Parser<'_, impl CharacterSource>) -> Self {
++    fn one_line(held: bool, start: usize, parser: &mut Parser<'_, impl CharacterSource>) -> Self {
+         Condition {
+             multi_line: false,
+             start,
+--- stream-base/src/command/parser/tree.rs	2026-10-06 21:44:00.000000000 +0800
++++ stream/src/command/parser/tree.rs	2026-10-06 22:28:19.217855691 +0800
+@@ -13,6 +13,7 @@
+ use crate::command::cmd::{CmdList, CmdListPrint, Command, cmd_get_alias};
+ use crate::command::cmd_queue::QueueItemId;
+ use crate::command::command_queues::CommandQueues;
++use crate::error::Error;
+ use crate::platform::bytes::c_string_bytes;
+ 
+ /// One parse's flat storage. Every list and command owns a disjoint range;
+@@ -459,6 +460,10 @@
+             tree.log(commands.clone(), b"cmd_parse_build_commands");
+         }
+         self.commands = commands;
++        self.start_empty(context);
++    }
++
++    fn start_empty(&mut self, context: &Context<'_>) {
+         self.result = Some(Rc::new(CmdList::new(context.core)));
+         self.line = None;
+         self.group_start = 0;
+@@ -535,6 +540,223 @@
+     }
+ }
+ 
++/// A grammar checkpoint includes the build cursor and candidate failure, not source assignments.
++#[derive(Clone, Copy)]
++pub(super) struct StreamCheckpoint {
++    commands: (usize, u32),
++    raw_line: Option<u32>,
++    cursor: Option<u32>,
++    failed: bool,
++}
++
++/// A completed block is not an argv value: even its error and final cursor are provisional.
++pub(super) struct BuiltList {
++    result: Rc<CmdList>,
++    cursor: Option<u32>,
++    failure: Option<Error>,
++}
++
++impl BuiltList {
++    pub(super) fn publish(self, lexer_line: u32) -> (crate::error::Result<Rc<CmdList>>, u32) {
++        let line = self
++            .cursor
++            .unwrap_or(lexer_line);
++        let result = match self.failure {
++            Some(error) => Err(error),
++            None => Ok(self.result),
++        };
++        (result, line)
++    }
++}
++
++struct StreamList {
++    builder: ListBuilder,
++    cursor: Option<u32>,
++    failure: Option<Error>,
++}
++
++struct FinishedBlock {
++    word: usize,
++    cursor: Option<u32>,
++    failure: Option<Error>,
++}
++
++/// Grammar schedules the same command transaction and line grouping as the raw-tree builder.
++/// Only real lists (input and braces) own builders; condition branches checkpoint the active list.
++pub(super) struct Streaming<'a> {
++    context: Context<'a>,
++    lists: Vec<StreamList>,
++    pub(super) words: Vec<ArgValue>,
++    blocks: Vec<FinishedBlock>,
++}
++
++impl<'a> Streaming<'a> {
++    pub(super) fn new(context: &Context<'a>) -> Self {
++        Self {
++            context: Context {
++                core: context.core,
++                flags: context.flags,
++                file: context
++                    .file
++                    .clone(),
++                line: context.line,
++                item: context.item,
++                client: context.client,
++                target: context.target,
++            },
++            lists: Vec::new(),
++            words: Vec::new(),
++            blocks: Vec::new(),
++        }
++    }
++
++    pub(super) fn enter_list(&mut self) {
++        let mut builder = ListBuilder::default();
++        builder.start_empty(&self.context);
++        self.lists
++            .push(StreamList {
++                builder,
++                cursor: None,
++                failure: None,
++            });
++    }
++
++    pub(super) fn checkpoint(&mut self) -> StreamCheckpoint {
++        let list = self
++            .lists
++            .last_mut()
++            .expect("grammar opened a real list");
++        StreamCheckpoint {
++            commands: list
++                .builder
++                .result_mut()
++                .parse_checkpoint(),
++            raw_line: list
++                .builder
++                .line,
++            cursor: list.cursor,
++            failed: list
++                .failure
++                .is_some(),
++        }
++    }
++
++    pub(super) fn discard(&mut self, checkpoint: StreamCheckpoint) {
++        let list = self
++            .lists
++            .last_mut()
++            .expect("the scope belongs to the active list");
++        list.builder
++            .result_mut()
++            .parse_rollback(checkpoint.commands);
++        list.builder
++            .line = checkpoint.raw_line;
++        list.cursor = checkpoint.cursor;
++        if !checkpoint.failed {
++            list.failure = None;
++        }
++    }
++
++    pub(super) fn leave_list(&mut self) -> BuiltList {
++        let mut list = self
++            .lists
++            .pop()
++            .expect("grammar opened a real list");
++        BuiltList {
++            result: list
++                .builder
++                .finish(&self.context),
++            cursor: list.cursor,
++            failure: list.failure,
++        }
++    }
++
++    pub(super) fn add_block(&mut self, block: BuiltList) {
++        self.blocks
++            .push(FinishedBlock {
++                word: self
++                    .words
++                    .len(),
++                cursor: block.cursor,
++                failure: block.failure,
++            });
++        self.words
++            .push(ArgValue::Commands(block.result));
++    }
++
++    /// Child metadata is consumed in word order before lookup, including the first retained failure.
++    // Do not expand Commands::step's hot stack frame with the append transaction.
++    #[inline(never)]
++    pub(super) fn finish_command(&mut self, start: usize, raw_line: u32) {
++        let list = self
++            .lists
++            .last_mut()
++            .expect("grammar opened a real list");
++        let mut blocks = self
++            .blocks
++            .len();
++        while blocks != 0 && self.blocks[blocks - 1].word >= start {
++            blocks -= 1;
++        }
++        if list
++            .failure
++            .is_none()
++        {
++            list.builder
++                .start_command(&mut self.context, raw_line);
++            for block in &mut self.blocks[blocks..] {
++                if let Some(cursor) = block.cursor {
++                    self.context
++                        .line = cursor;
++                }
++                if let Some(error) = block
++                    .failure
++                    .take()
++                {
++                    list.failure = Some(error);
++                    break;
++                }
++            }
++            if list
++                .failure
++                .is_none()
++            {
++                let destination = list
++                    .builder
++                    .result_mut();
++                let parsed = destination.parse_append(
++                    &mut self.words[start..],
++                    self.context
++                        .file
++                        .clone(),
++                    self.context
++                        .line,
++                    self.context
++                        .flags,
++                );
++                if let Err(error) = parsed {
++                    list.failure = Some(
++                        self.context
++                            .error_at(
++                                self.context
++                                    .line,
++                                error,
++                            ),
++                    );
++                }
++            }
++            list.cursor = Some(
++                self.context
++                    .line,
++            );
++        }
++        self.words
++            .truncate(start);
++        self.blocks
++            .truncate(blocks);
++    }
++}
++
+ /// A command's words, suspended at each raw block until its list completes.
+ #[derive(Default)]
+ struct CommandBuilder {
+--- stream-base/src/command/parser/mod.rs	2026-10-06 21:44:00.000000000 +0800
++++ stream/src/command/parser/mod.rs	2026-10-06 22:28:19.227855423 +0800
+@@ -166,10 +166,35 @@
+ 
+     /// Parses `source` and builds its commands.
+     fn parse_source(&mut self, source: Source<'_>) -> crate::error::Result<Rc<CmdList>> {
++        if self
++            .flags
++            .contains(CmdParseFlags::NO_ALIAS)
++            && !self
++                .flags
++                .contains(CmdParseFlags::VERBOSE)
++        {
++            return match source {
++                Source::Buffer(buffer) => self.stream_characters(buffer),
++                Source::File(file) => self.stream_file(file),
++            };
++        }
+         let commands = self.parse(source)?;
+         Ok(Rc::new(self.build(commands)?))
+     }
+ 
++    fn stream_characters(&mut self, source: impl CharacterSource) -> crate::error::Result<Rc<CmdList>> {
++        let mut parser = Parser::new_streaming(source, self);
++        let (result, line) = parser.parse_built();
++        self.line = line;
++        result
++    }
++
++    #[cold]
++    #[inline(never)]
++    fn stream_file(&mut self, file: FileInput) -> crate::error::Result<Rc<CmdList>> {
++        self.stream_characters(file)
++    }
++
+     /// Parses text held in memory; empty text is an empty list.
+     fn parse_buffer(&mut self, bytes: &[u8]) -> crate::error::Result<Rc<CmdList>> {
+         if bytes.is_empty() {
+@@ -245,6 +270,276 @@
+     use crate::command::cmd_queue::{QueueState, QueueStateFlags};
+     use crate::error::Message;
+ 
++    mod stream {
++        use super::*;
++
++        const FLAGS: [CmdParseFlags; 3] = [
++            CmdParseFlags::empty(),
++            CmdParseFlags::NO_ALIAS,
++            CmdParseFlags::NO_ALIAS.union(CmdParseFlags::ONE_GROUP),
++        ];
++
++        fn input(flags: CmdParseFlags) -> CommandParseInput {
++            CommandParseInput {
++                flags,
++                file: Some(BString::from("f.conf")),
++                line: 1,
++                ..Default::default()
++            }
++        }
++
++        fn failure(result: crate::error::Result<Rc<CmdList>>) -> Error {
++            match result {
++                Ok(_) => panic!("expected a refusal"),
++                Err(error) => error,
++            }
++        }
++
++        fn value(core: &CoreState, name: &[u8]) -> Option<BString> {
++            core.global_environment()
++                .borrow()
++                .find(name)
++                .and_then(|entry| entry.value())
++        }
++
++        /// Given a build refusal, when source syntax fails later, then syntax wins and effects stop there.
++        #[test]
++        fn syntax() {
++            for flags in FLAGS {
++                let core = crate::app::core::test_support::test_core();
++                let mut input = input(flags);
++                let error = failure(CmdList::parse_config(&core, b"missing-a\nX=after\n}\nY=late", &mut input));
++                assert_eq!(error.message(), b"f.conf:3: syntax error");
++                assert_eq!(input.line, 3);
++                assert_eq!(input.flags, flags);
++                assert_eq!(value(&core, b"X"), Some(BString::from("after")));
++                assert_eq!(value(&core, b"Y"), None);
++            }
++        }
++
++        /// Given a build refusal, when later source assignments are read, then they still take effect.
++        #[test]
++        fn effects() {
++            for flags in FLAGS {
++                let core = crate::app::core::test_support::test_core();
++                let mut input = input(flags);
++                let error = failure(CmdList::parse_config(&core, b"missing-a\nX=after", &mut input));
++                assert_eq!(error.message(), b"f.conf:1: unknown command: missing-a");
++                assert_eq!(input.line, 1);
++                assert_eq!(value(&core, b"X"), Some(BString::from("after")));
++            }
++        }
++
++        /// Given a refusal in a semicolon list, when an assignment clears it, then its error disappears too.
++        #[test]
++        fn rollback() {
++            for flags in FLAGS {
++                for source in [
++                    b"missing-a ; X=1 ; send-keys ok".as_slice(),
++                    b"bind-key x { missing-a } ; X=1 ; send-keys ok",
++                    b"send-keys kept\nmissing-a ; X=1 ; send-keys ok",
++                ] {
++                    let core = crate::app::core::test_support::test_core();
++                    let mut input = input(flags);
++                    let list = CmdList::parse_config(&core, source, &mut input).unwrap();
++                    let expected: &[u8] = if source.starts_with(b"send-keys kept") {
++                        if flags.contains(CmdParseFlags::ONE_GROUP) {
++                            b"send-keys kept ; send-keys ok"
++                        } else {
++                            b"send-keys kept ;; send-keys ok"
++                        }
++                    } else {
++                        b"send-keys ok"
++                    };
++                    assert_eq!(list.print(CmdListPrint::empty()), expected);
++                    assert_eq!(value(&core, b"X"), Some(BString::from("1")));
++                }
++            }
++        }
++
++        /// Given two true branches, when the first is selected, then later errors vanish but assignments remain.
++        #[test]
++        fn selection() {
++            for flags in FLAGS {
++                let core = crate::app::core::test_support::test_core();
++                let mut input = input(flags);
++                let list = CmdList::parse_config(
++                    &core,
++                    b"%if 1\nX=first\n%elif 1\nX=second\nmissing-a\n%endif\nsend-keys $X",
++                    &mut input,
++                )
++                .unwrap();
++                assert_eq!(list.print(CmdListPrint::empty()), b"send-keys second");
++                assert_eq!(value(&core, b"X"), Some(BString::from("second")));
++                assert_eq!(input.line, 7);
++            }
++        }
++
++        /// Given a false outer scope, when a true inner scope is read, then neither its commands nor effects survive.
++        #[test]
++        fn outer() {
++            for flags in FLAGS {
++                let core = crate::app::core::test_support::test_core();
++                core.global_environment()
++                    .borrow_mut()
++                    .set(b"X", b"before", false);
++                let mut input = input(flags);
++                let list = CmdList::parse_config(
++                    &core,
++                    b"%if 0\n%if 1\nmissing-a\nX=changed\n%endif\n%endif\nsend-keys ok",
++                    &mut input,
++                )
++                .unwrap();
++                assert_eq!(list.print(CmdListPrint::empty()), b"send-keys ok");
++                assert_eq!(value(&core, b"X"), Some(BString::from("before")));
++            }
++        }
++
++        /// Given multiline blocks, when building parents, then child cursors affect locations but not grouping.
++        #[test]
++        fn cursors() {
++            for flags in FLAGS {
++                let core = crate::app::core::test_support::test_core();
++                let mut pi = input(flags);
++                let error = failure(CmdList::parse_config(&core, b"missing-parent {\nsend-keys ok\n}", &mut pi));
++                assert_eq!(error.message(), b"f.conf:2: unknown command: missing-parent");
++                assert_eq!(pi.line, 2);
++                let mut pi = input(flags);
++                let list =
++                    CmdList::parse_config(&core, b"bind-key x {\nsend-keys ok\n} ; send-keys tail", &mut pi)
++                        .unwrap();
++                assert_eq!(list.commands()[0].line(), 2);
++                assert_eq!(list.commands()[1].line(), 3);
++                assert_eq!(list.commands()[0].group(), list.commands()[1].group());
++                assert_eq!(pi.line, 3);
++                let mut pi = input(flags);
++                let error = failure(CmdList::parse_config(&core, b"missing-parent {\n}\n", &mut pi));
++                assert_eq!(error.message(), b"f.conf:2: unknown command: missing-parent");
++                let mut pi = input(flags);
++                let error = failure(CmdList::parse_config(
++                    &core,
++                    b"missing-parent { missing-child } { missing-later }",
++                    &mut pi,
++                ));
++                assert_eq!(error.message(), b"f.conf:1: unknown command: missing-child");
++            }
++        }
++
++        /// Given a trailing comment, when lookahead crosses its newline, then both commands use the same raw line.
++        #[test]
++        fn comment() {
++            for flags in FLAGS {
++                let core = crate::app::core::test_support::test_core();
++                let mut input = input(flags);
++                let list =
++                    CmdList::parse_config(&core, b"send-keys a # comment\nsend-keys b", &mut input).unwrap();
++                assert_eq!(list.print(CmdListPrint::empty()), b"send-keys a ; send-keys b");
++                assert_eq!(list.print(CmdListPrint::ESCAPED), b"send-keys a \\; send-keys b");
++                assert_eq!(list.commands()[0].line(), 2);
++                assert_eq!(list.commands()[1].line(), 2);
++                assert_eq!(input.line, 2);
++            }
++        }
++
++        /// Given PARSE_ONLY, when a command is invalid, then it still builds while assignments stay inert.
++        #[test]
++        fn parse_only() {
++            for flags in FLAGS {
++                let core = crate::app::core::test_support::test_core();
++                core.global_environment()
++                    .borrow_mut()
++                    .set(b"X", b"before", false);
++                let mut input = input(flags | CmdParseFlags::PARSE_ONLY);
++                let error = failure(CmdList::parse_config(&core, b"X=changed\nmissing-a", &mut input));
++                assert_eq!(error.message(), b"f.conf:2: unknown command: missing-a");
++                assert_eq!(input.line, 2);
++                assert_eq!(value(&core, b"X"), Some(BString::from("before")));
++            }
++        }
++
++        /// Given parsed option changes and typed callbacks, when built, then no command executes and types stay checked.
++        #[test]
++        fn callbacks() {
++            for flags in FLAGS {
++                let core = crate::app::core::test_support::test_core();
++                let mut pi = input(flags);
++                let error = failure(CmdList::parse_config(
++                    &core,
++                    b"set-option -s command-alias[100] 'probe=send-keys ok'\nprobe",
++                    &mut pi,
++                ));
++                assert_eq!(error.message(), b"f.conf:2: unknown command: probe");
++                let mut pi = input(flags);
++                let list = CmdList::parse_config(&core, b"run-shell -C { send-keys ok }", &mut pi).unwrap();
++                assert_eq!(list.commands()[0].parse_flags(), flags);
++                let mut pi = input(flags);
++                let error = failure(CmdList::parse_config(&core, b"run-shell { send-keys ok }", &mut pi));
++                assert_eq!(error.message(), b"f.conf:1: command run-shell: argument 1 must be \"string\"");
++            }
++        }
++
++        /// Given a prior build error, when lexing or source validation fails, then that source failure wins.
++        #[test]
++        fn source_errors() {
++            for flags in FLAGS {
++                let core = crate::app::core::test_support::test_core();
++                for (source, expected) in [
++                    (
++                        b"missing-a\nX=after\nsend-keys \\400\nY=late".to_vec(),
++                        b"f.conf:3: invalid octal escape".as_slice(),
++                    ),
++                    (
++                        [b"missing-a\nX=after\nLONG=".as_slice(), &vec![b'x'; 16380], b"\nY=late"].concat(),
++                        b"f.conf:3: environment variable is too long",
++                    ),
++                ] {
++                    let mut pi = input(flags);
++                    let error = failure(CmdList::parse_config(&core, &source, &mut pi));
++                    assert_eq!(error.message(), expected);
++                    assert_eq!(pi.line, 3);
++                    assert_eq!(value(&core, b"X"), Some(BString::from("after")));
++                    assert_eq!(value(&core, b"Y"), None);
++                }
++            }
++        }
++
++        /// Given deepest blocks and failures, when parsed with NO_ALIAS on 2 MiB, then limits and cleanup remain safe.
++        #[test]
++        fn depth() {
++            std::thread::Builder::new()
++                .stack_size(2 * 1024 * 1024)
++                .spawn(|| {
++                    let core = crate::app::core::test_support::test_core();
++                    for flags in FLAGS {
++                        for (depth, leaf, suffix, expected) in [
++                            (2499, b"send-keys".as_slice(), b"".as_slice(), None),
++                            (2499, b"missing-a", b"", Some(b"f.conf:1: unknown command: missing-a".as_slice())),
++                            (2499, b"send-keys", b"\n}", Some(b"f.conf:2: syntax error".as_slice())),
++                            (2500, b"send-keys", b"", Some(b"f.conf:1: memory exhausted".as_slice())),
++                        ] {
++                            let source = [
++                                b"bind-key x { ".repeat(depth),
++                                leaf.to_vec(),
++                                b" }".repeat(depth),
++                                suffix.to_vec(),
++                            ]
++                            .concat();
++                            let mut pi = input(flags);
++                            let result = CmdList::parse_config(&core, &source, &mut pi);
++                            if let Some(expected) = expected {
++                                assert_eq!(failure(result).message(), expected);
++                            } else {
++                                drop(result.unwrap());
++                            }
++                        }
++                    }
++                })
++                .unwrap()
++                .join()
++                .unwrap();
++        }
++    }
++
+     mod account_homes {
+         use super::*;
+ 
+--- stream-base/src/command/cmd.rs	2026-10-06 21:44:00.000000000 +0800
++++ stream/src/command/cmd.rs	2026-10-06 22:28:19.246854913 +0800
+@@ -214,6 +214,23 @@
+             .take_list_group();
+     }
+ 
++    /// Saves the append boundary and current group while grammar selection is still provisional.
++    pub(crate) fn parse_checkpoint(&self) -> (usize, u32) {
++        (
++            self.commands
++                .len(),
++            self.group,
++        )
++    }
++
++    /// Removes provisional commands without changing the groups of the retained prefix.
++    pub(crate) fn parse_rollback(&mut self, checkpoint: (usize, u32)) {
++        self.printed = OnceCell::new();
++        self.commands
++            .truncate(checkpoint.0);
++        self.group = checkpoint.1;
++    }
++
+     /// Adds `command` to the end, in this list's group.
+     pub fn append(&mut self, mut command: Command) {
+         self.printed = OnceCell::new();

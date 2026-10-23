@@ -2,36 +2,14 @@
 //! Encoding stores the slot in the low 32 bits and the generation in the high 32 bits.
 //! These process-local keys are not user-visible IDs and do not act as keep-alive pins.
 
-use std::num::NonZeroU64;
-
-use crate::kernel::slots::GenerationalKey;
-
 macro_rules! model_key {
     ($name:ident) => {
-        /// Non-owning, process-local identity for an entry in its typed owner or layout store.
-        /// Slot and generation are both nonzero; removing and reusing a slot changes
-        /// its generation so stale keys cannot resolve. Not a user-visible tmux ID
-        /// and not a keep-alive pin; only the issuing store may interpret this key.
-        #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-        #[repr(transparent)]
-        pub struct $name(NonZeroU64);
-
-        impl GenerationalKey for $name {
-            /// Encodes an internal slot/generation pair, rejecting either zero component.
-            fn from_parts(slot: u32, generation: u32) -> Option<Self> {
-                if slot == 0 || generation == 0 {
-                    return None;
-                }
-                Some(Self(NonZeroU64::new((u64::from(generation) << 32) | u64::from(slot))?))
-            }
-
-            fn slot(self) -> u32 {
-                self.0.get() as u32
-            }
-
-            fn generation(self) -> u32 {
-                (self.0.get() >> 32) as u32
-            }
+        soma_slots::key_type! {
+            /// Non-owning, process-local identity for an entry in its typed owner or layout store.
+            /// Slot and generation are both nonzero; removing and reusing a slot changes
+            /// its generation so stale keys cannot resolve. Not a user-visible tmux ID
+            /// and not a keep-alive pin; only the issuing store may interpret this key.
+            pub struct $name;
         }
     };
 }

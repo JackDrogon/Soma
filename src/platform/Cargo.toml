@@ -15,6 +15,7 @@ soma-text.workspace = true
 soma-kernel.workspace = true
 bstr.workspace = true
 jiff.workspace = true
+log.workspace = true
 nix.workspace = true
 pure-rust-locales.workspace = true
 regex.workspace = true

@@ -1,5 +1,4 @@
 use std::cmp::Ordering;
-use std::ffi::CString;
 
 use bstr::{BStr, BString};
 
@@ -96,7 +95,7 @@ impl PasteBuffer {
     ///
     /// The returned string is the caller's; nothing is handed back to C to free.
     /// Port of `paste_make_sample()`.
-    pub fn sample(&self, utf8: &WidthTable) -> CString {
+    pub fn sample(&self, utf8: &WidthTable) -> BString {
         let flags = VisFlags::OCTAL | VisFlags::CSTYLE | VisFlags::TAB | VisFlags::NL;
         let size = self
             .data
@@ -124,7 +123,7 @@ impl PasteBuffer {
 
         // `VIS_OCTAL` and `VIS_CSTYLE` escape a NUL source byte, and a multi-byte
         // character never holds one, so the escaped sample carries none.
-        CString::new(sample).expect("an escaped sample has no interior NUL")
+        sample.into()
     }
 }
 
@@ -214,7 +213,7 @@ mod tests {
         fn sample_of(data: &[u8]) -> Vec<u8> {
             buffer_over(data)
                 .sample(&WidthTable::default())
-                .into_bytes()
+                .into()
         }
 
         fn assert_matches_reference(case: &str, data: &[u8]) {
@@ -337,7 +336,7 @@ mod tests {
             let buffer = buffer_over(b"");
             let sample = buffer.sample(&WidthTable::default());
 
-            std::fs::write(PROCEEDED, sample.as_bytes()).expect("failed to record paste sample progress");
+            std::fs::write(PROCEEDED, sample.as_slice()).expect("failed to record paste sample progress");
         }
     }
 

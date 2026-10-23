@@ -1,6 +1,5 @@
 #![allow(unsafe_code)]
 
-use std::ffi::CStr;
 use std::io;
 use std::os::fd::OwnedFd;
 
@@ -8,12 +7,13 @@ use bstr::BString;
 use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal};
 use nix::unistd::ForkResult;
 use rustix::net::{AddressFamily, SocketFlags, SocketType};
+use rustix::path::Arg;
 
 use crate::kernel::getversion;
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::getprogname;
 use crate::platform::log::LogBytes;
 use crate::platform::log::{log_open, log_toggle};
+use crate::text::c_string_bytes;
 
 /// Bootstrap fork branch with sole ownership of its surviving startup socketpair endpoint.
 /// Unlike upstream's PID return, the variant identifies parent versus daemon child; no child-reap
@@ -48,8 +48,8 @@ fn set_process_title(title: &[u8]) {
     {
         name[space] = 0;
     }
-    let name = CStr::from_bytes_until_nul(&name).expect("process name buffer is NUL-terminated");
-    let _ = rustix::thread::set_name(name);
+    let name = c_string_bytes(&name);
+    let _ = name.into_with_c_str(rustix::thread::set_name);
 }
 
 /// Driver-owned process identity and signal state, mirroring upstream `struct tmuxproc`.
@@ -74,6 +74,18 @@ impl Default for Process {
         }
     }
 }
+
+/// Signals dispatched by each role in the fixed order from `proc_set_signals()`.
+pub const ROLE_SIGNALS: [i32; 8] = [
+    Signal::SIGHUP as i32,
+    Signal::SIGINT as i32,
+    Signal::SIGUSR1 as i32,
+    Signal::SIGUSR2 as i32,
+    Signal::SIGTERM as i32,
+    Signal::SIGCHLD as i32,
+    Signal::SIGCONT as i32,
+    Signal::SIGWINCH as i32,
+];
 
 /// Dispositions always reset by `proc_clear_signals()`, including server bootstrap with `defaults = false`.
 pub(crate) const PROC_SIGNAL_DEFAULTS_BEFORE_BACKEND: &[Signal] = &[Signal::SIGPIPE, Signal::SIGTSTP];
@@ -244,6 +256,13 @@ pub unsafe fn proc_fork_and_daemon() -> DaemonFork {
 mod tests {
     use super::*;
 
+    /// Given the fixed Linux role set, when installed, then its dispatch order stays unchanged.
+    #[test]
+    fn role_signal_numbers_keep_dispatch_order() {
+        // When / Then
+        assert_eq!(ROLE_SIGNALS, [1, 2, 10, 12, 15, 17, 18, 28]);
+    }
+
     /// Initialized process turns use the app-owned callback before entering role maintenance.
     #[test]
     fn initialized_role_uses_the_driver_signal_callback() -> io::Result<()> {
@@ -255,7 +274,7 @@ mod tests {
 
         const ENV: &str = "SOMA_PROCESS_SIGNAL_CHILD";
         if std::env::var_os(ENV).is_none() {
-            crate::test_support::run_isolated_child(
+            crate::runtime::test_support::run_isolated_child(
                 ENV,
                 "process::process::tests::initialized_role_uses_the_driver_signal_callback",
             );

@@ -1,6 +1,6 @@
 use crate::kernel::key::Key;
 use crate::language::CmdList;
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 use bstr::{BStr, BString};
 use std::rc::Rc;
 

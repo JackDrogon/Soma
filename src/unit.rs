@@ -8,12 +8,17 @@ mod buffer;
 mod client;
 mod server;
 
+mod deadline;
 mod kernel;
 mod language;
 mod parser;
 mod queue;
-mod runtime;
+mod resource_probe;
 mod text;
+// The runtime and the tmux transport are standalone crates with their own tests; the tree reaches them under their
+// old module names.
+use soma_runtime as runtime;
+use soma_tmux_transport as tmux_transport;
 
 mod app;
 mod command;
@@ -26,7 +31,6 @@ mod format;
 mod mux;
 mod platform;
 mod process;
-mod tmux_transport;
 mod tty;
 mod ui;
 

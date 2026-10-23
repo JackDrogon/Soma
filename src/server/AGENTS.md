@@ -60,7 +60,7 @@ server 范围的 ACL、socket、查询、维护与选项传播。进程角色与
 | mux 效果执行器 `flush`：按记录序执行 `MuxEffects`，notice 调 events builder 后立即 fire，失效与 `InputEffects` 共用 `input_effects.rs` 的解析函数 | `mux_effects.rs` |
 | 终端 viewport 用例（C `tty_update_client_offset`、`tty_update_window_offset`、`screen_write_offset_timer`）：TERMINAL 准入 → 原点采样 status 行数/当前 window/可见屏光标 → tty 纯计算 → 一次 client 借用提交 pan、tty 字段与条件重绘；window 扇出与 offset deadline | `terminal_viewport.rs` |
 | `InputEffects` 顺序执行器：通知目标解析与 prepare/fire（buffer 增删使用采样名字，保持 changed/deleted 顺序）、bell 入队、legacy rename、`Invalidation` 到既有 `ServerActions` | `input_effects.rs` |
-| socket 附着状态与权限更新视图 `ServerSocket`（listener 创建在 `src/tmux_transport/listener.rs`）                                              | `server_socket.rs`                                                      |
+| socket 附着状态与权限更新视图 `ServerSocket`（listener 创建在 `crates/soma-tmux-transport/src/listener.rs`）                                              | `server_socket.rs`                                                      |
 | 选项变更、缓存失效与 client 重绘传播视图 `OptionChanges`（读取 config 的 `OptionRef` / `OptionEffects`，按上游顺序执行）；私有阶段 `refresh_pane_styles`、`refresh_scrollbars` | `option_changes.rs`                                                     |
 | 模块装配：上下文外经 `crate::server::{ServerActions, ServerSessions, ServerChildren, ServerSocket, window_pane_endpoint_event}` 引用             | `mod.rs`                                                                |
 

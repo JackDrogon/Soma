@@ -1,0 +1,16 @@
+criterion=0.8.2
+profile=bench opt-level=3 lto=thin codegen-units=1
+stack_bytes=33554432
+Cpus_allowed_list:	7
+flags=PARSE_ONLY|NO_ALIAS
+setup=core,input,source,environment outside timer
+measured=lexer+grammar+owned AST allocation/formation+ordinary disabled-log checks
+excluded=CmdList build,alias expansion,AST destruction
+logging=production implementation, no logfile opened
+TRACE preflight default-bindings308 bytes=33413 commands=958 blocks=553 max_depth=4 topology_and_text_equal=true
+TRACE preflight example_tmux.conf bytes=1819 commands=37 blocks=0 max_depth=0 topology_and_text_equal=true
+TRACE preflight synthetic10k bytes=945590 commands=26632 blocks=15238 max_depth=4 topology_and_text_equal=true
+TRACE preflight blocks2499 bytes=37494 commands=2500 blocks=2499 max_depth=2499 topology_and_text_equal=true
+TRACE preflight inline-if9996 bytes=129957 commands=1 blocks=0 max_depth=0 topology_and_text_equal=true
+TRACE preflight multiline-if4998 bytes=64984 commands=1 blocks=0 max_depth=0 topology_and_text_equal=true
+TRACE preflight long-args9996 bytes=20001 commands=1 blocks=0 max_depth=0 topology_and_text_equal=true

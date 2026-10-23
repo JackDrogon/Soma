@@ -11,8 +11,8 @@ use crate::control::ControlClients;
 use crate::events::Events;
 use crate::kernel::client_flags::ClientFlags;
 use crate::kernel::error::{Error, Message, ServerError};
-use crate::kernel::identity::ResourceId;
 use crate::kernel::model_key::ClientKey;
+use crate::runtime::identity::ResourceId;
 use crate::server::ServerSocket;
 use crate::server::acl::ServerAcl;
 use nix::sys::signal::Signal;
@@ -39,9 +39,9 @@ use crate::platform::log::log_get_level;
 use crate::platform::write_stderr;
 use crate::runtime::flow::{ResourceEpoch, ResourceFlowProducer};
 use crate::runtime::{
-    IoTaskKind, ModelLink, QuiesceIntent, QuiesceOutcome, ResourceLifecycle, TaskMetadata, UnregisteredResource,
+    IoTaskKind, QuiesceIntent, QuiesceOutcome, ResourceLifecycle, TaskMetadata, UnregisteredResource,
 };
-use crate::tmux_transport::{create_listener, run_listener};
+use crate::tmux_transport::{SocketAccess, create_listener, run_listener};
 use crate::tty::tty_create_log;
 use crate::ui::prompt::history_view::PromptHistoryView;
 use jiff::Timestamp;
@@ -79,7 +79,7 @@ impl ServerListenerState {
             let io = context.io();
             let resource = io
                 .resources_mut()
-                .try_register(UnregisteredResource::listener(listener), ModelLink::Role)
+                .try_register(UnregisteredResource::listener(listener))
                 .unwrap_or_else(|_| crate::fatal!(io::Error::last_os_error(), "register listener root"));
             let source = io
                 .resources()
@@ -201,7 +201,7 @@ impl ServerListenerState {
             server.socket_path(),
         );
         // Bound first: the path borrow must end before `update` reads the path again.
-        let created = create_listener(
+        let created = create_server_socket(
             &server
                 .socket_path()
                 .borrow(),
@@ -258,6 +258,33 @@ pub(crate) fn server_start(
     std::process::exit(0);
 }
 
+/// Makes a client of a connected socket the way the server adopts its starting client's (`server_start()` handing
+/// the fork's socket to `server_client_create()`), with the server's presentation setup; tests connect clients the same way.
+pub(crate) fn adopt_client_socket(core: &CoreState, driver: &mut RoleDriver, fd: OwnedFd) -> ClientKey {
+    let (mut io, peers) = driver.io_context_and_peers();
+    let key = create_client_from_fd(core.client_borrow(), fd, peers, io.process_io());
+    crate::server::client_lifecycle::initialize_view(core.server_borrow(), key);
+    key
+}
+
+/// Port of `server_create_socket()`'s policy around the transport's socket: the default socket admits the owner's
+/// group, and every failure names the raw path bytes, as C prints them.
+fn create_server_socket(path: &[u8], flags: ClientFlags) -> crate::kernel::error::Result<StdUnixListener> {
+    let access = if flags.contains(ClientFlags::DEFAULT_SOCKET) {
+        SocketAccess::OwnerAndGroup
+    } else {
+        SocketAccess::Owner
+    };
+    create_listener(path, access).map_err(|source| {
+        Error::from(ServerError::SocketCreate {
+            path: path
+                .to_vec()
+                .into(),
+            source,
+        })
+    })
+}
+
 /// Preserves an OS error code for fatal diagnostics, or substitutes the historical `EINVAL` fallback.
 fn fatal_io_error(error: io::Error) -> io::Error {
     // Server fatal messages historically map failures without an OS code to EINVAL.
@@ -294,7 +321,7 @@ async fn server_role_main(
     let root = core.shared_state();
     let core_state = &*root;
     #[cfg(feature = "usdt-probes")]
-    crate::runtime::trace::runtime_start(|| crate::runtime::trace::ROLE_SERVER);
+    crate::runtime::trace::runtime_start(|| crate::app::role::ROLE_SERVER);
     let mut driver = match RoleDriver::start(core) {
         Ok(driver) => driver,
         Err(error) => crate::fatal!(fatal_io_error(error), "starting Tokio server backend failed"),
@@ -317,7 +344,7 @@ async fn server_role_main(
         crate::fatal!(fatal_io_error(error), "restoring Tokio server signals failed");
     }
     #[cfg(feature = "usdt-probes")]
-    crate::runtime::trace::runtime_ready(|| crate::runtime::trace::ROLE_SERVER);
+    crate::runtime::trace::runtime_ready(|| crate::app::role::ROLE_SERVER);
     // Step 2: initialize domain defaults before listener admission and startup-client publication.
     initialize_server_state(core_state);
     let mut listener = start_server_listener(core_state, &mut driver, fd, flags, lock);
@@ -345,7 +372,7 @@ async fn server_role_main(
     shutdown_server(core_state, &mut driver).await;
     drop(driver);
     drop(root);
-    crate::runtime::probe::record_shutdown_completed();
+    crate::resource_probe::record_shutdown_completed(crate::app::resource_census::after_owners);
     #[cfg(feature = "usdt-probes")]
     crate::runtime::trace::runtime_stop();
     #[cfg(feature = "usdt-probes")]
@@ -408,7 +435,7 @@ fn start_server_listener(
         server.socket_path(),
     );
     // Bound first: the path borrow must end before `update` reads the path again.
-    let created = create_listener(
+    let created = create_server_socket(
         &server
             .socket_path()
             .borrow(),
@@ -423,15 +450,7 @@ fn start_server_listener(
         Err(cause) => Some(cause),
     };
     let client_key = if !flags.intersects(ClientFlags::NO_FORK) {
-        let (mut io, peers) = driver.io_context_and_peers();
-        let key = create_client_from_fd(
-            core_state.client_borrow(),
-            fd.expect("forked server has no client descriptor"),
-            peers,
-            io.process_io(),
-        );
-        crate::server::client_lifecycle::initialize_view(server, key);
-        Some(key)
+        Some(adopt_client_socket(core_state, driver, fd.expect("forked server has no client descriptor")))
     } else {
         let globals = core_state
             .mux_borrow()
@@ -825,7 +844,6 @@ pub(crate) mod tests {
         use crate::events::probe;
         use crate::kernel::mux_id::WindowId;
         use crate::mux::window::{PaneFlags, Panes};
-        use crate::runtime::ModelLink;
         use crate::runtime::{EndpointEvent, NativeEndpoint};
         use std::cell::RefCell;
         use std::rc::Rc;
@@ -862,12 +880,7 @@ pub(crate) mod tests {
                         .get_mut(key)
                         .unwrap()
                         .io_mut()
-                        .install_endpoint(NativeEndpoint::create(
-                            pty.into(),
-                            ModelLink::Pane(pane.id()),
-                            true,
-                            true,
-                        ));
+                        .install_endpoint(NativeEndpoint::create(pty.into(), true, true));
                 });
                 let mut driver = RoleDriver::start(owner).unwrap();
                 let wait = clients
@@ -959,7 +972,7 @@ pub(crate) mod tests {
                     key,
                     source,
                     &EndpointEvent::Terminal {
-                        cause: crate::runtime::JobTerminalCause::Eof,
+                        cause: crate::runtime::StreamTerminalCause::Eof,
                     },
                 );
                 mux.with_registry_and_pane_process(|registry, processes| {
@@ -1332,7 +1345,7 @@ pub(crate) mod tests {
         use super::super::*;
         use crate::client::test_support::register_test_client;
         use crate::client::{ClientView, ExitReply};
-        use crate::runtime::{DeadlineKind, DeadlineOwner};
+        use crate::deadline::{DeadlineKind, DeadlineOwner};
         use bstr::BString;
 
         /// Given an idle root, when its tidy deadline fires, then maintenance rearms only that root.
@@ -1642,7 +1655,7 @@ pub(crate) mod tests {
             // Given
             let core = crate::app::core::test_support::test_core();
             let clients = core.client_borrow();
-            let insert = || clients.with_clients_mut(|clients| clients.insert_client(Box::new(Client::empty())));
+            let insert = || clients.with_clients_mut(|clients| clients.insert_client(Client::empty()));
             let first = insert();
             let detached = insert();
             let last = insert();
@@ -1676,7 +1689,7 @@ pub(crate) mod tests {
             // When
             first
                 .client_borrow()
-                .with_clients_mut(|clients| clients.insert_client(Box::new(Client::empty())));
+                .with_clients_mut(|clients| clients.insert_client(Client::empty()));
             // Then
             assert!(
                 first
@@ -1886,7 +1899,7 @@ pub(crate) mod tests {
             core.set_socket_path(BString::from(path.clone()));
             // When
             let server = core.server_borrow();
-            let result = create_listener(
+            let result = create_server_socket(
                 &server
                     .socket_path()
                     .borrow(),

@@ -4,8 +4,8 @@ use crate::client::Client;
 use crate::client::client_state::ClientState;
 use crate::kernel::error::bytes::{ByteWriter, build_bytes};
 use crate::kernel::model_key::ClientKey;
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::log::LogBytes;
+use crate::text::c_string_bytes;
 
 use super::{ControlGuard, ControlState, ControlStore};
 

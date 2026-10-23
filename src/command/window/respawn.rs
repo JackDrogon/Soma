@@ -11,7 +11,7 @@ use crate::kernel::error::{Error, MuxError};
 use crate::kernel::queue_item::QueueFlow;
 use crate::language::Command;
 
-pub(in crate::command) const CMD_RESPAWN_WINDOW_EXEC: CmdExec = cmd_respawn_window_exec;
+pub(crate) const CMD_RESPAWN_WINDOW_EXEC: CmdExec = cmd_respawn_window_exec;
 /// Executes `respawn-window`, port of `cmd_respawn_window_exec()` in `cmd-respawn-window.c`.
 /// Prepares the `-t` window with argv, `-c` cwd, `-e` environment, `-E` empty, and `-k` kill flags.
 /// Commits immediately or waits for old endpoints to close; preparation/completion failures are reported.

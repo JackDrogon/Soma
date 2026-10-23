@@ -1,8 +1,20 @@
-use std::ptr;
+use crate::kernel::model_key::{ClientKey, PaneKey, SessionKey, WinLinkKey};
 
-/// Mode-tree tags preserve object address identity across row rebuilds, not registry key numbering.
-pub(crate) fn object_tag<T>(object: &T) -> u64 {
-    ptr::from_ref(object).expose_provenance() as u64
+/// Identity of a tree row's object across rebuilds: its typed key, or a mode-specific value.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
+pub enum ObjectTag {
+    /// No object or saved selection.
+    None,
+    /// A session's generational identity.
+    Session(SessionKey),
+    /// A window link's generational identity within its session.
+    WinLink(WinLinkKey),
+    /// A pane's generational identity.
+    Pane(PaneKey),
+    /// A client's generational identity.
+    Client(ClientKey),
+    /// A buffer, customize or test mode's existing numeric identity.
+    Value(u64),
 }
 
 /// Stable identity for a node across arena growth and callback re-entry.

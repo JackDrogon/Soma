@@ -17,8 +17,8 @@ impl SortOrder {
     pub const SORT_END: Self = Self(8);
 
     /// The fixed user-visible spelling; the end sentinel has no name.
-    pub fn name(self) -> Option<&'static std::ffi::CStr> {
-        [c"activity", c"creation", c"index", c"modifier", c"name", c"order", c"size", c"z"]
+    pub fn name(self) -> Option<&'static str> {
+        ["activity", "creation", "index", "modifier", "name", "order", "size", "z"]
             .get(self.0 as usize)
             .copied()
     }

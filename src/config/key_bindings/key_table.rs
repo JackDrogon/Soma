@@ -1,7 +1,7 @@
 use super::KeyBinding;
 use crate::kernel::key::Key;
 use crate::kernel::sort::{SortCriteria, SortOrder, sort_qsort};
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 use bstr::{BStr, BString};
 use jiff::Timestamp;
 use std::cell::{Cell, Ref, RefCell, RefMut};

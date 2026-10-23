@@ -17,8 +17,9 @@ use crate::kernel::PaneModeFacts;
 use crate::kernel::border::PaneBorderLines;
 use crate::kernel::error::{CommandError, Error, MuxError, NumberArgument, NumberRefusal, Result};
 use crate::kernel::geometry::{Point, Size};
+use crate::kernel::log_key::LogKey;
 use crate::kernel::model_key::{LayoutNodeKey, PaneKey, WindowKey};
-use crate::kernel::slots::{GenerationalKey, GenerationalSlots};
+use crate::kernel::slots::SlotMap;
 use crate::log_debug;
 use crate::mux::options::OptionViews;
 use crate::mux::spawn::SpawnFlags;
@@ -28,12 +29,14 @@ pub use crate::mux::window::Window;
 use crate::mux::window::{MAX_PANE_SIZE, MIN_PANE_SIZE, PaneStatus, Panes, ScrollbarMode, ScrollbarPosition};
 use crate::mux::{ModelRegistry, MuxBorrow};
 use crate::platform::log::LogBytes;
-use std::{collections::BTreeMap, ptr};
+use std::collections::BTreeMap;
 /// Window-owned arena shared by the current and saved layouts.
 ///
 /// Mirrors tmux's `layout_cell` trees; node keys belong only to this arena, including unassigned
 /// parser candidates. Pane bindings and the active root are committed by the owning window.
-/// All cell operations require live keys from this arena; stale or foreign keys panic rather than aliasing nodes.
+/// All cell operations require live keys issued by this arena. A stale key from this arena panics; a key from another
+/// tree cannot be detected (each tree numbers its own slots) and may alias one of this tree's nodes, so callers must
+/// never pass one.
 #[derive(Default)]
 pub struct LayoutTree {
     cells: LayoutNodes,
@@ -45,7 +48,7 @@ pub struct LayoutTree {
 /// arena and must remain live for all operations; callers maintain acyclic, ordered parent links.
 #[derive(Default)]
 struct LayoutNodes {
-    nodes: GenerationalSlots<LayoutNodeKey, LayoutNode>,
+    nodes: SlotMap<LayoutNodeKey, LayoutNode>,
 }
 
 /// One owned tmux `struct layout_cell`, either a pane leaf or an ordered split container.
@@ -112,7 +115,7 @@ impl LayoutTree {
     /// Captures status and scrollbar minima before an exclusive tree borrow.
     ///
     /// Rootless windows do not read inherited status; only enabled scrollbars read the active style.
-    pub(in crate::mux) fn resize_rules(input: MuxBorrow<'_>, window_key: WindowKey) -> LayoutResizeRules {
+    pub(crate) fn resize_rules(input: MuxBorrow<'_>, window_key: WindowKey) -> LayoutResizeRules {
         let mux = input.mux();
         let (root, scrollbars, active) = {
             let registry = mux.borrow_registry();
@@ -164,7 +167,7 @@ impl LayoutTree {
     }
 
     /// Removes a current root and returns its pane bindings for the caller to clear.
-    pub(in crate::mux) fn remove_root(&mut self, root: Option<LayoutNodeKey>) -> Vec<PaneKey> {
+    pub(crate) fn remove_root(&mut self, root: Option<LayoutNodeKey>) -> Vec<PaneKey> {
         let mut detached_panes = Vec::new();
         if let Some(root) = root {
             self.remove_subtree(root, false, &mut detached_panes);
@@ -684,7 +687,7 @@ impl LayoutTree {
     ///
     /// Tree portion of `layout_resize()`; requires a live root, adjusts width before height and
     /// clamps shrinking to pane minima. The caller fixes offsets and pane geometry afterwards.
-    pub(in crate::mux) fn resize_window(&mut self, width: u32, height: u32, rules: LayoutResizeRules) {
+    pub(crate) fn resize_window(&mut self, width: u32, height: u32, rules: LayoutResizeRules) {
         let LayoutResizeRules {
             root,
             pane_status,
@@ -1149,7 +1152,7 @@ fn apply_size_change(size: u32, change: i32) -> u32 {
 }
 
 /// Custom `%u` layouts may contain arbitrary dimensions before validation.
-pub(in crate::mux) fn size_delta(left: u32, right: u32) -> i32 {
+pub(crate) fn size_delta(left: u32, right: u32) -> i32 {
     left.wrapping_sub(right) as i32
 }
 
@@ -1171,29 +1174,22 @@ pub fn layout_print_tree(
         _ => b"UNKNOWN",
     };
     let parent = tree.parent(cell);
-    let parent_slot = match parent {
-        Some(parent) => parent.slot(),
-        None => 0,
-    };
     let geometry = tree.geometry(cell);
     // Unassigned parser candidates have no pane metadata or root dependency.
-    let pane_address = match tree.pane_key(cell) {
+    let pane = match tree.pane_key(cell) {
         Some(key) => registry
             .expect("assigned layout has a registry")
             .pane(key)
-            .map_or(ptr::null(), ptr::from_ref),
-        None => ptr::null(),
+            .map(|_| key),
+        None => None,
     };
     log_debug!(
-        "{}:{:>width$}{:p}#{} type {} [parent {:p}#{}] wp={:p} [{},{} {}x{}]",
+        "{}:{:>width$}{cell:#x} type {} [parent {}] wp={} [{},{} {}x{}]",
         LogBytes::new(header),
         " ",
-        tree as *const LayoutTree,
-        cell.slot(),
         LogBytes::new(kind_name),
-        tree as *const LayoutTree,
-        parent_slot,
-        pane_address,
+        LogKey::new(parent),
+        LogKey::new(pane),
         geometry.xoff,
         geometry.yoff,
         geometry.sx,
@@ -1421,12 +1417,7 @@ pub fn step_layout_init(input: MuxBorrow<'_>, window_key: WindowKey, pane_key: P
 ///
 /// Port of `layout_clamp_floating_panes()`; visits the window's stacking order and skips missing or
 /// tiled cells. Only tree geometry changes here; the caller subsequently fixes pane geometry.
-pub(in crate::mux) fn layout_clamp_floating_panes(
-    input: MuxBorrow<'_>,
-    window_key: WindowKey,
-    width: u32,
-    height: u32,
-) {
+pub(crate) fn layout_clamp_floating_panes(input: MuxBorrow<'_>, window_key: WindowKey, width: u32, height: u32) {
     let mux = input.mux();
     let panes = {
         let registry = mux.borrow_registry();
@@ -4158,7 +4149,7 @@ mod tests {
         let core = crate::app::core::test_support::test_core();
         let key = core
             .mux_borrow()
-            .with_registry_mut(|registry| registry.insert_window(Box::new(window_empty())));
+            .with_registry_mut(|registry| registry.insert_window(window_empty()));
         crate::server::layout_fix::fix_panes(core.server_borrow(), key, None);
     }
 

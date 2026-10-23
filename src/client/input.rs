@@ -406,7 +406,6 @@ mod tests {
     use crate::kernel::key::{Key, MouseLocation};
     use crate::kernel::model_key::WindowKey;
     use crate::kernel::mouse::MouseEvent;
-    use crate::kernel::slots::GenerationalKey;
     use crate::runtime::DeadlineDispatchOrder;
     use jiff::Timestamp;
 

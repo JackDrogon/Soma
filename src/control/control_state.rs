@@ -5,11 +5,11 @@ use crate::kernel::PaneBufferOffset;
 use crate::kernel::model_key::MonitorKey;
 use crate::kernel::mux_id::WindowId;
 use crate::kernel::pane_id::PaneId;
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::get_timer;
 use crate::platform::log::LogBytes;
-use crate::runtime::probe;
+use crate::resource_probe;
 use crate::runtime::{EndpointCloseError, NativeEndpoint};
+use crate::text::c_string_bytes;
 
 use super::CONTROL_MAXIMUM_REPLY_BUFFER;
 use super::control_replies::{ControlLine, control_log_precision};
@@ -408,13 +408,13 @@ impl ControlBlock {
 
 impl ControlState {
     /// Allocates empty client-owned protocol state; transport installs descriptors and the monitor separately.
-    pub(super) fn new() -> Box<Self> {
-        Box::new(Self::default())
+    pub(super) fn new() -> Self {
+        Self::default()
     }
 
     /// Writes a reply or queues it behind pane data; returns false at the reply budget boundary.
     pub(super) fn write_line(&mut self, name: &[u8], pid: i32, line: ControlLine) -> bool {
-        let probe_before = probe::measure(|| self.write_queue_bytes());
+        let probe_before = resource_probe::measure(|| self.write_queue_bytes());
         let size = self.write_queue_bytes()
             + self
                 .replies
@@ -445,14 +445,16 @@ impl ControlState {
             );
             self.append_block(ControlBlockKind::Reply(line));
         }
-        probe::observe_control_queue(pid, "control_write_line", probe_before, || self.write_queue_bytes());
+        resource_probe::observe_control_queue(pid, "control_write_line", probe_before, || {
+            self.write_queue_bytes()
+        });
         self.request_encode();
         true
     }
 
     /// Flushes only replies whose preceding pane blocks have been consumed.
     pub(super) fn flush_all_blocks(&mut self, name: &[u8], pid: i32) {
-        let probe_before = probe::measure(|| self.write_queue_bytes());
+        let probe_before = resource_probe::measure(|| self.write_queue_bytes());
         while let Some(line) = self.take_ready_reply() {
             let bytes = line.as_bytes();
             let logged_line = c_string_bytes(&bytes[..control_log_precision(bytes.len()) as usize]);
@@ -464,19 +466,23 @@ impl ControlState {
             self.queue_bytes(bytes);
             self.queue_bytes(b"\n");
         }
-        probe::observe_control_queue(pid, "control_flush_all_blocks", probe_before, || self.write_queue_bytes());
+        resource_probe::observe_control_queue(pid, "control_flush_all_blocks", probe_before, || {
+            self.write_queue_bytes()
+        });
     }
 
     /// Appends one complete pane-output message with its protocol newline.
     pub(super) fn write_data(&mut self, name: &[u8], pid: i32, message: OutputMessage) {
-        let probe_before = probe::measure(|| self.write_queue_bytes());
+        let probe_before = resource_probe::measure(|| self.write_queue_bytes());
         let bytes = message.as_bytes();
         let logged_message = c_string_bytes(&bytes[..control_log_precision(bytes.len()) as usize]);
         crate::log_debug!("control_write_data: {}: {}", LogBytes::new(name), LogBytes::new(logged_message));
         let mut bytes = message.into_bytes();
         bytes.push(b'\n');
         self.queue_bytes(&bytes);
-        probe::observe_control_queue(pid, "control_write_data", probe_before, || self.write_queue_bytes());
+        resource_probe::observe_control_queue(pid, "control_write_data", probe_before, || {
+            self.write_queue_bytes()
+        });
     }
 
     /// Applies age backpressure to the oldest block; the caller commits any client exit.

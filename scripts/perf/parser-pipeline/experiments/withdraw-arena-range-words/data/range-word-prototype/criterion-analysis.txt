@@ -1,0 +1,16 @@
+# /data/Work/JackDrogon/Code/Soma/_ref/progress/cmd-pipeline-perf/evidence/p14-a3/crit: 8 blocks, 7 excluded (sibling limit 50.0 permille)
+metric                                         n    change                95% CI  block sd  A1/A2 sd
+build-real/default-bindings308                 1    +8.61%                   n/a      nan%      nan%
+build-real/synthetic10k                        1   +12.16%                   n/a      nan%      nan%
+lex-grammar-ast/default-bindings308/descent    1   -14.08%                   n/a      nan%      nan%
+lex-grammar-ast/long-args9996/descent          1   -12.06%                   n/a      nan%      nan%
+lex-grammar-ast/synthetic10k/descent           1   -11.67%                   n/a      nan%      nan%
+load-real/default-bindings308                  1    +0.87%                   n/a      nan%      nan%
+load-real/synthetic10k                         1    -1.93%                   n/a      nan%      nan%
+excluded block-1: no sibling ticks
+excluded block-3: no sibling ticks
+excluded block-4: no sibling ticks
+excluded block-5: no sibling ticks
+excluded block-6: no sibling ticks
+excluded block-7: no sibling ticks
+excluded block-8: no sibling ticks

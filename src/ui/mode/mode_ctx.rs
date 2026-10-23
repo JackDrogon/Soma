@@ -1,11 +1,10 @@
 use std::cell::RefCell;
-use std::ffi::CStr;
 use std::rc::Rc;
 
 use crate::config::options::OptionOwner;
+use crate::deadline::DeadlineOwner;
 use crate::kernel::RootId;
 use crate::kernel::model_key::{PaneKey, WindowKey};
-use crate::runtime::DeadlineOwner;
 use crate::ui::UiBorrow;
 use crate::ui::mode::id::ModeId;
 use crate::ui::mode::state::{ModeState, ModeStateScreen};
@@ -197,7 +196,7 @@ impl<'a> ModeCtx<'a> {
     }
 
     /// Resolves the live copy/view key table, or returns `None` for kinds that handle keys directly.
-    pub fn key_table(&mut self) -> Option<&'static CStr> {
+    pub fn key_table(&mut self) -> Option<&'static str> {
         self.kind()
             .key_table(self)
     }
@@ -206,8 +205,7 @@ impl<'a> ModeCtx<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernel::slots::GenerationalKey;
-    use crate::runtime::ModeInstance;
+    use crate::deadline::ModeInstance;
 
     mod dispatch {
         use super::*;

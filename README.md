@@ -9,7 +9,7 @@ Rust：按领域划分模块，使用拥有型类型、RAII、typed ID 与 regis
 `-D warnings`）与 `just fmt-check` 均通过。这不表示已完成 tmux 行为兼容性验收。
 
 事件基础设施已完成第二阶段的定向替换：事件循环、缓冲与信号由项目自有的 Rust facade 加 Tokio
-承载，`src/runtime/` 是唯一的产品后端。legacy libevent 后端、`tokio-backend` Cargo feature 和原生
+承载，`crates/soma-runtime/` 是唯一的产品后端。legacy libevent 后端、`tokio-backend` Cargo feature 和原生
 libevent
 链接均已删除，构建与运行不再有后端选择开关，也没有回退路径。本轮功能型迁移已通过独立门禁，适用范围及已知测试限制见下文；性能预算与原生
 async/actor 最佳实践改造仍按授权延期，历史性能 FAIL 不改写为通过。其后的 Tokio native
@@ -20,8 +20,10 @@ async/actor 最佳实践改造仍按授权延期，历史性能 FAIL 不改写�
 ## 工程布局
 
 ```text
-Cargo.toml                 workspace（23 个上下文 crate、soma-unit 与 soma-tmux-ipc）与根 soma package（tmux binary、集成测试、parser bench）
+Cargo.toml                 workspace（23 个上下文 crate、soma-unit 与 crates/ 下的 soma-runtime、soma-tmux-ipc、soma-tmux-transport、soma-slots）与根 soma package（tmux binary、集成测试、parser bench）
 crates/soma-tmux-ipc/      tmux 私有 client/server 协议的无状态规则（消息类型号、协议版本、帧头布局、每种消息的载荷编解码），只用 std，只有传输与两端依赖它
+crates/soma-tmux-transport/ tmux 私有协议的传输（imsg 分帧、描述符传递、peer 表与发送能力、监听 socket），只依赖 soma-runtime、soma-tmux-ipc 与外部库，只有两端依赖它
+crates/soma-slots/         代际 slot 存储与它的 key（`key_type!`、`SlotMap`、`CompanionSlots`），只用 std，只有 kernel 与 runtime 依赖它
 Cargo.lock                 已锁定的生成代码依赖
 rust-toolchain.toml         nightly-2026-09-24，default profile 加 rust-analyzer、rust-src
 src/<ctx>/{Cargo.toml,lib.rs}
@@ -34,16 +36,23 @@ src/app/                   组合根：入口、client/server 进程角色、dri
 src/server/                server 级应用服务：ACL、socket、查询、维护与选项传播
 src/client/                server 侧 Client 会话与 file/ 文件传输
 src/buffer/                paste buffer 存储、命名与顺序
-src/{command,config,control,emulator,events,format,mux,platform,process,tmux_transport,tty,ui}/
+src/{command,config,control,emulator,events,format,mux,platform,process,tty,ui}/
                            领域模块，职责见 AGENTS.md 的代码定位表
 src/platform/compat/       当前 C 配置选中的 compat 能力的 Rust 实现
-src/runtime/               唯一的事件后端：Tokio 资源表、流控、deadline、信号唤醒与缓冲
+crates/soma-runtime/       唯一的事件后端：Tokio 资源表、流控、deadline 表机制、信号唤醒与缓冲；独立 crate，只依赖外部库与 soma-slots
+src/deadline/              角色定时器的领域 owner 与 kind（DeadlineOwner、DeadlineKind、DeadlineState）
+src/resource_probe/        内部资源探针的场景记录器（仅 probe cfg 下记录）
 src/tty/terminfo/     client 侧 terminfo 查找、typed capability 查询与 ncurses 语义的 tparm
 tests/                     Cargo、隔离 e2e 与固定上游回归入口
 scripts/perf/              PID-scoped 观测入口（USDT、PTY/BCC），不属于产品运行路径
 docs/devguide.md           开发方法、工程约定与性能分析流程
 DIFF.md                    已授权的用户可见行为差异及适用边界
 ```
+
+`crates/` 下的独立 crate 各有自己的 README：[`soma-runtime`](crates/soma-runtime/README.md)、
+[`soma-slots`](crates/soma-slots/README.md)、[`soma-tmux-ipc`](crates/soma-tmux-ipc/README.md)、
+[`soma-tmux-transport`](crates/soma-tmux-transport/README.md)；`src/` 下各上下文 crate 的
+职责与约束在各自目录的 `AGENTS.md`。
 
 ## 来源
 

@@ -1,4 +1,3 @@
-use std::ffi::CString;
 use std::io;
 use std::os::fd::OwnedFd;
 
@@ -34,12 +33,12 @@ impl ServerLock {
     /// Contention waits through EINTR, closes the descriptor and asks the caller to reconnect;
     /// open failure permits unlocked startup, while other flock errors retain the descriptor.
     /// No explicit unlock is issued, so closing a parent's copy preserves the child's lock.
-    pub(super) fn acquire(path: CString) -> LockOutcome {
+    pub(super) fn acquire(path: BString) -> LockOutcome {
         use rustix::fs::{FlockOperation, Mode, OFlags, flock, open};
 
-        log_debug!("lock file is {}", LogBytes::optional(Some(path.as_bytes())));
+        log_debug!("lock file is {}", LogBytes::optional(Some(&path)));
         let descriptor =
-            match open(path.as_c_str(), OFlags::WRONLY | OFlags::CREATE, Mode::from_bits_retain(0o600))
+            match open(path.as_slice(), OFlags::WRONLY | OFlags::CREATE, Mode::from_bits_retain(0o600))
                 .map_err(io::Error::from)
             {
                 Ok(descriptor) => descriptor,
@@ -63,7 +62,7 @@ impl ServerLock {
         }
         LockOutcome::Proceed(Self {
             descriptor,
-            path: BString::from(path.into_bytes()),
+            path,
         })
     }
 

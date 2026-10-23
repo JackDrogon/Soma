@@ -4,7 +4,7 @@ use crate::kernel::model_key::{SessionGroupKey, SessionKey, WinLinkKey, WindowKe
 use crate::kernel::mux_id::SessionId;
 use crate::mux::ModelRegistry;
 use crate::mux::window::{WinLink, WinLinkFlags};
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 use crate::text::strtonum;
 
 /// Session and group queries during a single registry borrow, without root effects.

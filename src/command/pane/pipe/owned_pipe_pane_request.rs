@@ -14,14 +14,12 @@ use crate::kernel::error::{Error, ProcessError, Result};
 use crate::kernel::model_key::PaneKey;
 use crate::kernel::queue_item::QueueFlow;
 use crate::mux::window::pipe_command_request::PipeCommandRequest;
-use crate::platform::bytes::build_c_string;
 
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 
 use crate::command::CommandBorrow;
 use crate::runtime::IoContext;
-use crate::runtime::ModelLink;
 use crate::runtime::NativeEndpoint;
 use crate::server::ServerIo;
 
@@ -50,16 +48,16 @@ pub(super) fn run_pipe_pane_request(
     let Some(pipe_command) = request.command() else {
         return Ok(QueueFlow::Normal);
     };
-    let pipe_command = build_c_string(|output| output.bytes(pipe_command));
     // Step 2: fork with owned exec inputs and restore the parent's mask before publishing its endpoint.
     let descriptor = {
         let (parent, child) = open_pipe_socket(command, request)?;
-        let prepared_argv = PreparedArgv::from_words(&[c"sh", c"-c", pipe_command.as_c_str()]);
+        let prepared_argv = PreparedArgv::from_words(&[b"sh", b"-c", pipe_command]);
         let argv_view = prepared_argv.child_view();
         let environment = ProcessEnvironment::capture();
         let environment_view = environment.child_view();
-        let prepared_path = PreparedExec::prepare_path_for(PATH_BSHELL, environment_view);
-        let prepared_exec = PreparedExec::prepare(argv_view, environment_view, &prepared_path, PATH_BSHELL);
+        let prepared_path = PreparedExec::prepare_path_for(PATH_BSHELL.as_bytes(), environment_view);
+        let prepared_exec =
+            PreparedExec::prepare(argv_view, environment_view, &prepared_path, PATH_BSHELL.as_bytes());
         let oldset = SigSet::all()
             .thread_swap_mask(SigmaskHow::SIG_BLOCK)
             .unwrap_or_else(|error| crate::fatal!(error, "sigprocmask"));
@@ -88,17 +86,10 @@ pub(super) fn run_pipe_pane_request(
     };
     // Step 3: install the parent endpoint only after fork bookkeeping and child-FD release.
     // `-O` writes pane output to the pipe; `-I` reads the pipe into the pane.
-    mux.with_registry_and_pane_process_mut(|registry, processes| {
-        let pane = registry
-            .pane_mut(request.pane())
-            .expect("pipe pane disappeared");
-        let io_state = processes
-            .get_mut(request.pane())
-            .expect("pipe pane process disappeared")
-            .io_mut();
+    mux.with_pane_process_mut(request.pane(), |record| {
+        let io_state = record.io_mut();
         io_state.start_pipe(NativeEndpoint::create(
             descriptor,
-            ModelLink::Pane(pane.id()),
             request.pipe_from_stdout(),
             request.pipe_to_stdin(),
         ));
@@ -107,7 +98,8 @@ pub(super) fn run_pipe_pane_request(
             .pipe_endpoint_mut()
             .expect("new pipe endpoint must be owner-visible")
             .open(resources, ready);
-    });
+    })
+    .expect("pipe pane process disappeared");
     Ok(QueueFlow::Normal)
 }
 
@@ -119,7 +111,7 @@ pub(super) fn run_pipe_pane_request(
 /// Reports and returns socketpair failure to the retained queue item.
 fn open_pipe_socket(command: CommandBorrow<'_>, request: &PipeCommandRequest) -> Result<(OwnedFd, OwnedFd)> {
     #[cfg(feature = "usdt-probes")]
-    crate::runtime::trace::spawn_start(|| crate::runtime::trace::SPAWN_PIPE_PANE);
+    crate::runtime::trace::spawn_start(|| crate::process::SPAWN_PIPE_PANE);
     match rustix::net::socketpair(AddressFamily::UNIX, SocketType::STREAM, SocketFlags::empty(), None)
         .map_err(io::Error::from)
     {
@@ -128,7 +120,7 @@ fn open_pipe_socket(command: CommandBorrow<'_>, request: &PipeCommandRequest) ->
             #[cfg(feature = "usdt-probes")]
             crate::runtime::trace::spawn_parent(|| {
                 (
-                    crate::runtime::trace::SPAWN_PIPE_PANE,
+                    crate::process::SPAWN_PIPE_PANE,
                     -1,
                     error
                         .raw_os_error()
@@ -170,7 +162,7 @@ fn record_pipe_fork(
             #[cfg(feature = "usdt-probes")]
             crate::runtime::trace::spawn_parent(|| {
                 (
-                    crate::runtime::trace::SPAWN_PIPE_PANE,
+                    crate::process::SPAWN_PIPE_PANE,
                     -1,
                     error
                         .raw_os_error()
@@ -194,9 +186,7 @@ fn record_pipe_fork(
             })
             .expect("pipe pane process disappeared");
             #[cfg(feature = "usdt-probes")]
-            crate::runtime::trace::spawn_parent(|| {
-                (crate::runtime::trace::SPAWN_PIPE_PANE, pipe_pid.as_raw(), 0)
-            });
+            crate::runtime::trace::spawn_parent(|| (crate::process::SPAWN_PIPE_PANE, pipe_pid.as_raw(), 0));
             let _ = oldset.thread_set_mask();
             Ok(())
         }
@@ -269,7 +259,6 @@ pub(crate) mod tests {
     use crate::command::pane::pipe::pipe_pane_endpoint_event;
     use crate::format::{FormatFlags, FormatTag, FormatTree};
     use crate::runtime::EndpointEvent;
-    use crate::runtime::flow::ResourceEpoch;
 
     pub(crate) mod completion_order {
         use super::*;
@@ -292,28 +281,28 @@ pub(crate) mod tests {
 
         static DEFERRED_PIPE: CommandSpec = CommandSpec {
             id: CommandId::PipePane,
-            name: c"pipe-pane",
-            description: c"",
+            name: "pipe-pane",
+            description: "",
             alias: None,
             args: ArgumentParseSpec {
-                template: c"",
+                template: "",
                 lower: 0,
                 upper: 0,
                 cb: None,
             },
-            usage: c"",
+            usage: "",
             source: CommandTargetSpec::NONE,
             target: CommandTargetSpec::NONE,
             flags: CmdEntryFlags::AFTER_HOOK,
         };
 
         static SIBLING: CommandSpec = CommandSpec {
-            name: c"test-pipe-sibling",
+            name: "test-pipe-sibling",
             flags: CmdEntryFlags::empty(),
             ..DEFERRED_PIPE
         };
         static STDIN_WAIT: CommandSpec = CommandSpec {
-            name: c"test-stdin-wait",
+            name: "test-stdin-wait",
             ..SIBLING
         };
 
@@ -661,9 +650,9 @@ pub(crate) mod tests {
         use std::rc::Rc;
 
         static PIPE_TAIL: CommandSpec = CommandSpec {
-            name: c"test-pipe-tail",
+            name: "test-pipe-tail",
             args: ArgumentParseSpec {
-                template: c"",
+                template: "",
                 lower: 2,
                 upper: 2,
                 cb: None,
@@ -903,8 +892,8 @@ pub(crate) mod tests {
                     .unwrap();
                 mux.with_pane_process_mut(pane, |record| {
                     let pane = record.io_mut();
-                    pane.install_endpoint(NativeEndpoint::create(pty.into(), ModelLink::Pane(id), true, true));
-                    pane.start_pipe(NativeEndpoint::create(pipe.into(), ModelLink::Pane(id), true, true));
+                    pane.install_endpoint(NativeEndpoint::create(pty.into(), true, true));
+                    pane.start_pipe(NativeEndpoint::create(pipe.into(), true, true));
                     let mut io = driver.io_context();
                     let (resources, ready) = io
                         .io()
@@ -1084,8 +1073,8 @@ pub(crate) mod tests {
                     .unwrap();
                 mux.with_pane_process_mut(pane, |record| {
                     let pane = record.io_mut();
-                    pane.install_endpoint(NativeEndpoint::create(pty.into(), ModelLink::Pane(id), true, true));
-                    pane.start_pipe(NativeEndpoint::create(pipe.into(), ModelLink::Pane(id), true, true));
+                    pane.install_endpoint(NativeEndpoint::create(pty.into(), true, true));
+                    pane.start_pipe(NativeEndpoint::create(pipe.into(), true, true));
                     let mut io = driver.io_context();
                     let (resources, ready) = io
                         .io()
@@ -1217,12 +1206,6 @@ pub(crate) mod tests {
                     0,
                     Default::default(),
                 );
-                let id = mux.with_registry(|registry| {
-                    registry
-                        .pane(pane)
-                        .unwrap()
-                        .id()
-                });
                 let (pipe, _peer) = UnixStream::pair().unwrap();
                 let pid = nix::unistd::Pid::from_raw(4242);
                 let log = Rc::new(RefCell::new(Vec::<&'static str>::new()));
@@ -1247,7 +1230,7 @@ pub(crate) mod tests {
                     .push("pipe PID stored(no Job)");
                 mux.with_pane_process_mut(pane, |record| {
                     let pane = record.io_mut();
-                    pane.start_pipe(NativeEndpoint::create(pipe.into(), ModelLink::Pane(id), true, true));
+                    pane.start_pipe(NativeEndpoint::create(pipe.into(), true, true));
                     assert_eq!(
                         pane.pipe_offset()
                             .used(),
@@ -1474,9 +1457,9 @@ pub(crate) mod tests {
 
     mod endpoint_routing {
         use super::*;
+        use crate::app::test_support::receive_input;
         use crate::kernel::geometry::Size;
-        use crate::kernel::identity::IoEpoch;
-        use crate::runtime::test_support::receive_input;
+        use crate::runtime::test_support;
 
         /// Given an open pipe and a pending PTY, when dispatch services binary pipe input, then only its pane queues it.
         #[test]
@@ -1570,27 +1553,14 @@ pub(crate) mod tests {
                 crate::server::pane_create::add_pane(core.server_borrow(), window, None, 0, Default::default());
             let (pane_socket, pane_peer) = UnixStream::pair().expect("pane socket");
             let (pipe_socket, mut pipe_peer) = UnixStream::pair().expect("pipe socket");
-            let id = core
-                .mux_borrow()
-                .with_registry(|registry| {
-                    registry
-                        .pane(key)
-                        .expect("pipe pane")
-                        .id()
-                });
-            let mut pipe = NativeEndpoint::create(pipe_socket.into(), ModelLink::Pane(id), true, true);
+            let mut pipe = NativeEndpoint::create(pipe_socket.into(), true, true);
             if !input.is_empty() {
                 receive_input(driver, |edit| edit(&mut pipe), &mut pipe_peer, input).await;
             }
             core.mux_borrow()
                 .with_pane_process_mut(key, |record| {
                     let pane = record.io_mut();
-                    pane.install_endpoint(NativeEndpoint::create(
-                        pane_socket.into(),
-                        ModelLink::Pane(id),
-                        true,
-                        true,
-                    ));
+                    pane.install_endpoint(NativeEndpoint::create(pane_socket.into(), true, true));
                     pane.start_pipe(pipe);
                 });
             (key, [pane_peer, pipe_peer])
@@ -1663,15 +1633,14 @@ pub(crate) mod tests {
                             .expect("opened pipe source")
                     })
                     .unwrap();
-                let stale = ResourceEpoch::new(
+                let stale = test_support::resource_epoch(
                     source.resource(),
-                    IoEpoch::new(
+                    test_support::epoch(
                         source
                             .epoch()
                             .get()
                             + 1,
-                    )
-                    .expect("foreign epoch"),
+                    ),
                 );
                 // When
                 pipe_pane_endpoint_event(root.command_borrow(), key, stale, &EndpointEvent::Output);

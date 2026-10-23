@@ -2,8 +2,8 @@ use super::ArrayKey;
 use crate::config::options::{OptionArrayItem, OptionDef, OptionFlags, OptionKind};
 use crate::kernel::error::bytes::build_bytes;
 use crate::language::{CmdList, CmdListPrint};
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::text_diagnostics::LoggedCharacterTable;
+use crate::text::c_string_bytes;
 use bstr::{BStr, BString};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -26,10 +26,7 @@ pub enum OptionValue {
 
 impl OptionValue {
     /// Scalar defaults share one representation; command parsing happens before borrowing a store.
-    pub(in crate::config::options) fn scalar_default(
-        definition: &OptionDef,
-        command: Option<Rc<CmdList>>,
-    ) -> Self {
+    pub(crate) fn scalar_default(definition: &OptionDef, command: Option<Rc<CmdList>>) -> Self {
         match definition.kind {
             OptionKind::String => Self::String(BString::from(definition.default_text())),
             OptionKind::Command => Self::Command(command),
@@ -40,7 +37,7 @@ impl OptionValue {
     /// What an entry holds before its first assignment: C's zeroed union read as
     /// the kind its schema entry gives it. A string starts empty rather than
     /// null; every path assigns it before it is read.
-    pub(in crate::config::options) fn empty(definition: Option<&OptionDef>) -> Self {
+    pub(crate) fn empty(definition: Option<&OptionDef>) -> Self {
         match definition {
             Some(definition)
                 if definition
@@ -56,7 +53,7 @@ impl OptionValue {
     }
 
     /// Borrows scalar string bytes; the entry's schema must already establish the string variant.
-    pub(in crate::config::options) fn string(&self) -> &BStr {
+    pub(crate) fn string(&self) -> &BStr {
         match self {
             Self::String(string) => BStr::new(string.as_slice()),
             _ => unreachable!("option value is not a string"),
@@ -64,7 +61,7 @@ impl OptionValue {
     }
 
     /// Reads scalar numeric storage after a schema-kind check; other variants violate the internal contract.
-    pub(in crate::config::options) fn number(&self) -> i64 {
+    pub(crate) fn number(&self) -> i64 {
         match self {
             Self::Number(number) => *number,
             _ => unreachable!("option value is not a number"),
@@ -73,7 +70,7 @@ impl OptionValue {
 
     /// Borrows a shared command list, or `None` for an uninitialized command value.
     /// The schema must establish a command variant before this accessor is called.
-    pub(in crate::config::options) fn command(&self) -> Option<&Rc<CmdList>> {
+    pub(crate) fn command(&self) -> Option<&Rc<CmdList>> {
         match self {
             Self::Command(list) => list.as_ref(),
             _ => unreachable!("option value is not a command"),
@@ -81,7 +78,7 @@ impl OptionValue {
     }
 
     /// Borrows canonical-key-ordered items after the caller establishes this value is an array.
-    pub(in crate::config::options) fn array(&self) -> &BTreeMap<ArrayKey, Box<OptionArrayItem>> {
+    pub(crate) fn array(&self) -> &BTreeMap<ArrayKey, Box<OptionArrayItem>> {
         match self {
             Self::Array(items) => items,
             _ => unreachable!("option value is not an array"),
@@ -89,7 +86,7 @@ impl OptionValue {
     }
 
     /// Mutably borrows the owned item map; a non-array variant violates the schema contract.
-    pub(in crate::config::options) fn array_mut(&mut self) -> &mut BTreeMap<ArrayKey, Box<OptionArrayItem>> {
+    pub(crate) fn array_mut(&mut self) -> &mut BTreeMap<ArrayKey, Box<OptionArrayItem>> {
         match self {
             Self::Array(items) => items,
             _ => unreachable!("option value is not an array"),
@@ -100,7 +97,7 @@ impl OptionValue {
     /// Port of `options_value_to_string()`; the value must be scalar and match its definition.
     /// No definition means a user string, command values must be initialized, and numeric flag mode
     /// emits the stored integer instead of its on/off name.
-    pub(in crate::config::options) fn to_bytes(
+    pub(crate) fn to_bytes(
         &self,
         characters: &LoggedCharacterTable,
         definition: Option<&OptionDef>,
@@ -151,7 +148,7 @@ impl fmt::Debug for OptionValue {
 
 /// Returns completed option text or ends the process under the allocation policy it replaces.
 /// Applies the first-NUL boundary shared by every option text renderer.
-pub(in crate::config::options) fn owned_text(mut message: Vec<u8>) -> BString {
+pub(crate) fn owned_text(mut message: Vec<u8>) -> BString {
     let visible_length = c_string_bytes(&message).len();
     message.truncate(visible_length);
     BString::from(message)

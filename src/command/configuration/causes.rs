@@ -234,7 +234,7 @@ mod tests {
                 let line = presentation
                     .copy_line(pane, row)
                     .unwrap();
-                assert_eq!(line.to_bytes(), expected);
+                assert_eq!(line.as_slice(), expected);
             }
             crate::command::queue::cmdq_next(core.command_borrow(), Some(client), &mut io);
             driver
@@ -272,7 +272,7 @@ mod tests {
         let line = presentation
             .copy_line(pane, 0)
             .unwrap();
-        assert_eq!(line.to_bytes(), b"kept #{session_name}");
+        assert_eq!(line.as_slice(), b"kept #{session_name}");
     }
 
     /// C cfg.c:287,297–302 prefers the explicit session, reuses its selected view and appends literal bytes.
@@ -315,14 +315,14 @@ mod tests {
             presentation
                 .copy_line(pane, 0)
                 .unwrap()
-                .to_bytes(),
+                .as_slice(),
             b"existing"
         );
         assert_eq!(
             presentation
                 .copy_line(pane, 1)
                 .unwrap()
-                .to_bytes(),
+                .as_slice(),
             b"#[fg=red]#{session_name} %s \\ literal"
         );
         assert!(

@@ -3,16 +3,16 @@ use crate::language::{ArgumentParseSpec, CmdEntryFlags, CommandId, CommandSpec, 
 
 pub static CMD_SET_ENVIRONMENT_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::SetEnvironment,
-    name: c"set-environment",
-    description: c"Set or remove an environment variable.",
-    alias: Some(c"setenv"),
+    name: "set-environment",
+    description: "Set or remove an environment variable.",
+    alias: Some("setenv"),
     args: ArgumentParseSpec {
-        template: c"Fhgrt:u",
+        template: "Fhgrt:u",
         lower: 1,
         upper: 2,
         cb: None,
     },
-    usage: c"[-Fhgru] [-t target-session] variable [value]",
+    usage: "[-Fhgru] [-t target-session] variable [value]",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec {
         flag: Some(b't'),
@@ -24,16 +24,16 @@ pub static CMD_SET_ENVIRONMENT_ENTRY: CommandSpec = CommandSpec {
 
 pub static CMD_SHOW_ENVIRONMENT_ENTRY: CommandSpec = CommandSpec {
     id: CommandId::ShowEnvironment,
-    name: c"show-environment",
-    description: c"Show environment variables.",
-    alias: Some(c"showenv"),
+    name: "show-environment",
+    description: "Show environment variables.",
+    alias: Some("showenv"),
     args: ArgumentParseSpec {
-        template: c"hgst:",
+        template: "hgst:",
         lower: 0,
         upper: 1,
         cb: None,
     },
-    usage: c"[-hgs] [-t target-session] [variable]",
+    usage: "[-hgs] [-t target-session] [variable]",
     source: CommandTargetSpec::NONE,
     target: CommandTargetSpec {
         flag: Some(b't'),

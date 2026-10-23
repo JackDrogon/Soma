@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 
 /// Requests and captured replies owned by one parser, in terminal-observable order.
 #[derive(Default)]
-pub(super) struct ReplyQueue {
+pub(crate) struct ReplyQueue {
     requests: VecDeque<(u64, InputRequest)>,
     next_sequence: u64,
     captured: Option<Vec<u8>>,

@@ -4,6 +4,7 @@ use super::message_units::{
     MessageUnit, MessageUnits, build_message, crosses_column_bound, prints_as_one_column,
 };
 use super::{InitDrawingContext, WriterScreen, WriterTarget, screen_write_stop_sync};
+use crate::deadline::{DeadlineKind, DeadlineOwner};
 use crate::emulator::drawing_context::DrawingContext;
 use crate::emulator::grid::{Grid, GridFlags, LineFlags};
 use crate::emulator::screen::{Screen, ScreenMode};
@@ -19,7 +20,6 @@ use crate::kernel::geometry::Point;
 use crate::kernel::model_key::PaneKey;
 use crate::platform::log::LogBytes;
 use crate::platform::text_diagnostics::{WidthTableExt, character_to_wide};
-use crate::runtime::{DeadlineKind, DeadlineOwner};
 use crate::text::utf8::Utf8Char;
 use std::mem;
 use std::ops::Range;
@@ -1403,7 +1403,7 @@ impl<'screen> ScreenWriter<'screen> {
 
     /// Initializes synchronized drawing state, then executes the target's redraw route if installed.
     /// The output service runs with the screen released and records damage for every target row.
-    pub(in crate::emulator) fn request_redraw(&mut self) {
+    pub(crate) fn request_redraw(&mut self) {
         let mut context = DrawingContext::default();
         self.init_tty_context(&mut context, true, false);
         if context
@@ -3810,8 +3810,8 @@ mod tests {
         assert!(
             !mux.deadlines()
                 .is_armed(
-                    crate::runtime::DeadlineOwner::Pane(fixture.pane()),
-                    crate::runtime::DeadlineKind::PaneResize
+                    crate::deadline::DeadlineOwner::Pane(fixture.pane()),
+                    crate::deadline::DeadlineKind::PaneResize
                 )
         );
     }
@@ -4274,7 +4274,6 @@ mod tests {
         fn reply_precedes_collected_output() {
             use crate::emulator::input::{InputOwner, InputParserHandle, input_parse_screen};
             use crate::emulator::test_support::input::PaneFixture;
-            use crate::runtime::ModelLink;
             use crate::runtime::NativeEndpoint;
             use crate::tty::test_support::tty_bytes;
 
@@ -4286,7 +4285,7 @@ mod tests {
             let ui = core.ui_borrow();
             let server = core.server_borrow();
             let (stream, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
-            let endpoint = NativeEndpoint::create(stream.into(), ModelLink::Role, true, true);
+            let endpoint = NativeEndpoint::create(stream.into(), true, true);
             core.mux_borrow()
                 .with_pane_process_mut(fixture.pane(), |record| {
                     record
@@ -4863,7 +4862,6 @@ mod tests {
         use crate::emulator::test_support::screen_write::{render_with_core, row_bytes};
         use crate::format::FormatDrawInputs;
         use crate::format::box_drawing::BoxDrawing;
-        use std::ffi::CStr;
 
         #[test]
         fn a_title_wider_than_a_narrow_box_lands_where_c_puts_it() {
@@ -4871,7 +4869,7 @@ mod tests {
             // `width - 4`, which wraps to UINT_MAX in C. The title then starts two
             // columns in and runs past the box, and a right-aligned title wraps its
             // column to the left of the box. Debug builds used to panic here.
-            let draw = |title: &'static CStr| {
+            let draw = |title: &str| {
                 let rows = render_with_core(20, 4, |core, writer| {
                     writer.cursor_move(Some(8), Some(0), false);
                     BoxDrawing::draw_box(
@@ -4888,14 +4886,14 @@ mod tests {
                         3,
                         BoxLines::BOX_LINES_DEFAULT,
                         None,
-                        Some(title.to_bytes()),
+                        Some(title.as_bytes()),
                     );
                 });
                 rows[0].clone()
             };
-            let default_aligned = draw(c"pop");
+            let default_aligned = draw("pop");
             assert_eq!(row_bytes(&default_aligned[10..13]), b"pop");
-            let right_aligned = draw(c"#[align=right]pop");
+            let right_aligned = draw("#[align=right]pop");
             assert_eq!(row_bytes(&right_aligned[6..9]), b"pop");
         }
 

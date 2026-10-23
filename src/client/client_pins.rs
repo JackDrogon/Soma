@@ -9,13 +9,17 @@ use crate::runtime::pending_work::PendingWork;
 #[derive(Clone, Copy)]
 pub struct ClientPins<'a> {
     clients: &'a ClientState,
-    deferred: &'a DeferredFrees,
+    deferred: &'a DeferredFrees<DeferredFree>,
     pending: &'a PendingWork,
 }
 
 impl<'a> ClientPins<'a> {
     /// Borrows the pin issuer and reclamation queue without borrowing their cells.
-    pub fn new(clients: &'a ClientState, deferred: &'a DeferredFrees, pending: &'a PendingWork) -> Self {
+    pub fn new(
+        clients: &'a ClientState,
+        deferred: &'a DeferredFrees<DeferredFree>,
+        pending: &'a PendingWork,
+    ) -> Self {
         Self {
             clients,
             deferred,
@@ -46,10 +50,7 @@ impl<'a> ClientPins<'a> {
             let references = clients
                 .client_pins(key)
                 .expect("client model registration missing");
-            let client = clients
-                .client(key)
-                .expect("retained client disappeared");
-            crate::log_debug!("unref client {client:p} ({references} references)");
+            crate::log_debug!("unref client {key:#x} ({references} references)");
             clients
                 .unpin_client(key)
                 .unwrap_or_else(|_| crate::fatalx!("failed to unpin client"))

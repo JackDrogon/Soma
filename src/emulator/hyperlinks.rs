@@ -8,8 +8,8 @@
 
 use crate::kernel::link::LinkId;
 use crate::kernel::style::StyleLinkSnapshot;
-use crate::platform::bytes::c_string_bytes;
 use crate::platform::text_diagnostics::WidthTableExt;
+use crate::text::c_string_bytes;
 use crate::text::vis::VisFlags;
 use crate::text::width::WidthTable;
 use bstr::BString;

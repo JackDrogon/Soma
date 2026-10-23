@@ -1,7 +1,7 @@
 use super::value::ArrayKey;
 use crate::config::options::{OPTIONS_TABLE, OptionDef};
 use crate::kernel::error::{ConfigError, OptionName as ErrorOptionName, Result};
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 use bstr::BString;
 
 /// A parsed option name and its optional canonical array key.
@@ -110,7 +110,6 @@ impl OptionName {
 #[cfg(test)]
 mod tests {
     use crate::kernel::error::Message;
-    use std::ffi::{CStr, CString};
 
     use super::*;
 
@@ -141,8 +140,8 @@ mod tests {
         }
     }
 
-    fn parsed(text: &CStr) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
-        OptionName::parse(text.to_bytes()).map(|parsed| {
+    fn parsed(text: &[u8]) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
+        OptionName::parse(text).map(|parsed| {
             (
                 parsed
                     .name
@@ -160,27 +159,27 @@ mod tests {
 
     #[test]
     fn names_and_keys_split_like_c() {
-        assert_eq!(parsed(c"status"), Some((b"status".to_vec(), None)));
-        assert_eq!(parsed(c"pane-colours[007]"), Some((b"pane-colours".to_vec(), Some(b"7".to_vec()))));
+        assert_eq!(parsed(b"status"), Some((b"status".to_vec(), None)));
+        assert_eq!(parsed(b"pane-colours[007]"), Some((b"pane-colours".to_vec(), Some(b"7".to_vec()))));
         assert_eq!(
-            parsed(c"update-environment[DISPLAY]"),
+            parsed(b"update-environment[DISPLAY]"),
             Some((b"update-environment".to_vec(), Some(b"DISPLAY".to_vec())))
         );
         // A key right after `[` names an empty option, which matching refuses later.
-        assert_eq!(parsed(c"[0]"), Some((Vec::new(), Some(b"0".to_vec()))));
-        for malformed in [c"", c"a[]", c"a[1", c"a[1]x", c"a[1]]", c"a[99999999999]"] {
+        assert_eq!(parsed(b"[0]"), Some((Vec::new(), Some(b"0".to_vec()))));
+        for malformed in [b"".as_slice(), b"a[]", b"a[1", b"a[1]x", b"a[1]]", b"a[99999999999]"] {
             assert_eq!(parsed(malformed), None, "{malformed:?}");
         }
         // The key runs to the first `]`, so a `[` inside it is part of the name.
-        assert_eq!(parsed(c"a[b[c]"), Some((b"a".to_vec(), Some(b"b[c".to_vec()))));
-        let raw = CString::new(vec![b'@', 0xff, b'[', 0xfe, b']']).unwrap();
-        assert_eq!(parsed(&raw), Some((vec![b'@', 0xff], Some(vec![0xfe]))));
+        assert_eq!(parsed(b"a[b[c]"), Some((b"a".to_vec(), Some(vec![b'b', b'[', b'c']))));
+        let raw = b"@\xff[\xfe]";
+        assert_eq!(parsed(raw), Some((vec![b'@', 0xff], Some(vec![0xfe]))));
     }
 
     #[test]
     fn matching_prefers_exact_then_unique_prefix() {
-        let name = |text: &CStr| {
-            OptionName::resolve(text.to_bytes())
+        let name = |text: &[u8]| {
+            OptionName::resolve(text)
                 .map(|resolved| {
                     (
                         resolved
@@ -192,14 +191,14 @@ mod tests {
                 })
                 .map_err(|error| error.message())
         };
-        assert_eq!(name(c"status"), Ok((b"status".to_vec(), None)));
-        assert_eq!(name(c"pane-colors[2]"), Ok((b"pane-colours".to_vec(), Some(BString::from(&b"2"[..])))));
-        assert_eq!(name(c"automatic-rename-f"), Ok((b"automatic-rename-format".to_vec(), None)));
-        assert_eq!(name(c"automatic-ren"), Err(b"ambiguous option".to_vec()));
-        assert_eq!(name(c"status-l"), Err(b"ambiguous option".to_vec()));
-        assert_eq!(name(c"[0]"), Err(b"ambiguous option".to_vec()));
-        assert_eq!(name(c"nope"), Err(b"unknown option".to_vec()));
-        assert_eq!(name(c"status[]"), Err(b"unknown option".to_vec()));
-        assert_eq!(name(c"@mine[x]"), Ok((b"@mine".to_vec(), Some(BString::from(&b"x"[..])))));
+        assert_eq!(name(b"status"), Ok((b"status".to_vec(), None)));
+        assert_eq!(name(b"pane-colors[2]"), Ok((b"pane-colours".to_vec(), Some(BString::from(&b"2"[..])))));
+        assert_eq!(name(b"automatic-rename-f"), Ok((b"automatic-rename-format".to_vec(), None)));
+        assert_eq!(name(b"automatic-ren"), Err(b"ambiguous option".to_vec()));
+        assert_eq!(name(b"status-l"), Err(b"ambiguous option".to_vec()));
+        assert_eq!(name(b"[0]"), Err(b"ambiguous option".to_vec()));
+        assert_eq!(name(b"nope"), Err(b"unknown option".to_vec()));
+        assert_eq!(name(b"status[]"), Err(b"unknown option".to_vec()));
+        assert_eq!(name(b"@mine[x]"), Ok((b"@mine".to_vec(), Some(BString::from(&b"x"[..])))));
     }
 }

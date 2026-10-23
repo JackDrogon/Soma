@@ -8,7 +8,7 @@ use crate::language::Command;
 use crate::ui::sort::{sort_get_buffers, sort_order_from_string};
 
 pub const LIST_BUFFERS_TEMPLATE: &[u8] = b"#{buffer_name}: #{buffer_size} bytes: \"#{buffer_sample}\"";
-pub(in crate::command) const CMD_LIST_BUFFERS_EXEC: CmdExec = cmd_list_buffers_exec;
+pub(crate) const CMD_LIST_BUFFERS_EXEC: CmdExec = cmd_list_buffers_exec;
 /// Executes `list-buffers`, port of `cmd_list_buffers_exec()` in `cmd-list-buffers.c`.
 /// Prints buffers using `-F` and `-f`, ordered by `-O` and reversed by `-r`; reports invalid sort orders.
 fn cmd_list_buffers_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {

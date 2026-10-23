@@ -99,12 +99,12 @@ pub(crate) mod input {
         (1..next)
             .filter(|&id| {
                 emulator
-                    .with_input_parser(crate::runtime::InputDeadlineOwner::new(id).unwrap(), |_| ())
+                    .with_input_parser(crate::deadline::InputDeadlineOwner::new(id).unwrap(), |_| ())
                     .is_some()
             })
             .count()
     }
-    pub(in crate::emulator) use corpus::{CorpusDigest, each_concatenation, each_sequence, each_string};
+    pub(crate) use corpus::{CorpusDigest, each_concatenation, each_sequence, each_string};
     pub(crate) use fixtures::{PaneFixture, ReplyFixture};
 
     #[cfg(test)]
@@ -116,20 +116,20 @@ pub(crate) mod input {
         use std::fmt::Debug;
 
         /// Newline-delimited Debug outputs retain every result in the frozen corpus.
-        pub(in crate::emulator) struct CorpusDigest {
+        pub(crate) struct CorpusDigest {
             hash: u64,
             cases: usize,
         }
 
         impl CorpusDigest {
-            pub(in crate::emulator) fn new() -> Self {
+            pub(crate) fn new() -> Self {
                 Self {
                     hash: 0xcbf2_9ce4_8422_2325,
                     cases: 0,
                 }
             }
 
-            pub(in crate::emulator) fn record(&mut self, output: impl Debug) {
+            pub(crate) fn record(&mut self, output: impl Debug) {
                 for byte in format!("{output:?}\n").bytes() {
                     // FNV-1a multiplication is modular by definition.
                     self.hash = (self.hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
@@ -137,18 +137,14 @@ pub(crate) mod input {
                 self.cases += 1;
             }
 
-            pub(in crate::emulator) fn assert_frozen(self, cases: usize, hash: u64) {
+            pub(crate) fn assert_frozen(self, cases: usize, hash: u64) {
                 assert_eq!((self.cases, self.hash), (cases, hash), "frozen C oracle corpus");
             }
         }
 
         /// Calls `visit` with every sequence of up to `max_length` indexes
         /// below `count`, the empty one included.
-        pub(in crate::emulator) fn each_sequence(
-            count: usize,
-            max_length: usize,
-            visit: &mut impl FnMut(&[usize]),
-        ) {
+        pub(crate) fn each_sequence(count: usize, max_length: usize, visit: &mut impl FnMut(&[usize])) {
             fn extend(
                 count: usize,
                 remaining: usize,
@@ -169,11 +165,7 @@ pub(crate) mod input {
         }
 
         /// Every string of up to `max_length` bytes from `alphabet`.
-        pub(in crate::emulator) fn each_string(
-            alphabet: &[u8],
-            max_length: usize,
-            visit: &mut impl FnMut(&[u8]),
-        ) {
+        pub(crate) fn each_string(alphabet: &[u8], max_length: usize, visit: &mut impl FnMut(&[u8])) {
             each_sequence(alphabet.len(), max_length, &mut |indexes| {
                 let text: Vec<u8> = indexes
                     .iter()
@@ -184,11 +176,7 @@ pub(crate) mod input {
         }
 
         /// Every concatenation of up to `max_length` tokens.
-        pub(in crate::emulator) fn each_concatenation(
-            tokens: &[&[u8]],
-            max_length: usize,
-            visit: &mut impl FnMut(&[u8]),
-        ) {
+        pub(crate) fn each_concatenation(tokens: &[&[u8]], max_length: usize, visit: &mut impl FnMut(&[u8])) {
             each_sequence(tokens.len(), max_length, &mut |indexes| {
                 let text: Vec<u8> = indexes
                     .iter()

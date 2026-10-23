@@ -1,9 +1,10 @@
-use crate::platform::bytes::{build_c_string, c_string_bytes};
+use crate::platform::bytes::built_bytes;
 use crate::platform::log::LogBytes;
+use crate::text::c_string_bytes;
 use crate::ui::prompt::PromptKind;
 use crate::ui::prompt::history::{PromptHistory, typed_history};
 use bstr::BString;
-use std::ffi::{CString, OsStr};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -47,18 +48,18 @@ impl<'a> PromptHistoryView<'a> {
     /// Resolves `history-file`, requesting the role's home directory only for a `~/` path.
     /// Returns `None` for empty or other relative paths, or when tilde expansion has no home directory.
     /// Port of `prompt_find_history_file()`; the owned path retains the upstream first-NUL boundary.
-    fn history_file(history_file: &[u8], home: impl FnOnce() -> Option<BString>) -> Option<CString> {
+    fn history_file(history_file: &[u8], home: impl FnOnce() -> Option<BString>) -> Option<BString> {
         if history_file.is_empty() {
             return None;
         }
         if history_file.starts_with(b"/") {
-            return Some(build_c_string(|path| path.bytes(history_file)));
+            return Some(built_bytes(|path| path.bytes(history_file)));
         }
         if !history_file.starts_with(b"~/") {
             return None;
         }
         let home = home()?;
-        Some(build_c_string(|path| {
+        Some(built_bytes(|path| {
             path.bytes(&home);
             path.bytes(&history_file[1..]);
         }))
@@ -77,11 +78,11 @@ impl<'a> PromptHistoryView<'a> {
         let Some(history_file) = Self::history_file(history_file, home) else {
             return;
         };
-        crate::log_debug!("loading history from {}", LogBytes::new(history_file.to_bytes()));
-        let file = match File::open(OsStr::from_bytes(history_file.to_bytes())) {
+        crate::log_debug!("loading history from {}", LogBytes::new(&history_file));
+        let file = match File::open(OsStr::from_bytes(&history_file)) {
             Ok(file) => file,
             Err(error) => {
-                crate::log_debug!("{}: {}", LogBytes::new(history_file.to_bytes()), error);
+                crate::log_debug!("{}: {}", LogBytes::new(&history_file), error);
                 return;
             }
         };
@@ -93,7 +94,7 @@ impl<'a> PromptHistoryView<'a> {
                 Ok(0) => break,
                 Ok(_) => {}
                 Err(error) => {
-                    crate::log_debug!("{}: {}", LogBytes::new(history_file.to_bytes()), error);
+                    crate::log_debug!("{}: {}", LogBytes::new(&history_file), error);
                     break;
                 }
             }
@@ -113,11 +114,11 @@ impl<'a> PromptHistoryView<'a> {
         let Some(history_file) = Self::history_file(history_file, home) else {
             return;
         };
-        crate::log_debug!("saving history to {}", LogBytes::new(history_file.to_bytes()));
-        let file = match File::create(OsStr::from_bytes(history_file.to_bytes())) {
+        crate::log_debug!("saving history to {}", LogBytes::new(&history_file));
+        let file = match File::create(OsStr::from_bytes(&history_file)) {
             Ok(file) => file,
             Err(error) => {
-                crate::log_debug!("{}: {}", LogBytes::new(history_file.to_bytes()), error);
+                crate::log_debug!("{}: {}", LogBytes::new(&history_file), error);
                 return;
             }
         };
@@ -128,7 +129,7 @@ impl<'a> PromptHistoryView<'a> {
                 for entry in entries {
                     writer.write_all(
                         kind.name()
-                            .to_bytes(),
+                            .as_bytes(),
                     )?;
                     writer.write_all(b":")?;
                     writer.write_all(c_string_bytes(&entry))?;
@@ -138,7 +139,7 @@ impl<'a> PromptHistoryView<'a> {
             writer.flush()
         })();
         if let Err(error) = saved {
-            crate::log_debug!("{}: {}", LogBytes::new(history_file.to_bytes()), error);
+            crate::log_debug!("{}: {}", LogBytes::new(&history_file), error);
         }
     }
 }
@@ -168,7 +169,7 @@ mod tests {
             let path =
                 PromptHistoryView::history_file(b"/history-\xff\0ignored", || panic!("home must not be read"))
                     .unwrap();
-            assert_eq!(path.to_bytes(), b"/history-\xff");
+            assert_eq!(path, b"/history-\xff");
         }
 
         /// Tilde paths request home once and preserve missing-home and C-string behavior.
@@ -181,13 +182,13 @@ mod tests {
             })
             .unwrap();
             assert_eq!(calls, 1);
-            assert_eq!(path.to_bytes(), b"/home/\xfe/history-\xff");
+            assert_eq!(path, b"/home/\xfe/history-\xff");
             assert!(PromptHistoryView::history_file(b"~/history", || None).is_none());
             let path = PromptHistoryView::history_file(b"~/history", || {
                 Some(BString::from(b"/home/\xfe\0ignored".as_slice()))
             })
             .unwrap();
-            assert_eq!(path.to_bytes(), b"/home/\xfe");
+            assert_eq!(path, b"/home/\xfe");
         }
     }
 

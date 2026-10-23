@@ -107,7 +107,7 @@ impl Command {
         let entry = self.entry;
         let name = entry
             .name
-            .to_bytes();
+            .as_bytes();
         entry
             .args
             .parse_into(
@@ -117,7 +117,7 @@ impl Command {
                 name,
                 entry
                     .usage
-                    .to_bytes(),
+                    .as_bytes(),
             )
             .map_err(|cause| {
                 if matches!(cause.code(), Code::Command(CommandError::ArgumentsUsage { .. })) {
@@ -134,8 +134,6 @@ impl Command {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::CStr;
-
     use super::Command;
     use crate::language::CmdParseFlags;
     use crate::language::catalogue::registration::CMD_TABLE;
@@ -143,11 +141,11 @@ mod tests {
 
     #[test]
     fn source_accessors_borrow_empty_non_utf8_and_nul_cut_bytes() {
-        let source = CStr::from_bytes_until_nul(b"file-\xff\0ignored").expect("fixture has a NUL");
+        let source = crate::text::c_string_bytes(b"file-\xff\0ignored");
         let command = Command::new(
             CMD_TABLE[0],
             Default::default(),
-            Some(std::rc::Rc::from(source.to_bytes())),
+            Some(std::rc::Rc::from(source)),
             17,
             CmdParseFlags::empty(),
         );

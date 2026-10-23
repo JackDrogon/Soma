@@ -19,7 +19,7 @@ enum ListPanesScope {
     Session,
     Server,
 }
-pub(in crate::command) const CMD_LIST_PANES_EXEC: CmdExec = cmd_list_panes_exec;
+pub(crate) const CMD_LIST_PANES_EXEC: CmdExec = cmd_list_panes_exec;
 /// Executes `list-panes`, port of `cmd_list_panes_exec()` in `cmd-list-panes.c`.
 /// Lists `-t` window, its session (`-s`), or all sessions (`-a`) with `-F`/`-f` and `-O`/`-r` ordering;
 /// invalid explicit sort orders are reported before traversal.

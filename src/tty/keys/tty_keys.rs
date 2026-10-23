@@ -2,13 +2,11 @@
 //! to tmux's own queries. Ports the input handling in upstream `tty-keys.c`;
 //! the ordered built-in key definitions live in the private `tables` module.
 
-use core::ffi::CStr;
-use std::ffi::CString;
-
 use bstr::BString;
 use rustix::termios::{SpecialCodeIndex, Termios};
 
 use super::parse_result::{ParseResult, Parsed, Unparsed};
+use crate::deadline::{DeadlineKind, DeadlineState};
 use crate::kernel::colour::Colour;
 use crate::kernel::geometry::Size;
 use crate::kernel::key::{C0Control, Key, KeyModifiers};
@@ -18,11 +16,10 @@ use crate::platform::base64::b64_pton;
 use crate::platform::log::LogBytes;
 use crate::platform::text_diagnostics::{LoggedCharacterTable, Utf8CharExt};
 use crate::platform::x11_colour::X11ColourExt;
-use crate::runtime::DeadlineKind;
-use crate::runtime::deadline_state::DeadlineState;
+use crate::text::c_string_bytes;
 use crate::text::is_c_space;
 use crate::text::number::decimal_value;
-use crate::text::utf8::{Utf8Char, Utf8DecodeStatus, until_nul};
+use crate::text::utf8::{Utf8Char, Utf8DecodeStatus};
 use crate::text::width::WidthTable;
 use crate::tty::client_terminal::ClientTerminal;
 use crate::tty::terminal_key_input::TerminalKeyInput;
@@ -139,7 +136,7 @@ fn string_reply<'a>(input: &'a [u8], prefix: &[u8], limit: usize, bel_ends: bool
 /// C string, only up to a NUL.
 /// Borrows the payload prepared by `string_reply`, following upstream reply-parser trimming.
 fn reply_text(string: &[u8]) -> &[u8] {
-    until_nul(
+    c_string_bytes(
         string
             .strip_suffix(&[ESC])
             .unwrap_or(string),
@@ -292,7 +289,7 @@ fn tty_keys_extended_key(
     crate::log_debug!(
         "{}: extended key {} is {:x} ({})",
         LogBytes::new(client_name),
-        LogBytes::new(until_nul(&input[..size])),
+        LogBytes::new(c_string_bytes(&input[..size])),
         u64::from(key),
         LogBytes::new(&key.name(characters, true)),
     );
@@ -480,7 +477,7 @@ fn tty_keys_mouse(
     crate::log_debug!(
         "{}: mouse input{encoding}: {}",
         LogBytes::new(client_name),
-        LogBytes::new(until_nul(&input[..size])),
+        LogBytes::new(c_string_bytes(&input[..size])),
     );
     let MouseReport::Event {
         x,
@@ -583,14 +580,14 @@ fn tty_keys_clipboard(input: &[u8]) -> ParseResult<ReplyAction> {
         * 3;
     // The shared decoder requires initialized output storage.
     let mut decoded = vec![0; capacity];
-    let Some(length) = b64_pton(until_nul(reply.data), &mut decoded) else {
+    let Some(length) = b64_pton(c_string_bytes(reply.data), &mut decoded) else {
         return Ok(Parsed {
             size,
             value: ReplyAction::None,
         });
     };
     decoded.truncate(length);
-    crate::log_debug!("tty_keys_clipboard: {}", LogBytes::new(until_nul(&decoded)));
+    crate::log_debug!("tty_keys_clipboard: {}", LogBytes::new(c_string_bytes(&decoded)));
     Ok(Parsed {
         size,
         value: ReplyAction::Clipboard {
@@ -634,7 +631,7 @@ fn device_attributes_reply<'a>(input: &'a [u8], prefix: &[u8]) -> ParseResult<&'
 /// Ports conversion from upstream device-attribute handlers into an owned list;
 /// malformed fields become zero without changing terminal state.
 fn device_attribute_numbers(parameters: &[u8]) -> Vec<i8> {
-    until_nul(parameters)
+    c_string_bytes(parameters)
         .split(|byte| *byte == b';')
         .take(32)
         .map(|field| strtoul_whole(field).map_or(0, |value| value as u8 as i8))
@@ -704,7 +701,7 @@ fn tty_keys_device_attributes(
     crate::log_debug!(
         "{}: received primary DA {}",
         LogBytes::new(client_name),
-        LogBytes::new(until_nul(&input[..size])),
+        LogBytes::new(c_string_bytes(&input[..size])),
     );
     Ok(Parsed {
         size,
@@ -731,18 +728,18 @@ fn tty_keys_device_attributes2(
         value: parameters,
     } = device_attributes_reply(input, b"\x1b[>")?;
     let name = match device_attribute_numbers(parameters)[0] as u8 {
-        b'M' => Some(c"mintty"),
-        b'T' => Some(c"tmux"),
-        b'U' => Some(c"rxvt-unicode"),
+        b'M' => Some("mintty"),
+        b'T' => Some("tmux"),
+        b'U' => Some("rxvt-unicode"),
         _ => None,
     };
     if let Some(name) = name {
-        terminal.apply_default_features(name.to_bytes(), 0);
+        terminal.apply_default_features(name.as_bytes(), 0);
     }
     crate::log_debug!(
         "{}: received secondary DA {}",
         LogBytes::new(client_name),
-        LogBytes::new(until_nul(&input[..size])),
+        LogBytes::new(c_string_bytes(&input[..size])),
     );
     Ok(Parsed {
         size,
@@ -753,15 +750,15 @@ fn tty_keys_device_attributes2(
 /// The version prefixes of extended device attributes replies tmux knows,
 /// and the terminal each names. C compared "WezTerm " over 7 bytes, so the
 /// space is not required there.
-const EXTENDED_DEVICE_ATTRIBUTE_TERMINALS: [(&[u8], &CStr); 8] = [
-    (b"iTerm2 ", c"iTerm2"),
-    (b"tmux ", c"tmux"),
-    (b"XTerm(", c"XTerm"),
-    (b"mintty ", c"mintty"),
-    (b"foot(", c"foot"),
-    (b"WezTerm", c"WezTerm"),
-    (b"ghostty ", c"ghostty"),
-    (b"Rio ", c"Rio"),
+const EXTENDED_DEVICE_ATTRIBUTE_TERMINALS: [(&[u8], &str); 8] = [
+    (b"iTerm2 ", "iTerm2"),
+    (b"tmux ", "tmux"),
+    (b"XTerm(", "XTerm"),
+    (b"mintty ", "mintty"),
+    (b"foot(", "foot"),
+    (b"WezTerm", "WezTerm"),
+    (b"ghostty ", "ghostty"),
+    (b"Rio ", "Rio"),
 ];
 
 /// An extended device attributes reply `DCS > | version ST`: the terminal's
@@ -787,12 +784,12 @@ fn tty_keys_extended_device_attributes(
         .iter()
         .find(|(prefix, _)| version.starts_with(prefix));
     if let Some((_, name)) = name {
-        terminal.apply_default_features(name.to_bytes(), 0);
+        terminal.apply_default_features(name.as_bytes(), 0);
     }
     crate::log_debug!(
         "{}: received extended DA {}",
         LogBytes::new(client_name),
-        LogBytes::new(until_nul(&input[..size])),
+        LogBytes::new(c_string_bytes(&input[..size])),
     );
     terminal.set_term_type(BString::from(version));
     Ok(Parsed {
@@ -832,11 +829,11 @@ pub fn tty_keys_colours(
         return complete;
     };
     let which = if is_foreground { "fg" } else { "bg" };
-    let name = CString::from(colour);
+    let name = colour.to_string();
     if let Some(client_name) = client_name {
-        crate::log_debug!("{} {which} is {}", LogBytes::new(client_name), LogBytes::new(name.to_bytes()),);
+        crate::log_debug!("{} {which} is {}", LogBytes::new(client_name), LogBytes::new(name.as_bytes()),);
     } else {
-        crate::log_debug!("{which} is {}", LogBytes::new(name.to_bytes()));
+        crate::log_debug!("{which} is {}", LogBytes::new(name.as_bytes()));
     }
     if is_foreground {
         *foreground = Some(colour);
@@ -966,7 +963,7 @@ fn tty_keys_sync(
     crate::log_debug!(
         "{}: received DECRPM {}",
         LogBytes::new(client_name),
-        LogBytes::new(until_nul(&input[..size])),
+        LogBytes::new(c_string_bytes(&input[..size])),
     );
     Ok(Parsed {
         size,
@@ -1523,7 +1520,7 @@ impl<'a> TtyKeys<'a> {
             "{}: keys are {} ({})",
             LogBytes::new(name),
             input.len(),
-            LogBytes::new(until_nul(input))
+            LogBytes::new(c_string_bytes(input))
         );
         if !has_session {
             crate::log_debug!("{}: discard keys with no session", LogBytes::new(name));
@@ -1554,7 +1551,7 @@ impl<'a> TtyKeys<'a> {
         escape_time: i32,
     ) -> Option<PreparedTerminalKey> {
         let partial_paste = is_partial_paste_end(tty.input());
-        crate::log_debug!("{}: partial key {}", LogBytes::new(name), LogBytes::new(until_nul(tty.input())));
+        crate::log_debug!("{}: partial key {}", LogBytes::new(name), LogBytes::new(c_string_bytes(tty.input())));
         // Only the paste-end prefix is needed by the timer; keep the input in place for re-entry.
         let input: &[u8] = if partial_paste { b"\x1b[201" } else { b"" };
         if !tty_keys_timer_expired(tty, self.deadlines, input, name, input_requests_pending, escape_time) {
@@ -1584,7 +1581,7 @@ impl<'a> TtyKeys<'a> {
                 crate::log_debug!(
                     "{}: complete key {} {:#x}",
                     LogBytes::new(name),
-                    LogBytes::new(until_nul(sequence)),
+                    LogBytes::new(c_string_bytes(sequence)),
                     u64::from(key)
                 );
                 let event = (key != Key::UNKNOWN).then(|| TerminalKeyInput::new(key, mouse, sequence.into()));
@@ -1603,7 +1600,7 @@ impl<'a> TtyKeys<'a> {
                 crate::log_debug!(
                     "{}: discard key {} {:#x}",
                     LogBytes::new(name),
-                    LogBytes::new(until_nul(&tty.input()[..size])),
+                    LogBytes::new(c_string_bytes(&tty.input()[..size])),
                     u64::from(Key::MOUSE)
                 );
                 tty.cancel_deadline(self.deadlines, DeadlineKind::TtyKey);
@@ -1683,6 +1680,7 @@ mod tests {
         use crate::events::{Events, probe};
         use crate::kernel::client_flags::ClientFlags;
         use crate::mux::window::PaneFlags;
+        use crate::runtime::test_support;
         use crate::tty::keys::key_trie::KeyTrie;
         use crate::tty::test_support::Fixture;
         use std::cell::{Cell, RefCell};
@@ -1708,13 +1706,10 @@ mod tests {
                         user_keys,
                         tty.term(),
                     ));
-                    let resource = crate::kernel::identity::ResourceId::new(1, 1).unwrap();
+                    let resource = test_support::resource(1);
                     tty.native_mut()
                         .register(
-                            crate::runtime::flow::ResourceEpoch::new(
-                                resource,
-                                crate::kernel::identity::IoEpoch::INITIAL,
-                            ),
+                            test_support::resource_epoch(resource, test_support::INITIAL_EPOCH),
                             Rc::new(crate::runtime::flow::TransportProgress::default()),
                         );
                 });
@@ -2518,11 +2513,8 @@ mod tests {
                 .with_terminal_input(fixture.client_key(), |input| input.prepare())
                 .unwrap();
             fixture.with_registered_tty(|tty| {
-                let resource = crate::kernel::identity::ResourceId::new(2, 1).unwrap();
-                let source = crate::runtime::flow::ResourceEpoch::new(
-                    resource,
-                    crate::kernel::identity::IoEpoch::INITIAL,
-                );
+                let resource = test_support::resource(2);
+                let source = test_support::resource_epoch(resource, test_support::INITIAL_EPOCH);
                 tty.native_mut()
                     .register(source, Rc::new(crate::runtime::flow::TransportProgress::default()));
                 tty.feed_input(b"replacement");
@@ -2543,6 +2535,7 @@ mod tests {
         use crate::kernel::colour::Colour;
         use crate::kernel::geometry::Size;
         use crate::kernel::key::{Key, KeyModifiers};
+        use crate::runtime::test_support;
         use crate::tty::keys::key_trie::KeyTrie;
         use crate::tty::term::TermCaps;
         use crate::tty::test_support::Fixture;
@@ -2761,11 +2754,8 @@ mod tests {
                 let session = crate::client::test_support::session(core, b"input-state");
                 let term = TermCaps::new(b"input-state", None);
                 with_tty(&mut |tty| {
-                    let resource = crate::kernel::identity::ResourceId::new(1, 1).unwrap();
-                    let source = crate::runtime::flow::ResourceEpoch::new(
-                        resource,
-                        crate::kernel::identity::IoEpoch::INITIAL,
-                    );
+                    let resource = test_support::resource(1);
+                    let source = test_support::resource_epoch(resource, test_support::INITIAL_EPOCH);
                     tty.native_mut()
                         .register(source, std::rc::Rc::new(crate::runtime::flow::TransportProgress::default()));
                     let globals = core
@@ -3071,7 +3061,7 @@ mod tests {
             for name in [b"margins".as_slice(), b"rectfill", b"clipboard"] {
                 assert!(
                     features
-                        .to_bytes()
+                        .as_slice()
                         .split(|byte| *byte == b',')
                         .any(|feature| feature == name),
                     "missing {name:?} in {features:?}"
@@ -3103,7 +3093,7 @@ mod tests {
             );
             let supported = tty_keys_sync(&mut terminal, TtyFlags::empty(), b"sync", b"\x1b[?2026;2$y").unwrap();
             assert!(supported.value, "status 2 requires feature output");
-            assert_eq!(tty_get_features(terminal.term_features()).to_bytes(), b"sync");
+            assert_eq!(tty_get_features(terminal.term_features()), b"sync");
         }
 
         /// Given an unsupported or already received sync report, when parsed, then feature output is not requested.

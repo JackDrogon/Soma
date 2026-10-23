@@ -10,16 +10,14 @@ use crate::mux::mux_state::MuxState;
 use crate::mux::options::OptionView;
 use bstr::{BStr, BString};
 use std::cmp::Ordering;
-use std::ffi::{CStr, CString};
 
 /// Default choose-buffer row template, also exposed by `buffer_mode_format`.
-pub const WINDOW_BUFFER_DEFAULT_FORMAT: &CStr = c"#{t/p:buffer_created}: #{buffer_sample}";
+pub const WINDOW_BUFFER_DEFAULT_FORMAT: &str = "#{t/p:buffer_created}: #{buffer_sample}";
 /// Default choose-client row template, also exposed by `client_mode_format`.
-pub const WINDOW_CLIENT_DEFAULT_FORMAT: &CStr =
-    c"#[fg=themelightgrey]#{t/p:client_activity}: session #[default]#{session_name}";
+pub const WINDOW_CLIENT_DEFAULT_FORMAT: &str =
+    "#[fg=themelightgrey]#{t/p:client_activity}: session #[default]#{session_name}";
 /// Default choose-tree row template, also exposed by `tree_mode_format`.
-pub const WINDOW_TREE_DEFAULT_FORMAT: &CStr =
-    c"#{?pane_format,#{?pane_marked,#[fg=thememagenta],}#{?pane_floating_flag,#[underscore],}#{pane_current_command}#[fg=themelightgrey]#{pane_flags}#{?#{&&:#{pane_title},#{!=:#{pane_title},#{host_short}}},: \"#{pane_title}\",},window_format,#{?window_marked_flag,#[fg=thememagenta],}#{window_name}#[fg=themelightgrey]#{window_flags}#{?#{&&:#{==:#{window_panes},1},#{&&:#{pane_title},#{!=:#{pane_title},#{host_short}}}},: \"#{pane_title}\",},#[fg=themelightgrey]#{session_windows} windows#{?session_grouped, (group #{session_group}: #{session_group_list}),}#{?session_attached, (attached),}}";
+pub const WINDOW_TREE_DEFAULT_FORMAT: &str = "#{?pane_format,#{?pane_marked,#[fg=thememagenta],}#{?pane_floating_flag,#[underscore],}#{pane_current_command}#[fg=themelightgrey]#{pane_flags}#{?#{&&:#{pane_title},#{!=:#{pane_title},#{host_short}}},: \"#{pane_title}\",},window_format,#{?window_marked_flag,#[fg=thememagenta],}#{window_name}#[fg=themelightgrey]#{window_flags}#{?#{&&:#{==:#{window_panes},1},#{&&:#{pane_title},#{!=:#{pane_title},#{host_short}}}},: \"#{pane_title}\",},#[fg=themelightgrey]#{session_windows} windows#{?session_grouped, (group #{session_group}: #{session_group_list}),}#{?session_attached, (attached),}}";
 
 /// Reads live pane presentation without caching values or exposing its UI owner.
 pub trait PanePresentationAccess {
@@ -43,13 +41,13 @@ pub trait PanePresentationAccess {
     fn pane_mode_value(&self, pane: PaneKey, value: PaneModeValue, options: OptionView<'_>) -> Option<BString>;
     /// Reads a word from the scrolled backing grid, preserving its existing separator rules.
     /// Callers must have confirmed that the pane's current mode is copy or view.
-    fn copy_word(&self, pane: PaneKey, separators: &[u8], x: u32, y: u32) -> Option<CString>;
+    fn copy_word(&self, pane: PaneKey, separators: &[u8], x: u32, y: u32) -> Option<BString>;
     /// Reads line bytes from the scrolled backing grid.
     /// Callers must have confirmed that the pane's current mode is copy or view.
-    fn copy_line(&self, pane: PaneKey, y: u32) -> Option<CString>;
+    fn copy_line(&self, pane: PaneKey, y: u32) -> Option<BString>;
     /// Reads the URI from the mode display, without applying its backing-grid scroll offset.
     /// Callers must have confirmed that the pane's current mode is copy or view.
-    fn copy_hyperlink(&self, pane: PaneKey, x: u32, y: u32) -> Option<CString>;
+    fn copy_hyperlink(&self, pane: PaneKey, x: u32, y: u32) -> Option<BString>;
     /// Ends the mode-storage borrow before invoking the current mode's existing format callback.
     fn add_pane_mode_defaults(
         &self,
@@ -81,7 +79,7 @@ pub enum PaneModeValue {
 pub struct PaneModeSummary {
     pub count: usize,
     pub kind: PaneModeKind,
-    pub name: Option<&'static CStr>,
+    pub name: Option<&'static str>,
 }
 
 /// Only copy/view modes expose mouse text; other descriptors share the unsupported classification.

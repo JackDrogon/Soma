@@ -1,0 +1,16 @@
+kcycles/iter          g1
+TOTAL rounds  g1=54256
+FUNCTIONS
+TOTAL            54255.7
+                    -0.7  next<ArgEntry>
+                     0.0  start_command
+                     2.9  enter_branch
+                     0.7  reserve<Global>
+                     0.0  triple<[parser::command::cmd::Command; 1]>
+LINES
+TOTAL            54255.7
+                     0.0  benches/../src/command/parser/grammar.rs:784  [step]
+                     0.7  registry/src/mirrors.tuna.tsinghua.edu.cn-4dc01642fd091eda/smallvec-1.16.2/src/lib.rs:?  [truncate<[parser::command::cmd::Command; 1]>]
+                    20.1  benches/../src/command/parser/grammar.rs:220  [read_token]
+                     0.7  src/rust/library/alloc/src/raw_vec/mod.rs:693  [<RawVecInner<_>>::reserve::do_reserve_and_handle::<Global>]
+                    -0.7  src/rust/library/alloc/src/raw_vec/mod.rs:635  [non_null<Global, alloc::rc::Rc<CmdList, alloc::alloc::Global]

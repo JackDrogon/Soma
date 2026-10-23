@@ -5,7 +5,7 @@ use crate::ui::prompt::{PromptKeyResult, PromptResult};
 use bstr::BStr;
 
 /// Drives matching callbacks between individual UI traversal steps without borrowing the live tree across them.
-pub(in crate::command) struct TreeSearchController;
+pub(crate) struct TreeSearchController;
 
 impl TreeSearchController {
     /// Matches a snapshotted row payload, falling back to the name sampled before its callback.
@@ -78,7 +78,7 @@ impl TreeSearchController {
     }
 
     /// Replaces literal search and smart case; only handled incremental edits retain the prompt.
-    pub(in crate::command) fn search_callback(
+    pub(crate) fn search_callback(
         command: CommandBorrow<'_>,
         tree: &ModeTree,
         input: Option<&[u8]>,
@@ -99,7 +99,7 @@ impl TreeSearchController {
     }
 
     /// Replaces the format filter and redraws even for cancellation or empty input.
-    pub(in crate::command) fn filter_callback(
+    pub(crate) fn filter_callback(
         command: CommandBorrow<'_>,
         tree: &ModeTree,
         input: Option<&[u8]>,
@@ -139,7 +139,7 @@ mod tests {
     use super::*;
     use crate::emulator::screen::Screen;
     use crate::ui::mode::Modes;
-    use crate::ui::mode::list::{TreeItem, test_support};
+    use crate::ui::mode::list::{ObjectTag, TreeItem, test_support};
 
     #[test]
     fn search_callbacks_observe_later_rows_without_reborrowing_live_state() {
@@ -148,9 +148,9 @@ mod tests {
         let mode =
             crate::mux::window::test_support::install_mode_screen(core, fixture.pane(), Screen::default());
         let mut tree = test_support::tree();
-        let current = tree.add(None, TreeItem::None, 0, b"current", None, false);
-        let first = tree.add(None, TreeItem::None, 1, b"first", None, false);
-        let second = tree.add(None, TreeItem::None, 2, b"second", None, false);
+        let current = tree.add(None, TreeItem::None, ObjectTag::Value(0), b"current", None, false);
+        let first = tree.add(None, TreeItem::None, ObjectTag::Value(1), b"first", None, false);
+        let second = tree.add(None, TreeItem::None, ObjectTag::Value(2), b"second", None, false);
         tree.build_lines(core.ui_borrow(), &[current, first, second], 0);
         test_support::lifetime(&tree).set(Some(mode));
         tree.callbacks_mut()

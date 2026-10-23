@@ -4,7 +4,7 @@ use crate::kernel::attributes::CellAttributes;
 use crate::kernel::border::BoxLines;
 use crate::kernel::cell::Cell;
 use crate::kernel::geometry::Point;
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 
 /// Box drawing workflow combining emulator borders with a borrowed styled title.
 pub struct BoxDrawing;

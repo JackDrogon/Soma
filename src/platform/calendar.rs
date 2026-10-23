@@ -7,7 +7,7 @@ use super::TimeLocale;
 use super::era::Era;
 use super::formatter::Formatter;
 use super::time_writer::TimeWriter;
-use crate::platform::bytes::c_string_bytes;
+use crate::text::c_string_bytes;
 use jiff::{Timestamp, civil::DateTime, fmt::temporal::DateTimePrinter, tz::TimeZone};
 
 const GREGORIAN_CYCLE_SECONDS: i64 = 146097 * 86400;

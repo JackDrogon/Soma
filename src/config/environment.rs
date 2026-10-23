@@ -75,13 +75,13 @@ mod tests {
                 .borrow_mut();
             let update = options.set_default(table, None);
             update.array_clear();
-            for (index, pattern) in [c"0", c"1", c"2"]
+            for (index, pattern) in ["0", "1", "2"]
                 .iter()
-                .zip([c"DISPLAY", c"SSH_*", c"MISSING"])
+                .zip(["DISPLAY", "SSH_*", "MISSING"])
             {
                 assert!(
                     update
-                        .array_set(index.to_bytes(), pattern.to_bytes(), false)
+                        .array_set(index.as_bytes(), pattern.as_bytes(), false)
                         .is_ok()
                 );
             }

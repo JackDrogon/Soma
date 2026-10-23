@@ -7,8 +7,7 @@ use std::fs::File;
 use std::io::Write;
 use std::os::fd::{AsFd, OwnedFd};
 
-use crate::runtime::ModelLink;
-use crate::runtime::fd::{FdClass, classify};
+use crate::runtime::fd::FdClass;
 use crate::runtime::witness::Descriptor;
 
 use super::ControlEndpoint;
@@ -16,7 +15,7 @@ use super::ControlEndpoint;
 /// One client's output destination: absent, a pollable endpoint, or an owned immediate sink.
 /// Mirrors `control_state::write_event`; immediate sinks never enter the pollable endpoint path.
 #[derive(Default)]
-pub(in crate::control) enum ControlOutput {
+pub(crate) enum ControlOutput {
     #[default]
     Unavailable,
     Endpoint(ControlEndpoint),
@@ -26,7 +25,7 @@ pub(in crate::control) enum ControlOutput {
 /// Owns a synchronously written file and latches write failure for the transport's next dispatch.
 /// Its descriptor witness lives until the sink is dropped; no reactor registration or close barrier is needed.
 #[derive(Debug)]
-pub(in crate::control) struct ImmediateControlOutput {
+pub(crate) struct ImmediateControlOutput {
     file: Descriptor<File>,
     failed: bool,
 }
@@ -49,21 +48,21 @@ impl ControlOutput {
     /// Takes ownership of `fd`, choosing synchronous file output only for a recognized immediate class.
     /// Other descriptors, including classification failures, retain the existing pollable admission path.
     /// Counterpart of the write-event setup in `control_start()`; admission runs on the owning turn.
-    pub(in crate::control) fn from_descriptor(fd: OwnedFd, model: ModelLink) -> Self {
-        if matches!(classify(fd.as_fd()), Ok(FdClass::Immediate(_))) {
+    pub(crate) fn from_descriptor(fd: OwnedFd) -> Self {
+        if matches!(FdClass::of(fd.as_fd()), Ok(FdClass::Immediate(_))) {
             let output = Box::new(ImmediateControlOutput {
                 file: Descriptor::owned(File::from(fd)),
                 failed: false,
             });
             return Self::Immediate(output);
         }
-        Self::Endpoint(ControlEndpoint::new(fd, model, false, true))
+        Self::Endpoint(ControlEndpoint::new(fd, false, true))
     }
 
     /// Sends already-framed bytes to the endpoint backlog or directly to the immediate file.
     /// Unavailable output drops bytes. Like upstream `bufferevent_write()`, pollable output
     /// admission does not acknowledge a physical write; immediate errors are latched for dispatch.
-    pub(in crate::control) fn queue_bytes(&mut self, bytes: &[u8]) {
+    pub(crate) fn queue_bytes(&mut self, bytes: &[u8]) {
         match self {
             Self::Unavailable => {}
             Self::Endpoint(endpoint) => endpoint
@@ -75,7 +74,7 @@ impl ControlOutput {
 
     /// Exposes only pollable ownership for endpoint visits and close barriers.
     /// Immediate and unavailable destinations have no endpoint to admit or retire.
-    pub(in crate::control) fn endpoint(&self) -> Option<&ControlEndpoint> {
+    pub(crate) fn endpoint(&self) -> Option<&ControlEndpoint> {
         match self {
             Self::Endpoint(endpoint) => Some(endpoint),
             Self::Unavailable | Self::Immediate(_) => None,
@@ -97,12 +96,12 @@ mod tests {
     #[cfg(soma_internal_resource_probe)]
     #[test]
     fn immediate_outputs_do_not_enter_the_pollable_endpoint_path() {
-        use super::{ControlOutput, ModelLink};
+        use super::ControlOutput;
         use std::fs::OpenOptions;
         use std::os::fd::OwnedFd;
         use std::os::unix::net::UnixStream;
 
-        use crate::runtime::witness::live_counts;
+        use crate::runtime::test_support::live_counts;
 
         let null: OwnedFd = OpenOptions::new()
             .write(true)
@@ -110,14 +109,14 @@ mod tests {
             .expect("failed to open /dev/null")
             .into();
         let baseline = live_counts().descriptors;
-        let output = ControlOutput::from_descriptor(null, ModelLink::Role);
+        let output = ControlOutput::from_descriptor(null);
         assert!(matches!(output, ControlOutput::Immediate(_)));
         assert_eq!(live_counts().descriptors, baseline + 1);
         drop(output);
         assert_eq!(live_counts().descriptors, baseline);
 
         let (stream, _peer) = UnixStream::pair().expect("failed to create pollable control output");
-        let output = ControlOutput::from_descriptor(stream.into(), ModelLink::Role);
+        let output = ControlOutput::from_descriptor(stream.into());
         assert!(
             output
                 .endpoint()

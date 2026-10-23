@@ -1,0 +1,16 @@
+kcycles/iter          p9
+TOTAL rounds  p9=50941
+FUNCTIONS
+TOTAL            50940.9
+                    -9.6  perf-vdso.so-RU4GVQ:[unknown]
+                     0.6  ld-linux-x86-64.so.2:__GI___open64_nocancel
+                  1106.5  write<Frame>
+                    -0.6  libglib-2.0.so.0.9000.0:g_hash_table_lookup
+                     1.3  <CommandPrinter>::finish
+LINES
+TOTAL            50940.9
+                    -9.6  perf-vdso.so-RU4GVQ:[unknown]
+                    -1.3  src/rust/library/core/src/slice/iter/macros.rs:?  [next<ParseValue>]
+                    12.2  benches/../src/command/parser/grammar.rs:622  [step<BufferInput>]
+                    45.6  benches/../src/command/parser/lexer.rs:259  [push_back]
+                     0.6  ld-linux-x86-64.so.2:__GI___open64_nocancel

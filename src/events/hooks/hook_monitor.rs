@@ -5,7 +5,7 @@ use super::hook_monitor_state::HookMonitorState;
 use crate::config::option_monitor::OptionMonitor;
 use crate::events::monitor::MonitorTargetKind;
 use crate::kernel::model_key::MonitorKey;
-use crate::platform::bytes::build_c_string;
+use crate::platform::bytes::built_bytes;
 use bstr::BString;
 use std::cell::Ref;
 
@@ -53,7 +53,7 @@ impl<'a> HookMonitor<'a> {
             | MonitorTargetKind::MONITOR_ALL_WINDOWS => {}
             _ => return None,
         }
-        let value = build_c_string(|out| {
+        let value = built_bytes(|out| {
             out.bytes(name);
             match monitor.r#type() {
                 MonitorTargetKind::MONITOR_SESSION => out.bytes(b"::"),
@@ -65,7 +65,7 @@ impl<'a> HookMonitor<'a> {
             }
             out.bytes(monitor.format());
         });
-        Some(BString::from(value.into_bytes()))
+        Some(value)
     }
 }
 
@@ -73,7 +73,6 @@ impl<'a> HookMonitor<'a> {
 mod tests {
     use super::{HookMonitor, HookMonitorRegistry, OptionMonitor};
     use crate::kernel::model_key::HookMonitorKey;
-    use crate::kernel::slots::GenerationalKey;
 
     #[test]
     fn an_absent_generation_has_no_metadata_view() {
