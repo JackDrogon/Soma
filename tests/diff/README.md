@@ -3,10 +3,11 @@
 这些入口对照显式提供的冻结 baseline 与 candidate，保留迁移前工具的案例、生成器、
 比较字段和归一化规则。基线是 **Rust 构建的冻结 Soma**，不是固定 C tmux；用途是守护后续重构不改变行为，
 与固定 C 的兼容性由上游回归（`tests/upstream/`）单独验证。当前基线是上游同步到 `95c1c3d7` 后的源码快照
-`_ref/tmp/p3-w1-base/` 加 2026-10-15 用户授权的 SGR58 输出修复构建，保存于
-`_ref/baseline/sync-95c1c3d7-sgr58/tmux`
-（SHA-256 `db3da5a9e5573d0b64216e5666901af380ab2f4888ffda0d312797f466b2d71d`）；构建来源与产品补丁见该目录的
-`README.md`、`product.patch`。2026-10-13 同步验收时的旧基线 `_ref/baseline/sync-95c1c3d7/tmux`
+`_ref/tmp/p3-w1-base/` 加用户授权的两项输出修复（2026-10-15 SGR58 下划线色、2026-10-23 OSC 8 边框超链接）构建，
+保存于 `_ref/baseline/sync-95c1c3d7-sgr58-osc8/tmux`
+（SHA-256 `4694f4baf06cad2e8469c6f502fb5a533858a4a3ca4c8c5b27f6d9cf5f2b1d00`）；构建来源与产品补丁见该目录的
+`README.md`、`product.patch`。只含 SGR58 修复的上一版基线 `_ref/baseline/sync-95c1c3d7-sgr58/tmux`
+（SHA-256 `db3da5a9…`）保持不变、仅用于追溯。2026-10-13 同步验收时的旧基线 `_ref/baseline/sync-95c1c3d7/tmux`
 （SHA-256 `7dda042f5841eebec436919e37e441cc9d3d9be041ad6ec4314f46d48df60a0a`）保持不变、仅用于追溯；原惯用化前基线
 `_ref/baseline/pre-idiom/tmux`（SHA-256 `b70634f8…`）仍保留，但 popup 改浮动 pane、damage rectangles、默认按键
 绑定等上游改动使它与现行行为按设计不同，只用于追溯。
@@ -33,9 +34,9 @@ Python 入口用 `python3`，shell 入口用 `bash`，例如：
 
 ```bash
 timeout 235 python3 tests/diff/terminal-diff.py \
-  --binary "$PWD/target/debug/tmux" --baseline "$PWD/_ref/baseline/sync-95c1c3d7-sgr58/tmux"
+  --binary "$PWD/target/debug/tmux" --baseline "$PWD/_ref/baseline/sync-95c1c3d7-sgr58-osc8/tmux"
 timeout 215 bash tests/diff/cmd-compare.sh \
-  --binary "$PWD/target/debug/tmux" --baseline "$PWD/_ref/baseline/sync-95c1c3d7-sgr58/tmux" --group all
+  --binary "$PWD/target/debug/tmux" --baseline "$PWD/_ref/baseline/sync-95c1c3d7-sgr58-osc8/tmux" --group all
 ```
 
 公开调用的最后一行 stdout 固定为：
@@ -122,9 +123,10 @@ popup 命令先发 `wait-for -S`，确认 overlay 已安装才继续；显示失
 **只有渲染不同**时原样重跑最多两次，任一次一致就列为 `render-flaky`、保留首轮证据但不计
 mismatch。两次均不同才计 mismatch；不新增基线抖动过滤。
 固定 tmux 的 tty 属性/超链接状态与实际终端可能脱节：`tty_hyperlink()` 在无 hyperlinks 上下文
-只改状态不输出，`tty_colours_us()` 的调色板下划线色输出不记录状态。Soma 在 2026-10-15 授权修复后已跟踪 us，
-并在复位、行合批与空白 erase 边界检查 us；新冻结基线包含同一修复。OSC 8 在 border 后的超链接变体未修复，
-折行也仍取决于之前 tty 光标是否停在右边缘。因此稳定输入仍可能有时序相关渲染差异；不能用完整重绘替换增量比较来掩盖它。
+只改状态不输出，`tty_colours_us()` 的调色板下划线色输出不记录状态。Soma 已按授权修复两者（2026-10-15 跟踪 us，
+复位、行合批与空白 erase 边界检查 us；2026-10-23 无 hyperlinks 上下文时关闭已打开的链接，边框与窗口外填充不再
+并入前一格的超链接），现行冻结基线包含同样两项修复，边界见 `DIFF.md`。折行仍取决于之前 tty 光标是否停在右边缘，因此稳定输入
+仍可能有时序相关渲染差异；不能用完整重绘替换增量比较来掩盖它。
 
 `failures/<seed>/` 保存 `case.json`、转义 `stream.txt`、`stream.hex`、双方文本、`diff.txt` 和复现
 命令。前两个失败在 `min/` 依次截断到首处差异、ddmin 删步骤/删 token、缩 CSI 参数到 0/1/2。

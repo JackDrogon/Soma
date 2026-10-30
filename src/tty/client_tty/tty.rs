@@ -1825,26 +1825,36 @@ impl Tty {
     }
 
     /// Switches OSC 8 hyperlinks only when the requested link and known screen links require it.
-    /// Port of `tty_hyperlink()`. Commits the requested link before lookup; no registry means no bytes,
-    /// while a missing/unknown link in a supplied registry emits a close sequence.
+    /// Port of `tty_hyperlink()`. A missing/unknown link in a supplied registry emits a close sequence.
+    ///
+    /// Without a registry (borders, scrollbars) no link can be opened, so the terminal must end up outside any
+    /// link: a link the previous cell left open is closed and the cache records none. Upstream only updates its
+    /// cache here, so a border drawn right after a linked cell joins the link (`DIFF.md`).
     pub(crate) fn hyperlink(
         &mut self,
         out: &mut TtyOutputContext<'_>,
         cell: &Cell,
         hyperlinks: Option<&Hyperlinks>,
     ) {
-        if cell.link
-            == self
-                .attributes
-                .current()
-                .link
-        {
+        let open = self
+            .attributes
+            .current()
+            .link;
+        if cell.link == open {
             return;
         }
+        let Some(hyperlinks) = hyperlinks else {
+            if open.is_some() {
+                self.put_code_ss(out, TtyCode::TTYC_HLS, b"", b"");
+            }
+            self.attributes
+                .current_mut()
+                .link = None;
+            return;
+        };
         self.attributes
             .current_mut()
             .link = cell.link;
-        let Some(hyperlinks) = hyperlinks else { return };
         let hyperlink = cell
             .link
             .and_then(|link| hyperlinks.get(link));

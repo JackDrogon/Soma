@@ -6,7 +6,7 @@ SCRIPT_DIR=$(dirname "$(readlink -f "$0")")
 ROOT=$(readlink -f "$SCRIPT_DIR/..")
 OUTPUT_ROOT="$ROOT/_ref/tmp"
 SOURCE="$ROOT/_ref/progress/upstream-sync/tmux-source-95c1c3d7"
-BASELINE="$ROOT/_ref/baseline/sync-95c1c3d7-sgr58/tmux"
+BASELINE="$ROOT/_ref/baseline/sync-95c1c3d7-sgr58-osc8/tmux"
 BUILD_BINARY="$ROOT/target/debug/tmux"
 SCOPE=quick
 JOBS=64
@@ -74,7 +74,7 @@ Options:
   --run-root PATH   absolute directory under _ref/tmp; an existing one from an earlier invocation
                     with the same scope is reused, so a long run can be split into bounded steps
   --baseline PATH   baseline binary for the full-scope comparisons
-                    (default: _ref/baseline/sync-95c1c3d7-sgr58/tmux)
+                    (default: _ref/baseline/sync-95c1c3d7-sgr58-osc8/tmux)
   --report          run nothing; evaluate the run root and fail on any missing or failed stage
   -h, --help        show this help
 

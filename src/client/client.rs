@@ -2055,6 +2055,60 @@ mod tests {
                 );
         }
 
+        /// Given a linked pane cell, when a border cell (drawn without any hyperlink registry) follows it, then the
+        /// terminal's link is closed before the border: the border must not become part of the link.
+        #[test]
+        fn a_border_after_a_linked_cell_closes_the_link() {
+            // Given
+            let (fixture, key) = drawing_fixture();
+            let mut screen = line_screen(&fixture);
+            let link = screen
+                .hyperlinks()
+                .expect("a screen has a hyperlink registry")
+                .put(b"file:///x", None)
+                .expect("short URI");
+            let linked = Cell {
+                character: Utf8Char::from_byte(b'A'),
+                link: Some(link),
+                ..GRID_DEFAULT_CELL
+            };
+            view_set_cell(screen.grid_mut(), 0, 0, &linked);
+            emit_screen_line(&fixture, key, &screen, 1);
+            // When
+            let border = Cell {
+                character: Utf8Char::from_byte(b'|'),
+                ..GRID_DEFAULT_CELL
+            };
+            emit_cell(&fixture, key, &border);
+            // Then
+            assert_eq!(fixture.bytes(key), b"\x1b]8;id=tmux1;file:///x\x1b\\A\x1b]8;;\x1b\\|");
+        }
+
+        /// Given a linked cell drawn without a registry (so the terminal opened nothing), when the same link is drawn
+        /// with its registry, then it is opened: the cache tracks what the terminal has, not what was asked for.
+        #[test]
+        fn a_link_drawn_without_its_registry_is_not_remembered_as_open() {
+            // Given
+            let (fixture, key) = drawing_fixture();
+            let mut screen = line_screen(&fixture);
+            let link = screen
+                .hyperlinks()
+                .expect("a screen has a hyperlink registry")
+                .put(b"file:///x", None)
+                .expect("short URI");
+            let linked = Cell {
+                character: Utf8Char::from_byte(b'A'),
+                link: Some(link),
+                ..GRID_DEFAULT_CELL
+            };
+            emit_cell(&fixture, key, &linked);
+            // When
+            view_set_cell(screen.grid_mut(), 0, 0, &linked);
+            emit_screen_line(&fixture, key, &screen, 1);
+            // Then
+            assert_eq!(fixture.bytes(key), b"A\x1b]8;id=tmux1;file:///x\x1b\\\rA");
+        }
+
         #[test]
         fn palette_underline_is_reset_between_output_batches() {
             let (fixture, key) = drawing_fixture();
